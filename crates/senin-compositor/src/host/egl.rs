@@ -1,0 +1,245 @@
+use std::{
+    ffi::{c_char, c_int, c_ulong, c_void, CStr},
+    ptr,
+};
+
+use libloading::Library;
+
+use crate::{geometry::Size, Error};
+
+type Handle = *mut c_void;
+type Boolean = u32;
+
+macro_rules! api {
+    ($name:ident { $($symbol:ident($($arg:ty),*) -> $ret:ty),+ $(,)? }) => {
+        #[allow(non_snake_case)]
+        struct $name {
+            $( $symbol: unsafe extern "C" fn($($arg),*) -> $ret, )+
+            _library: Library,
+        }
+
+        impl $name {
+            fn open(path: &str) -> Result<Self, Error> {
+                // These signatures are the Xlib and EGL C ABI. Hold the library
+                // for at least as long as its function pointers and handles.
+                unsafe {
+                    let library = Library::new(path)?;
+                    Ok(Self {
+                        $( $symbol: *library.get(concat!(stringify!($symbol), "\0").as_bytes())?, )+
+                        _library: library,
+                    })
+                }
+            }
+        }
+    };
+}
+
+api!(Xlib {
+    XOpenDisplay(*const c_char) -> Handle,
+    XCloseDisplay(Handle) -> c_int,
+});
+
+api!(Egl {
+    eglGetDisplay(Handle) -> Handle,
+    eglInitialize(Handle, *mut c_int, *mut c_int) -> Boolean,
+    eglTerminate(Handle) -> Boolean,
+    eglBindAPI(u32) -> Boolean,
+    eglChooseConfig(Handle, *const c_int, *mut Handle, c_int, *mut c_int) -> Boolean,
+    eglGetConfigAttrib(Handle, Handle, c_int, *mut c_int) -> Boolean,
+    eglCreateContext(Handle, Handle, Handle, *const c_int) -> Handle,
+    eglDestroyContext(Handle, Handle) -> Boolean,
+    eglCreateWindowSurface(Handle, Handle, c_ulong, *const c_int) -> Handle,
+    eglDestroySurface(Handle, Handle) -> Boolean,
+    eglMakeCurrent(Handle, Handle, Handle, Handle) -> Boolean,
+    eglQuerySurface(Handle, Handle, c_int, *mut c_int) -> Boolean,
+    eglSwapInterval(Handle, c_int) -> Boolean,
+    eglSwapBuffers(Handle, Handle) -> Boolean,
+    eglGetProcAddress(*const c_char) -> *const c_void,
+    eglGetError() -> c_int,
+});
+
+const NONE: c_int = 0x3038;
+const SURFACE_TYPE: c_int = 0x3033;
+const WINDOW_BIT: c_int = 0x0004;
+const RENDERABLE_TYPE: c_int = 0x3040;
+const OPENGL_ES2_BIT: c_int = 0x0004;
+const RED_SIZE: c_int = 0x3024;
+const GREEN_SIZE: c_int = 0x3023;
+const BLUE_SIZE: c_int = 0x3022;
+const SAMPLE_BUFFERS: c_int = 0x3032;
+const NATIVE_VISUAL_ID: c_int = 0x302e;
+const OPENGL_ES_API: u32 = 0x30a0;
+const CONTEXT_CLIENT_VERSION: c_int = 0x3098;
+const WIDTH: c_int = 0x3057;
+const HEIGHT: c_int = 0x3056;
+
+pub(super) struct WindowContext {
+    xlib: Xlib,
+    api: Egl,
+    xdisplay: Handle,
+    display: Handle,
+    context: Handle,
+    surface: Handle,
+    initialized: bool,
+}
+
+impl WindowContext {
+    pub fn new(window: u32, visual: u32) -> Result<Self, Error> {
+        let xlib = Xlib::open("libX11.so.6")?;
+        let api = Egl::open("libEGL.so.1")?;
+        // Xlib keeps this display connection alive independently of x11rb.
+        let xdisplay = unsafe { (xlib.XOpenDisplay)(ptr::null()) };
+        if xdisplay.is_null() {
+            return Err("could not open the X11 display for EGL".into());
+        }
+        let mut egl = Self {
+            xlib,
+            api,
+            xdisplay,
+            display: ptr::null_mut(),
+            context: ptr::null_mut(),
+            surface: ptr::null_mut(),
+            initialized: false,
+        };
+        egl.initialize(window, visual)?;
+        Ok(egl)
+    }
+
+    fn initialize(&mut self, window: u32, visual: u32) -> Result<(), Error> {
+        let api = &self.api;
+        // All EGL calls run on the presentation thread. Attribute arrays end in EGL_NONE.
+        unsafe {
+            self.display = (api.eglGetDisplay)(self.xdisplay);
+            self.check(!self.display.is_null(), "eglGetDisplay")?;
+            self.check(
+                (api.eglInitialize)(self.display, ptr::null_mut(), ptr::null_mut()) != 0,
+                "eglInitialize",
+            )?;
+            self.initialized = true;
+            self.check((api.eglBindAPI)(OPENGL_ES_API) != 0, "eglBindAPI")?;
+            let config = self.config(visual)?;
+            let attributes = [CONTEXT_CLIENT_VERSION, 2, NONE];
+            self.context =
+                (api.eglCreateContext)(self.display, config, ptr::null_mut(), attributes.as_ptr());
+            self.check(!self.context.is_null(), "eglCreateContext")?;
+            self.surface =
+                (api.eglCreateWindowSurface)(self.display, config, window.into(), ptr::null());
+            self.check(!self.surface.is_null(), "eglCreateWindowSurface")?;
+            self.check(
+                (api.eglMakeCurrent)(self.display, self.surface, self.surface, self.context) != 0,
+                "eglMakeCurrent",
+            )?;
+            // Some nested displays do not allow controlling the swap interval.
+            (api.eglSwapInterval)(self.display, 1);
+        }
+        Ok(())
+    }
+
+    fn config(&self, visual: u32) -> Result<Handle, Error> {
+        let api = &self.api;
+        let attributes = [
+            SURFACE_TYPE,
+            WINDOW_BIT,
+            RENDERABLE_TYPE,
+            OPENGL_ES2_BIT,
+            RED_SIZE,
+            8,
+            GREEN_SIZE,
+            8,
+            BLUE_SIZE,
+            8,
+            SAMPLE_BUFFERS,
+            0,
+            NONE,
+        ];
+        let mut count = 0;
+        // First get the count, then look for the visual used to create the existing X11 window.
+        unsafe {
+            self.check(
+                (api.eglChooseConfig)(
+                    self.display,
+                    attributes.as_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut count,
+                ) != 0,
+                "eglChooseConfig",
+            )?;
+            let mut candidates = vec![ptr::null_mut(); count as usize];
+            self.check(
+                (api.eglChooseConfig)(
+                    self.display,
+                    attributes.as_ptr(),
+                    candidates.as_mut_ptr(),
+                    count,
+                    &mut count,
+                ) != 0,
+                "eglChooseConfig",
+            )?;
+            for candidate in candidates.into_iter().take(count as usize) {
+                let mut id = 0;
+                if (api.eglGetConfigAttrib)(self.display, candidate, NATIVE_VISUAL_ID, &mut id) != 0
+                    && id as u32 == visual
+                {
+                    return Ok(candidate);
+                }
+            }
+        }
+        Err("EGL has no OpenGL ES configuration for the X11 window visual".into())
+    }
+
+    pub fn proc_address(&self, name: &CStr) -> *const c_void {
+        unsafe { (self.api.eglGetProcAddress)(name.as_ptr()) }
+    }
+
+    pub fn size(&self) -> Result<Size, Error> {
+        let (mut width, mut height) = (0, 0);
+        let query = self.api.eglQuerySurface;
+        unsafe {
+            self.check(
+                query(self.display, self.surface, WIDTH, &mut width) != 0,
+                "eglQuerySurface",
+            )?;
+            self.check(
+                query(self.display, self.surface, HEIGHT, &mut height) != 0,
+                "eglQuerySurface",
+            )?;
+        }
+        Ok((width, height).into())
+    }
+
+    pub fn swap(&self) -> Result<(), Error> {
+        self.check(
+            unsafe { (self.api.eglSwapBuffers)(self.display, self.surface) != 0 },
+            "eglSwapBuffers",
+        )
+    }
+
+    fn check(&self, ok: bool, operation: &str) -> Result<(), Error> {
+        if ok {
+            return Ok(());
+        }
+        let code = unsafe { (self.api.eglGetError)() };
+        Err(format!("{operation} failed with EGL error 0x{code:04x}").into())
+    }
+}
+
+impl Drop for WindowContext {
+    fn drop(&mut self) {
+        let api = &self.api;
+        let none = ptr::null_mut();
+        unsafe {
+            if self.initialized {
+                if !self.context.is_null() {
+                    (api.eglMakeCurrent)(self.display, none, none, none);
+                    (api.eglDestroyContext)(self.display, self.context);
+                }
+                if !self.surface.is_null() {
+                    (api.eglDestroySurface)(self.display, self.surface);
+                }
+                (api.eglTerminate)(self.display);
+            }
+            (self.xlib.XCloseDisplay)(self.xdisplay);
+        }
+    }
+}

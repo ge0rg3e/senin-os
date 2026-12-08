@@ -1,0 +1,1482 @@
+mod disk;
+
+use std::{
+    env, io,
+    os::unix::{ffi::OsStringExt, net::UnixStream, process::CommandExt},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::mpsc::{self, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+use disk::Entry;
+use senin_display::{Configure, Event, Key, Modifiers, NamedKey, DISPLAY_ENV};
+use senin_files::{Command as FileCommand, Operation};
+use senin_ui::{
+    Area, Canvas, ContextMenu, Fonts, MenuInput, WindowControls, BAR, BG, HEADER_HEIGHT, HOVER,
+    LINE, MUTED, SELECT, SIDE, TEAL, TEXT, WELL, WINDOW_GUTTER,
+};
+use tiny_skia::Pixmap;
+
+#[derive(Clone, Copy)]
+enum Visit {
+    New,
+    History(usize),
+    Refresh,
+}
+
+struct Request {
+    id: u64,
+    path: PathBuf,
+    hidden: bool,
+    visit: Visit,
+}
+
+enum Message {
+    Directory(Request, Result<Vec<Entry>, std::io::Error>),
+    Preview(u64, PathBuf, String, io::Result<String>),
+    Display(io::Result<Event>),
+    Operation {
+        origin: PathBuf,
+        refresh: bool,
+        retry: Option<Input>,
+        result: io::Result<&'static str>,
+    },
+}
+
+#[derive(Clone)]
+enum Action {
+    Open(PathBuf),
+    Back,
+    Forward,
+    Up,
+    Location,
+    NewFolder,
+    SubmitInput,
+    CancelInput,
+    ToggleView,
+    Entry(usize),
+    ClosePreview,
+    EditPreview,
+    OpenTrash,
+}
+
+struct PreviewPane {
+    path: PathBuf,
+    name: String,
+    content: String,
+}
+
+#[derive(Clone)]
+enum Input {
+    Path(String),
+    Name {
+        parent: PathBuf,
+        source: Option<PathBuf>,
+        folder: bool,
+        value: String,
+        replace: bool,
+    },
+}
+
+impl Input {
+    fn value(&mut self) -> &mut String {
+        match self {
+            Self::Path(value) | Self::Name { value, .. } => value,
+        }
+    }
+}
+
+struct Files {
+    home: PathBuf,
+    history: Vec<PathBuf>,
+    history_index: usize,
+    entries: Vec<Entry>,
+    selected: Option<usize>,
+    last_click: Option<(usize, Instant)>,
+    list_view: bool,
+    hidden: bool,
+    columns: usize,
+    scroll: usize,
+    visible_rows: usize,
+    pointer: (f32, f32),
+    targets: Vec<(Area, Action)>,
+    input: Option<Input>,
+    status: Option<String>,
+    request_id: u64,
+    requests: Sender<Request>,
+    updates: Sender<Message>,
+    fonts: Fonts,
+    config: Option<Configure>,
+    frame: Option<Pixmap>,
+    preview: Option<PreviewPane>,
+    preview_request: u64,
+    preview_scroll: usize,
+    chrome: WindowControls,
+    menu: Option<(ContextMenu<FileCommand>, Option<PathBuf>)>,
+    socket: PathBuf,
+    busy: bool,
+    drag: Option<(PathBuf, (f32, f32))>,
+}
+
+impl Files {
+    fn new(home: PathBuf, socket: PathBuf, updates: Sender<Message>, fonts: Fonts) -> Self {
+        let (requests, receiver) = mpsc::channel::<Request>();
+        let directory_updates = updates.clone();
+        thread::spawn(move || {
+            while let Ok(mut request) = receiver.recv() {
+                if let Some(newest) = receiver.try_iter().last() {
+                    request = newest;
+                }
+                let result = disk::list(&request.path, request.hidden);
+                if directory_updates
+                    .send(Message::Directory(request, result))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            history: vec![home.clone()],
+            home,
+            history_index: 0,
+            entries: Vec::new(),
+            selected: None,
+            last_click: None,
+            list_view: false,
+            hidden: false,
+            columns: 1,
+            scroll: 0,
+            visible_rows: 1,
+            pointer: (-1.0, -1.0),
+            targets: Vec::new(),
+            input: None,
+            status: None,
+            request_id: 0,
+            requests,
+            updates,
+            fonts,
+            config: None,
+            frame: None,
+            preview: None,
+            preview_request: 0,
+            preview_scroll: 0,
+            chrome: WindowControls::default(),
+            menu: None,
+            socket,
+            busy: false,
+            drag: None,
+        }
+    }
+
+    fn directory(&self) -> &PathBuf {
+        &self.history[self.history_index]
+    }
+
+    fn request(&mut self, path: PathBuf, visit: Visit) {
+        self.menu = None;
+        self.drag = None;
+        self.request_id += 1;
+        self.preview_request += 1;
+        self.status = Some("Loading…".into());
+        let request = Request {
+            id: self.request_id,
+            path,
+            hidden: self.hidden,
+            visit,
+        };
+        if self.requests.send(request).is_err() {
+            self.status = Some("Could not read the folder".into());
+        }
+    }
+
+    fn show(&mut self, path: PathBuf) {
+        if self.directory() != &path {
+            self.request(path, Visit::New);
+        }
+    }
+
+    fn open_entry(&mut self, index: usize) {
+        let Some(entry) = self.entries.get(index) else {
+            return;
+        };
+        let path = entry.path.clone();
+        if entry.folder {
+            self.show(path);
+        } else {
+            self.open_file(path);
+        }
+    }
+
+    fn open_file(&mut self, path: PathBuf) {
+        if media_file(&path) {
+            self.launch_app("senin-media", "Media", &path);
+        } else {
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            self.preview_request += 1;
+            let id = self.preview_request;
+            let updates = self.updates.clone();
+            thread::spawn(move || {
+                let result = disk::preview(&path);
+                let _ = updates.send(Message::Preview(id, path, name, result));
+            });
+        }
+    }
+
+    fn step(&mut self, action: Action) {
+        match action {
+            Action::Open(path) => self.show(path),
+            Action::Back if self.history_index > 0 => {
+                let index = self.history_index - 1;
+                self.request(self.history[index].clone(), Visit::History(index));
+            }
+            Action::Forward if self.history_index + 1 < self.history.len() => {
+                let index = self.history_index + 1;
+                self.request(self.history[index].clone(), Visit::History(index));
+            }
+            Action::Back | Action::Forward => {}
+            Action::Up => {
+                if let Some(parent) = self.directory().parent() {
+                    self.show(parent.to_path_buf());
+                }
+            }
+            Action::Location => {
+                self.input = Some(Input::Path(self.directory().to_string_lossy().into()))
+            }
+            Action::NewFolder => self.file_command(FileCommand::NewFolder, None),
+            Action::OpenTrash => {
+                if let Some(root) = senin_files::trash_root() {
+                    match senin_files::trash_directory(&root) {
+                        Ok(files) => self.show(files),
+                        Err(error) => self.status = Some(error.to_string()),
+                    }
+                }
+            }
+            Action::SubmitInput => self.submit_input(),
+            Action::CancelInput => {
+                self.input = None;
+                self.status = None;
+            }
+            Action::ToggleView => {
+                self.list_view = !self.list_view;
+                self.scroll = 0;
+            }
+            Action::Entry(index) => {
+                self.selected = Some(index);
+                let double = self.last_click.is_some_and(|(previous, when)| {
+                    previous == index && when.elapsed() < Duration::from_millis(380)
+                });
+                self.last_click = (!double).then(|| (index, Instant::now()));
+                if double {
+                    self.open_entry(index);
+                }
+            }
+            Action::ClosePreview => self.preview = None,
+            Action::EditPreview => {
+                if let Some(preview) = &self.preview {
+                    let path = preview.path.clone();
+                    self.launch_app("senin-editor", "Editor", &path);
+                }
+            }
+        }
+    }
+
+    fn launch_app(&mut self, executable: &str, name: &str, path: &Path) {
+        match Command::new(bundled_program(executable)).arg(path).spawn() {
+            Ok(mut child) => {
+                self.preview = None;
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(error) => {
+                self.preview = None;
+                self.status = Some(format!("Could not open {name}. {error}"));
+            }
+        }
+    }
+
+    fn submit_input(&mut self) {
+        match self.input.take() {
+            Some(Input::Path(path)) => {
+                let path = PathBuf::from(path.trim());
+                let path = if path.is_absolute() {
+                    path
+                } else {
+                    self.directory().join(path)
+                };
+                self.show(path);
+            }
+            Some(input @ Input::Name { .. }) => {
+                let Input::Name {
+                    parent,
+                    source,
+                    folder,
+                    value,
+                    ..
+                } = input.clone()
+                else {
+                    unreachable!()
+                };
+                let operation = match source {
+                    Some(source) => Operation::Rename {
+                        source,
+                        name: value,
+                    },
+                    None => Operation::Create {
+                        parent,
+                        name: value,
+                        folder,
+                    },
+                };
+                self.perform(operation, true, Some(input));
+            }
+            None => {}
+        }
+    }
+
+    fn key(&mut self, key: Key, mods: Modifiers) {
+        if self.busy && matches!(self.input, Some(Input::Name { .. })) {
+            return;
+        }
+        if let Some((menu, _)) = &mut self.menu {
+            let action = menu.key(key);
+            self.menu_input(action);
+            return;
+        }
+        if self.preview.is_some() {
+            match key {
+                Key::Named(NamedKey::Escape) => self.preview = None,
+                Key::Named(NamedKey::Up) => self.scroll(-1),
+                Key::Named(NamedKey::Down) => self.scroll(1),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(mut input) = self.input.take() {
+            match key {
+                Key::Named(NamedKey::Escape) => self.status = None,
+                Key::Named(NamedKey::Enter) => {
+                    self.input = Some(input);
+                    self.submit_input();
+                }
+                _ => {
+                    if let Input::Name { value, replace, .. } = &mut input {
+                        if *replace
+                            && !mods.ctrl
+                            && !mods.alt
+                            && !mods.logo
+                            && matches!(key, Key::Text(_) | Key::Named(NamedKey::Backspace))
+                        {
+                            value.clear();
+                            *replace = false;
+                        }
+                    }
+                    let value = input.value();
+                    match key {
+                        Key::Named(NamedKey::Backspace) => {
+                            value.pop();
+                        }
+                        Key::Text('a' | 'A') if mods.ctrl => value.clear(),
+                        Key::Text(ch)
+                            if !mods.ctrl && !mods.alt && !mods.logo && value.len() < 1024 =>
+                        {
+                            value.push(ch)
+                        }
+                        _ => {}
+                    }
+                    self.input = Some(input);
+                }
+            }
+            return;
+        }
+
+        if let Some(command) = senin_files::shortcut(key, mods) {
+            let target = self
+                .selected
+                .and_then(|index| self.entries.get(index))
+                .map(|entry| entry.path.clone());
+            let target = (!matches!(
+                command,
+                FileCommand::Paste | FileCommand::NewFolder | FileCommand::Refresh
+            ))
+            .then_some(target)
+            .flatten();
+            self.file_command(command, target);
+            return;
+        }
+
+        match key {
+            Key::Text('l' | 'L') if mods.ctrl => self.step(Action::Location),
+            Key::Text('h' | 'H') if mods.ctrl => {
+                self.hidden = !self.hidden;
+                self.request(self.directory().clone(), Visit::Refresh);
+            }
+            Key::Named(NamedKey::Left) if mods.alt => self.step(Action::Back),
+            Key::Named(NamedKey::Right) if mods.alt => self.step(Action::Forward),
+            Key::Named(NamedKey::Up) if mods.alt => self.step(Action::Up),
+            Key::Named(NamedKey::Enter) => {
+                if let Some(index) = self.selected {
+                    self.open_entry(index);
+                }
+            }
+            Key::Named(NamedKey::Right | NamedKey::Left | NamedKey::Down | NamedKey::Up)
+                if !self.entries.is_empty() =>
+            {
+                let index = self
+                    .selected
+                    .map_or(0, |current| match key {
+                        Key::Named(NamedKey::Right) => current + 1,
+                        Key::Named(NamedKey::Left) => current.saturating_sub(1),
+                        Key::Named(NamedKey::Down) => current + self.columns,
+                        _ => current.saturating_sub(self.columns),
+                    })
+                    .min(self.entries.len() - 1);
+                self.selected = Some(index);
+                let row = index / self.columns;
+                if row < self.scroll {
+                    self.scroll = row;
+                }
+                if row >= self.scroll + self.visible_rows {
+                    self.scroll = row + 1 - self.visible_rows;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start_name(&mut self, parent: PathBuf, source: Option<PathBuf>, folder: bool) {
+        self.status = None;
+        self.preview = None;
+        let value = source
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.input = Some(Input::Name {
+            parent,
+            replace: source.is_some(),
+            source,
+            folder,
+            value,
+        });
+    }
+
+    fn file_command(&mut self, command: FileCommand, target: Option<PathBuf>) {
+        if self.showing_trash()
+            && !matches!(
+                command,
+                FileCommand::Open | FileCommand::Restore | FileCommand::Refresh | FileCommand::Copy
+            )
+        {
+            return;
+        }
+        let directory = self.directory().clone();
+        match (command, target) {
+            (FileCommand::Open, Some(path)) if path.is_dir() => self.show(path),
+            (FileCommand::Open, Some(path)) => self.open_file(path),
+            (FileCommand::Rename, Some(path)) => self.start_name(directory, Some(path), false),
+            (FileCommand::NewFile | FileCommand::NewFolder, _) => {
+                self.start_name(directory, None, command == FileCommand::NewFolder)
+            }
+            (FileCommand::Cut | FileCommand::Copy, Some(path)) => self.perform(
+                Operation::Mark {
+                    paths: vec![path],
+                    cut: command == FileCommand::Cut,
+                },
+                false,
+                None,
+            ),
+            (FileCommand::Paste, target) => self.perform(
+                Operation::Paste(target.filter(|path| path.is_dir()).unwrap_or(directory)),
+                true,
+                None,
+            ),
+            (FileCommand::Trash, Some(path)) => {
+                self.perform(Operation::Trash(vec![path]), true, None)
+            }
+            (FileCommand::Restore, Some(path)) => {
+                self.perform(Operation::Restore(path), true, None)
+            }
+            (FileCommand::Refresh, _) => self.request(directory, Visit::Refresh),
+            (FileCommand::Terminal, target) => {
+                let path = target
+                    .as_deref()
+                    .filter(|path| path.is_dir())
+                    .unwrap_or(&directory);
+                self.launch_app("senin-terminal", "Terminal", path);
+            }
+            _ => {}
+        }
+    }
+
+    fn showing_trash(&self) -> bool {
+        senin_files::trash_root().is_some_and(|root| self.directory() == &root.join("files"))
+    }
+
+    fn perform(&mut self, operation: Operation, refresh: bool, retry: Option<Input>) {
+        if self.busy {
+            self.status = Some("A file operation is already in progress".into());
+            self.input = retry;
+            return;
+        }
+        self.busy = true;
+        if retry.is_some() {
+            self.input = retry.clone();
+        }
+        self.status = None;
+        let origin = self.directory().clone();
+        let updates = self.updates.clone();
+        let socket = self.socket.clone();
+        thread::spawn(move || {
+            let result = operation.run(&socket);
+            let _ = updates.send(Message::Operation {
+                origin,
+                refresh,
+                retry,
+                result,
+            });
+        });
+    }
+
+    fn rename_visible_entry(&mut self, input: Option<&Input>) {
+        let Some(Input::Name {
+            source: Some(source),
+            value,
+            ..
+        }) = input
+        else {
+            return;
+        };
+        let Some(parent) = source.parent() else {
+            return;
+        };
+        let Ok(path) = senin_files::named(parent, value) else {
+            return;
+        };
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.path == *source) {
+            entry.path = path;
+            entry.name = value.trim().to_owned();
+        }
+        self.last_click = None;
+    }
+
+    fn menu_viewport(&self) -> Area {
+        let (width, height) = self
+            .config
+            .map_or((900., 620.), |c| (c.width as f32, c.height as f32));
+        Area::new(
+            4.0,
+            HEADER_HEIGHT,
+            width - 8.0,
+            height - HEADER_HEIGHT - 4.0,
+        )
+    }
+
+    fn menu_input(&mut self, input: MenuInput<FileCommand>) {
+        match input {
+            MenuInput::Activate(action) => {
+                let target = self.menu.take().and_then(|(_, path)| path);
+                self.file_command(action, target);
+            }
+            MenuInput::Dismiss => self.menu = None,
+            _ => {}
+        }
+    }
+
+    fn target_at(&self, point: (f32, f32)) -> Option<Action> {
+        self.targets
+            .iter()
+            .rev()
+            .find(|(area, _)| area.contains(point))
+            .map(|(_, action)| action.clone())
+    }
+
+    fn open_menu(&mut self, point: (f32, f32)) {
+        if self.input.is_some() || self.preview.is_some() || point.1 < HEADER_HEIGHT {
+            return;
+        }
+        let target = match self.target_at(point) {
+            Some(Action::Entry(index)) => {
+                self.selected = Some(index);
+                self.entries.get(index).map(|entry| entry.path.clone())
+            }
+            _ => {
+                self.selected = None;
+                None
+            }
+        };
+        self.last_click = None;
+        self.drag = None;
+        self.pointer = point;
+        self.menu = Some((
+            senin_files::context_menu(point, target.is_some(), &self.socket, self.showing_trash()),
+            target,
+        ));
+    }
+
+    fn scroll(&mut self, lines: i32) {
+        if let Some(PreviewPane { content: text, .. }) = &self.preview {
+            self.preview_scroll = self
+                .preview_scroll
+                .saturating_add_signed(lines as isize)
+                .min(text.lines().count().saturating_sub(1));
+        } else if self.preview.is_none() {
+            self.scroll = self.scroll.saturating_add_signed(lines as isize);
+        }
+    }
+
+    fn frame(&mut self, stream: &mut UnixStream) -> io::Result<()> {
+        let Some(config) = self.config else {
+            return Ok(());
+        };
+        let width = config.width as f32;
+        let height = config.height as f32;
+        let pixmap = self
+            .frame
+            .take()
+            .filter(|frame| frame.width() == config.width && frame.height() == config.height)
+            .or_else(|| Pixmap::new(config.width, config.height))
+            .ok_or_else(|| io::Error::other("could not allocate file manager frame"))?;
+        let mut canvas = Canvas::new(pixmap, 1.0, &self.fonts);
+        let mut view = View {
+            canvas: &mut canvas,
+            targets: Vec::new(),
+            pointer: self.pointer,
+        };
+        self.paint(&mut view, width, height);
+        let content_top = 111.0;
+        let side = sidebar(width);
+        let content = width - side - 40.0;
+        self.columns = if self.list_view {
+            1
+        } else {
+            (content / 122.0).floor().max(1.0) as usize
+        };
+        let tile_width = content / self.columns as f32;
+        let tile_height = if self.list_view { 40.0 } else { 114.0 };
+        self.visible_rows = ((height - content_top - 37.0) / tile_height)
+            .floor()
+            .max(1.0) as usize;
+        let rows = self.entries.len().div_ceil(self.columns);
+        self.scroll = self.scroll.min(rows.saturating_sub(self.visible_rows));
+        if self.entries.is_empty() {
+            view.canvas.text(
+                Area::new(side + 20.0, content_top + 24.0, content, 30.0),
+                "This folder is empty",
+                15.0,
+                MUTED,
+                false,
+                false,
+            );
+        }
+        let visible = self.visible_rows * self.columns;
+        for (cell, (index, entry)) in self
+            .entries
+            .iter()
+            .enumerate()
+            .skip(self.scroll * self.columns)
+            .take(visible)
+            .enumerate()
+        {
+            let x = side + 20.0 + (cell % self.columns) as f32 * tile_width;
+            let y = content_top + (cell / self.columns) as f32 * tile_height;
+            let tile = Area::new(x, y, tile_width - 8.0, tile_height - 6.0);
+            let selected = self.selected == Some(index);
+            if selected || tile.contains(self.pointer) {
+                view.canvas
+                    .fill(tile, 12.0, if selected { TEAL } else { LINE });
+                view.canvas
+                    .fill(tile.inset(1.0), 11.0, if selected { SELECT } else { WELL });
+            }
+            if self.list_view {
+                if entry.folder {
+                    view.canvas.folder(x + 10.0, y + 6.0, 24.0);
+                } else {
+                    view.canvas.file(x + 10.0, y + 6.0, 24.0);
+                }
+                view.canvas.text(
+                    Area::new(x + 46.0, y, tile.w - 56.0, tile.h),
+                    &entry.name,
+                    14.0,
+                    TEXT,
+                    false,
+                    false,
+                );
+            } else {
+                if let Some(photo) = &entry.thumbnail {
+                    view.canvas.photo(
+                        Area::new(tile.x + 12.0, tile.y + 10.0, tile.w - 24.0, 59.0),
+                        photo,
+                    );
+                } else if entry.folder {
+                    view.canvas
+                        .folder(x + (tile.w - 54.0) / 2.0, y + 17.0, 54.0);
+                } else {
+                    view.canvas.file(x + (tile.w - 54.0) / 2.0, y + 17.0, 54.0);
+                }
+                view.canvas.text(
+                    Area::new(x + 7.0, y + 73.0, tile.w - 14.0, 22.0),
+                    &entry.name,
+                    13.0,
+                    TEXT,
+                    false,
+                    true,
+                );
+            }
+            view.targets.push((tile, Action::Entry(index)));
+        }
+        if rows > self.visible_rows {
+            let length = height - content_top - 45.0;
+            let thumb = (length * self.visible_rows as f32 / rows as f32).max(15.0);
+            let position =
+                (length - thumb) * self.scroll as f32 / (rows - self.visible_rows) as f32;
+            view.canvas.fill(
+                Area::new(width - 10.0, content_top + position, 4.0, thumb),
+                2.0,
+                MUTED,
+            );
+        }
+        if let Some(Input::Name {
+            value: name,
+            folder,
+            source,
+            ..
+        }) = &self.input
+        {
+            let x = (width - 360.0) / 2.0;
+            let y = (height - 180.0) / 2.0;
+            let modal = Area::new(x, y, 360.0, 180.0);
+            view.targets.clear();
+            view.canvas
+                .fill(Area::new(x + 5.0, y + 8.0, 360.0, 180.0), 16.0, BG);
+            view.canvas.fill(modal, 16.0, MUTED);
+            view.canvas.fill(modal.inset(1.0), 15.0, BAR);
+            view.canvas.text(
+                Area::new(x + 20.0, y + 13.0, 320.0, 35.0),
+                if source.is_some() {
+                    "Rename"
+                } else if *folder {
+                    "New folder"
+                } else {
+                    "New file"
+                },
+                18.0,
+                TEXT,
+                true,
+                false,
+            );
+            let field = Area::new(x + 20.0, y + 56.0, 320.0, 38.0);
+            view.canvas.fill(field, 9.0, TEAL);
+            view.canvas.fill(field.inset(1.0), 8.0, BG);
+            view.canvas.text(
+                Area::new(x + 32.0, y + 56.0, 298.0, 38.0),
+                if name.is_empty() {
+                    if *folder {
+                        "Folder name"
+                    } else {
+                        "File name"
+                    }
+                } else {
+                    name
+                },
+                14.0,
+                if name.is_empty() { MUTED } else { TEXT },
+                false,
+                false,
+            );
+            if let Some(error) = &self.status {
+                view.canvas.text(
+                    Area::new(x + 20.0, y + 97.0, 320.0, 23.0),
+                    error,
+                    12.0,
+                    0xf0b19f,
+                    false,
+                    false,
+                );
+            }
+            view.button(
+                Area::new(x + 148.0, y + 125.0, 92.0, 34.0),
+                "Cancel",
+                Action::CancelInput,
+                false,
+                true,
+            );
+            view.button(
+                Area::new(x + 248.0, y + 125.0, 92.0, 34.0),
+                if source.is_some() { "Rename" } else { "Create" },
+                Action::SubmitInput,
+                true,
+                !name.trim().is_empty(),
+            );
+        }
+        self.paint_preview(&mut view, width, height);
+        if let Some((menu, _)) = &self.menu {
+            let bounds = menu.bounds(Area::new(
+                4.0,
+                HEADER_HEIGHT,
+                width - 8.0,
+                height - HEADER_HEIGHT - 4.0,
+            ));
+            menu.paint(view.canvas, bounds);
+        }
+        self.targets = view.targets;
+        self.chrome
+            .paint(canvas.pixels.data_mut(), config.width, config.height);
+        senin_display::present(stream, config, canvas.pixels.data())?;
+        self.frame = Some(canvas.pixels);
+        Ok(())
+    }
+
+    fn paint(&self, view: &mut View<'_, '_>, w: f32, h: f32) {
+        let side = sidebar(w);
+        let folder_name = self
+            .directory()
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_else(|| "/".into());
+        let title = if self.showing_trash() {
+            "Trash"
+        } else if self.directory() == &self.home {
+            "Home"
+        } else {
+            &folder_name
+        };
+        view.canvas.fill(Area::new(0.0, 0.0, w, h), 0.0, BG);
+        view.canvas
+            .fill(Area::new(side, 0.0, w - side, 49.0), 0.0, BAR);
+        view.canvas
+            .fill(Area::new(side, 48.0, w - side, 1.0), 0.0, LINE);
+        view.canvas.fill(Area::new(0.0, 0.0, side, h), 0.0, SIDE);
+        view.canvas
+            .fill(Area::new(side - 1.0, 0.0, 1.0, h), 0.0, LINE);
+        let toolbar_start = if w < 520.0 { 0.0 } else { side };
+        for (x, label, action, enabled) in [
+            (10.0, "‹", Action::Back, self.history_index > 0),
+            (
+                40.0,
+                "›",
+                Action::Forward,
+                self.history_index + 1 < self.history.len(),
+            ),
+            (70.0, "↑", Action::Up, self.directory().parent().is_some()),
+        ] {
+            view.button(
+                Area::new(toolbar_start + x, 9.0, 26.0, 30.0),
+                label,
+                action,
+                false,
+                enabled,
+            );
+        }
+        let compact = w < 645.0;
+        let folder_width = if compact { 32.0 } else { 77.0 };
+        let view_width = if compact { 41.0 } else { 56.0 };
+        let toolbar_end = w - WINDOW_GUTTER;
+        let right = toolbar_end - view_width - folder_width - 25.0;
+        let path_field = Area::new(
+            toolbar_start + 104.0,
+            9.0,
+            right - toolbar_start - 112.0,
+            30.0,
+        );
+        view.canvas.fill(path_field, 9.0, WELL);
+        let path = self.directory().strip_prefix(&self.home).map_or_else(
+            |_| self.directory().display().to_string(),
+            |relative| {
+                if relative.as_os_str().is_empty() {
+                    "Home".into()
+                } else {
+                    format!("Home  ›  {}", relative.display())
+                }
+            },
+        );
+        let value = match &self.input {
+            Some(Input::Path(value)) => value,
+            _ => &path,
+        };
+        if matches!(self.input, Some(Input::Path(_))) {
+            view.canvas.fill(path_field, 9.0, TEAL);
+            view.canvas.fill(path_field.inset(1.0), 8.0, BG);
+        }
+        view.canvas.text(
+            Area::new(
+                path_field.x + 10.0,
+                path_field.y,
+                path_field.w - 18.0,
+                path_field.h,
+            ),
+            value,
+            14.0,
+            TEXT,
+            false,
+            false,
+        );
+        view.targets.push((path_field, Action::Location));
+        view.button(
+            Area::new(right, 9.0, folder_width, 30.0),
+            if compact { "+" } else { "+ Folder" },
+            Action::NewFolder,
+            false,
+            true,
+        );
+        view.button(
+            Area::new(toolbar_end - view_width - 12.0, 9.0, view_width, 30.0),
+            if self.list_view { "Grid" } else { "List" },
+            Action::ToggleView,
+            false,
+            true,
+        );
+
+        view.canvas.text(
+            Area::new(18.0, 52.0, side - 30.0, 23.0),
+            "Places",
+            12.0,
+            MUTED,
+            true,
+            false,
+        );
+        let places = [
+            ("Home", self.home.clone()),
+            ("Documents", self.home.join("Documents")),
+            ("Downloads", self.home.join("Downloads")),
+            ("Pictures", self.home.join("Pictures")),
+            ("Music", self.home.join("Music")),
+            ("Videos", self.home.join("Videos")),
+            ("Wallpapers", PathBuf::from("/usr/local/share/senin")),
+            ("File System", PathBuf::from("/")),
+            ("Desktop", self.home.join("Desktop")),
+        ];
+        for (i, (name, path)) in places.into_iter().enumerate() {
+            let area = Area::new(9.0, 81.0 + i as f32 * 32.0, side - 18.0, 29.0);
+            let active = self.directory() == &path;
+            if active || area.contains(self.pointer) {
+                view.canvas
+                    .fill(area, 8.0, if active { SELECT } else { HOVER });
+            }
+            if active {
+                view.canvas
+                    .fill(Area::new(area.x + 2.0, area.y + 8.0, 2.0, 17.0), 1.0, TEAL);
+            }
+            view.canvas.folder(area.x + 12.0, area.y + 8.0, 18.0);
+            view.canvas.text(
+                Area::new(area.x + 36.0, area.y, area.w - 42.0, area.h),
+                name,
+                13.0,
+                if active { TEXT } else { MUTED },
+                active,
+                false,
+            );
+            view.targets.push((area, Action::Open(path)));
+        }
+        if senin_files::trash_root().is_some() {
+            view.button(
+                Area::new(9.0, 369.0, side - 18.0, 29.0),
+                "Trash",
+                Action::OpenTrash,
+                self.showing_trash(),
+                true,
+            );
+        }
+        view.canvas.text(
+            Area::new(side + 23.0, 61.0, w - side - 44.0, 37.0),
+            title,
+            25.0,
+            TEXT,
+            true,
+            false,
+        );
+        view.canvas
+            .fill(Area::new(side, h - 34.0, w - side, 1.0), 0.0, LINE);
+        let count = format!(
+            "{} {}",
+            self.entries.len(),
+            if self.entries.len() == 1 {
+                "item"
+            } else {
+                "items"
+            }
+        );
+        let status = match &self.input {
+            Some(Input::Name { value, .. }) => value.clone(),
+            _ => self.status.clone().unwrap_or(count),
+        };
+        view.canvas.text(
+            Area::new(side + 22.0, h - 33.0, w - side - 44.0, 33.0),
+            &status,
+            12.0,
+            if self.input.is_some() { TEAL } else { MUTED },
+            false,
+            false,
+        );
+    }
+}
+
+impl Files {
+    fn paint_preview(&self, view: &mut View<'_, '_>, w: f32, h: f32) {
+        let Some(PreviewPane { name, content, .. }) = &self.preview else {
+            return;
+        };
+        view.targets.clear();
+        let top = HEADER_HEIGHT + 8.0;
+        let bounds = Area::new(12.0, top, w - 24.0, h - top - 12.0);
+        view.canvas.fill(bounds, 12.0, WELL);
+        view.canvas.fill(bounds.inset(1.0), 11.0, BG);
+        view.canvas.text(
+            Area::new(27.0, top + 6.0, w - 252.0, 37.0),
+            name,
+            17.0,
+            TEXT,
+            true,
+            false,
+        );
+        view.button(
+            Area::new(w - 106.0, top + 7.0, 81.0, 32.0),
+            "Close",
+            Action::ClosePreview,
+            false,
+            true,
+        );
+        view.button(
+            Area::new(w - 218.0, top + 7.0, 105.0, 32.0),
+            "Edit",
+            Action::EditPreview,
+            true,
+            true,
+        );
+        let rows = ((h - top - 75.0) / 22.0).max(0.0) as usize;
+        for (i, line) in content
+            .lines()
+            .skip(self.preview_scroll)
+            .take(rows)
+            .enumerate()
+        {
+            view.canvas.text(
+                Area::new(27.0, top + 50.0 + i as f32 * 22.0, w - 54.0, 22.0),
+                line,
+                14.0,
+                TEXT,
+                false,
+                false,
+            );
+        }
+    }
+
+    fn update(&mut self, message: Message, stream: &mut UnixStream) -> io::Result<bool> {
+        if let Message::Display(Ok(event)) = &message {
+            let width = self.config.map_or(900.0, |c| c.width as f32);
+            let title = if width < 520.0 {
+                Area::new(0.0, 0.0, width - WINDOW_GUTTER, 8.0)
+            } else {
+                Area::new(0.0, 0.0, sidebar(width), HEADER_HEIGHT)
+            };
+            if let Some(redraw) = self.chrome.input(stream, event, title, width)? {
+                return Ok(redraw);
+            }
+        }
+        match message {
+            Message::Directory(request, result) if request.id == self.request_id => match result {
+                Ok(entries) => {
+                    let selected_path = if matches!(request.visit, Visit::Refresh) {
+                        self.selected
+                            .and_then(|index| self.entries.get(index))
+                            .map(|entry| &entry.path)
+                    } else {
+                        None
+                    };
+                    self.selected = selected_path
+                        .and_then(|path| entries.iter().position(|entry| &entry.path == path));
+                    match request.visit {
+                        Visit::New => {
+                            self.history.truncate(self.history_index + 1);
+                            self.history.push(request.path);
+                            self.history_index += 1;
+                        }
+                        Visit::History(index) => self.history_index = index,
+                        Visit::Refresh => {}
+                    }
+                    self.entries = entries;
+                    self.last_click = None;
+                    self.scroll = 0;
+                    self.status = None;
+                    let name = self
+                        .directory()
+                        .file_name()
+                        .map_or_else(|| "/".into(), |name| name.to_string_lossy());
+                    senin_display::title(stream, &format!("{name} — Senin Files"))?;
+                }
+                Err(error) => self.status = Some(format!("Could not open folder: {error}")),
+            },
+            Message::Preview(id, path, name, result) if id == self.preview_request => {
+                match result {
+                    Ok(preview) => {
+                        self.preview = Some(PreviewPane {
+                            path,
+                            name,
+                            content: preview,
+                        });
+                        self.preview_scroll = 0;
+                    }
+                    Err(error) => self.status = Some(error.to_string()),
+                }
+            }
+            Message::Operation {
+                origin,
+                refresh,
+                retry,
+                result,
+            } => {
+                self.busy = false;
+                if self.directory() == &origin {
+                    match result {
+                        Ok(_) => {
+                            self.rename_visible_entry(retry.as_ref());
+                            if retry.is_some() {
+                                self.input = None;
+                            }
+                            if refresh {
+                                self.request(origin, Visit::Refresh);
+                            }
+                            self.status = None;
+                        }
+                        Err(error) => {
+                            self.status = Some(error.to_string());
+                            if self.input.is_none() {
+                                self.input = retry;
+                            }
+                        }
+                    }
+                }
+            }
+            Message::Display(Ok(Event::Configure(config))) => self.config = Some(config),
+            Message::Display(Ok(Event::Motion { x, y })) => {
+                self.pointer = (x as f32, y as f32);
+                let viewport = self.menu_viewport();
+                if let Some((menu, _)) = &mut self.menu {
+                    menu.hover(menu.bounds(viewport), self.pointer);
+                }
+            }
+            Message::Display(Ok(Event::ContextMenu { x, y })) => {
+                self.open_menu((x as f32, y as f32))
+            }
+            Message::Display(Ok(Event::FileDrop { x, y, paths })) => {
+                let sources: Vec<_> = paths
+                    .into_iter()
+                    .map(|path| PathBuf::from(std::ffi::OsString::from_vec(path)))
+                    .collect();
+                if self.input.is_some()
+                    || self.busy
+                    || sources.iter().any(|path| !path.is_absolute())
+                {
+                    return Ok(false);
+                }
+                self.menu = None;
+                let target = self.target_at((x as f32, y as f32));
+                let operation = match target {
+                    Some(Action::OpenTrash) => Operation::Trash(sources),
+                    Some(Action::Open(directory)) if directory.is_dir() => Operation::Transfer {
+                        sources,
+                        directory,
+                        cut: true,
+                    },
+                    Some(Action::Entry(_)) | None if y >= 111 && !self.showing_trash() => {
+                        let directory = match target {
+                            Some(Action::Entry(index)) => self
+                                .entries
+                                .get(index)
+                                .filter(|entry| entry.folder)
+                                .map(|entry| entry.path.clone()),
+                            _ => None,
+                        }
+                        .unwrap_or_else(|| self.directory().clone());
+                        Operation::Transfer {
+                            sources,
+                            directory,
+                            cut: true,
+                        }
+                    }
+                    Some(Action::Entry(_)) | None if y >= 111 && self.showing_trash() => {
+                        Operation::Trash(sources)
+                    }
+                    _ => return Ok(false),
+                };
+                self.perform(operation, true, None);
+            }
+            Message::Display(Ok(Event::Button { x, y, pressed })) => {
+                self.pointer = (x as f32, y as f32);
+                if self.busy && matches!(self.input, Some(Input::Name { .. })) {
+                    return Ok(false);
+                }
+                let hit = self.target_at(self.pointer);
+                if pressed {
+                    if let Some((menu, _)) = &self.menu {
+                        self.menu_input(
+                            menu.click(menu.bounds(self.menu_viewport()), self.pointer),
+                        );
+                    } else if let Some(Action::Entry(index)) = hit {
+                        self.selected = Some(index);
+                        self.drag = self
+                            .entries
+                            .get(index)
+                            .map(|entry| (entry.path.clone(), self.pointer));
+                    } else if let Some(action) = hit {
+                        self.step(action);
+                    }
+                } else if let Some((path, start)) = self.drag.take() {
+                    let moved = (start.0 - self.pointer.0).hypot(start.1 - self.pointer.1) >= 8.0;
+                    if moved && !self.showing_trash() {
+                        let destination = match hit {
+                            Some(Action::Entry(index)) => self
+                                .entries
+                                .get(index)
+                                .filter(|entry| entry.folder)
+                                .map(|entry| entry.path.clone()),
+                            Some(Action::Open(directory)) if directory.is_dir() => Some(directory),
+                            Some(Action::OpenTrash) => {
+                                self.perform(Operation::Trash(vec![path]), true, None);
+                                return Ok(true);
+                            }
+                            _ => None,
+                        };
+                        if let Some(directory) = destination.filter(|directory| directory != &path)
+                        {
+                            self.perform(
+                                Operation::Transfer {
+                                    sources: vec![path],
+                                    directory,
+                                    cut: true,
+                                },
+                                true,
+                                None,
+                            );
+                        }
+                    } else if !moved {
+                        if let Some(Action::Entry(index)) = hit {
+                            if self
+                                .entries
+                                .get(index)
+                                .is_some_and(|entry| entry.path == path)
+                            {
+                                self.step(Action::Entry(index));
+                            }
+                        }
+                    }
+                }
+            }
+            Message::Display(Ok(Event::Key { key, modifiers })) => self.key(key, modifiers),
+            Message::Display(Ok(Event::Scroll { lines })) => self.scroll(lines.saturating_neg()),
+            Message::Display(Ok(Event::Focus(false))) => {
+                self.pointer = (-1.0, -1.0);
+                self.menu = None;
+                self.drag = None;
+            }
+            Message::Display(Ok(Event::Focus(true))) => {}
+            Message::Display(Err(error)) => return Err(error),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let address =
+        env::var_os(DISPLAY_ENV).ok_or("start Senin Files from a Senin desktop session")?;
+    let mut args = env::args_os().skip(1);
+    let first = args.next();
+    let prompt = match first.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--new-file") => Some(FileCommand::NewFile),
+        Some("--new-folder") => Some(FileCommand::NewFolder),
+        Some("--rename") => Some(FileCommand::Rename),
+        _ => None,
+    };
+    let initial_path = if prompt.is_some() { args.next() } else { first }
+        .map(PathBuf::from)
+        .map(|path| {
+            if path.is_absolute() {
+                Ok(path)
+            } else {
+                env::current_dir().map(|cwd| cwd.join(path))
+            }
+        })
+        .transpose()?;
+    let initial_file = initial_path.as_deref().filter(|path| match prompt {
+        Some(FileCommand::Rename) => true,
+        None => !path.is_dir(),
+        _ => false,
+    });
+    if let Some(path) = initial_file.filter(|path| prompt.is_none() && media_file(path)) {
+        return Err(Command::new(bundled_program("senin-media"))
+            .arg(path)
+            .exec()
+            .into());
+    }
+    let mut stream = UnixStream::connect(&address)?;
+    senin_display::hello_file_drop(&mut stream)?;
+    senin_display::title(&mut stream, "Senin Files")?;
+    let mut reader = stream.try_clone()?;
+    let (updates, receiver) = mpsc::channel();
+    let display = updates.clone();
+    thread::spawn(move || loop {
+        let event = Event::read_from(&mut reader);
+        let finished = event.is_err() || matches!(event, Ok(Event::Close));
+        if display.send(Message::Display(event)).is_err() || finished {
+            break;
+        }
+    });
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or(env::current_dir()?);
+    let mut files = Files::new(home, address.into(), updates, Fonts::load()?);
+    let initial_directory = if let Some(path) = initial_file {
+        path.parent()
+    } else {
+        initial_path.as_deref()
+    };
+    if let Some(directory) = initial_directory.filter(|path| *path != files.home) {
+        files.request(directory.to_path_buf(), Visit::New);
+    } else {
+        files.request(files.home.clone(), Visit::Refresh);
+    }
+    if let Some(command) = prompt {
+        let parent = initial_directory.unwrap_or(&files.home).to_path_buf();
+        files.start_name(
+            parent,
+            initial_file.map(Path::to_path_buf),
+            command == FileCommand::NewFolder,
+        );
+    } else if let Some(path) = initial_file {
+        files.open_file(path.to_path_buf());
+    }
+    while let Ok(message) = receiver.recv() {
+        let mut redraw = false;
+        for message in std::iter::once(message).chain(receiver.try_iter().take(127)) {
+            if matches!(message, Message::Display(Ok(Event::Close))) {
+                return Ok(());
+            }
+            match files.update(message, &mut stream) {
+                Ok(changed) => redraw |= changed,
+                Err(error) if disconnected(&error) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if redraw {
+            if let Err(error) = files.frame(&mut stream) {
+                if disconnected(&error) {
+                    return Ok(());
+                }
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn bundled_program(executable: &str) -> PathBuf {
+    env::current_exe()
+        .ok()
+        .map(|path| path.with_file_name(executable))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from(executable))
+}
+
+fn disconnected(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+    )
+}
+
+fn media_file(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+        return false;
+    };
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "jpg"
+            | "jpeg"
+            | "png"
+            | "webp"
+            | "gif"
+            | "bmp"
+            | "tif"
+            | "tiff"
+            | "avif"
+            | "mp4"
+            | "m4v"
+            | "mkv"
+            | "webm"
+            | "mov"
+            | "avi"
+            | "mpeg"
+            | "mpg"
+            | "ogv"
+            | "wmv"
+            | "ts"
+            | "m2ts"
+            | "3gp"
+    )
+}
+
+fn sidebar(width: f32) -> f32 {
+    if width < 580.0 {
+        126.0
+    } else {
+        180.0
+    }
+}
+
+struct View<'a, 'b> {
+    canvas: &'a mut Canvas<'b>,
+    targets: Vec<(Area, Action)>,
+    pointer: (f32, f32),
+}
+
+impl View<'_, '_> {
+    fn button(&mut self, area: Area, label: &str, action: Action, active: bool, enabled: bool) {
+        let hover = enabled && area.contains(self.pointer);
+        self.canvas.fill(
+            area,
+            9.0,
+            if active {
+                SELECT
+            } else if hover {
+                HOVER
+            } else {
+                WELL
+            },
+        );
+        let x = area.x + area.w * 0.5;
+        let y = area.y + area.h * 0.5;
+        let color = if enabled { TEXT } else { MUTED };
+        match label {
+            "‹" => self.canvas.stroke(
+                &[(x + 3.0, y - 5.0), (x - 3.0, y), (x + 3.0, y + 5.0)],
+                color,
+            ),
+            "›" => self.canvas.stroke(
+                &[(x - 3.0, y - 5.0), (x + 3.0, y), (x - 3.0, y + 5.0)],
+                color,
+            ),
+            "↑" => {
+                self.canvas.stroke(
+                    &[(x - 4.0, y - 1.0), (x, y - 5.0), (x + 4.0, y - 1.0)],
+                    color,
+                );
+                self.canvas.stroke(&[(x, y - 5.0), (x, y + 5.0)], color);
+            }
+            _ => self
+                .canvas
+                .text(area.inset(3.0), label, 14.0, color, false, true),
+        }
+
+        if enabled {
+            self.targets.push((area, action));
+        }
+    }
+}

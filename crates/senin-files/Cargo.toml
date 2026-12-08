@@ -1,0 +1,13 @@
+[package]
+name = "senin-files"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+senin-display = { path = "../senin-display" }
+senin-ui = { path = "../senin-ui" }
+jpeg-decoder = { version = "=0.3.2", default-features = false }
+libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
+tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }

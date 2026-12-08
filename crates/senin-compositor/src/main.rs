@@ -1,0 +1,175 @@
+mod geometry;
+mod host;
+mod icon_image;
+mod peer;
+mod render;
+mod shell;
+mod state;
+mod windows;
+
+use std::{
+    ffi::OsStr,
+    io::{self, Write},
+    os::unix::{fs::MetadataExt, net::UnixListener},
+    path::PathBuf,
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use senin_display::DISPLAY_ENV;
+
+use crate::{host::Host, render::Canvas, shell::Shell, state::Desktop};
+
+pub(crate) type Error = Box<dyn std::error::Error>;
+
+struct DisplaySocket {
+    listener: UnixListener,
+    path: PathBuf,
+}
+
+impl DisplaySocket {
+    fn open() -> Result<Self, Error> {
+        let runtime = PathBuf::from(
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .ok_or("set XDG_RUNTIME_DIR to a private session directory")?,
+        );
+        let meta = runtime.metadata()?;
+        if !runtime.is_absolute()
+            || !meta.is_dir()
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.mode() & 0o777 != 0o700
+        {
+            return Err("XDG_RUNTIME_DIR must be an absolute directory owned by the session user with mode 0700".into());
+        }
+        let path = runtime.join(format!("senin-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path)?;
+        let socket = Self { listener, path };
+        socket.listener.set_nonblocking(true)?;
+        Ok(socket)
+    }
+
+    fn report_renderer(&self, name: &str) {
+        if let Err(error) =
+            std::fs::write(self.path.with_extension("renderer"), format!("{name}\n"))
+        {
+            tracing::debug!(%error, "could not write renderer status");
+        }
+    }
+}
+
+impl Drop for DisplaySocket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_extension("renderer"));
+        senin_files::clear_clipboard(&self.path);
+    }
+}
+
+pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a mut Command {
+    command
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .env(DISPLAY_ENV, socket)
+}
+
+fn main() -> Result<(), Error> {
+    if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
+        tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .with_writer(io::stderr)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_writer(io::stderr).init();
+    }
+    let mut args = std::env::args_os().skip(1).peekable();
+    let session = args.next_if(|flag| flag == "--session").is_some();
+    let wallpaper = if args.next_if(|flag| flag == "--desktop").is_some() {
+        Some(PathBuf::from(
+            args.next().ok_or("missing wallpaper after --desktop")?,
+        ))
+    } else {
+        None
+    };
+    let child = match args.next() {
+        Some(flag) if flag == "--" => Some(args.next().ok_or("missing client program after --")?),
+        None => None,
+        _ => return Err(
+            "usage: senin-compositor [--session] [--desktop WALLPAPER.jpg] [-- PROGRAM [ARG ...]]"
+                .into(),
+        ),
+    };
+    let shell = wallpaper.as_deref().map(Shell::new).transpose()?;
+    let socket = DisplaySocket::open()?;
+    let mut host = Host::new(session)?;
+    socket.report_renderer(host.renderer_name());
+    let mut desktop = Desktop::new(socket.path.clone(), shell, host.size)?;
+    let mut scene = Canvas::new(Default::default());
+    println!("{DISPLAY_ENV}={}", socket.path.display());
+    io::stdout().flush()?;
+
+    let child_exited = Arc::new(AtomicBool::new(false));
+    if let Some(program) = child {
+        let mut command = Command::new(program);
+        let mut child = native_client(command.args(args), socket.path.as_os_str()).spawn()?;
+        let exited = Arc::clone(&child_exited);
+        thread::spawn(move || {
+            if let Err(error) = child.wait() {
+                tracing::warn!(%error, "client wait failed");
+            }
+            exited.store(true, Ordering::Release);
+        });
+    }
+    let mut next_frame = Instant::now();
+    while desktop.running && !(session && child_exited.load(Ordering::Acquire)) {
+        let host_drained = host.poll(&mut desktop)?;
+        if !desktop.running {
+            break;
+        }
+        desktop.poll(&socket.listener)?;
+        let frame_start = Instant::now();
+        if desktop.needs_frame() && frame_start >= next_frame {
+            let damage = desktop.advance_shell(frame_start);
+            let used_egl = host.uses_egl();
+            host.paint(&mut desktop, &mut scene, damage)?;
+            if used_egl && !host.uses_egl() {
+                socket.report_renderer(host.renderer_name());
+            }
+            let interval = host.frame_interval;
+            // Keep the frame phase through small wake-up delays. After a stall,
+            // start a new interval and avoid a burst of closely spaced frames.
+            let phase = if frame_start.duration_since(next_frame) < interval / 2 {
+                next_frame
+            } else {
+                frame_start
+            };
+            next_frame = phase + interval;
+        }
+        if host_drained {
+            let mut timeout = Duration::from_millis(100);
+            if desktop.needs_frame() {
+                timeout = timeout.min(next_frame.saturating_duration_since(Instant::now()));
+            }
+            let timeout = Timespec {
+                tv_sec: timeout.as_secs() as _,
+                tv_nsec: timeout.subsec_nanos().into(),
+            };
+            let mut sources = Vec::with_capacity(14);
+            sources.push(PollFd::from_borrowed_fd(host.fd(), PollFlags::IN));
+            sources.push(PollFd::new(&socket.listener, PollFlags::IN));
+            sources.extend(desktop.client_fds());
+            if let Err(error) = poll(&mut sources, Some(&timeout)) {
+                if error != rustix::io::Errno::INTR {
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+    Ok(())
+}

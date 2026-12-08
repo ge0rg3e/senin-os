@@ -1,0 +1,259 @@
+use std::time::Instant;
+
+use x11rb::{
+    connection::{Connection, RequestConnection},
+    protocol::xproto::{ConnectionExt, ImageFormat},
+};
+
+use crate::{
+    geometry::{Point, Rectangle, Size},
+    render::Canvas,
+    state::Desktop,
+    windows::{window_regions, WindowId},
+    Error,
+};
+
+use super::Host;
+
+pub(super) struct Presentation {
+    back: Option<(u32, Size)>,
+    drag: Option<DragLayers>,
+    patch: Canvas,
+}
+
+impl Default for Presentation {
+    fn default() -> Self {
+        Self {
+            back: None,
+            drag: None,
+            patch: Canvas::new(Size::default()),
+        }
+    }
+}
+
+struct DragLayers {
+    id: WindowId,
+    background: u32,
+    window: u32,
+    layer: Canvas,
+    previous: Rectangle,
+    first_motion_frame: Option<Instant>,
+    reused: u32,
+    last_frame: Instant,
+}
+
+impl Host {
+    pub(crate) fn paint(
+        &mut self,
+        desktop: &mut Desktop,
+        scene: &mut Canvas,
+        motion_damage: Option<Rectangle>,
+    ) -> Result<(), Error> {
+        if let Some(renderer) = &mut self.gpu {
+            match renderer.present(desktop) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    tracing::warn!(%error, "EGL presentation failed, switching to the CPU desktop renderer");
+                    self.gpu = None;
+                    desktop.redraw = true;
+                }
+            }
+        }
+        let target = self.back_buffer()?;
+        let output = Rectangle::from_size(self.size);
+        let partial = !desktop.redraw && !desktop.drag_moved && scene.size == self.size;
+        if scene.size != self.size {
+            *scene = Canvas::new(self.size);
+        }
+        if let Some((id, bounds, radius)) = desktop.drag_window() {
+            let rebuild = desktop.redraw
+                || self
+                    .presentation
+                    .drag
+                    .as_ref()
+                    .is_none_or(|drag| drag.id != id || drag.layer.size != bounds.size);
+            if rebuild {
+                self.clear_drag()?;
+                let layer = desktop
+                    .drag_layer(id)
+                    .ok_or("the dragged window left the scene")?;
+                desktop.render(scene, Some(id));
+                let background = self.pixmap(self.size)?;
+                let window = self.pixmap(layer.size)?;
+                self.upload(background, scene, Point::default())?;
+                self.upload(window, &layer, Point::default())?;
+                let now = Instant::now();
+                self.presentation.drag = Some(DragLayers {
+                    id,
+                    background,
+                    window,
+                    layer,
+                    previous: bounds,
+                    first_motion_frame: None,
+                    reused: 0,
+                    last_frame: now,
+                });
+            }
+            let drag = self.presentation.drag.as_ref().unwrap();
+            let damage = if rebuild {
+                Some(output)
+            } else {
+                drag.previous.union(bounds).intersection(output)
+            };
+            if let Some(damage) = damage {
+                self.copy(drag.background, target, damage, damage.loc)?;
+                let regions = window_regions(bounds, radius);
+                for visible in regions
+                    .iter()
+                    .filter_map(|region| region.intersection(output))
+                {
+                    let from = Rectangle::new(visible.loc - bounds.loc, visible.size);
+                    self.copy(drag.window, target, from, visible.loc)?;
+                }
+                if let Some(visible) = bounds.intersection(output) {
+                    // Shell panels sit above application windows. Repaint only the
+                    // panel pixels that overlap the translated window.
+                    for panel in desktop.panels(Some(visible)) {
+                        if let Some(area) = panel
+                            .bounds
+                            .intersection(visible)
+                            .filter(|_| panel.opacity > 0)
+                        {
+                            for overlap in regions
+                                .iter()
+                                .filter_map(|region| region.intersection(area))
+                            {
+                                let patch = &mut self.presentation.patch;
+                                patch.copy_region_from(
+                                    &drag.layer,
+                                    Rectangle::new(overlap.loc - bounds.loc, overlap.size),
+                                );
+                                patch.overlay(
+                                    Rectangle::new(
+                                        panel.bounds.loc - overlap.loc,
+                                        panel.bounds.size,
+                                    ),
+                                    panel.image,
+                                    panel.opacity,
+                                );
+                                self.upload(target, &self.presentation.patch, overlap.loc)?;
+                            }
+                        }
+                    }
+                }
+                self.copy(target, self.window, damage, damage.loc)?;
+            }
+            if let Some(drag) = &mut self.presentation.drag {
+                drag.previous = bounds;
+                if !rebuild && damage.is_some() {
+                    let now = Instant::now();
+                    drag.first_motion_frame.get_or_insert(now);
+                    drag.reused += 1;
+                    drag.last_frame = now;
+                }
+            }
+            desktop.drag_moved = false;
+        } else {
+            self.clear_drag()?;
+            desktop.render(scene, None);
+            if let Some(area) = motion_damage
+                .filter(|_| partial)
+                .and_then(|area| area.intersection(output))
+            {
+                self.presentation.patch.copy_region_from(scene, area);
+                self.upload(target, &self.presentation.patch, area.loc)?;
+                self.copy(target, self.window, area, area.loc)?;
+            } else {
+                self.upload(target, scene, Point::default())?;
+                self.copy(target, self.window, output, output.loc)?;
+            }
+        }
+        self.connection.flush()?;
+        Ok(())
+    }
+
+    fn back_buffer(&mut self) -> Result<u32, Error> {
+        if let Some((id, size)) = self.presentation.back {
+            if size == self.size {
+                return Ok(id);
+            }
+            self.clear_drag()?;
+            self.connection.free_pixmap(id)?;
+        }
+        let id = self.pixmap(self.size)?;
+        self.presentation.back = Some((id, self.size));
+        Ok(id)
+    }
+
+    fn clear_drag(&mut self) -> Result<(), Error> {
+        if let Some(drag) = self.presentation.drag.take() {
+            if let Some(first_frame) = drag.first_motion_frame {
+                let elapsed = drag.last_frame.duration_since(first_frame);
+                tracing::debug!(
+                    frames = drag.reused,
+                    elapsed_ms = elapsed.as_secs_f64() * 1000.0,
+                    "presented window motion from cached X11 layers"
+                );
+            }
+            self.connection.free_pixmap(drag.window)?;
+            self.connection.free_pixmap(drag.background)?;
+        }
+        Ok(())
+    }
+
+    fn pixmap(&self, size: Size) -> Result<u32, Error> {
+        let id = self.connection.generate_id()?;
+        self.connection
+            .create_pixmap(self.depth, id, self.window, size.w as u16, size.h as u16)?;
+        Ok(id)
+    }
+
+    fn copy(
+        &self,
+        source: u32,
+        target: u32,
+        rect: Rectangle,
+        destination: Point,
+    ) -> Result<(), Error> {
+        self.connection.copy_area(
+            source,
+            target,
+            self.gc,
+            rect.loc.x as i16,
+            rect.loc.y as i16,
+            destination.x as i16,
+            destination.y as i16,
+            rect.size.w as u16,
+            rect.size.h as u16,
+        )?;
+        Ok(())
+    }
+
+    fn upload(&self, target: u32, canvas: &Canvas, destination: Point) -> Result<(), Error> {
+        let width = canvas.size.w as usize;
+        let available = self
+            .connection
+            .maximum_request_bytes()
+            .min(256 * 1024)
+            .saturating_sub(64);
+        let rows = available / (width * 4);
+        if rows == 0 {
+            return Err("X11 request limit is smaller than one output scanline".into());
+        }
+        for (index, stripe) in canvas.pixels.chunks(rows * width).enumerate() {
+            self.connection.put_image(
+                ImageFormat::Z_PIXMAP,
+                target,
+                self.gc,
+                width as u16,
+                (stripe.len() / width) as u16,
+                destination.x as i16,
+                (destination.y + (index * rows) as i32) as i16,
+                0,
+                self.depth,
+                bytemuck::cast_slice(stripe),
+            )?;
+        }
+        Ok(())
+    }
+}

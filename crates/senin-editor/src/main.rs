@@ -1,0 +1,477 @@
+mod buffer;
+mod disk;
+mod view;
+
+use std::{
+    env, io,
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+};
+
+use buffer::{Buffer, Move};
+use disk::OpenFile;
+use senin_display::{Configure, Event, Key, Modifiers, NamedKey, DISPLAY_ENV};
+use senin_ui::{Area, Fonts, WindowControls};
+use tiny_skia::Pixmap;
+
+type Error = Box<dyn std::error::Error>;
+
+#[derive(Clone, Copy)]
+enum Next {
+    Open,
+    Close,
+}
+
+enum Dialog {
+    Path {
+        save: bool,
+        value: String,
+        after: Option<Next>,
+    },
+    Confirm(Next),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Open,
+    Save,
+    SaveAndContinue,
+    Cancel,
+    Discard,
+    Submit,
+}
+
+struct Button {
+    area: Area,
+    label: &'static str,
+    action: Action,
+    primary: bool,
+}
+
+struct Editor {
+    home: PathBuf,
+    buffer: Buffer,
+    file: Option<OpenFile>,
+    saved: String,
+    status: Option<(String, bool)>,
+    dialog: Option<Dialog>,
+    top: usize,
+    left: usize,
+    position: (f32, f32),
+    pressed: Option<Action>,
+    selecting: bool,
+    focused: bool,
+    running: bool,
+    cell: f32,
+    config: Option<Configure>,
+    fonts: Fonts,
+    mono: Fonts,
+    frame: Option<Pixmap>,
+    chrome: WindowControls,
+}
+
+impl Editor {
+    fn new(home: PathBuf) -> Result<Self, Error> {
+        let mono = Fonts::monospace()?;
+        let cell = mono.advance('M', view::TEXT_SIZE);
+        Ok(Self {
+            home,
+            buffer: Buffer::new(String::new()),
+            file: None,
+            saved: String::new(),
+            status: None,
+            dialog: None,
+            top: 0,
+            left: 0,
+            position: (-1.0, -1.0),
+            pressed: None,
+            selecting: false,
+            focused: false,
+            running: true,
+            cell,
+            config: None,
+            fonts: Fonts::load()?,
+            mono,
+            frame: None,
+            chrome: WindowControls::default(),
+        })
+    }
+
+    fn dirty(&self) -> bool {
+        self.buffer.text() != self.saved
+    }
+
+    fn title(&self) -> String {
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|file| file.path.file_name())
+            .map_or_else(|| "Untitled".into(), |name| name.to_string_lossy());
+        format!(
+            "{}{name} — Senin Editor",
+            if self.dirty() { "• " } else { "" }
+        )
+    }
+
+    fn load(&mut self, path: &Path) {
+        match OpenFile::load(path) {
+            Ok((file, text)) => {
+                self.saved = text.clone();
+                self.buffer = Buffer::new(text);
+                self.file = Some(file);
+                self.top = 0;
+                self.left = 0;
+                self.dialog = None;
+                self.status = None;
+            }
+            Err(error) => self.status = Some((format!("Could not open file. {error}"), true)),
+        }
+    }
+
+    fn enter_path(&mut self, save: bool, after: Option<Next>) {
+        self.status = None;
+        self.dialog = Some(Dialog::Path {
+            save,
+            value: String::new(),
+            after,
+        });
+    }
+
+    fn save(&mut self, after: Option<Next>) {
+        if self.file.is_some() && !self.dirty() {
+            self.saved(after);
+            return;
+        }
+        let Some(file) = &mut self.file else {
+            self.enter_path(true, after);
+            return;
+        };
+        match file.save(self.buffer.text()) {
+            Ok(()) => self.saved(after),
+            Err(error) => self.status = Some((format!("Could not save file. {error}"), true)),
+        }
+    }
+
+    fn saved(&mut self, after: Option<Next>) {
+        self.saved = self.buffer.text().into();
+        self.dialog = None;
+        self.status = Some(("Saved".into(), false));
+        if let Some(next) = after {
+            self.complete(next);
+        }
+    }
+
+    fn submit(&mut self) {
+        let Some(Dialog::Path { save, value, after }) = &self.dialog else {
+            return;
+        };
+        let value = value.trim();
+        if value.is_empty() {
+            self.status = Some(("Enter a file path".into(), true));
+            return;
+        }
+        let path = value
+            .strip_prefix("~/")
+            .map_or_else(|| self.home.join(value), |path| self.home.join(path));
+        let after = *after;
+        if *save {
+            match OpenFile::create(&path, self.buffer.text()) {
+                Ok(file) => {
+                    self.file = Some(file);
+                    self.saved(after);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    self.status = Some((
+                        "That file already exists. Choose another name.".into(),
+                        true,
+                    ))
+                }
+                Err(error) => self.status = Some((format!("Could not save file. {error}"), true)),
+            }
+        } else {
+            self.load(&path);
+        }
+    }
+
+    fn request(&mut self, next: Next) {
+        self.status = None;
+        if self.dirty() {
+            self.dialog = Some(Dialog::Confirm(next));
+        } else {
+            self.complete(next);
+        }
+    }
+
+    fn complete(&mut self, next: Next) {
+        match next {
+            Next::Open => self.enter_path(false, None),
+            Next::Close => self.running = false,
+        }
+    }
+
+    fn action(&mut self, action: Action) {
+        match action {
+            Action::Open => self.request(Next::Open),
+            Action::Save => self.save(None),
+            Action::SaveAndContinue => {
+                if let Some(Dialog::Confirm(next)) = self.dialog {
+                    self.save(Some(next));
+                }
+            }
+            Action::Cancel => {
+                self.dialog = None;
+                self.status = None;
+            }
+            Action::Discard => {
+                if let Some(Dialog::Confirm(next)) = self.dialog {
+                    self.complete(next);
+                }
+            }
+            Action::Submit => self.submit(),
+        }
+    }
+
+    fn key(&mut self, key: Key, mods: Modifiers) {
+        if let Some(dialog) = &mut self.dialog {
+            match (key, dialog) {
+                (Key::Named(NamedKey::Escape), _) => self.action(Action::Cancel),
+                (Key::Named(NamedKey::Enter), Dialog::Path { .. }) => self.submit(),
+                (Key::Named(NamedKey::Enter), Dialog::Confirm(_)) => {
+                    self.action(Action::SaveAndContinue)
+                }
+                (Key::Named(NamedKey::Backspace), Dialog::Path { value, .. }) => {
+                    value.pop();
+                    self.status = None;
+                }
+                (Key::Text('a' | 'A'), Dialog::Path { value, .. }) if mods.ctrl => {
+                    value.clear();
+                    self.status = None;
+                }
+                (Key::Text(ch), Dialog::Path { value, .. })
+                    if !mods.ctrl && !mods.alt && !mods.logo && value.len() < 4096 =>
+                {
+                    value.push(ch);
+                    self.status = None;
+                }
+                _ => {}
+            }
+            return;
+        }
+        if mods.ctrl && !mods.alt && !mods.logo {
+            match key {
+                Key::Text('s' | 'S') if mods.shift => self.enter_path(true, None),
+                Key::Text('s' | 'S') => self.save(None),
+                Key::Text('o' | 'O') => self.request(Next::Open),
+                Key::Text('a' | 'A') => self.buffer.select_all(),
+                Key::Text('z' | 'Z' | 'y' | 'Y') => {
+                    if mods.shift || matches!(key, Key::Text('y' | 'Y')) {
+                        self.buffer.redo();
+                    } else {
+                        self.buffer.undo();
+                    }
+                    self.status = None;
+                }
+                _ => {}
+            }
+        }
+        if mods.alt || mods.logo {
+            return;
+        }
+        match key {
+            Key::Named(NamedKey::Backspace) if !mods.ctrl => self.delete(true),
+            Key::Named(NamedKey::Delete) if !mods.ctrl => self.delete(false),
+            Key::Named(NamedKey::Enter) if !mods.ctrl => self.insert("\n"),
+            Key::Named(NamedKey::Tab) if !mods.ctrl => self.insert("    "),
+            Key::Named(NamedKey::Left) => self.buffer.move_cursor(Move::Left, mods.shift),
+            Key::Named(NamedKey::Right) => self.buffer.move_cursor(Move::Right, mods.shift),
+            Key::Named(NamedKey::Up) => self.buffer.move_cursor(Move::Up, mods.shift),
+            Key::Named(NamedKey::Down) => self.buffer.move_cursor(Move::Down, mods.shift),
+            Key::Named(NamedKey::Home) => self.buffer.move_cursor(
+                if mods.ctrl {
+                    Move::Start
+                } else {
+                    Move::LineStart
+                },
+                mods.shift,
+            ),
+            Key::Named(NamedKey::End) => self.buffer.move_cursor(
+                if mods.ctrl { Move::End } else { Move::LineEnd },
+                mods.shift,
+            ),
+            Key::Text(ch) if !mods.ctrl => self.insert(ch.encode_utf8(&mut [0; 4])),
+            _ => {}
+        }
+        self.reveal_cursor();
+    }
+
+    fn insert(&mut self, text: &str) {
+        self.status =
+            (!self.buffer.insert(text)).then(|| ("Editor supports files up to 1 MiB".into(), true));
+    }
+
+    fn delete(&mut self, backward: bool) {
+        self.buffer.delete(backward);
+        self.status = None;
+    }
+
+    fn reveal_cursor(&mut self) {
+        let layout = self.layout();
+        let (row, column) = self.buffer.cursor();
+        if row < self.top {
+            self.top = row;
+        }
+        if row >= self.top + layout.rows {
+            self.top = row + 1 - layout.rows;
+        }
+        if column < self.left {
+            self.left = column;
+        }
+        if column >= self.left + layout.columns {
+            self.left = column + 1 - layout.columns;
+        }
+    }
+
+    fn point_body(&mut self, selecting: bool) {
+        let layout = self.layout();
+        let column = ((self.position.0 - layout.body.x) / self.cell)
+            .round()
+            .max(0.0) as usize;
+        let row = ((self.position.1 - layout.body.y) / view::LINE_HEIGHT)
+            .floor()
+            .max(0.0) as usize;
+        self.buffer
+            .place(self.top + row, self.left + column, selecting);
+    }
+
+    fn button(&mut self, pressed: bool) {
+        let layout = self.layout();
+        let action = self
+            .buttons(layout)
+            .into_iter()
+            .find(|button| button.area.contains(self.position))
+            .map(|button| button.action);
+        if pressed {
+            self.pressed = action;
+            self.selecting =
+                self.dialog.is_none() && action.is_none() && layout.body.contains(self.position);
+            if self.selecting {
+                self.point_body(false);
+            }
+        } else {
+            self.selecting = false;
+            if let Some(original) = self
+                .pressed
+                .take()
+                .filter(|original| action == Some(*original))
+            {
+                self.action(original);
+            }
+        }
+    }
+
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::Configure(config) => {
+                self.config = Some(config);
+                self.reveal_cursor();
+            }
+            Event::Focus(focused) => {
+                self.focused = focused;
+                if !focused {
+                    self.pressed = None;
+                    self.selecting = false;
+                }
+            }
+            Event::Motion { x, y } => {
+                self.position = (x as f32, y as f32);
+                if self.selecting && x >= 0 && y >= 0 {
+                    self.point_body(true);
+                }
+            }
+            Event::Button { x, y, pressed } => {
+                self.position = (x as f32, y as f32);
+                self.button(pressed);
+            }
+            Event::Scroll { lines } if self.dialog.is_none() => {
+                self.top = self
+                    .top
+                    .saturating_add_signed(lines.saturating_mul(-3) as isize)
+                    .min(self.buffer.lines().saturating_sub(self.layout().rows));
+            }
+            Event::Key { key, modifiers } => self.key(key, modifiers),
+            Event::Close => self.request(Next::Close),
+            _ => {}
+        }
+    }
+}
+
+fn main() -> Result<(), Error> {
+    let address =
+        env::var_os(DISPLAY_ENV).ok_or("start Senin Editor in a Senin desktop session")?;
+    let mut stream = UnixStream::connect(address)?;
+    senin_display::hello_decorated(&mut stream)?;
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or(env::current_dir()?);
+    let mut editor = Editor::new(home)?;
+    if let Some(path) = env::args_os().nth(1) {
+        editor.load(Path::new(&path));
+    }
+    let mut title = editor.title();
+    senin_display::title(&mut stream, &title)?;
+    let mut input = stream.try_clone()?;
+    let (events, receiver) = mpsc::sync_channel(64);
+    thread::spawn(move || loop {
+        let event = Event::read_from(&mut input);
+        let ended = event.is_err();
+        if events.send(event).is_err() || ended {
+            break;
+        }
+    });
+    while let Ok(event) = receiver.recv() {
+        for event in std::iter::once(event).chain(receiver.try_iter().take(63)) {
+            match event {
+                Ok(event) => {
+                    let width = editor.config.map_or(900.0, |config| config.width as f32);
+                    let title = editor.layout().title;
+                    if editor
+                        .chrome
+                        .input(&mut stream, &event, title, width)?
+                        .is_none()
+                    {
+                        editor.event(event);
+                    }
+                }
+                Err(error) if disconnected(&error) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
+            if !editor.running {
+                return Ok(());
+            }
+        }
+        let next_title = editor.title();
+        let draw = (|| {
+            if title != next_title {
+                senin_display::title(&mut stream, &next_title)?;
+                title = next_title;
+            }
+            editor.present(&mut stream)
+        })();
+        if let Err(error) = draw {
+            if disconnected(&error) {
+                return Ok(());
+            }
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+fn disconnected(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+    )
+}

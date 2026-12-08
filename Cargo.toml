@@ -1,0 +1,14 @@
+[workspace]
+members = [
+    "crates/senin-display",
+    "crates/senin-ui",
+    "crates/senin-compositor",
+    "crates/senin-files",
+    "crates/senin-terminal",
+    "crates/senin-editor",
+    "crates/senin-media",
+]
+resolver = "2"
+
+[profile.dev]
+debug = 1

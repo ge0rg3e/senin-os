@@ -1,0 +1,5 @@
+#!/bin/sh
+openbox --config-file /etc/xdg/senin/openbox.xml &
+export SENIN_X11_APPS=1
+export LANG="${LANG:-C.UTF-8}"
+exec /usr/local/bin/senin-compositor --session --desktop /usr/local/share/senin/wallpaper.jpg

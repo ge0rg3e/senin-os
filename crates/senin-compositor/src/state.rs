@@ -1,0 +1,1078 @@
+use std::{
+    io,
+    os::unix::{ffi::OsStrExt, net::UnixListener},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use fontdue::{Font, FontSettings};
+use rustix::event::PollFd;
+use senin_display::{Event, Key, Modifiers, NamedKey, WindowAction};
+use senin_files::{Command as FileCommand, Operation};
+
+use crate::{
+    geometry::{Point, Rectangle, Size},
+    peer::Peer,
+    render::{Canvas, Image, Scene},
+    shell::{launch_desktop_action, Action, App, DockCommand, Panel, Shell, Task, FONT},
+    windows::{Control, Edges, Hit, Mode, Window, WindowId},
+};
+
+const MAX_PEERS: usize = 12;
+
+enum Grab {
+    Move(WindowId, Point, Rectangle),
+    Resize(WindowId, Point, Rectangle, Edges),
+    Control(WindowId, Control),
+    Client(WindowId, Point),
+    DesktopEntry(PathBuf, Point),
+    DesktopSelection(Point),
+}
+
+pub(crate) struct Desktop {
+    pub output: Size,
+    pub redraw: bool,
+    pub drag_moved: bool,
+    pub running: bool,
+    socket: PathBuf,
+    font: Font,
+    shell: Option<Shell>,
+    wallpaper: Option<Vec<u32>>,
+    windows: Vec<Window>,
+    next_id: WindowId,
+    focused: Option<WindowId>,
+    pointer: Point,
+    hover: Option<WindowId>,
+    grab: Option<Grab>,
+    last_title_click: Option<(WindowId, Point, Instant)>,
+    brave_window: Option<u32>,
+    activate_brave: Option<u32>,
+    close_brave: Option<u32>,
+}
+
+impl Desktop {
+    pub fn new(socket: PathBuf, shell: Option<Shell>, output: Size) -> Result<Self, crate::Error> {
+        Ok(Self {
+            output,
+            redraw: true,
+            drag_moved: false,
+            running: true,
+            socket,
+            font: Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?,
+            shell,
+            wallpaper: None,
+            windows: Vec::new(),
+            next_id: 1,
+            focused: None,
+            pointer: (-1, -1).into(),
+            hover: None,
+            grab: None,
+            last_title_click: None,
+            brave_window: None,
+            activate_brave: None,
+            close_brave: None,
+        })
+    }
+
+    fn window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+        self.windows.iter_mut().find(|window| window.id == id)
+    }
+
+    pub fn client_fds(&self) -> impl Iterator<Item = PollFd<'_>> {
+        self.windows.iter().map(|window| window.peer.poll_fd())
+    }
+
+    pub fn needs_frame(&self) -> bool {
+        self.redraw || self.drag_moved || self.shell.as_ref().is_some_and(Shell::motion_active)
+    }
+
+    pub fn advance_shell(&mut self, now: Instant) -> Option<Rectangle> {
+        let immediate = !self.shell_visible() || self.drag_window().is_some();
+        let shell = self.shell.as_mut().filter(|shell| shell.motion_active())?;
+        let damage = shell.advance_panel(now, immediate);
+        self.redraw |= immediate && damage.is_some();
+        damage
+    }
+
+    pub fn drag_window(&self) -> Option<(WindowId, Rectangle, i32)> {
+        let Some(Grab::Move(id, _, _)) = self.grab else {
+            return None;
+        };
+        self.top()
+            .filter(|window| window.id == id)
+            .map(|window| (id, window.bounds, window.radius()))
+    }
+
+    pub fn dragging_desktop_items(&self) -> bool {
+        self.shell
+            .as_ref()
+            .is_some_and(|shell| shell.desktop_files.dragging())
+    }
+
+    pub fn drag_layer(&self, id: WindowId) -> Option<Canvas> {
+        let window = self.top().filter(|window| window.id == id)?;
+        let mut layer = Canvas::new(window.bounds.size);
+        window.draw_layer(&mut layer, &self.font, self.focused == Some(id));
+        Some(layer)
+    }
+
+    pub fn panels(&mut self, area: Option<Rectangle>) -> Vec<Panel<'_>> {
+        let visible = self.shell_visible();
+        self.shell
+            .as_mut()
+            .filter(|shell| {
+                visible && area.is_none_or(|area| shell.panels_intersect(self.output, area))
+            })
+            .map_or_else(Vec::new, |shell| shell.panels(self.output))
+    }
+
+    fn usable(&self) -> Rectangle {
+        self.shell
+            .as_ref()
+            .map_or(Rectangle::from_size(self.output), |_| {
+                Shell::work_area(self.output)
+            })
+    }
+
+    fn top(&self) -> Option<&Window> {
+        self.windows.iter().rev().find(|window| window.visible())
+    }
+
+    fn shell_visible(&self) -> bool {
+        self.top()
+            .is_none_or(|window| window.mode != Mode::Fullscreen)
+    }
+
+    fn hit(&self, point: Point) -> Option<&Window> {
+        self.windows
+            .iter()
+            .rev()
+            .find(|window| window.visible() && window.contains(point))
+    }
+
+    pub fn poll(&mut self, listener: &UnixListener) -> io::Result<()> {
+        self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_preferences);
+        let usable = self.usable();
+        for _ in 0..MAX_PEERS {
+            match listener.accept() {
+                Ok((stream, _)) if self.windows.len() < MAX_PEERS => {
+                    let peer = Peer::new(stream)?;
+                    self.windows.push(Window::new(self.next_id, peer, usable));
+                    self.next_id += 1;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        let mut mapped = None;
+        let mut actions = Vec::new();
+        self.windows.retain_mut(|window| {
+            let had_frame = window.peer.frame.is_some();
+            match window.peer.poll(window.content().size, window.bounds.size) {
+                Ok((changed, action)) => {
+                    self.redraw |= changed;
+                    if let Some(action) = action {
+                        actions.push((window.id, action));
+                    }
+                    if !had_frame && window.visible() {
+                        mapped = Some(window.id);
+                    }
+                    true
+                }
+                Err(error) => {
+                    tracing::debug!(window = window.id, %error, "native client disconnected");
+                    self.redraw |= had_frame;
+                    false
+                }
+            }
+        });
+        if let Some(id) = mapped {
+            self.focus(Some(id));
+        } else if self
+            .focused
+            .is_some_and(|id| !self.windows.iter().any(|w| w.id == id))
+        {
+            self.focus(self.top().map(|w| w.id));
+        }
+        for (id, action) in actions {
+            self.window_action(id, action);
+        }
+        Ok(())
+    }
+
+    fn window_action(&mut self, id: WindowId, action: WindowAction) {
+        if self.focused != Some(id) {
+            return;
+        }
+        match action {
+            WindowAction::Move => {
+                let Some(Grab::Client(owner, anchor)) = self.grab else {
+                    return;
+                };
+                let Some(window) = self.top().filter(|window| {
+                    owner == id && window.id == id && window.mode == Mode::Floating
+                }) else {
+                    return;
+                };
+                let start = window.bounds;
+                let (output, usable, pointer) = (self.output, self.usable(), self.pointer);
+                if let Some(window) = self.window_mut(id) {
+                    window.floating = Rectangle::new(start.loc + (pointer - anchor), start.size);
+                    window.arrange(output, usable);
+                }
+                self.grab = Some(Grab::Move(id, anchor, start));
+                self.redraw = true;
+            }
+            WindowAction::Minimize => self.minimize(id),
+            WindowAction::Maximize => self.toggle_mode(id, Mode::Maximized),
+            WindowAction::Close => self.close(id),
+        }
+    }
+
+    pub fn resize(&mut self, size: Size) {
+        if self.output == size {
+            return;
+        }
+        self.output = size;
+        self.wallpaper = None;
+        if matches!(self.grab, Some(Grab::DesktopEntry(..))) {
+            self.grab = None;
+            if let Some(shell) = &mut self.shell {
+                shell.desktop_files.end_drag();
+            }
+        }
+        let usable = self.usable();
+        for window in &mut self.windows {
+            window.arrange(size, usable);
+        }
+        self.redraw = true;
+    }
+
+    fn focus(&mut self, id: Option<WindowId>) {
+        if let Some(id) = id {
+            let Some(index) = self
+                .windows
+                .iter()
+                .position(|window| window.id == id && window.peer.frame.is_some())
+            else {
+                return;
+            };
+            let mut active = self.windows.remove(index);
+            active.minimized = false;
+            self.windows.push(active);
+        }
+        if id != self.focused {
+            if let Some(window) = self.focused.and_then(|id| self.window_mut(id)) {
+                window.peer.send(Event::Focus(false));
+            }
+            if let Some(window) = id.and_then(|id| self.window_mut(id)) {
+                window.peer.send(Event::Focus(true));
+            }
+            self.focused = id;
+        }
+        self.redraw = true;
+    }
+
+    fn minimize(&mut self, id: WindowId) {
+        if let Some(window) = self.window_mut(id) {
+            window.minimized = true;
+        }
+        if self.focused == Some(id) {
+            self.focus(self.top().map(|window| window.id));
+        }
+        self.redraw = true;
+    }
+
+    fn toggle_mode(&mut self, id: WindowId, target: Mode) {
+        let (output, usable) = (self.output, self.usable());
+        if let Some(window) = self.window_mut(id) {
+            window.mode = match (window.mode, target) {
+                (Mode::Fullscreen, Mode::Fullscreen) => window.fullscreen_from,
+                (previous, Mode::Fullscreen) => {
+                    window.fullscreen_from = previous;
+                    Mode::Fullscreen
+                }
+                (Mode::Maximized, Mode::Maximized) => Mode::Floating,
+                (_, mode) => mode,
+            };
+            window.arrange(output, usable);
+            self.redraw = true;
+        }
+    }
+
+    fn close(&mut self, id: WindowId) {
+        if let Some(window) = self.window_mut(id) {
+            window.peer.send(Event::Close);
+        }
+    }
+
+    pub fn set_brave_window(&mut self, window: Option<u32>) {
+        if self.brave_window.is_some() != window.is_some() {
+            if let Some(shell) = &mut self.shell {
+                shell.set_brave_running(window.is_some());
+                self.redraw = true;
+            }
+        }
+        self.brave_window = window;
+    }
+
+    pub fn take_brave_activation(&mut self) -> Option<u32> {
+        self.activate_brave.take()
+    }
+
+    pub fn take_brave_close(&mut self) -> Option<u32> {
+        self.close_brave.take()
+    }
+
+    fn dock_command(&mut self, command: DockCommand) {
+        match command {
+            DockCommand::Activate(action) => self.apply(action),
+            DockCommand::ShowBrowser => self.activate_brave = self.brave_window,
+            DockCommand::CloseWindow(id) => self.close(id),
+            DockCommand::CloseApp(App::BraveOrigin) => self.close_brave = self.brave_window,
+            DockCommand::CloseApp(app) => {
+                for window in self
+                    .windows
+                    .iter_mut()
+                    .filter(|window| window.peer.app == Some(app))
+                {
+                    window.peer.send(Event::Close);
+                }
+            }
+            DockCommand::Pin(app, pinned) => {
+                if let Some(shell) = &mut self.shell {
+                    shell.set_dock_pin(app, pinned);
+                }
+            }
+            DockCommand::Custom(app, id) => {
+                launch_desktop_action(app, &id, self.socket.as_os_str())
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn dock_app(&mut self, app: App) {
+        if app == App::BraveOrigin {
+            if let Some(window) = self.brave_window {
+                self.activate_brave = Some(window);
+                return;
+            }
+        }
+        let mut current = self
+            .windows
+            .iter()
+            .rev()
+            .filter(|window| window.peer.app == Some(app));
+        let target = current
+            .clone()
+            .find(|window| window.visible())
+            .or_else(|| current.next());
+        match target.map(|window| window.id) {
+            Some(id) if self.focused == Some(id) => self.minimize(id),
+            Some(id) => self.focus(Some(id)),
+            None => app.launch(self.socket.as_os_str(), None),
+        }
+    }
+
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::App(app) => app.launch(self.socket.as_os_str(), None),
+            Action::DockApp(app) => self.dock_app(app),
+            Action::Window(id) => self.focus(Some(id)),
+            Action::ToggleWindow(id) if self.focused == Some(id) => self.minimize(id),
+            Action::ToggleWindow(id) => self.focus(Some(id)),
+            Action::CycleWindows { backwards } => {
+                let next = self
+                    .shell
+                    .as_ref()
+                    .and_then(|shell| shell.next_window(self.focused, backwards));
+                if next.is_some() {
+                    self.focus(next);
+                }
+            }
+            Action::CloseFocused => {
+                if let Some(id) = self.focused {
+                    self.close(id);
+                }
+            }
+            Action::LogOut => self.running = false,
+            Action::ToggleApps | Action::ToggleAppearance | Action::ChangeAppearance(_) => {}
+        }
+        self.redraw = true;
+    }
+
+    pub fn key(&mut self, key: Key, modifiers: Modifiers) {
+        if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
+            if let Some(command) = shell.dock_menu_key(self.output, key) {
+                self.dock_command(command);
+            }
+            self.redraw = true;
+            return;
+        }
+        if matches!(self.grab, Some(Grab::DesktopEntry(..))) {
+            if key == Key::Named(NamedKey::Escape) {
+                self.grab = None;
+                if let Some(shell) = &mut self.shell {
+                    self.redraw |= shell.desktop_files.end_drag();
+                }
+            }
+            return;
+        }
+        if let Some(shell) = self
+            .shell
+            .as_mut()
+            .filter(|shell| shell.desktop_files.editing_name())
+        {
+            shell.desktop_files.name_key(key, modifiers, &self.socket);
+            self.redraw = true;
+            return;
+        }
+        if matches!(self.grab, Some(Grab::DesktopSelection(_))) {
+            if key == Key::Named(NamedKey::Escape) {
+                self.grab = None;
+                if let Some(shell) = &mut self.shell {
+                    shell.desktop_files.clear_selection_box();
+                    shell.desktop_files.select(None);
+                }
+                self.redraw = true;
+            }
+            return;
+        }
+        let visible = self.shell_visible();
+        if visible
+            && self
+                .shell
+                .as_ref()
+                .is_some_and(|shell| shell.desktop_files.has_menu())
+        {
+            let action = self
+                .shell
+                .as_mut()
+                .and_then(|shell| shell.desktop_files.menu_key(key));
+            if let Some((command, path)) = action {
+                self.desktop_command(command, path);
+            }
+            self.redraw = true;
+            return;
+        }
+        if let Some(action) = self
+            .shell
+            .as_mut()
+            .and_then(|shell| shell.key(key, modifiers, visible))
+        {
+            if let Some(action) = action {
+                self.apply(action);
+            }
+            self.redraw = true;
+            return;
+        }
+        if let Some(id) = self.focused {
+            if key == Key::Named(NamedKey::F11)
+                && !modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.logo
+            {
+                self.toggle_mode(id, Mode::Fullscreen);
+            } else if let Some(window) = self.window_mut(id) {
+                if key != Key::Named(NamedKey::F2) || window.peer.context_input {
+                    window.peer.send(Event::Key { key, modifiers });
+                }
+            }
+        } else if visible {
+            if let Some(command) = senin_files::shortcut(key, modifiers) {
+                let path = self
+                    .shell
+                    .as_ref()
+                    .and_then(|shell| shell.desktop_files.selected())
+                    .map(|path| path.to_path_buf());
+                self.desktop_command(command, path.filter(|_| command != FileCommand::Paste));
+            } else if !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+                let Some(shell) = &mut self.shell else {
+                    return;
+                };
+                if key == Key::Named(NamedKey::Enter) {
+                    if let Some(path) = shell.desktop_files.selected() {
+                        App::Files.launch(self.socket.as_os_str(), Some(path));
+                    }
+                } else if key == Key::Named(NamedKey::Escape) {
+                    shell.desktop_files.select(None);
+                    self.redraw = true;
+                }
+            }
+        }
+    }
+
+    pub fn context_menu(&mut self) {
+        if self.finish_desktop_name() {
+            return;
+        }
+        if self.grab.is_some() {
+            return;
+        }
+        let point = self.pointer;
+        let visible = self.shell_visible();
+        if let Some(shell) = &mut self.shell {
+            if visible && shell.open_dock_menu(self.output, point) {
+                self.redraw = true;
+                return;
+            }
+            if shell.dock_menu_open() {
+                shell.close_dock_menu();
+                self.redraw = true;
+            }
+        }
+        if visible
+            && self
+                .shell
+                .as_ref()
+                .is_some_and(|shell| shell.pointer_over(self.output, point.to_f64()))
+        {
+            return;
+        }
+        if let Some(id) = self.hit(point).map(|window| window.id) {
+            if let Some(shell) = &mut self.shell {
+                shell.desktop_files.close_menu();
+            }
+            self.focus(Some(id));
+            if let Some(window) = self
+                .window_mut(id)
+                .filter(|window| window.peer.context_input && window.content().contains(point))
+            {
+                let local = point - window.content().loc;
+                window.peer.send(Event::ContextMenu {
+                    x: local.x,
+                    y: local.y,
+                });
+            }
+        } else if visible {
+            self.focus(None);
+            if let Some(shell) = &mut self.shell {
+                shell.close_app_panels();
+                shell
+                    .desktop_files
+                    .open_menu(self.output, point, &self.socket);
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn desktop_command(&mut self, command: FileCommand, target: Option<PathBuf>) {
+        let Some(shell) = &mut self.shell else {
+            return;
+        };
+        let Some(directory) = shell
+            .desktop_files
+            .directory()
+            .map(|directory| directory.to_path_buf())
+        else {
+            return;
+        };
+        let socket = self.socket.as_os_str();
+        match (command, target) {
+            (FileCommand::Open, Some(path)) => App::Files.launch(socket, Some(&path)),
+            (FileCommand::Rename, Some(path)) => {
+                shell.desktop_files.begin_rename(path);
+            }
+            (FileCommand::NewFile | FileCommand::NewFolder, _) => {
+                shell
+                    .desktop_files
+                    .create(self.socket.clone(), command == FileCommand::NewFolder);
+            }
+            (FileCommand::Cut | FileCommand::Copy, _)
+                if !shell.desktop_files.selection().is_empty() =>
+            {
+                let paths = shell.desktop_files.selection().to_vec();
+                shell.desktop_files.perform(
+                    self.socket.clone(),
+                    Operation::Mark {
+                        paths,
+                        cut: command == FileCommand::Cut,
+                    },
+                );
+            }
+            (FileCommand::Paste, target) => shell.desktop_files.perform(
+                self.socket.clone(),
+                Operation::Paste(target.filter(|path| path.is_dir()).unwrap_or(directory)),
+            ),
+            (FileCommand::Trash, _) if !shell.desktop_files.selection().is_empty() => {
+                let paths = shell.desktop_files.selection().to_vec();
+                shell
+                    .desktop_files
+                    .perform(self.socket.clone(), Operation::Trash(paths));
+            }
+            (FileCommand::Refresh, _) => shell.desktop_files.refresh(),
+            (FileCommand::Terminal, path) => App::Terminal.launch(
+                socket,
+                Some(
+                    path.as_deref()
+                        .filter(|path| path.is_dir())
+                        .unwrap_or(&directory),
+                ),
+            ),
+            _ => {}
+        }
+        self.redraw = true;
+    }
+
+    fn finish_desktop_name(&mut self) -> bool {
+        let Some(shell) = self
+            .shell
+            .as_mut()
+            .filter(|shell| shell.desktop_files.editing_name())
+        else {
+            return false;
+        };
+        shell.desktop_files.name_key(
+            Key::Named(NamedKey::Enter),
+            Modifiers::default(),
+            &self.socket,
+        );
+        self.redraw = true;
+        true
+    }
+
+    fn drop_into_files(&mut self, point: Point) -> bool {
+        let Some((id, local)) = self
+            .hit(point)
+            .filter(|window| {
+                window.peer.app == Some(App::Files)
+                    && window.peer.file_drop
+                    && window.content().contains(point)
+            })
+            .map(|window| (window.id, point - window.content().loc))
+        else {
+            return false;
+        };
+        let Some(shell) = &mut self.shell else {
+            return false;
+        };
+        let paths: Vec<_> = shell
+            .desktop_files
+            .selection()
+            .iter()
+            .map(|path| path.as_os_str().as_bytes().to_vec())
+            .collect();
+        if paths.is_empty() {
+            return false;
+        }
+        if paths.iter().map(|path| path.len() + 1).sum::<usize>() + 7
+            > senin_display::MAX_DROP_BYTES
+        {
+            shell
+                .desktop_files
+                .notify("Too many items to move at once".into());
+            self.redraw = true;
+            return true;
+        }
+        self.focus(Some(id));
+        if let Some(window) = self.window_mut(id) {
+            window.peer.send(Event::FileDrop {
+                x: local.x,
+                y: local.y,
+                paths,
+            });
+        }
+        true
+    }
+
+    pub fn leave(&mut self) {
+        if let Some(Grab::Client(id, _)) = self.grab.take() {
+            if let Some(window) = self.window_mut(id) {
+                window.peer.send(Event::Button {
+                    x: -1,
+                    y: -1,
+                    pressed: false,
+                });
+            }
+        }
+        if let Some(window) = self.hover.take().and_then(|id| self.window_mut(id)) {
+            window.peer.send(Event::Motion { x: -1, y: -1 });
+        }
+        if let Some(shell) = &mut self.shell {
+            shell.desktop_files.clear_selection_box();
+            shell.desktop_files.end_drag();
+            shell.reset_pointer();
+        }
+        self.pointer = (-1, -1).into();
+        self.redraw = true;
+    }
+
+    pub fn motion(&mut self, point: Point) {
+        if point == self.pointer {
+            return;
+        }
+        let old = self.pointer;
+        self.pointer = point;
+        let (output, usable) = (self.output, self.usable());
+        if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
+            self.redraw |= shell.dock_menu_motion(output, point);
+            return;
+        }
+        if let Some(shell) = self
+            .shell
+            .as_mut()
+            .filter(|shell| shell.desktop_files.has_menu())
+        {
+            self.redraw |= shell.desktop_files.menu_motion(output, point);
+            return;
+        }
+        match self.grab {
+            Some(Grab::Move(id, anchor, start)) => {
+                if let Some(window) = self.window_mut(id) {
+                    let previous = window.bounds;
+                    window.floating = Rectangle::new(start.loc + (point - anchor), start.size);
+                    window.arrange(output, usable);
+                    let moved = window.bounds != previous;
+                    self.drag_moved |= moved;
+                }
+                return;
+            }
+            Some(Grab::Resize(id, anchor, start, edges)) => {
+                if let Some(window) = self.window_mut(id) {
+                    window.floating = edges.resize(start, point - anchor);
+                    window.arrange(output, usable);
+                    self.redraw = true;
+                }
+                return;
+            }
+            Some(Grab::Client(id, _)) => {
+                if let Some(window) = self.window_mut(id) {
+                    window.point_event(point, None);
+                }
+                return;
+            }
+            Some(Grab::DesktopSelection(start)) => {
+                if let Some(shell) = &mut self.shell {
+                    shell.desktop_files.drag_selection(output, start, point);
+                    self.redraw = true;
+                }
+                return;
+            }
+            Some(Grab::DesktopEntry(_, start)) => {
+                if let Some(shell) = &mut self.shell {
+                    let delta = point - start;
+                    if shell.desktop_files.dragging()
+                        || (delta.x.abs().max(delta.y.abs()) >= 8
+                            && shell.begin_desktop_drag(output))
+                    {
+                        self.redraw = true;
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+        let covered = self.shell_visible()
+            && self.shell.as_mut().is_some_and(|shell| {
+                self.redraw |= shell.motion(output, point.to_f64());
+                shell.pointer_over(output, point.to_f64())
+            });
+        let hit = (!covered).then(|| self.hit(point)).flatten();
+        let content = hit
+            .filter(|window| window.content().contains(point))
+            .map(|window| window.id);
+        self.redraw |= hit.is_some_and(|window| !window.content().contains(point))
+            || self
+                .hit(old)
+                .is_some_and(|window| !window.content().contains(old));
+        if self.hover != content {
+            if let Some(window) = self.hover.and_then(|id| self.window_mut(id)) {
+                window.peer.send(Event::Motion { x: -1, y: -1 });
+            }
+            self.hover = content;
+        }
+        if let Some(window) = content.and_then(|id| self.window_mut(id)) {
+            window.point_event(point, None);
+        }
+    }
+
+    pub fn button(&mut self, pressed: bool) {
+        if pressed && self.finish_desktop_name() {
+            return;
+        }
+        let point = self.pointer;
+        if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
+            if pressed {
+                if let Some(command) = shell.dock_menu_click(self.output, point) {
+                    self.dock_command(command);
+                }
+                self.redraw = true;
+            }
+            return;
+        }
+        if let Some(shell) = self
+            .shell
+            .as_mut()
+            .filter(|shell| shell.desktop_files.has_menu())
+        {
+            if pressed {
+                if let Some((command, path)) = shell.desktop_files.menu_click(self.output, point) {
+                    self.desktop_command(command, path);
+                }
+                self.redraw = true;
+            }
+            return;
+        }
+        if !pressed {
+            match self.grab.take() {
+                Some(Grab::Client(id, _)) => {
+                    if let Some(window) = self.window_mut(id) {
+                        window.point_event(point, Some(false));
+                    }
+                    return;
+                }
+                Some(Grab::Control(id, control)) => {
+                    if self.hit(point).is_some_and(|window| {
+                        window.id == id
+                            && matches!(window.hit(point), Hit::Chrome(hit) if hit == control)
+                    }) {
+                        match control {
+                            Control::Close => self.close(id),
+                            Control::Maximize => self.toggle_mode(id, Mode::Maximized),
+                            Control::Minimize => self.minimize(id),
+                        }
+                    }
+                    return;
+                }
+                Some(Grab::Move(..)) => {
+                    self.redraw = true;
+                    return;
+                }
+                Some(Grab::Resize(..)) => return,
+                Some(Grab::DesktopSelection(_)) => {
+                    if let Some(shell) = &mut self.shell {
+                        shell.desktop_files.clear_selection_box();
+                        self.redraw = true;
+                    }
+                    return;
+                }
+                Some(Grab::DesktopEntry(path, start)) => {
+                    let delta = point - start;
+                    let lifted = self
+                        .shell
+                        .as_mut()
+                        .is_some_and(|shell| shell.desktop_files.end_drag());
+                    self.redraw |= lifted;
+                    let moved = lifted || delta.x.abs().max(delta.y.abs()) >= 8;
+                    if moved && self.drop_into_files(point) {
+                        return;
+                    }
+                    if self.hit(point).is_none() {
+                        if let Some(shell) = &mut self.shell {
+                            let target = shell
+                                .desktop_files
+                                .path_at(self.output, point)
+                                .map(|path| path.to_path_buf());
+                            if moved {
+                                let selection = shell.desktop_files.selection();
+                                if let Some(directory) = target
+                                    .filter(|target| !selection.contains(target) && target.is_dir())
+                                {
+                                    let sources = selection.to_vec();
+                                    shell.desktop_files.perform(
+                                        self.socket.clone(),
+                                        Operation::Transfer {
+                                            sources,
+                                            directory,
+                                            cut: true,
+                                        },
+                                    );
+                                } else {
+                                    shell.desktop_files.reposition(self.output, &path, point);
+                                    self.redraw = true;
+                                }
+                            } else if target.as_deref() == Some(path.as_path()) {
+                                shell.desktop_files.select(Some(path.clone()));
+                                if let Some(path) = shell.desktop_files.double_click(path) {
+                                    App::Files.launch(self.socket.as_os_str(), Some(&path));
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                None => {}
+            }
+        }
+        if self.shell_visible() {
+            if let Some(shell) = &mut self.shell {
+                let (consumed, action) = shell.click(self.output, point.to_f64(), pressed, true);
+                self.redraw = true;
+                if let Some(action) = action {
+                    self.apply(action);
+                }
+                if consumed {
+                    return;
+                }
+            }
+        }
+        if !pressed {
+            return;
+        }
+        let Some(window) = self.hit(point) else {
+            self.focus(None);
+            if let Some(shell) = &mut self.shell {
+                let path = shell
+                    .desktop_files
+                    .path_at(self.output, point)
+                    .map(|path| path.to_path_buf());
+                if let Some(path) = path {
+                    if !shell.desktop_files.selection().contains(&path) {
+                        shell.desktop_files.select(Some(path.clone()));
+                    }
+                    self.grab = Some(Grab::DesktopEntry(path, point));
+                } else {
+                    shell.desktop_files.select(None);
+                    self.grab = Some(Grab::DesktopSelection(point));
+                }
+                self.redraw = true;
+            }
+            return;
+        };
+        let (id, bounds, hit, mode) = (window.id, window.bounds, window.hit(point), window.mode);
+        self.focus(Some(id));
+        match hit {
+            Hit::Resize(edges) => self.grab = Some(Grab::Resize(id, point, bounds, edges)),
+            Hit::Chrome(control) => self.grab = Some(Grab::Control(id, control)),
+            Hit::Title => {
+                let double =
+                    self.last_title_click
+                        .take()
+                        .is_some_and(|(previous, location, time)| {
+                            previous == id
+                                && time.elapsed() < Duration::from_millis(380)
+                                && (point.x - location.x).abs() <= 5
+                                && (point.y - location.y).abs() <= 5
+                        });
+                if double {
+                    self.toggle_mode(id, Mode::Maximized);
+                } else {
+                    self.last_title_click = Some((id, point, Instant::now()));
+                    if mode == Mode::Floating {
+                        self.grab = Some(Grab::Move(id, point, bounds));
+                    }
+                }
+            }
+            Hit::Contents => {
+                if let Some(window) = self.window_mut(id) {
+                    window.point_event(point, Some(true));
+                }
+                self.grab = Some(Grab::Client(id, point));
+            }
+        }
+    }
+
+    pub fn scroll(&mut self, lines: i32) {
+        if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
+            self.redraw |= shell.dock_menu_scroll(self.output, lines);
+            return;
+        }
+        if lines == 0
+            || matches!(
+                self.grab,
+                Some(Grab::DesktopSelection(_) | Grab::DesktopEntry(..))
+            )
+        {
+            return;
+        }
+        if self.shell_visible()
+            && self.shell.as_mut().is_some_and(|shell| {
+                shell.scroll(self.output, self.pointer.to_f64(), f64::from(-lines))
+            })
+        {
+            self.redraw = true;
+        } else if let Some(window) = self.hover.and_then(|id| self.window_mut(id)) {
+            window.peer.send(Event::Scroll { lines });
+        } else if self.hit(self.pointer).is_none() {
+            self.redraw |= self
+                .shell
+                .as_mut()
+                .is_some_and(|shell| shell.desktop_files.scroll(self.output, self.pointer, lines));
+        }
+    }
+
+    pub fn render(&mut self, scene: &mut Canvas, omit: Option<WindowId>) {
+        if let Some(image) = self.wallpaper() {
+            if self.wallpaper.is_none() {
+                scene.wallpaper(image);
+                self.wallpaper = Some(scene.pixels.clone());
+            } else if let Some(pixels) = &self.wallpaper {
+                scene.pixels.copy_from_slice(pixels);
+            }
+        } else {
+            scene.pixels.fill(0x171c25);
+        }
+        self.render_layers(scene, omit);
+    }
+
+    pub fn wallpaper(&self) -> Option<&Image> {
+        self.shell.as_ref().map(Shell::wallpaper)
+    }
+
+    pub fn render_layers(&mut self, scene: &mut impl Scene, omit: Option<WindowId>) {
+        if let Some(shell) = &mut self.shell {
+            shell.update_tasks(
+                self.windows
+                    .iter()
+                    .filter(|w| w.peer.frame.is_some())
+                    .map(|window| Task {
+                        window: window.id,
+                        app: window.peer.app,
+                        title: window.peer.title.clone(),
+                        active: self.focused == Some(window.id),
+                        minimized: window.minimized,
+                    })
+                    .collect(),
+            );
+            if let Some(items) = shell.desktop_items(self.output) {
+                scene.overlay(items.bounds, items.image, items.opacity);
+            }
+            if let Some(bounds) = shell.desktop_files.selection_box() {
+                let Point { x, y } = bounds.loc;
+                let Size { w, h } = bounds.size;
+                scene.fill_translucent(bounds, 0x579eff, 50);
+                for (left, top, width, height) in [
+                    (x, y, w, 1),
+                    (x, y + h - 1, w, 1),
+                    (x, y, 1, h),
+                    (x + w - 1, y, 1, h),
+                ] {
+                    scene.fill(
+                        Rectangle::new((left, top).into(), (width, height).into()),
+                        0x8ec5ff,
+                    );
+                }
+            }
+        }
+        let start = self
+            .windows
+            .iter()
+            .rposition(|w| w.visible() && w.mode == Mode::Fullscreen)
+            .unwrap_or(0);
+        for window in self.windows[start..]
+            .iter()
+            .filter(|window| window.visible() && Some(window.id) != omit)
+        {
+            window.draw(
+                scene,
+                &self.font,
+                self.focused == Some(window.id),
+                if omit.is_some() {
+                    (-1, -1).into()
+                } else {
+                    self.pointer
+                },
+            );
+        }
+        for panel in self.panels(None) {
+            scene.overlay(panel.bounds, panel.image, panel.opacity);
+        }
+        if let (Some(shell), Some(Grab::DesktopEntry(_, start))) = (&self.shell, &self.grab) {
+            shell.draw_desktop_drag(scene, self.pointer - *start);
+        }
+        self.redraw = false;
+        self.drag_moved = false;
+    }
+}

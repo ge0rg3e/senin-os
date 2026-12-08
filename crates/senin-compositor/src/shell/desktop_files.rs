@@ -1,0 +1,985 @@
+use std::{
+    collections::BTreeMap,
+    env, fs, io,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+use super::{rounded, LabelStyle, Panel, Shell};
+use crate::{
+    geometry::{Point, Rectangle, Size},
+    render::{Image, Scene},
+};
+use senin_display::{Key, Modifiers, NamedKey};
+use senin_files::{Command, Operation};
+use senin_ui::{Area, Canvas, ContextMenu, Fonts, MenuInput};
+
+const INSET: i32 = 20;
+const TILE_WIDTH: i32 = 108;
+const TILE_HEIGHT: i32 = 88;
+const GRID_ORIGIN: Point = Point { x: INSET, y: 50 };
+type GridCell = (usize, usize);
+
+#[derive(Clone, PartialEq, Eq)]
+struct Entry {
+    path: PathBuf,
+    label: String,
+    folder: bool,
+}
+
+struct Popup {
+    view: ContextMenu<Command>,
+    target: Option<PathBuf>,
+    image: Option<(Rectangle, Image)>,
+}
+
+struct NameEdit {
+    path: PathBuf,
+    text: Vec<char>,
+    caret: usize,
+    all_selected: bool,
+}
+
+impl NameEdit {
+    fn clear_selection(&mut self) -> bool {
+        if !self.all_selected {
+            return false;
+        }
+        self.text.clear();
+        self.caret = 0;
+        self.all_selected = false;
+        true
+    }
+}
+
+pub(crate) struct DesktopFiles {
+    updates: Receiver<Vec<Entry>>,
+    monitor: Sender<()>,
+    directory: Option<PathBuf>,
+    entries: Vec<Entry>,
+    selected: Vec<PathBuf>,
+    selection_box: Option<Rectangle>,
+    positions: BTreeMap<PathBuf, GridCell>,
+    name: Option<NameEdit>,
+    name_after_create: Option<PathBuf>,
+    rename_to: Option<PathBuf>,
+    last_click: Option<(PathBuf, Instant)>,
+    offset: usize,
+    image: Option<(Rectangle, Image)>,
+    drag: Option<Vec<(Rectangle, Image)>>,
+    menu: Option<Popup>,
+    operations: Receiver<io::Result<&'static str>>,
+    results: Sender<io::Result<&'static str>>,
+    busy: bool,
+    notice: Option<(String, Instant, Option<Image>)>,
+}
+
+impl DesktopFiles {
+    pub(super) fn open() -> Self {
+        let (sender, updates) = mpsc::channel();
+        let (monitor, lifetime) = mpsc::channel();
+        let directory = env::var_os("HOME").map(|home| PathBuf::from(home).join("Desktop"));
+        if let Some(directory) = directory.clone() {
+            thread::spawn(move || {
+                let mut previous = Vec::new();
+                loop {
+                    let entries = read_entries(&directory);
+                    if previous != entries {
+                        if sender.send(entries.clone()).is_err() {
+                            break;
+                        }
+                        previous = entries;
+                    }
+                    match lifetime.recv_timeout(Duration::from_secs(1)) {
+                        Ok(()) | Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
+        }
+        let (results, operations) = mpsc::channel();
+        let positions = directory.as_deref().map(load_positions).unwrap_or_default();
+        Self {
+            updates,
+            monitor,
+            directory,
+            entries: Vec::new(),
+            selected: Vec::new(),
+            selection_box: None,
+            positions,
+            name: None,
+            name_after_create: None,
+            rename_to: None,
+            last_click: None,
+            offset: 0,
+            image: None,
+            drag: None,
+            menu: None,
+            operations,
+            results,
+            busy: false,
+            notice: None,
+        }
+    }
+
+    pub(super) fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if let Ok(result) = self.operations.try_recv() {
+            self.busy = false;
+            if let Some(target) = self.rename_to.take() {
+                if result.is_ok() {
+                    if let Some(edit) = self.name.take() {
+                        if let Some(position) = self.positions.remove(&edit.path) {
+                            self.positions.insert(target.clone(), position);
+                            self.remember_positions();
+                        }
+                        if let Some(entry) = self
+                            .entries
+                            .iter_mut()
+                            .find(|entry| entry.path == edit.path)
+                        {
+                            entry.path = target.clone();
+                            entry.label = target
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                        }
+                        self.select(Some(target));
+                    }
+                }
+                self.image = None;
+            }
+            if let Err(error) = result {
+                self.name_after_create = None;
+                self.notify(error.to_string());
+            }
+            self.refresh();
+            changed = true;
+        }
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, expires, _)| Instant::now() >= *expires)
+        {
+            self.notice = None;
+            changed = true;
+        }
+        let Some(entries) = self.updates.try_iter().last() else {
+            return changed;
+        };
+        self.selected
+            .retain(|path| entries.iter().any(|entry| &entry.path == path));
+        self.entries = entries;
+        if self
+            .name_after_create
+            .as_ref()
+            .is_some_and(|path| self.entries.iter().any(|entry| &entry.path == path))
+        {
+            let path = self.name_after_create.take().unwrap();
+            self.begin_rename(path);
+        }
+        self.image = None;
+        true
+    }
+
+    pub fn directory(&self) -> Option<&Path> {
+        self.directory.as_deref()
+    }
+
+    pub fn refresh(&self) {
+        let _ = self.monitor.send(());
+    }
+
+    pub fn perform(&mut self, socket: PathBuf, operation: Operation) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let results = self.results.clone();
+        thread::spawn(move || {
+            let _ = results.send(operation.run(&socket));
+        });
+    }
+
+    pub fn create(&mut self, socket: PathBuf, folder: bool) {
+        if self.busy || self.name_after_create.is_some() {
+            return;
+        }
+        let Some(parent) = self.directory.clone() else {
+            return;
+        };
+        if let Err(error) = fs::create_dir_all(&parent) {
+            self.notify(error.to_string());
+            return;
+        }
+        let base = if folder { "New Folder" } else { "New File" };
+        let name = std::iter::once(base.to_owned())
+            .chain((2..).map(|number| format!("{base} {number}")))
+            .find(|name| fs::symlink_metadata(parent.join(name)).is_err())
+            .unwrap();
+        self.name_after_create = Some(parent.join(&name));
+        self.perform(
+            socket,
+            Operation::Create {
+                parent,
+                name,
+                folder,
+            },
+        );
+    }
+
+    pub fn begin_rename(&mut self, path: PathBuf) {
+        let Some(entry) = self.entries.iter().find(|entry| entry.path == path) else {
+            return;
+        };
+        let text: Vec<char> = entry.label.chars().collect();
+        let caret = text.len();
+        self.select(Some(path.clone()));
+        self.name = Some(NameEdit {
+            path,
+            text,
+            caret,
+            all_selected: true,
+        });
+        self.image = None;
+    }
+
+    pub fn editing_name(&self) -> bool {
+        self.name.is_some()
+    }
+
+    pub fn name_key(&mut self, key: Key, mods: Modifiers, socket: &Path) {
+        if self.busy {
+            return;
+        }
+        let Some(edit) = &mut self.name else { return };
+        match key {
+            Key::Named(NamedKey::Escape) => self.name = None,
+            Key::Named(NamedKey::Enter) => {
+                let name: String = edit.text.iter().collect();
+                let Some(parent) = edit.path.parent() else {
+                    return;
+                };
+                let target = match senin_files::named(parent, &name) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        self.notify(error.to_string());
+                        return;
+                    }
+                };
+                let source = edit.path.clone();
+                if source == target {
+                    self.name = None;
+                } else {
+                    self.rename_to = Some(target);
+                    self.perform(socket.to_path_buf(), Operation::Rename { source, name });
+                }
+            }
+            Key::Text('a' | 'A') if mods.ctrl => edit.all_selected = true,
+            Key::Text(ch) if !mods.ctrl && !mods.alt && !mods.logo && !ch.is_control() => {
+                edit.clear_selection();
+                edit.text.insert(edit.caret, ch);
+                edit.caret += 1;
+            }
+            Key::Named(NamedKey::Backspace) if !edit.clear_selection() && edit.caret > 0 => {
+                edit.caret -= 1;
+                edit.text.remove(edit.caret);
+            }
+            Key::Named(NamedKey::Delete)
+                if !edit.clear_selection() && edit.caret < edit.text.len() =>
+            {
+                edit.text.remove(edit.caret);
+            }
+            Key::Named(NamedKey::Left | NamedKey::Right | NamedKey::Home | NamedKey::End) => {
+                edit.caret = match key {
+                    Key::Named(NamedKey::Home) => 0,
+                    Key::Named(NamedKey::End) => edit.text.len(),
+                    Key::Named(NamedKey::Left) if edit.all_selected => 0,
+                    Key::Named(NamedKey::Right) if edit.all_selected => edit.text.len(),
+                    Key::Named(NamedKey::Left) => edit.caret.saturating_sub(1),
+                    _ => (edit.caret + 1).min(edit.text.len()),
+                };
+                edit.all_selected = false;
+            }
+            _ => {}
+        }
+        self.image = None;
+    }
+
+    pub fn notify(&mut self, message: String) {
+        self.notice = Some((message, Instant::now() + Duration::from_secs(4), None));
+    }
+
+    pub fn has_menu(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+    }
+
+    pub fn open_menu(&mut self, size: Size, point: Point, socket: &Path) {
+        if self.directory.is_none() {
+            return;
+        }
+        let target = self.path_at(size, point).map(Path::to_path_buf);
+        if target
+            .as_ref()
+            .is_none_or(|path| !self.selected.contains(path))
+        {
+            self.select(target.clone());
+        }
+        let anchor = (point.x as f32, point.y as f32);
+        let view = if self.selected.len() > 1 {
+            senin_files::selection_menu(anchor)
+        } else {
+            senin_files::context_menu(anchor, target.is_some(), socket, false)
+        };
+        self.menu = Some(Popup {
+            view,
+            target,
+            image: None,
+        });
+    }
+
+    pub fn menu_motion(&mut self, size: Size, point: Point) -> bool {
+        let Some(menu) = &mut self.menu else {
+            return false;
+        };
+        let changed = menu.view.hover(
+            menu.view.bounds(menu_viewport(size)),
+            (point.x as f32, point.y as f32),
+        );
+        if changed {
+            menu.image = None;
+        }
+        changed
+    }
+
+    pub fn menu_click(&mut self, size: Size, point: Point) -> Option<(Command, Option<PathBuf>)> {
+        let menu = self.menu.as_ref()?;
+        let input = menu.view.click(
+            menu.view.bounds(menu_viewport(size)),
+            (point.x as f32, point.y as f32),
+        );
+        self.menu_action(input)
+    }
+
+    pub fn menu_key(&mut self, key: senin_display::Key) -> Option<(Command, Option<PathBuf>)> {
+        let input = self.menu.as_mut()?.view.key(key);
+        self.menu_action(input)
+    }
+
+    fn menu_action(&mut self, input: MenuInput<Command>) -> Option<(Command, Option<PathBuf>)> {
+        match input {
+            MenuInput::Activate(command) => self.menu.take().map(|menu| (command, menu.target)),
+            MenuInput::Dismiss => {
+                self.close_menu();
+                None
+            }
+            MenuInput::Updated => {
+                self.menu.as_mut()?.image = None;
+                None
+            }
+            MenuInput::Ignored => None,
+        }
+    }
+
+    pub(super) fn context_panel(&mut self, size: Size, fonts: &Fonts) -> Option<Panel<'_>> {
+        let menu = self.menu.as_mut()?;
+        context_panel(&menu.view, &mut menu.image, menu_viewport(size), fonts)
+    }
+
+    pub(super) fn notice_panel(&mut self, size: Size, font: &fontdue::Font) -> Option<Panel<'_>> {
+        let (text, _, cached) = self.notice.as_mut()?;
+        let bounds = Rectangle::new(
+            (20, size.h - 108).into(),
+            ((size.w - 40).clamp(1, 352), 36).into(),
+        );
+        if cached
+            .as_ref()
+            .is_none_or(|image| image.size != bounds.size)
+        {
+            let mut canvas = crate::render::Canvas::new(bounds.size);
+            canvas.pixels.fill(0x1b2533);
+            canvas.label(
+                font,
+                Rectangle::new((14, 0).into(), (bounds.size.w - 28, 36).into()),
+                text,
+                0xf0f4f9,
+                13.0,
+            );
+            let bgra = canvas
+                .pixels
+                .iter()
+                .flat_map(|pixel| {
+                    let [_, r, g, b] = pixel.to_be_bytes();
+                    [b, g, r, 248]
+                })
+                .collect();
+            *cached = Some(Image::new(bounds.size, bgra));
+        }
+        Some(Panel {
+            bounds,
+            image: cached.as_ref()?,
+            opacity: 255,
+        })
+    }
+
+    fn grid(size: Size) -> (usize, usize) {
+        let area = Shell::work_area(size);
+        let rows = ((area.loc.y + area.size.h - GRID_ORIGIN.y) / TILE_HEIGHT).max(0) as usize;
+        let columns = ((area.loc.x + area.size.w - GRID_ORIGIN.x) / TILE_WIDTH).max(0) as usize;
+        (rows, columns)
+    }
+
+    fn layout(&self, size: Size) -> Option<(Rectangle, usize, Vec<Option<usize>>)> {
+        let (rows, columns) = Self::grid(size);
+        let capacity = rows * columns;
+        if capacity == 0 || self.entries.is_empty() {
+            return None;
+        }
+        let offset = self.offset.min(self.entries.len().saturating_sub(capacity));
+        let mut slots = vec![None; capacity];
+        let mut unplaced = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate().skip(offset).take(capacity) {
+            if let Some(&(x, y)) = self.positions.get(&entry.path) {
+                if x < columns && y < rows && slots[x * rows + y].is_none() {
+                    slots[x * rows + y] = Some(index);
+                    continue;
+                }
+            }
+            unplaced.push(index);
+        }
+        for (slot, index) in slots.iter_mut().filter(|slot| slot.is_none()).zip(unplaced) {
+            *slot = Some(index);
+        }
+        slots.truncate(slots.iter().rposition(Option::is_some)? + 1);
+        let used_columns = slots.len().div_ceil(rows) as i32;
+        let used_rows = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.is_some())
+            .map(|(index, _)| index % rows + 1)
+            .max()? as i32;
+        let bounds = Rectangle::new(
+            GRID_ORIGIN,
+            (used_columns * TILE_WIDTH, used_rows * TILE_HEIGHT).into(),
+        );
+        Some((bounds, rows, slots))
+    }
+
+    pub fn path_at(&self, size: Size, point: Point) -> Option<&Path> {
+        let (bounds, rows, slots) = self.layout(size)?;
+        if !bounds.contains(point) {
+            return None;
+        }
+        let local = point - bounds.loc;
+        let index = (local.x / TILE_WIDTH) as usize * rows + (local.y / TILE_HEIGHT) as usize;
+        if !entry_bounds(bounds.loc, index, rows).contains(point) {
+            return None;
+        }
+        Some(self.entries[(*slots.get(index)?)?].path.as_path())
+    }
+
+    pub fn reposition(&mut self, size: Size, path: &Path, point: Point) {
+        if let Some(updates) = self.drop_positions(size, path, point) {
+            self.positions.extend(updates);
+            self.remember_positions();
+            self.image = None;
+        }
+    }
+
+    fn drop_positions(
+        &self,
+        size: Size,
+        path: &Path,
+        point: Point,
+    ) -> Option<Vec<(PathBuf, GridCell)>> {
+        if !Shell::work_area(size).contains(point) {
+            return None;
+        }
+        let (_, rows, slots) = self.layout(size)?;
+        let (_, columns) = Self::grid(size);
+        let local = point - GRID_ORIGIN;
+        let (column, row) = (
+            (local.x / TILE_WIDTH).clamp(0, columns as i32 - 1),
+            (local.y / TILE_HEIGHT).clamp(0, rows as i32 - 1),
+        );
+        let anchor = slots
+            .iter()
+            .position(|slot| slot.is_some_and(|index| self.entries[index].path == path))?;
+        let delta = (
+            column - (anchor / rows) as i32,
+            row - (anchor % rows) as i32,
+        );
+        let mut updates = Vec::new();
+        for (slot, index) in slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, index)| index.map(|index| (slot, index)))
+        {
+            let path = &self.entries[index].path;
+            if !self.selected.contains(path) {
+                continue;
+            }
+            let x = (slot / rows) as i32 + delta.0;
+            let y = (slot % rows) as i32 + delta.1;
+            if !(0..columns as i32).contains(&x) || !(0..rows as i32).contains(&y) {
+                return None;
+            }
+            let occupied = slots.get(x as usize * rows + y as usize).copied().flatten();
+            if occupied.is_some_and(|other| !self.selected.contains(&self.entries[other].path)) {
+                return None;
+            }
+            updates.push((path.clone(), (x as usize, y as usize)));
+        }
+        Some(updates)
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn end_drag(&mut self) -> bool {
+        if self.drag.take().is_none() {
+            return false;
+        }
+        self.image = None;
+        true
+    }
+
+    fn remember_positions(&mut self) {
+        let Some(config) = position_file() else {
+            return;
+        };
+        let mut data = Vec::new();
+        for (path, (x, y)) in &self.positions {
+            if let Some(name) = path.file_name() {
+                data.extend_from_slice(format!("{x} {y}\0").as_bytes());
+                data.extend_from_slice(name.as_bytes());
+                data.push(0);
+            }
+        }
+        let temporary = config.with_extension(format!("tmp-{}", std::process::id()));
+        if let Some(parent) = config.parent() {
+            if let Err(error) = fs::create_dir_all(parent)
+                .and_then(|()| fs::write(&temporary, data))
+                .and_then(|()| fs::rename(temporary, config))
+            {
+                self.notify(error.to_string());
+            }
+        }
+    }
+
+    pub fn select(&mut self, path: Option<PathBuf>) {
+        self.set_selection(path.into_iter().collect());
+    }
+
+    fn set_selection(&mut self, paths: Vec<PathBuf>) {
+        if self.selected != paths {
+            self.selected = paths;
+            self.last_click = None;
+            self.image = None;
+        }
+    }
+
+    pub fn selected(&self) -> Option<&Path> {
+        match self.selected.as_slice() {
+            [path] => Some(path),
+            _ => None,
+        }
+    }
+
+    pub fn selection(&self) -> &[PathBuf] {
+        &self.selected
+    }
+
+    pub fn selection_box(&self) -> Option<Rectangle> {
+        self.selection_box
+    }
+
+    pub fn clear_selection_box(&mut self) {
+        self.selection_box = None;
+    }
+
+    pub fn drag_selection(&mut self, size: Size, start: Point, point: Point) {
+        let delta = point - start;
+        if self.selection_box.is_none() && delta.x.abs().max(delta.y.abs()) < 4 {
+            return;
+        }
+        let box_bounds = Rectangle::new(
+            (start.x.min(point.x), start.y.min(point.y)).into(),
+            (delta.x.abs() + 1, delta.y.abs() + 1).into(),
+        );
+        self.selection_box = box_bounds.intersection(Shell::work_area(size));
+        let mut selected = Vec::new();
+        if let (Some(selection), Some((bounds, rows, slots))) =
+            (self.selection_box, self.layout(size))
+        {
+            selected.extend(
+                slots
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(index, _)| {
+                        entry_bounds(bounds.loc, *index, rows)
+                            .intersection(selection)
+                            .is_some()
+                    })
+                    .filter_map(|(_, index)| index.map(|index| self.entries[index].path.clone())),
+            );
+        }
+        self.set_selection(selected);
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.image = None;
+    }
+
+    pub fn double_click(&mut self, path: PathBuf) -> Option<PathBuf> {
+        let now = Instant::now();
+        if self.last_click.take().is_some_and(|(previous, time)| {
+            path == previous && now.duration_since(time) < Duration::from_millis(450)
+        }) {
+            return Some(path);
+        }
+        self.last_click = Some((path, now));
+        None
+    }
+
+    pub fn scroll(&mut self, size: Size, point: Point, lines: i32) -> bool {
+        let Some((bounds, rows, _)) = self.layout(size) else {
+            return false;
+        };
+        if !bounds.contains(point) {
+            return false;
+        }
+        let (_, columns) = Self::grid(size);
+        let last = self.entries.len().saturating_sub(rows * columns);
+        let step = (lines.unsigned_abs() as usize).div_ceil(3) * rows;
+        let next = if lines < 0 {
+            (self.offset + step).min(last)
+        } else {
+            self.offset.saturating_sub(step)
+        };
+        if next == self.offset {
+            return false;
+        }
+        self.offset = next;
+        self.image = None;
+        true
+    }
+}
+
+fn entry_bounds(origin: Point, index: usize, rows: usize) -> Rectangle {
+    Rectangle::new(
+        slot_origin(origin, index, rows) + (8, 10).into(),
+        (92, 72).into(),
+    )
+}
+
+fn slot_origin(origin: Point, index: usize, rows: usize) -> Point {
+    origin
+        + (
+            (index / rows) as i32 * TILE_WIDTH,
+            (index % rows) as i32 * TILE_HEIGHT,
+        )
+            .into()
+}
+
+pub(super) fn context_panel<'a, A: Copy>(
+    view: &ContextMenu<A>,
+    cached: &'a mut Option<(Rectangle, Image)>,
+    viewport: Area,
+    fonts: &Fonts,
+) -> Option<Panel<'a>> {
+    let area = view.bounds(viewport);
+    let bounds = Rectangle::new(
+        (area.x as i32, area.y as i32).into(),
+        (area.w as i32, area.h as i32).into(),
+    );
+    if cached
+        .as_ref()
+        .is_none_or(|(previous, _)| *previous != bounds)
+    {
+        let pixmap = tiny_skia::Pixmap::new(bounds.size.w as u32, bounds.size.h as u32)?;
+        let mut canvas = Canvas::new(pixmap, 1.0, fonts);
+        view.paint(&mut canvas, Area::new(0.0, 0.0, area.w, area.h));
+        let mut pixels = canvas.pixels.take();
+        for color in pixels.chunks_exact_mut(4) {
+            color.swap(0, 2);
+        }
+        *cached = Some((bounds, Image::new(bounds.size, pixels)));
+    }
+    Some(Panel {
+        bounds,
+        image: &cached.as_ref()?.1,
+        opacity: 255,
+    })
+}
+
+fn menu_viewport(size: Size) -> Area {
+    Area::new(
+        6.0,
+        6.0,
+        (size.w - 12).max(0) as f32,
+        (Shell::work_area(size).size.h - 12).max(0) as f32,
+    )
+}
+
+fn position_file() -> Option<PathBuf> {
+    env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .map(|config| config.join("senin/desktop-positions"))
+}
+
+fn load_positions(directory: &Path) -> BTreeMap<PathBuf, (usize, usize)> {
+    let Some(config) = position_file() else {
+        return BTreeMap::new();
+    };
+    if !config
+        .metadata()
+        .is_ok_and(|info| info.is_file() && info.len() <= 1024 * 1024)
+    {
+        return BTreeMap::new();
+    }
+    let Ok(data) = fs::read(config) else {
+        return BTreeMap::new();
+    };
+    let records: Vec<_> = data.split(|byte| *byte == 0).collect();
+    records
+        .chunks_exact(2)
+        .filter_map(|record| {
+            let (x, y) = std::str::from_utf8(record[0]).ok()?.split_once(' ')?;
+            let name = Path::new(std::ffi::OsStr::from_bytes(record[1]));
+            if name.file_name()? != name.as_os_str() {
+                return None;
+            }
+            Some((directory.join(name), (x.parse().ok()?, y.parse().ok()?)))
+        })
+        .collect()
+}
+
+impl Shell {
+    pub(crate) fn begin_desktop_drag(&mut self, size: Size) -> bool {
+        let Some((bounds, rows, slots)) = self.desktop_files.layout(size) else {
+            return false;
+        };
+        let tile_size: Size = (TILE_WIDTH, TILE_HEIGHT).into();
+        let image_bytes = (TILE_WIDTH * TILE_HEIGHT * 4) as usize;
+        let items: Vec<_> = slots
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| {
+                let entry = &self.desktop_files.entries[entry?];
+                if !self.desktop_files.selected.contains(&entry.path) {
+                    return None;
+                }
+                let mut bgra = vec![0; image_bytes];
+                self.draw_desktop_entry(
+                    &mut bgra,
+                    TILE_WIDTH,
+                    Point::default(),
+                    entry,
+                    None,
+                    false,
+                );
+                let at = Rectangle::new(slot_origin(bounds.loc, slot, rows), tile_size);
+                Some((at, Image::new(tile_size, bgra)))
+            })
+            .collect();
+        if items.is_empty() {
+            return false;
+        }
+        self.desktop_files.drag = Some(items);
+        self.desktop_files.image = None;
+        true
+    }
+
+    pub(crate) fn draw_desktop_drag(&self, scene: &mut impl Scene, offset: Point) {
+        if let Some(items) = &self.desktop_files.drag {
+            for (bounds, image) in items {
+                scene.overlay(Rectangle::new(bounds.loc + offset, bounds.size), image, 230);
+            }
+        }
+    }
+
+    pub(crate) fn desktop_items(&mut self, size: Size) -> Option<Panel<'_>> {
+        let (bounds, rows, slots) = self.desktop_files.layout(size)?;
+        if self
+            .desktop_files
+            .image
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != bounds)
+        {
+            let width = bounds.size.w;
+            let mut bgra = vec![0; (width * bounds.size.h * 4) as usize];
+            for (index, entry) in slots.into_iter().enumerate().filter_map(|(index, slot)| {
+                slot.map(|slot| (index, &self.desktop_files.entries[slot]))
+            }) {
+                let selected = self.desktop_files.selected.contains(&entry.path);
+                if selected && self.desktop_files.dragging() {
+                    continue;
+                }
+                let edit = self
+                    .desktop_files
+                    .name
+                    .as_ref()
+                    .filter(|edit| edit.path == entry.path);
+                self.draw_desktop_entry(
+                    &mut bgra,
+                    width,
+                    slot_origin(Point::default(), index, rows),
+                    entry,
+                    edit,
+                    selected,
+                );
+            }
+            self.desktop_files.image = Some((bounds, Image::new(bounds.size, bgra)));
+        }
+        Some(Panel {
+            bounds,
+            image: &self.desktop_files.image.as_ref()?.1,
+            opacity: 255,
+        })
+    }
+    fn draw_desktop_entry(
+        &self,
+        bgra: &mut [u8],
+        width: i32,
+        origin: Point,
+        entry: &Entry,
+        edit: Option<&NameEdit>,
+        selected: bool,
+    ) {
+        let Point { x, y } = origin;
+        let mut tile = |left, top, w, h, r, color| {
+            rounded(
+                bgra,
+                width,
+                Rectangle::new((x + left, y + top).into(), (w, h).into()),
+                r,
+                color,
+            );
+        };
+        if selected {
+            tile(4, 2, 100, 82, 12, self.material([42, 70, 102, 210]));
+        }
+        if entry.folder {
+            tile(31, 14, 23, 12, 4, [66, 131, 171, 255]);
+            tile(31, 20, 46, 34, 5, [88, 161, 197, 255]);
+            tile(35, 25, 38, 2, 1, [150, 203, 224, 255]);
+        } else {
+            tile(36, 12, 36, 43, 5, [108, 146, 174, 255]);
+            tile(43, 25, 22, 2, 1, [217, 234, 244, 255]);
+            tile(43, 32, 17, 2, 1, [192, 220, 237, 255]);
+        }
+        let mut label = entry.label.as_str();
+        let edited;
+        let mut caret = None;
+        let label_bounds = Rectangle::new((x + 9, y + 61).into(), (90, 20).into());
+        let label_style = LabelStyle {
+            size: 12.0,
+            color: [244, 247, 251, 255],
+            centered: true,
+        };
+        if let Some(edit) = edit {
+            tile(4, 59, 100, 25, 6, [143, 191, 247, 255]);
+            tile(
+                5,
+                60,
+                98,
+                23,
+                5,
+                if edit.all_selected {
+                    [45, 99, 164, 255]
+                } else {
+                    [19, 30, 47, 255]
+                },
+            );
+            let mut visible = edit.text.as_slice();
+            if !edit.all_selected {
+                let advance = |ch| self.font.metrics(ch, label_style.size).advance_width;
+                let available = label_bounds.size.w as f32 - 6.0;
+                let mut start = 0;
+                let mut pen: f32 = edit.text[..edit.caret].iter().copied().map(advance).sum();
+                while pen > available {
+                    pen -= advance(edit.text[start]);
+                    start += 1;
+                }
+                let mut end = edit.caret;
+                let mut visible_width = pen;
+                for &ch in &edit.text[end..] {
+                    let next = visible_width + advance(ch);
+                    if next > available {
+                        break;
+                    }
+                    visible_width = next;
+                    end += 1;
+                }
+                caret =
+                    Some((pen + (label_bounds.size.w as f32 - visible_width) * 0.5).round() as i32);
+                visible = &edit.text[start..end];
+            }
+            edited = visible.iter().collect::<String>();
+            label = &edited;
+        } else {
+            self.draw_text(
+                bgra,
+                width,
+                Rectangle::new(label_bounds.loc + (0, 1).into(), label_bounds.size),
+                label,
+                LabelStyle {
+                    color: [16, 11, 8, 210],
+                    ..label_style
+                },
+            );
+        }
+        self.draw_text(bgra, width, label_bounds, label, label_style);
+        if let Some(caret) = caret {
+            rounded(
+                bgra,
+                width,
+                Rectangle::new((x + 9 + caret, y + 65).into(), (1, 13).into()),
+                0,
+                [225, 238, 255, 255],
+            );
+        }
+    }
+}
+
+fn read_entries(directory: &Path) -> Vec<Entry> {
+    let Ok(items) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<_> = items
+        .flatten()
+        .filter_map(|item| {
+            let label = item.file_name().to_string_lossy().into_owned();
+            if label.starts_with('.') {
+                return None;
+            }
+            let kind = item.file_type().ok()?;
+            let path = item.path();
+            let folder = kind.is_dir() || (kind.is_symlink() && path.is_dir());
+            (folder || kind.is_file() || kind.is_symlink()).then_some(Entry {
+                path,
+                label,
+                folder,
+            })
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.folder
+            .cmp(&a.folder)
+            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    entries
+}

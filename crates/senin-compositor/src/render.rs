@@ -1,0 +1,232 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use fontdue::Font;
+
+use crate::geometry::{Rectangle, Size};
+
+pub(crate) struct Image {
+    pub size: Size,
+    pub bgra: Vec<u8>,
+    pub id: u64,
+}
+
+impl Image {
+    pub fn new(size: Size, bgra: Vec<u8>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            size,
+            bgra,
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Surface {
+    pub size: Size,
+    pub pixels: Vec<u32>,
+    pub revision: u64,
+}
+
+pub(crate) trait Scene {
+    fn fill(&mut self, bounds: Rectangle, color: u32);
+    fn fill_translucent(&mut self, bounds: Rectangle, color: u32, alpha: u8);
+    fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8);
+    fn surface(&mut self, window: u64, bounds: Rectangle, surface: &Surface, clip: Rectangle);
+    fn label(&mut self, font: &Font, bounds: Rectangle, text: &str, color: u32, size: f32);
+}
+
+pub(crate) struct Canvas {
+    pub size: Size,
+    pub pixels: Vec<u32>,
+}
+
+impl Scene for Canvas {
+    fn fill(&mut self, bounds: Rectangle, color: u32) {
+        self.fill(bounds, color);
+    }
+
+    fn fill_translucent(&mut self, bounds: Rectangle, color: u32, alpha: u8) {
+        let (left, top, right, bottom) = self.clip(bounds);
+        if left >= right {
+            return;
+        }
+        let alpha = u32::from(alpha);
+        let [_, r, g, b] = color.to_be_bytes().map(u32::from);
+        let (r, g, b) = (r * alpha, g * alpha, b * alpha);
+        let behind = 255 - alpha;
+        for y in top..bottom {
+            let row = y as usize * self.size.w as usize;
+            for pixel in &mut self.pixels[row + left as usize..row + right as usize] {
+                let [_, under_r, under_g, under_b] = pixel.to_be_bytes().map(u32::from);
+                let mix = |tint, under| (tint + under * behind) / 255;
+                *pixel = (mix(r, under_r) << 16) | (mix(g, under_g) << 8) | mix(b, under_b);
+            }
+        }
+    }
+
+    fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8) {
+        self.overlay(bounds, image, opacity);
+    }
+
+    fn surface(&mut self, _: u64, bounds: Rectangle, surface: &Surface, clip: Rectangle) {
+        self.surface_clipped(bounds, surface.size, &surface.pixels, clip);
+    }
+
+    fn label(&mut self, font: &Font, bounds: Rectangle, text: &str, color: u32, size: f32) {
+        self.label(font, bounds, text, color, size);
+    }
+}
+
+impl Canvas {
+    pub fn new(size: Size) -> Self {
+        Self {
+            size,
+            pixels: vec![0; (size.w * size.h) as usize],
+        }
+    }
+
+    pub fn fill(&mut self, bounds: Rectangle, color: u32) {
+        let (left, top, right, bottom) = self.clip(bounds);
+        for y in top..bottom {
+            let row = y as usize * self.size.w as usize;
+            if left < right {
+                self.pixels[row + left as usize..row + right as usize].fill(color);
+            }
+        }
+    }
+
+    pub fn wallpaper(&mut self, image: &Image) {
+        let scale = (f64::from(self.size.w) / f64::from(image.size.w))
+            .max(f64::from(self.size.h) / f64::from(image.size.h));
+        let left = (f64::from(image.size.w) - f64::from(self.size.w) / scale) / 2.0;
+        let top = (f64::from(image.size.h) - f64::from(self.size.h) / scale) / 2.0;
+        let columns: Vec<_> = (0..self.size.w)
+            .map(|x| (left + f64::from(x) / scale) as usize * 4)
+            .collect();
+        for (y, row) in self
+            .pixels
+            .chunks_exact_mut(self.size.w as usize)
+            .enumerate()
+        {
+            let source = (top + y as f64 / scale) as usize * image.size.w as usize * 4;
+            for (out, x) in row.iter_mut().zip(&columns) {
+                let i = source + x;
+                *out = rgb(image.bgra[i + 2], image.bgra[i + 1], image.bgra[i]);
+            }
+        }
+    }
+
+    pub fn copy_region_from(&mut self, source: &Self, region: Rectangle) {
+        self.size = region.size;
+        let width = region.size.w as usize;
+        let stride = source.size.w as usize;
+        self.pixels.resize(width * region.size.h as usize, 0);
+        for (y, row) in self.pixels.chunks_exact_mut(width).enumerate() {
+            let start = (region.loc.y as usize + y) * stride + region.loc.x as usize;
+            row.copy_from_slice(&source.pixels[start..start + width]);
+        }
+    }
+
+    /// Blend a premultiplied BGRA shell image over the opaque scene.
+    pub fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8) {
+        let (left, top, right, bottom) = self.clip(bounds);
+        let opacity = u32::from(opacity);
+        for y in top..bottom {
+            for x in left..right {
+                let source = (((y - bounds.loc.y) * image.size.w + x - bounds.loc.x) * 4) as usize;
+                let dest = (y * self.size.w + x) as usize;
+                let [b, g, r, a] = image.bgra[source..source + 4].try_into().unwrap();
+                if a == 0 {
+                    continue;
+                }
+                let under = self.pixels[dest];
+                let a = u32::from(a) * opacity / 255;
+                let blend = |over: u8, shift: u32| {
+                    (u32::from(over) * opacity + ((under >> shift) & 255) * (255 - a)) / 255
+                };
+                self.pixels[dest] = (blend(r, 16) << 16) | (blend(g, 8) << 8) | blend(b, 0);
+            }
+        }
+    }
+
+    pub fn surface_clipped(
+        &mut self,
+        bounds: Rectangle,
+        size: Size,
+        pixels: &[u32],
+        clip: Rectangle,
+    ) {
+        let region = Rectangle::new(
+            bounds.loc,
+            (size.w.min(bounds.size.w), size.h.min(bounds.size.h)).into(),
+        );
+        let Some(region) = region.intersection(clip) else {
+            return;
+        };
+        let (left, top, right, bottom) = self.clip(region);
+        if left >= right {
+            return;
+        }
+        let width = (right - left) as usize;
+        for y in top..bottom {
+            let from = ((y - bounds.loc.y) * size.w + left - bounds.loc.x) as usize;
+            let to = (y * self.size.w + left) as usize;
+            self.pixels[to..to + width].copy_from_slice(&pixels[from..from + width]);
+        }
+    }
+
+    pub fn label(&mut self, font: &Font, bounds: Rectangle, text: &str, color: u32, size: f32) {
+        let (left, top, right, bottom) = self.clip(bounds);
+        let clip = Rectangle::new((left, top).into(), (right - left, bottom - top).into());
+        label_pixels(font, bounds, clip, text, size, |x, y, a| {
+            let pixel = &mut self.pixels[(y * self.size.w + x) as usize];
+            let a = u32::from(a);
+            let mix = |shift: u32| {
+                (((color >> shift) & 255) * a + ((*pixel >> shift) & 255) * (255 - a)) / 255
+            };
+            *pixel = (mix(16) << 16) | (mix(8) << 8) | mix(0);
+        });
+    }
+
+    fn clip(&self, bounds: Rectangle) -> (i32, i32, i32, i32) {
+        (
+            bounds.loc.x.clamp(0, self.size.w),
+            bounds.loc.y.clamp(0, self.size.h),
+            (bounds.loc.x + bounds.size.w).clamp(0, self.size.w),
+            (bounds.loc.y + bounds.size.h).clamp(0, self.size.h),
+        )
+    }
+}
+
+pub(crate) fn label_pixels(
+    font: &Font,
+    bounds: Rectangle,
+    clip: Rectangle,
+    text: &str,
+    size: f32,
+    mut paint: impl FnMut(i32, i32, u8),
+) {
+    let baseline = bounds.loc.y + (bounds.size.h as f32 * 0.5 + size * 0.33) as i32;
+    let mut pen = bounds.loc.x as f32;
+    for ch in text.chars() {
+        let (glyph, coverage) = font.rasterize(ch, size);
+        if pen + glyph.advance_width > (clip.loc.x + clip.size.w) as f32 {
+            break;
+        }
+        let x0 = pen.round() as i32 + glyph.xmin;
+        let y0 = baseline - glyph.ymin - glyph.height as i32;
+        for (i, a) in coverage.into_iter().enumerate() {
+            let x = x0 + (i % glyph.width) as i32;
+            let y = y0 + (i / glyph.width) as i32;
+            if clip.contains((x, y)) {
+                paint(x, y, a);
+            }
+        }
+        pen += glyph.advance_width;
+    }
+}
+
+pub(crate) fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    u32::from_be_bytes([0, r, g, b])
+}

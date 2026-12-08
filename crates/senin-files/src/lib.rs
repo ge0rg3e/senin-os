@@ -1,0 +1,666 @@
+use std::{
+    env, fs,
+    io::{self, ErrorKind, Read, Write},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::{symlink, DirBuilderExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use rustix::fs::{flock, renameat_with, FlockOperation, RenameFlags, CWD};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Open,
+    Rename,
+    Cut,
+    Copy,
+    Paste,
+    Trash,
+    Restore,
+    NewFile,
+    NewFolder,
+    Refresh,
+    Terminal,
+}
+
+pub fn context_menu(
+    anchor: (f32, f32),
+    target: bool,
+    socket: &Path,
+    trash: bool,
+) -> senin_ui::ContextMenu<Command> {
+    let paste = socket.with_extension("files-clipboard").is_file();
+    let items = if trash {
+        if target {
+            &[Command::Open, Command::Restore][..]
+        } else {
+            &[Command::Refresh][..]
+        }
+    } else {
+        commands(target)
+    };
+    file_menu(anchor, items, paste, target)
+}
+
+pub fn selection_menu(anchor: (f32, f32)) -> senin_ui::ContextMenu<Command> {
+    file_menu(
+        anchor,
+        &[Command::Cut, Command::Copy, Command::Trash],
+        false,
+        true,
+    )
+}
+
+fn file_menu(
+    anchor: (f32, f32),
+    items: &[Command],
+    paste: bool,
+    target: bool,
+) -> senin_ui::ContextMenu<Command> {
+    senin_ui::ContextMenu::new(
+        anchor,
+        items
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(index, action)| senin_ui::MenuItem {
+                action,
+                label: action.label().into(),
+                shortcut: action.shortcut(),
+                enabled: action != Command::Paste || paste,
+                starts_group: index != 0
+                    && (matches!(action, Command::Paste if !target)
+                        || matches!(action, Command::Cut | Command::Trash | Command::Refresh)),
+            }),
+    )
+}
+
+pub fn shortcut(key: senin_display::Key, modifiers: senin_display::Modifiers) -> Option<Command> {
+    use senin_display::{Key, NamedKey};
+    if modifiers.alt || modifiers.logo {
+        return None;
+    }
+    match (key, modifiers.ctrl, modifiers.shift) {
+        (Key::Text('c' | 'C'), true, false) => Some(Command::Copy),
+        (Key::Text('x' | 'X'), true, false) => Some(Command::Cut),
+        (Key::Text('v' | 'V'), true, false) => Some(Command::Paste),
+        (Key::Text('n' | 'N'), true, true) => Some(Command::NewFolder),
+        (Key::Named(NamedKey::F2), false, false) => Some(Command::Rename),
+        (Key::Named(NamedKey::F5), false, false) => Some(Command::Refresh),
+        (Key::Named(NamedKey::Delete), false, false) => Some(Command::Trash),
+        _ => None,
+    }
+}
+
+pub fn commands(item: bool) -> &'static [Command] {
+    use Command::*;
+    if item {
+        &[Open, Rename, Cut, Copy, Paste, Trash, Terminal]
+    } else {
+        &[NewFile, NewFolder, Paste, Refresh, Terminal]
+    }
+}
+
+impl Command {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Rename => "Rename…",
+            Self::Cut => "Cut",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::Trash => "Move to Trash",
+            Self::Restore => "Restore",
+            Self::NewFile => "New File…",
+            Self::NewFolder => "New Folder…",
+            Self::Refresh => "Refresh",
+            Self::Terminal => "Open in Terminal",
+        }
+    }
+
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Self::Open => "Enter",
+            Self::Rename => "F2",
+            Self::Cut => "Ctrl+X",
+            Self::Copy => "Ctrl+C",
+            Self::Paste => "Ctrl+V",
+            Self::Trash => "Delete",
+            Self::Refresh => "F5",
+            _ => "",
+        }
+    }
+}
+
+pub enum Operation {
+    Create {
+        parent: PathBuf,
+        name: String,
+        folder: bool,
+    },
+    Rename {
+        source: PathBuf,
+        name: String,
+    },
+    Transfer {
+        sources: Vec<PathBuf>,
+        directory: PathBuf,
+        cut: bool,
+    },
+    Mark {
+        paths: Vec<PathBuf>,
+        cut: bool,
+    },
+    Paste(PathBuf),
+    Trash(Vec<PathBuf>),
+    Restore(PathBuf),
+}
+
+impl Operation {
+    pub fn run(self, socket: &Path) -> io::Result<&'static str> {
+        match self {
+            Self::Create {
+                parent,
+                name,
+                folder,
+            } => {
+                let path = named(&parent, &name)?;
+                if folder {
+                    fs::create_dir(path)?;
+                    Ok("Folder created")
+                } else {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(path)?;
+                    Ok("File created")
+                }
+            }
+            Self::Rename { source, name } => {
+                let parent = source.parent().ok_or_else(invalid_path)?;
+                let target = named(parent, &name)?;
+                if target != source {
+                    rename(&source, &target)?;
+                }
+                Ok("Renamed")
+            }
+            Self::Transfer {
+                mut sources,
+                directory,
+                cut,
+            } => apply_paths(&mut sources, |path| transfer(path, &directory, cut)),
+            Self::Mark { paths, cut } => clipboard(socket, |state| {
+                write_clipboard(state, &paths, cut)?;
+                Ok(if cut {
+                    "Cut. Choose a destination and paste."
+                } else {
+                    "Copied"
+                })
+            }),
+            Self::Paste(directory) => clipboard(socket, |state| {
+                let mut bytes = Vec::new();
+                let file = fs::File::open(state).map_err(|err| {
+                    if err.kind() == ErrorKind::NotFound {
+                        io::Error::other("There is no file to paste")
+                    } else {
+                        err
+                    }
+                })?;
+                file.take(MAX_CLIPBOARD + 1).read_to_end(&mut bytes)?;
+                if !(2..=MAX_CLIPBOARD as usize).contains(&bytes.len()) || bytes[0] > 1 {
+                    return Err(invalid_path());
+                }
+                let cut = bytes[0] == 1;
+                let mut paths: Vec<PathBuf> = bytes[1..]
+                    .split(|&byte| byte == 0)
+                    .map(|path| std::ffi::OsStr::from_bytes(path).into())
+                    .collect();
+                if paths.iter().any(|path| !path.is_absolute()) {
+                    return Err(invalid_path());
+                }
+                let count = paths.len();
+                let result = apply_paths(&mut paths, |path| transfer(path, &directory, cut));
+                if cut && paths.len() < count {
+                    if paths.is_empty() {
+                        fs::remove_file(state)?;
+                    } else {
+                        write_clipboard(state, &paths, cut)?;
+                    }
+                }
+                result
+            }),
+            Self::Trash(mut paths) => {
+                apply_paths(&mut paths, |path| trash(path).map(|()| "Moved to Trash"))
+            }
+            Self::Restore(source) => {
+                restore(&source)?;
+                Ok("Restored")
+            }
+        }
+    }
+}
+
+pub fn named(parent: &Path, name: &str) -> io::Result<PathBuf> {
+    let name = name.trim();
+    if name.contains('/')
+        || !matches!(
+            Path::new(name).components().next(),
+            Some(std::path::Component::Normal(_))
+        )
+    {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "Enter a valid name",
+        ));
+    }
+    Ok(parent.join(name))
+}
+
+pub fn clear_clipboard(socket: &Path) {
+    for extension in ["files-clipboard", "files-clipboard-lock"] {
+        let _ = fs::remove_file(socket.with_extension(extension));
+    }
+}
+
+fn clipboard<T>(socket: &Path, access: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(socket.with_extension("files-clipboard-lock"))?;
+    flock(&lock, FlockOperation::LockExclusive)?;
+    access(&socket.with_extension("files-clipboard"))
+}
+
+const MAX_CLIPBOARD: u64 = 1024 * 1024;
+
+fn write_clipboard(state: &Path, paths: &[PathBuf], cut: bool) -> io::Result<()> {
+    let mut bytes = vec![u8::from(cut)];
+    for (index, path) in paths.iter().enumerate() {
+        if index != 0 {
+            bytes.push(0);
+        }
+        bytes.extend(path.as_os_str().as_bytes());
+    }
+    if bytes.len() < 2 || bytes.len() as u64 > MAX_CLIPBOARD {
+        return Err(invalid_path());
+    }
+    let staging = Temporary::create(state.parent().ok_or_else(invalid_path)?)?;
+    let entry = staging.0.join("clipboard");
+    fs::write(&entry, bytes)?;
+    fs::rename(entry, state)
+}
+
+fn apply_paths(
+    paths: &mut Vec<PathBuf>,
+    mut action: impl FnMut(&Path) -> io::Result<&'static str>,
+) -> io::Result<&'static str> {
+    let count = paths.len();
+    let mut message = "No items selected";
+    let mut failure = None;
+    paths.retain(|path| match action(path) {
+        Ok(status) => {
+            message = status;
+            false
+        }
+        Err(error) => {
+            failure.get_or_insert(error);
+            true
+        }
+    });
+    match failure {
+        Some(error) if paths.len() < count => Err(io::Error::other(format!(
+            "{} of {count} completed. {error}",
+            count - paths.len()
+        ))),
+        Some(error) => Err(error),
+        None => Ok(message),
+    }
+}
+
+fn transfer(path: &Path, directory: &Path, cut: bool) -> io::Result<&'static str> {
+    let filename = path.file_name().ok_or_else(invalid_path)?;
+    let target = directory.join(filename);
+    if cut {
+        if fs::canonicalize(directory)?
+            == fs::canonicalize(path.parent().ok_or_else(invalid_path)?)?
+        {
+            return Ok("Already in this folder");
+        }
+        move_path(path, &target)?;
+        Ok("Moved")
+    } else {
+        let directory = fs::canonicalize(directory)?;
+        let stem = path.file_stem().unwrap_or(filename);
+        let same_folder = directory == fs::canonicalize(path.parent().ok_or_else(invalid_path)?)?;
+        let target = if same_folder {
+            let mut name = stem.to_os_string();
+            name.push(" copy");
+            if let Some(extension) = path.extension() {
+                name.push(".");
+                name.push(extension);
+            }
+            directory.join(name)
+        } else {
+            target
+        };
+        copy_path(path, &target)?;
+        Ok("Copied")
+    }
+}
+
+fn rename(source: &Path, target: &Path) -> io::Result<()> {
+    renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE).map_err(Into::into)
+}
+
+fn move_path(source: &Path, target: &Path) -> io::Result<()> {
+    match rename(source, target) {
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            copy_path(source, target)?;
+            let remove = if fs::symlink_metadata(source)?.is_dir() {
+                fs::remove_dir_all(source)
+            } else {
+                fs::remove_file(source)
+            };
+            remove.map_err(|error| {
+                io::Error::other(format!(
+                    "The copy was saved. Could not remove the source: {error}"
+                ))
+            })
+        }
+        result => result,
+    }
+}
+
+fn copy_path(source: &Path, target: &Path) -> io::Result<()> {
+    let parent = fs::canonicalize(target.parent().ok_or_else(invalid_path)?)?;
+    if fs::symlink_metadata(source)?.is_dir() && parent.starts_with(fs::canonicalize(source)?) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "A folder cannot be copied into itself",
+        ));
+    }
+    let temporary = Temporary::create(&parent)?;
+    let staged = temporary.0.join("item");
+    copy_tree(source, &staged)?;
+    rename(
+        &staged,
+        &parent.join(target.file_name().ok_or_else(invalid_path)?),
+    )
+}
+
+fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.is_symlink() {
+        symlink(fs::read_link(source)?, target)?;
+    } else if metadata.is_dir() {
+        fs::create_dir(target)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &target.join(entry.file_name()))?;
+        }
+        fs::set_permissions(
+            target,
+            fs::Permissions::from_mode(metadata.permissions().mode() & 0o777),
+        )?;
+    } else if metadata.is_file() {
+        fs::copy(source, target)?;
+        fs::set_permissions(
+            target,
+            fs::Permissions::from_mode(metadata.permissions().mode() & 0o777),
+        )?;
+    } else {
+        return Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "This file type cannot be copied",
+        ));
+    }
+    Ok(())
+}
+
+struct Temporary(PathBuf);
+
+impl Temporary {
+    fn create(parent: &Path) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(".senin-transfer-{}-{n}", std::process::id()));
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn trash_root() -> Option<PathBuf> {
+    env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .map(|home| home.join("Trash"))
+}
+
+pub fn trash_directory(root: &Path) -> io::Result<PathBuf> {
+    let files = root.join("files");
+    for path in [&files, &root.join("info")] {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+    }
+    Ok(files)
+}
+
+fn trash(source: &Path) -> io::Result<()> {
+    let filename = source.file_name().ok_or_else(invalid_path)?;
+    let parent = fs::canonicalize(source.parent().ok_or_else(invalid_path)?)?;
+    let absolute = parent.join(filename);
+    let root = trash_root().ok_or_else(invalid_path)?;
+    let files = trash_directory(&root)?;
+    if absolute.starts_with(fs::canonicalize(&root)?) {
+        return Err(io::Error::other("This item is already in Trash"));
+    }
+    let info = root.join("info");
+    let mut escaped = String::new();
+    for &byte in absolute.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            escaped.push(char::from(byte));
+        } else {
+            escaped.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    let date = deletion_date()?;
+    for index in 0..10_000 {
+        let bytes = filename.as_bytes();
+        let mut name = std::ffi::OsString::from_vec(bytes[..bytes.len().min(236)].to_vec());
+        if index != 0 {
+            name.push(format!(".{index}"));
+        }
+        let mut record = name.clone();
+        record.push(".trashinfo");
+        let record = info.join(record);
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&record)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let target = files.join(name);
+        let result = writeln!(file, "[Trash Info]\nPath={escaped}\nDeletionDate={date}")
+            .and_then(|_| file.sync_all())
+            .and_then(|_| move_path(&absolute, &target));
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                if !target.exists() || error.kind() == ErrorKind::AlreadyExists {
+                    let _ = fs::remove_file(&record);
+                }
+                if error.kind() != ErrorKind::AlreadyExists {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Err(io::Error::new(
+        ErrorKind::AlreadyExists,
+        "Trash has too many items with this name",
+    ))
+}
+
+fn restore(source: &Path) -> io::Result<()> {
+    let root = trash_root().ok_or_else(invalid_path)?;
+    let files = fs::canonicalize(root.join("files"))?;
+    if fs::canonicalize(source.parent().ok_or_else(invalid_path)?)? != files {
+        return Err(invalid_path());
+    }
+    let mut name = source.file_name().ok_or_else(invalid_path)?.to_os_string();
+    name.push(".trashinfo");
+    let record = root.join("info").join(name);
+    let mut metadata = String::new();
+    fs::File::open(&record)?
+        .take(8193)
+        .read_to_string(&mut metadata)?;
+    if metadata.len() > 8192 || metadata.lines().next() != Some("[Trash Info]") {
+        return Err(io::Error::other("Trash location is missing or invalid"));
+    }
+    let encoded = metadata
+        .lines()
+        .find_map(|line| line.strip_prefix("Path="))
+        .ok_or_else(invalid_path)?;
+    let mut bytes = encoded.bytes();
+    let mut decoded = Vec::new();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = bytes
+                .next()
+                .and_then(|byte| (byte as char).to_digit(16))
+                .ok_or_else(invalid_path)?;
+            let low = bytes
+                .next()
+                .and_then(|byte| (byte as char).to_digit(16))
+                .ok_or_else(invalid_path)?;
+            decoded.push((high * 16 + low) as u8);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    let target = PathBuf::from(std::ffi::OsString::from_vec(decoded));
+    if target.file_name().is_none()
+        || target
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(invalid_path());
+    }
+    let target = if target.is_absolute() {
+        target
+    } else {
+        root.parent().ok_or_else(invalid_path)?.join(target)
+    };
+    move_path(source, &target)?;
+    fs::remove_file(record)
+}
+
+fn deletion_date() -> io::Result<String> {
+    let mut time = std::mem::MaybeUninit::uninit();
+    let mut date = [0; 24];
+    // Both libc calls write into the local buffers for this thread.
+    let size = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        if libc::localtime_r(&now, time.as_mut_ptr()).is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        libc::strftime(
+            date.as_mut_ptr().cast(),
+            date.len(),
+            c"%Y-%m-%dT%H:%M:%S".as_ptr(),
+            time.as_ptr(),
+        )
+    };
+    if size == 0 {
+        return Err(io::Error::other("Could not format the deletion date"));
+    }
+    Ok(String::from_utf8_lossy(&date[..size]).into_owned())
+}
+
+fn invalid_path() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "Choose a valid file or folder")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_stay_inside_the_destination() {
+        for invalid in ["", ".", "..", "../outside", "/absolute", "subfolder/child"] {
+            assert_eq!(
+                named(Path::new("/unused"), invalid).unwrap_err().kind(),
+                ErrorKind::InvalidInput
+            );
+        }
+    }
+
+    #[test]
+    fn cut_and_paste_never_overwrite_an_existing_file() -> io::Result<()> {
+        let workspace = Temporary::create(&env::temp_dir())?;
+        let socket = workspace.0.join("senin.sock");
+        let source = workspace.0.join("test.txt");
+        let folder = workspace.0.join("folder");
+        let target = folder.join("test.txt");
+        fs::create_dir(&folder)?;
+        fs::write(&source, "original")?;
+        fs::write(&target, "existing")?;
+        Operation::Mark {
+            paths: vec![source.clone()],
+            cut: true,
+        }
+        .run(&socket)?;
+        assert_eq!(
+            Operation::Paste(folder.clone())
+                .run(&socket)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(&source)?, "original");
+        assert_eq!(fs::read_to_string(&target)?, "existing");
+        fs::remove_file(&target)?;
+        Operation::Paste(folder).run(&socket)?;
+        assert_eq!(fs::read_to_string(&target)?, "original");
+        assert!(!source.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn folder_copies_reject_a_destination_inside_the_source() -> io::Result<()> {
+        let workspace = Temporary::create(&env::temp_dir())?;
+        let source = workspace.0.join("parent");
+        let child = source.join("child");
+        fs::create_dir_all(&child)?;
+        assert_eq!(
+            copy_path(&source, &child.join("parent"))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::read_dir(child)?.count(), 0);
+        Ok(())
+    }
+}

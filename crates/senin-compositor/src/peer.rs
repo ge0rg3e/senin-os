@@ -1,0 +1,180 @@
+use std::{
+    io::{self, Write},
+    os::unix::net::UnixStream,
+    time::{Duration, Instant},
+};
+
+use rustix::event::{PollFd, PollFlags};
+use senin_display::{
+    Configure, Event, Request, RequestReader, WindowAction, CLIENT_DECORATIONS_VERSION,
+    CONTEXT_MENU_VERSION, FILE_DROP_VERSION, MAX_DROP_BYTES, VERSION,
+};
+
+use crate::{
+    geometry::Size,
+    render::{rgb, Surface},
+    shell::App,
+};
+
+const MAX_PENDING_EVENTS: usize = 8192 + MAX_DROP_BYTES;
+const READ_BUDGET: usize = 1024 * 1024;
+
+pub(crate) struct Peer {
+    stream: UnixStream,
+    reader: RequestReader,
+    connected: Instant,
+    events: Vec<u8>,
+    sent: usize,
+    dropped: bool,
+    pub title: String,
+    pub app: Option<App>,
+    pub decorated: bool,
+    pub context_input: bool,
+    pub file_drop: bool,
+    pub config: Option<Configure>,
+    pub frame: Option<Surface>,
+}
+
+impl Peer {
+    pub fn poll_fd(&self) -> PollFd<'_> {
+        let mut flags = PollFlags::IN;
+        if self.sent < self.events.len() {
+            flags |= PollFlags::OUT;
+        }
+        PollFd::new(&self.stream, flags)
+    }
+
+    pub fn new(stream: UnixStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        let app = rustix::net::sockopt::socket_peercred(&stream)
+            .ok()
+            .and_then(|peer| {
+                let executable =
+                    std::fs::read_link(format!("/proc/{}/exe", peer.pid.as_raw_pid())).ok()?;
+                App::from_native_executable(executable.file_name()?)
+            });
+        Ok(Self {
+            stream,
+            reader: RequestReader::default(),
+            connected: Instant::now(),
+            events: Vec::new(),
+            sent: 0,
+            dropped: false,
+            title: "Application".into(),
+            app,
+            decorated: false,
+            context_input: false,
+            file_drop: false,
+            config: None,
+            frame: None,
+        })
+    }
+
+    pub fn send(&mut self, event: Event) {
+        let bytes = event.encode();
+        if self.events.len() + bytes.len() > MAX_PENDING_EVENTS {
+            self.dropped = true;
+        } else {
+            self.events.extend(bytes);
+        }
+    }
+
+    pub fn configure(&mut self, size: Size) {
+        let (width, height) = (size.w as u32, size.h as u32);
+        if self
+            .config
+            .is_some_and(|config| (config.width, config.height) == (width, height))
+        {
+            return;
+        }
+        let serial = self
+            .config
+            .map_or(1, |config| config.serial.wrapping_add(1));
+        let config = Configure {
+            serial,
+            width,
+            height,
+        };
+        self.config = Some(config);
+        self.send(Event::Configure(config));
+    }
+
+    pub fn poll(
+        &mut self,
+        size: Size,
+        client_size: Size,
+    ) -> io::Result<(bool, Option<WindowAction>)> {
+        if self.dropped
+            || (self.config.is_none() && self.connected.elapsed() > Duration::from_secs(5))
+        {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.flush()?;
+        let mut changed = false;
+        let mut action = None;
+        let mut budget = READ_BUDGET;
+        for _ in 0..64 {
+            if !self.reader.receive(&mut self.stream, &mut budget)? {
+                break;
+            }
+            match (self.config, self.reader.request()?) {
+                (None, Request::Hello(VERSION)) => self.configure(size),
+                (
+                    None,
+                    Request::Hello(
+                        version @ (CLIENT_DECORATIONS_VERSION
+                        | CONTEXT_MENU_VERSION
+                        | FILE_DROP_VERSION),
+                    ),
+                ) => {
+                    self.decorated = true;
+                    self.context_input = version >= CONTEXT_MENU_VERSION;
+                    self.file_drop = version == FILE_DROP_VERSION;
+                    self.configure(client_size);
+                }
+                (Some(_), Request::Title(title)) => {
+                    self.title = title.chars().filter(|ch| !ch.is_control()).collect();
+                    changed = true;
+                }
+                (Some(config), Request::Present { serial, pixels }) if serial == config.serial => {
+                    if Some(pixels.len()) != config.byte_len() {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    let frame = self.frame.get_or_insert_with(Default::default);
+                    frame.size = (config.width as i32, config.height as i32).into();
+                    frame.revision = frame.revision.wrapping_add(1);
+                    frame.pixels.clear();
+                    frame
+                        .pixels
+                        .extend(pixels.chunks_exact(4).map(|p| rgb(p[0], p[1], p[2])));
+                    changed = true;
+                }
+                (Some(config), Request::Present { serial, .. })
+                    if config.serial.wrapping_sub(serial) < u32::MAX / 2 => {}
+                (Some(_), Request::Window(command)) if self.decorated => action = Some(command),
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            }
+            self.reader.reset();
+            if action.is_some() {
+                break;
+            }
+        }
+        self.flush()?;
+        Ok((changed, action))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        while self.sent < self.events.len() {
+            match self.stream.write(&self.events[self.sent..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => self.sent += n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return Err(error),
+            }
+        }
+        self.events.clear();
+        self.sent = 0;
+        Ok(())
+    }
+}

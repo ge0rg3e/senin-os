@@ -1,0 +1,484 @@
+use std::{
+    os::fd::{AsFd, BorrowedFd},
+    sync::mpsc::Receiver,
+    time::Duration,
+};
+
+use senin_display::{Key, Modifiers, NamedKey, MAX_HEIGHT, MAX_WIDTH};
+use x11rb::{
+    connection::{Connection, RequestConnection},
+    protocol::{randr, xproto::*, Event},
+    rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
+    COPY_FROM_PARENT,
+};
+
+use crate::{
+    geometry::{Point, Rectangle, Size},
+    state::Desktop,
+    Error,
+};
+
+mod compat;
+mod egl;
+mod gpu;
+mod present;
+use present::Presentation;
+
+const DEFAULT_HZ: f64 = 60.0;
+
+/// A nested test output. Native clients communicate only with Senin's socket.
+pub(crate) struct Host {
+    connection: RustConnection,
+    window: u32,
+    root: u32,
+    gc: u32,
+    depth: u8,
+    protocols: Atom,
+    delete: Atom,
+    min_keycode: u8,
+    keysyms_per_code: usize,
+    keysyms: Vec<u32>,
+    randr: bool,
+    gpu: Option<gpu::Renderer>,
+    brave_updates: Option<Receiver<Option<u32>>>,
+    pub frame_interval: Duration,
+    presentation: Presentation,
+    pub size: Size,
+}
+
+impl Host {
+    pub fn new(session: bool) -> Result<Self, Error> {
+        let (connection, screen_number) = x11rb::connect(None)?;
+        let setup = connection.setup();
+        let screen = &setup.roots[screen_number];
+        let depth = screen.root_depth;
+        let order = if cfg!(target_endian = "little") {
+            ImageOrder::LSB_FIRST
+        } else {
+            ImageOrder::MSB_FIRST
+        };
+        let supported_format = setup.pixmap_formats.iter().any(|format| {
+            format.depth == depth && format.bits_per_pixel == 32 && format.scanline_pad == 32
+        });
+        let supported_visual = screen
+            .allowed_depths
+            .iter()
+            .flat_map(|depth| &depth.visuals)
+            .any(|visual| {
+                visual.visual_id == screen.root_visual
+                    && visual.class == VisualClass::TRUE_COLOR
+                    && (visual.red_mask, visual.green_mask, visual.blue_mask)
+                        == (0xff0000, 0x00ff00, 0x0000ff)
+            });
+        if !supported_format || !supported_visual || setup.image_byte_order != order {
+            return Err(
+                "the X11 preview requires a native-endian, 32-bit RGB framebuffer layout".into(),
+            );
+        }
+        let size = if session {
+            output_size(screen.width_in_pixels, screen.height_in_pixels)
+        } else {
+            output_size(
+                screen.width_in_pixels.saturating_sub(48).clamp(1, 1200),
+                screen.height_in_pixels.saturating_sub(80).clamp(1, 800),
+            )
+        };
+        let window = connection.generate_id()?;
+        let gc = connection.generate_id()?;
+        connection
+            .create_window(
+                COPY_FROM_PARENT as u8,
+                window,
+                screen.root,
+                0,
+                0,
+                size.w as u16,
+                size.h as u16,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                COPY_FROM_PARENT,
+                &CreateWindowAux::new()
+                    .background_pixel(screen.black_pixel)
+                    .event_mask(
+                        EventMask::EXPOSURE
+                            | EventMask::STRUCTURE_NOTIFY
+                            | EventMask::FOCUS_CHANGE
+                            | EventMask::ENTER_WINDOW
+                            | EventMask::LEAVE_WINDOW
+                            | EventMask::POINTER_MOTION
+                            | EventMask::BUTTON_PRESS
+                            | EventMask::BUTTON_RELEASE
+                            | EventMask::KEY_PRESS,
+                    ),
+            )?
+            .check()?;
+        connection
+            .create_gc(gc, window, &CreateGCAux::new().graphics_exposures(0))?
+            .check()?;
+        let atom = |name| -> Result<Atom, Error> {
+            Ok(connection.intern_atom(false, name)?.reply()?.atom)
+        };
+        let protocols = atom(b"WM_PROTOCOLS")?;
+        let delete = atom(b"WM_DELETE_WINDOW")?;
+        connection.change_property32(
+            PropMode::REPLACE,
+            window,
+            protocols,
+            AtomEnum::ATOM,
+            &[delete],
+        )?;
+        connection.change_property32(
+            PropMode::REPLACE,
+            window,
+            atom(b"_NET_WM_PID")?,
+            AtomEnum::CARDINAL,
+            &[std::process::id()],
+        )?;
+        if session {
+            let motif = atom(b"_MOTIF_WM_HINTS")?;
+            connection.change_property32(
+                PropMode::REPLACE,
+                window,
+                motif,
+                motif,
+                &[2, 0, 0, 0, 0],
+            )?;
+        }
+        connection.change_property8(
+            PropMode::REPLACE,
+            window,
+            AtomEnum::WM_NAME,
+            AtomEnum::STRING,
+            b"Senin Desktop",
+        )?;
+        connection.change_property8(
+            PropMode::REPLACE,
+            window,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            b"senin\0Senin\0",
+        )?;
+        let x11_apps = session && std::env::var_os("SENIN_X11_APPS").is_some();
+        if x11_apps {
+            if let Err(error) = compat::retain_desktop(&connection, window) {
+                tracing::debug!(%error, "could not retain desktop pixels under X11 windows");
+            }
+        }
+        connection.map_window(window)?.check()?;
+        let renderer = std::env::var("SENIN_RENDERER");
+        let gpu = match renderer.as_deref() {
+            Ok("software") => None,
+            mode => match gpu::Renderer::new(window, screen.root_visual, mode == Ok("egl")) {
+                Ok(renderer) => Some(renderer),
+                Err(error) => {
+                    tracing::info!(%error, "using the CPU desktop renderer");
+                    None
+                }
+            },
+        };
+        let min_keycode = setup.min_keycode;
+        let root = screen.root;
+        let mut host = Self {
+            connection,
+            window,
+            root,
+            gc,
+            depth,
+            protocols,
+            delete,
+            min_keycode,
+            keysyms_per_code: 0,
+            keysyms: Vec::new(),
+            randr: false,
+            gpu,
+            brave_updates: None,
+            frame_interval: Duration::from_secs_f64(1.0 / DEFAULT_HZ),
+            presentation: Presentation::default(),
+            size,
+        };
+        host.refresh_keys()?;
+        host.watch_outputs();
+        host.refresh_output();
+        if x11_apps {
+            host.brave_updates = Some(compat::start(window));
+        }
+        Ok(host)
+    }
+
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.connection.stream().as_fd()
+    }
+
+    pub fn renderer_name(&self) -> &str {
+        self.gpu
+            .as_ref()
+            .map_or("CPU/X11", |gpu| gpu.description.as_str())
+    }
+
+    pub fn uses_egl(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    fn watch_outputs(&mut self) {
+        let connection = &self.connection;
+        let version = connection
+            .extension_information(randr::X11_EXTENSION_NAME)
+            .ok()
+            .flatten()
+            .and_then(|_| randr::query_version(connection, 1, 3).ok())
+            .and_then(|request| request.reply().ok());
+        if version.is_some_and(|version| (version.major_version, version.minor_version) >= (1, 3)) {
+            self.randr = randr::select_input(
+                connection,
+                self.root,
+                randr::NotifyMask::SCREEN_CHANGE
+                    | randr::NotifyMask::CRTC_CHANGE
+                    | randr::NotifyMask::OUTPUT_CHANGE,
+            )
+            .ok()
+            .is_some_and(|request| request.check().is_ok());
+        }
+    }
+
+    fn refresh_output(&mut self) {
+        let refresh_hz = self.randr.then(|| self.output_hz()).flatten();
+        let hz = refresh_hz.unwrap_or(DEFAULT_HZ);
+        self.frame_interval = Duration::from_secs_f64(1.0 / hz);
+        tracing::debug!(
+            hz,
+            randr = refresh_hz.is_some(),
+            "nested output frame target"
+        );
+    }
+
+    fn output_hz(&self) -> Option<f64> {
+        let connection = &self.connection;
+        let origin = connection
+            .translate_coordinates(self.window, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        let bounds = Rectangle::new(
+            (i32::from(origin.dst_x), i32::from(origin.dst_y)).into(),
+            self.size,
+        );
+        let resources = randr::get_screen_resources_current(connection, self.root)
+            .ok()?
+            .reply()
+            .ok()?;
+        let active = resources
+            .crtcs
+            .into_iter()
+            .filter_map(|crtc| {
+                let info = randr::get_crtc_info(connection, crtc, resources.config_timestamp)
+                    .ok()?
+                    .reply()
+                    .ok()?;
+                let output = Rectangle::new(
+                    (i32::from(info.x), i32::from(info.y)).into(),
+                    (i32::from(info.width), i32::from(info.height)).into(),
+                );
+                let overlap = bounds.intersection(output)?;
+                let mode = resources.modes.iter().find(|mode| mode.id == info.mode)?;
+                Some((overlap.size.w * overlap.size.h, mode))
+            })
+            .max_by_key(|(overlap, _)| *overlap)?;
+        mode_hz(active.1)
+    }
+
+    fn refresh_keys(&mut self) -> Result<(), Error> {
+        let count = self.connection.setup().max_keycode - self.min_keycode + 1;
+        let reply = self
+            .connection
+            .get_keyboard_mapping(self.min_keycode, count)?
+            .reply()?;
+        self.keysyms_per_code = usize::from(reply.keysyms_per_keycode);
+        self.keysyms = reply.keysyms;
+        Ok(())
+    }
+
+    pub fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
+        if let Some(window) = self
+            .brave_updates
+            .as_ref()
+            .and_then(|updates| updates.try_iter().last())
+        {
+            desktop.set_brave_window(window);
+        }
+        let mut motion: Option<Point> = None;
+        let mut drained = false;
+        let mut output_changed = false;
+        for _ in 0..256 {
+            let Some(event) = self.connection.poll_for_event()? else {
+                drained = true;
+                break;
+            };
+            if let Event::MotionNotify(event) = event {
+                if desktop.drag_window().is_some() || desktop.dragging_desktop_items() {
+                    motion = Some((i32::from(event.event_x), i32::from(event.event_y)).into());
+                    continue;
+                }
+            }
+            if let Some(point) = motion.take() {
+                desktop.motion(point);
+            }
+            match event {
+                Event::Expose(_) => desktop.redraw = true,
+                Event::ConfigureNotify(event) => {
+                    self.size = output_size(event.width, event.height);
+                    desktop.resize(self.size);
+                    output_changed = true;
+                }
+                Event::RandrNotify(_) | Event::RandrScreenChangeNotify(_) => output_changed = true,
+                Event::ClientMessage(event)
+                    if event.type_ == self.protocols
+                        && event.data.as_data32()[0] == self.delete =>
+                {
+                    desktop.running = false
+                }
+                Event::DestroyNotify(event) if event.window == self.window => {
+                    desktop.running = false
+                }
+                Event::FocusOut(_) => desktop.leave(),
+                Event::LeaveNotify(event) if event.mode != NotifyMode::GRAB => desktop.leave(),
+                Event::EnterNotify(event) => {
+                    desktop.motion((i32::from(event.event_x), i32::from(event.event_y)).into())
+                }
+                Event::MotionNotify(event) => {
+                    desktop.motion((i32::from(event.event_x), i32::from(event.event_y)).into())
+                }
+                Event::ButtonPress(event) => {
+                    desktop.motion((i32::from(event.event_x), i32::from(event.event_y)).into());
+                    match event.detail {
+                        1 => desktop.button(true),
+                        3 => desktop.context_menu(),
+                        4 => desktop.scroll(1),
+                        5 => desktop.scroll(-1),
+                        _ => {}
+                    }
+                }
+                Event::ButtonRelease(event) if event.detail == 1 => {
+                    desktop.motion((i32::from(event.event_x), i32::from(event.event_y)).into());
+                    desktop.button(false);
+                }
+                Event::KeyPress(event) => {
+                    if let Some((key, modifiers)) = self.key(event) {
+                        desktop.key(key, modifiers);
+                    }
+                }
+                Event::MappingNotify(_) => self.refresh_keys()?,
+                Event::Error(error) => return Err(format!("X11 request failed: {error:?}").into()),
+                _ => {}
+            }
+            if !desktop.running {
+                break;
+            }
+        }
+        if let Some(point) = motion {
+            desktop.motion(point);
+        }
+        if output_changed && desktop.running {
+            self.refresh_output();
+        }
+        if let Some(window) = desktop.take_brave_activation() {
+            if let Err(error) = compat::focus(&self.connection, self.root, window) {
+                tracing::debug!(%error, "could not focus the X11 browser");
+            }
+        }
+        if let Some(window) = desktop.take_brave_close() {
+            if let Err(error) = compat::close(&self.connection, self.root, window) {
+                tracing::debug!(%error, "could not close the X11 browser window");
+            }
+        }
+        Ok(drained && !output_changed)
+    }
+
+    fn key(&self, event: KeyPressEvent) -> Option<(Key, Modifiers)> {
+        let offset =
+            usize::from(event.detail.checked_sub(self.min_keycode)?) * self.keysyms_per_code;
+        let group = self.keysyms.get(offset..offset + self.keysyms_per_code)?;
+        let normal = *group.first()?;
+        let modifiers = Modifiers {
+            shift: event.state.contains(KeyButMask::SHIFT),
+            ctrl: event.state.contains(KeyButMask::CONTROL),
+            alt: event.state.contains(KeyButMask::MOD1),
+            logo: event.state.contains(KeyButMask::MOD4),
+        };
+        let caps =
+            event.state.contains(KeyButMask::LOCK) && text(normal).is_some_and(char::is_alphabetic);
+        let symbol = if modifiers.shift ^ caps {
+            group
+                .get(1)
+                .copied()
+                .filter(|symbol| *symbol != 0)
+                .unwrap_or(normal)
+        } else {
+            normal
+        };
+        let key = match symbol {
+            0xff1b => NamedKey::Escape,
+            0xff0d | 0xff8d => NamedKey::Enter,
+            0xff08 => NamedKey::Backspace,
+            0xffff => NamedKey::Delete,
+            0xff09 | 0xfe20 => NamedKey::Tab,
+            0xff51 => NamedKey::Left,
+            0xff53 => NamedKey::Right,
+            0xff52 => NamedKey::Up,
+            0xff54 => NamedKey::Down,
+            0xff50 => NamedKey::Home,
+            0xff57 => NamedKey::End,
+            0xffc1 => NamedKey::F4,
+            0xffbf => NamedKey::F2,
+            0xffc2 => NamedKey::F5,
+            0xffc8 => NamedKey::F11,
+            _ => return Some((Key::Text(text(symbol)?), modifiers)),
+        };
+        Some((Key::Named(key), modifiers))
+    }
+}
+
+fn output_size(width: u16, height: u16) -> Size {
+    (
+        i32::from(width).clamp(1, MAX_WIDTH as i32),
+        i32::from(height).clamp(1, MAX_HEIGHT as i32),
+    )
+        .into()
+}
+
+fn mode_hz(mode: &randr::ModeInfo) -> Option<f64> {
+    let pixels = f64::from(mode.htotal) * f64::from(mode.vtotal);
+    let mut hz = f64::from(mode.dot_clock) / pixels;
+    if mode.mode_flags.contains(randr::ModeFlag::INTERLACE) {
+        hz *= 2.0;
+    }
+    if mode.mode_flags.contains(randr::ModeFlag::DOUBLE_SCAN) {
+        hz /= 2.0;
+    }
+    (1.0..=1000.0).contains(&hz).then_some(hz)
+}
+
+fn text(symbol: u32) -> Option<char> {
+    match symbol {
+        0x20..=0x7e | 0xa0..=0xff => char::from_u32(symbol),
+        0x01000100..=0x0110ffff => char::from_u32(symbol & 0x00ff_ffff),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_reported_refresh_timing_above_sixty_hz() {
+        let mode = randr::ModeInfo {
+            dot_clock: 297_000_000,
+            htotal: 2200,
+            vtotal: 1125,
+            ..Default::default()
+        };
+        assert_eq!(mode_hz(&mode), Some(120.0));
+        assert_eq!(mode_hz(&randr::ModeInfo::default()), None);
+    }
+}

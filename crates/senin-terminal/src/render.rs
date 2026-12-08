@@ -1,0 +1,272 @@
+use std::{collections::HashMap, fs, num::NonZeroU16};
+
+use fontdue::{Font, Metrics};
+use portable_pty::PtySize;
+use senin_display::Configure;
+use senin_ui::{WindowControls, HEADER_HEIGHT};
+use vt100::{Color, CursorStyle, Screen};
+
+use crate::Error;
+
+type Rgb = [u8; 3];
+const BACKGROUND: Rgb = [17, 23, 25];
+const FOREGROUND: Rgb = [226, 235, 232];
+const CURSOR: Rgb = [155, 216, 192];
+const CELL_WIDTH: usize = 10;
+const CELL_HEIGHT: usize = 21;
+const INSET: usize = 14;
+const FONT_SIZE: f32 = 15.0;
+const HEADER: usize = HEADER_HEIGHT as usize;
+
+pub(crate) struct Grid {
+    pub rows: NonZeroU16,
+    pub cols: NonZeroU16,
+}
+
+impl Grid {
+    pub fn from_config(config: Configure) -> Self {
+        let length = |pixels: u32, cell, minimum| {
+            let cells = ((pixels as usize).saturating_sub(INSET * 2) / cell) as u16;
+            NonZeroU16::new(cells.max(minimum)).unwrap()
+        };
+        Self {
+            rows: length(config.height.saturating_sub(HEADER as u32), CELL_HEIGHT, 1),
+            cols: length(config.width, CELL_WIDTH, 2),
+        }
+    }
+
+    pub fn pty_size(&self) -> PtySize {
+        PtySize {
+            rows: self.rows.get(),
+            cols: self.cols.get(),
+            pixel_width: self.cols.get() * CELL_WIDTH as u16,
+            pixel_height: self.rows.get() * CELL_HEIGHT as u16,
+        }
+    }
+}
+
+pub(crate) struct Renderer {
+    fonts: [Font; 4],
+    glyphs: HashMap<(char, usize), (Metrics, Vec<u8>)>,
+    frame: Frame,
+}
+
+impl Renderer {
+    pub fn new() -> Result<Self, Error> {
+        let load = |suffix| -> Result<_, Error> {
+            let path = format!("/usr/share/fonts/truetype/dejavu/DejaVuSansMono{suffix}.ttf");
+            Ok(Font::from_bytes(fs::read(path)?, Default::default())?)
+        };
+        Ok(Self {
+            fonts: [
+                load("")?,
+                load("-Bold")?,
+                load("-Oblique")?,
+                load("-BoldOblique")?,
+            ],
+            glyphs: HashMap::new(),
+            frame: Frame::default(),
+        })
+    }
+
+    pub fn draw(
+        &mut self,
+        config: Configure,
+        screen: &Screen,
+        focused: bool,
+        chrome: &WindowControls,
+    ) -> &[u8] {
+        self.frame.w = config.width as usize;
+        self.frame.h = config.height as usize;
+        self.frame
+            .pixels
+            .resize(self.frame.w * self.frame.h, rgba(BACKGROUND));
+        self.frame.pixels.fill(rgba(BACKGROUND));
+        let (rows, cols) = screen.size();
+        let style = screen.cursor_style();
+        let cursor =
+            (!screen.hide_cursor() && screen.scrollback() == 0).then(|| screen.cursor_position());
+        for row in 0..rows.get() {
+            for col in 0..cols.get() {
+                let Some(cell) = screen.cell(row, col) else {
+                    continue;
+                };
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                let x = INSET + usize::from(col) * CELL_WIDTH;
+                let y = HEADER + INSET + usize::from(row) * CELL_HEIGHT;
+                let width = CELL_WIDTH * if cell.is_wide() { 2 } else { 1 };
+                let mut fg = color(cell.fgcolor(), FOREGROUND);
+                let mut bg = color(cell.bgcolor(), BACKGROUND);
+                if cell.inverse() {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                if cell.dim() {
+                    fg = blend(bg, fg, 165);
+                }
+                let at_cursor = cursor == Some((row, col));
+                let cursor_block = at_cursor
+                    && focused
+                    && matches!(
+                        style,
+                        CursorStyle::Default | CursorStyle::BlinkBlock | CursorStyle::SteadyBlock
+                    );
+                if cursor_block {
+                    (fg, bg) = (BACKGROUND, CURSOR);
+                }
+                if bg != BACKGROUND {
+                    self.frame.rect(x, y, width, CELL_HEIGHT, bg);
+                }
+                let face = usize::from(cell.bold()) + 2 * usize::from(cell.italic());
+                for ch in cell.contents().chars() {
+                    let key = (ch, face);
+                    if self.glyphs.len() >= 2048 && !self.glyphs.contains_key(&key) {
+                        self.glyphs.clear();
+                    }
+                    let glyph = self
+                        .glyphs
+                        .entry(key)
+                        .or_insert_with(|| self.fonts[face].rasterize(ch, FONT_SIZE));
+                    self.frame.glyph((x, y), width, glyph, fg);
+                }
+                if cell.underline() {
+                    self.frame.rect(x, y + CELL_HEIGHT - 3, width, 1, fg);
+                }
+                if at_cursor && !cursor_block {
+                    if focused
+                        && matches!(
+                            style,
+                            CursorStyle::BlinkVerticalBar | CursorStyle::SteadyVerticalBar
+                        )
+                    {
+                        self.frame.rect(x, y + 2, 2, CELL_HEIGHT - 4, CURSOR);
+                    } else {
+                        self.frame.rect(x, y + CELL_HEIGHT - 2, width, 2, CURSOR);
+                    }
+                }
+            }
+        }
+        let offset = screen.scrollback();
+        if offset != 0 {
+            let history = screen.scrollback_len().max(offset);
+            let height = self.frame.h.saturating_sub(HEADER + INSET * 2);
+            let total = history + usize::from(rows.get());
+            let thumb = (height * usize::from(rows.get()) / total)
+                .max(10)
+                .min(height);
+            let y = HEADER + INSET + (height - thumb) * (history - offset) / history;
+            self.frame
+                .rect(self.frame.w.saturating_sub(6), y, 2, thumb, [81, 117, 110]);
+        }
+        self.frame.rect(0, 0, self.frame.w, HEADER, [32, 36, 43]);
+        self.frame
+            .rect(0, HEADER - 1, self.frame.w, 1, [48, 55, 67]);
+        for (index, ch) in "Terminal".chars().enumerate() {
+            let glyph = self
+                .glyphs
+                .entry((ch, 0))
+                .or_insert_with(|| self.fonts[0].rasterize(ch, FONT_SIZE));
+            self.frame.glyph(
+                (INSET + index * CELL_WIDTH, (HEADER - CELL_HEIGHT) / 2),
+                CELL_WIDTH,
+                glyph,
+                FOREGROUND,
+            );
+        }
+        chrome.paint(
+            bytemuck::cast_slice_mut(&mut self.frame.pixels),
+            config.width,
+            config.height,
+        );
+        bytemuck::cast_slice(&self.frame.pixels)
+    }
+}
+
+#[derive(Default)]
+struct Frame {
+    w: usize,
+    h: usize,
+    pixels: Vec<[u8; 4]>,
+}
+
+impl Frame {
+    fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: Rgb) {
+        let right = (x + w).min(self.w);
+        if x >= right {
+            return;
+        }
+        for row in y..(y + h).min(self.h) {
+            self.pixels[row * self.w + x..row * self.w + right].fill(rgba(color));
+        }
+    }
+
+    fn glyph(
+        &mut self,
+        (x, y): (usize, usize),
+        width: usize,
+        glyph: &(Metrics, Vec<u8>),
+        color: Rgb,
+    ) {
+        let (metrics, mask) = glyph;
+        let left = x as i32 + metrics.xmin;
+        let top = (y + CELL_HEIGHT - 5) as i32 - metrics.ymin - metrics.height as i32;
+        let right = (x + width).min(self.w) as i32;
+        for (index, &coverage) in mask.iter().enumerate().filter(|(_, alpha)| **alpha != 0) {
+            let gx = left + (index % metrics.width) as i32;
+            let gy = top + (index / metrics.width) as i32;
+            if gx >= x as i32
+                && gx < right
+                && gy >= y as i32
+                && gy < (y + CELL_HEIGHT).min(self.h) as i32
+            {
+                let pixel = &mut self.pixels[gy as usize * self.w + gx as usize];
+                *pixel = rgba(blend([pixel[0], pixel[1], pixel[2]], color, coverage));
+            }
+        }
+    }
+}
+
+fn color(color: Color, default: Rgb) -> Rgb {
+    const ANSI: [Rgb; 16] = [
+        [24, 31, 33],
+        [224, 120, 115],
+        [150, 200, 145],
+        [225, 185, 112],
+        [135, 174, 226],
+        [194, 149, 220],
+        [135, 202, 195],
+        [213, 223, 220],
+        [119, 133, 134],
+        [246, 155, 149],
+        [180, 226, 172],
+        [247, 215, 150],
+        [168, 201, 246],
+        [221, 181, 243],
+        [172, 230, 219],
+        [242, 247, 245],
+    ];
+    match color {
+        Color::Default => default,
+        Color::Rgb(r, g, b) => [r, g, b],
+        Color::Idx(index @ 0..=15) => ANSI[usize::from(index)],
+        Color::Idx(index @ 16..=231) => {
+            let cube = index - 16;
+            let levels = [0, 95, 135, 175, 215, 255];
+            [cube / 36, (cube / 6) % 6, cube % 6].map(|component| levels[usize::from(component)])
+        }
+        Color::Idx(index) => [8 + (index - 232) * 10; 3],
+    }
+}
+
+fn rgba([r, g, b]: Rgb) -> [u8; 4] {
+    [r, g, b, 255]
+}
+
+fn blend(background: Rgb, foreground: Rgb, alpha: u8) -> Rgb {
+    let alpha = u16::from(alpha);
+    std::array::from_fn(|index| {
+        ((u16::from(background[index]) * (255 - alpha) + u16::from(foreground[index]) * alpha)
+            / 255) as u8
+    })
+}

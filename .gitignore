@@ -1,0 +1,19 @@
+# Cargo build output
+/target/
+
+# Local VM builds, disks, and tooling
+/dist/
+/.work/
+*.qcow2
+vmlinuz
+initrd.img
+bootstrap.log
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini

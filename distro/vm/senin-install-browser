@@ -1,0 +1,44 @@
+#!/bin/bash
+set -euo pipefail
+root=$(realpath "${1:?pass the Debian image root}")
+test "$root" != /
+
+repository=https://brave-browser-apt-release.s3.brave.com
+install -d "$root/usr/share/keyrings" "$root/etc/apt/sources.list.d"
+curl --fail --silent --show-error --retry 3 --proto '=https' \
+    "$repository/brave-browser-archive-keyring.gpg" \
+    -o "$root/usr/share/keyrings/brave-browser-archive-keyring.gpg"
+cat > "$root/etc/apt/sources.list.d/brave-browser-release.sources" <<EOF
+Types: deb
+URIs: $repository/
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/brave-browser-archive-keyring.gpg
+EOF
+chroot "$root" apt-get update
+chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    brave-origin openbox xdg-utils
+chroot "$root" test -x /usr/bin/brave-origin
+test -f "$root/usr/share/applications/brave-origin.desktop"
+install -d "$root/etc/xdg/senin" "$root/etc/xdg/gtk-3.0" "$root/etc/xdg/gtk-4.0"
+# Leave native shortcuts available to Senin and use Super+Tab for X11 windows.
+sed -e 's/key="A-Tab"/key="W-Tab"/' \
+    -e 's/key="A-S-Tab"/key="W-S-Tab"/' \
+    -e 's/key="A-F4"/key="C-W-F4"/' \
+    -e 's#<name>Clearlooks</name>#<name>Onyx</name>#' \
+    -e 's#<titleLayout>[^<]*</titleLayout>#<titleLayout>NLIMC</titleLayout>#' \
+    "$root/etc/xdg/openbox/rc.xml" > "$root/etc/xdg/senin/openbox.xml"
+cat > "$root/etc/xdg/gtk-3.0/settings.ini" <<'EOF'
+[Settings]
+gtk-decoration-layout=:minimize,maximize,close
+gtk-application-prefer-dark-theme=true
+EOF
+cp "$root/etc/xdg/gtk-3.0/settings.ini" "$root/etc/xdg/gtk-4.0/settings.ini"
+cat > "$root/etc/xdg/mimeapps.list" <<'EOF'
+[Default Applications]
+text/html=brave-origin.desktop;
+x-scheme-handler/http=brave-origin.desktop;
+x-scheme-handler/https=brave-origin.desktop;
+EOF
+chroot "$root" apt-get clean

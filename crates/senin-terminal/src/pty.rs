@@ -1,0 +1,97 @@
+use std::{
+    env,
+    io::{self, Read, Write},
+    path::PathBuf,
+    sync::mpsc::{self, SyncSender},
+    thread,
+};
+
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
+
+use crate::{Error, Message};
+
+pub(crate) struct Pty {
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    input: SyncSender<Vec<u8>>,
+}
+
+impl Pty {
+    pub fn spawn(size: PtySize, events: SyncSender<Message>) -> Result<Self, Error> {
+        let pair = portable_pty::native_pty_system().openpty(size)?;
+        let mut reader = pair.master.try_clone_reader()?;
+        let mut writer = pair.master.take_writer()?;
+        let shell = env::var_os("SHELL")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/bin/sh".into());
+        let mut command = CommandBuilder::new(shell);
+        command.arg("-i");
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        if let Some(home) = env::args_os()
+            .nth(1)
+            .or_else(|| env::var_os("HOME"))
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir())
+        {
+            command.cwd(home);
+        }
+        let child = pair.slave.spawn_command(command)?;
+        drop(pair.slave);
+
+        thread::spawn(move || {
+            let mut buffer = [0; 8192];
+            let result = loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break Ok(()),
+                    Ok(size) => {
+                        if events
+                            .send(Message::Output(buffer[..size].to_vec()))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => break Err(error),
+                }
+            };
+            let _ = events.send(Message::PtyClosed(result));
+        });
+        let (input, keys) = mpsc::sync_channel::<Vec<u8>>(256);
+        thread::spawn(move || {
+            while let Ok(bytes) = keys.recv() {
+                if writer.write_all(&bytes).is_err() {
+                    break;
+                }
+            }
+        });
+
+        Ok(Self {
+            master: pair.master,
+            child,
+            input,
+        })
+    }
+
+    pub fn resize(&self, size: PtySize) -> Result<(), Error> {
+        self.master.resize(size)?;
+        Ok(())
+    }
+
+    pub fn send(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            // A foreground program can stop reading its PTY. Keep the UI responsive
+            // and bound the backlog instead of blocking on that program.
+            let _ = self.input.try_send(bytes);
+        }
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) && self.child.kill().is_ok() {
+            let _ = self.child.wait();
+        }
+    }
+}

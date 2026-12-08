@@ -1,0 +1,46 @@
+# Debian VM preview
+
+The native preview boots a Debian 13 amd64 kernel and root filesystem. The `senin` preview account starts Xorg on the virtual GPU and opens the Senin desktop. Xorg supplies the preview output and input. Files, Terminal, Editor and Media are native display clients.
+
+## Windows
+
+From the LinuxDistro directory, run the launcher below.
+
+```powershell
+powershell -NoProfile -File .\senin\preview.ps1
+```
+
+The launcher opens the QEMU window maximized and defaults to `dist/senin-vm-window-fixes`. It expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
+
+Pass `-Gpu` to expose an accelerated VirGL device when the host QEMU build supports SDL OpenGL and VirGL. The standard preview uses basic virtio graphics. CPU virtualization is independent and can be changed to software emulation with `-Software`. Run `cat "${SENIN_DISPLAY%.sock}.renderer"` in Senin Terminal to see the active renderer.
+
+The floating taskbar groups the Senin logo, applications, network status, and local date and time. Its width follows the displayed applications. A dot indicates an open window. Click an icon to open or restore its app, or click the focused native app's icon to minimize it. Click the **Senin logo** or press **Ctrl+Shift+Space** to search apps, settings and open windows. The power button in the Start footer opens the **Log out** confirmation. Use **Tab** to focus that button from the keyboard. Type `senin-session` at tty1 to start the desktop again. Files and folders in `~/Desktop` appear on the desktop. Double-click an item or select it and press **Enter** to open it.
+
+Right-click an app in the taskbar or Start menu to show its standard actions and any additional actions listed in its installed `.desktop` entry. **Pin to taskbar** keeps an app visible when closed. Drag application icons over one another to change their order. Pins and order persist across sessions. Window controls in the native apps sit on the right, with Close at the edge.
+
+Right-click a blank area on the desktop or in Files to create a file or folder, refresh the listing, or open a terminal in that directory. Right-click an item to open, rename, copy, cut, or move it to Trash. Use **Ctrl+X**, **Ctrl+C** and **Ctrl+V** to transfer items between the desktop and Files, or drag an item onto a destination folder in the same view. To recover an item, open **Trash** in the Files sidebar, right-click the item and choose **Restore**.
+
+Drag from an empty part of the desktop to select items with a rectangle. Release the mouse button to keep the selection. You can copy, cut, move, or send the selected items to Trash together. Drag from any selected item to drop the group onto an unselected folder.
+
+New desktop items start with **New File** or **New Folder** and focus their name under the icon. **F2** edits an existing name in the same centered field. Press **Enter** to save or **Escape** to keep the current name. The icon follows the pointer during a drag and snaps to an invisible alignment grid that spans the desktop work area. Drop an icon onto a folder or into an open Files window to move it on disk. File operations report errors when they need attention.
+
+Open **Brave Origin** from the dock or launcher. Senin reads the browser's icon from its installed desktop entry. The preview installs the release package from Brave's signed APT repository and registers it for HTTP, HTTPS and HTML. Senin rounds floating X11 windows like Brave's and removes the mask when they maximize or go fullscreen. Use **Super+Tab** to switch between Brave and the Senin desktop. The browser may offer **Proceed with Origin for free** on its first launch.
+
+Click **Terminal** to open a Linux shell in the desktop. Use the mouse wheel to browse terminal output, **Ctrl+C** to interrupt a command, and `exit` to close the terminal.
+
+Search for **Media** to view photos or play clips from a guest path. Clips also open from Files. The VM provides a virtual audio device for Media and the Windows launcher routes it through SDL. Open the **Editor** for text and choose **Appearance** in the launcher to save your shell preferences.
+
+For files on older preview disks, pass the matching image directory with `-ImageDirectory`. The Dawn image is in `dist/senin-vm-dawn` and uses the previous display stack.
+
+## Rebuild in a disposable Debian 13 amd64 builder
+
+Use a builder with debootstrap, e2fsprogs, util-linux, qemu-utils and curl. Build the Senin workspace, then pass the compositor path and a new output directory to the image script. Allow at least 8 GiB under `/var/tmp` and access to Debian and Brave package repositories.
+
+```sh
+cargo build --workspace --locked
+sudo bash distro/vm/build.sh target/debug/senin-compositor /var/tmp/senin-image
+cd /var/tmp/senin-image
+sha256sum -c SHA256SUMS
+```
+
+Copy the three image files and `SHA256SUMS` to `dist/senin-vm-window-fixes` on Windows. The VM uses direct kernel boot. Firmware boot, an installer, authenticated graphical login, OS updates, and direct display hardware have separate acceptance milestones.

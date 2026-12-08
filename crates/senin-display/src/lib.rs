@@ -1,0 +1,461 @@
+//! Senin's native, local display protocol. The desktop owns all window geometry.
+
+use std::io::{self, Read, Write};
+
+pub const DISPLAY_ENV: &str = "SENIN_DISPLAY";
+pub const VERSION: u32 = 1;
+pub const CLIENT_DECORATIONS_VERSION: u32 = 2;
+pub const CONTEXT_MENU_VERSION: u32 = 3;
+pub const FILE_DROP_VERSION: u32 = 4;
+pub const MAX_DROP_BYTES: usize = 64 * 1024;
+pub const MAX_WIDTH: u32 = 2560;
+pub const MAX_HEIGHT: u32 = 1600;
+pub const MAX_PAYLOAD: usize = 4 + MAX_WIDTH as usize * MAX_HEIGHT as usize * 4;
+pub const MAX_TITLE: usize = 256;
+const HEADER: usize = 5;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub logo: bool,
+}
+
+impl Modifiers {
+    fn pack(self) -> u8 {
+        u8::from(self.shift)
+            | (u8::from(self.ctrl) << 1)
+            | (u8::from(self.alt) << 2)
+            | (u8::from(self.logo) << 3)
+    }
+
+    fn unpack(bits: u8) -> Self {
+        Self {
+            shift: bits & 1 != 0,
+            ctrl: bits & 2 != 0,
+            alt: bits & 4 != 0,
+            logo: bits & 8 != 0,
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamedKey {
+    Escape = 1,
+    Enter,
+    Backspace,
+    Delete,
+    Tab,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    F4,
+    F5,
+    F11,
+    F2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Text(char),
+    Named(NamedKey),
+}
+
+impl Key {
+    fn encode(self) -> u32 {
+        match self {
+            Self::Text(ch) => ch.into(),
+            Self::Named(key) => 0x110000 + u32::from(key as u8),
+        }
+    }
+
+    fn decode(value: u32) -> io::Result<Self> {
+        if let Some(ch) = char::from_u32(value).filter(|ch| !ch.is_control()) {
+            return Ok(Self::Text(ch));
+        }
+        use NamedKey::*;
+        [
+            Escape, Enter, Backspace, Delete, Tab, Left, Right, Up, Down, Home, End, F4, F5, F11,
+            F2,
+        ]
+        .into_iter()
+        .map(Self::Named)
+        .find(|key| key.encode() == value)
+        .ok_or_else(invalid)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Configure {
+    pub serial: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Configure {
+    pub fn byte_len(self) -> Option<usize> {
+        (self.width > 0 && self.width <= MAX_WIDTH && self.height > 0 && self.height <= MAX_HEIGHT)
+            .then(|| self.width as usize * self.height as usize * 4)
+    }
+}
+
+#[derive(Debug)]
+pub enum Request<'a> {
+    Hello(u32),
+    Title(&'a str),
+    Present { serial: u32, pixels: &'a [u8] },
+    Window(WindowAction),
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    Move = 1,
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    Configure(Configure),
+    Focus(bool),
+    Motion { x: i32, y: i32 },
+    Button { x: i32, y: i32, pressed: bool },
+    Scroll { lines: i32 },
+    Key { key: Key, modifiers: Modifiers },
+    Close,
+    ContextMenu { x: i32, y: i32 },
+    FileDrop { x: i32, y: i32, paths: Vec<Vec<u8>> },
+}
+
+impl Event {
+    pub fn encode(self) -> Vec<u8> {
+        let mut bytes = vec![0; HEADER];
+        let tag = match self {
+            Self::Configure(config) => {
+                for value in [config.serial, config.width, config.height] {
+                    bytes.extend(value.to_le_bytes());
+                }
+                16
+            }
+            Self::Focus(focused) => {
+                bytes.push(u8::from(focused));
+                17
+            }
+            Self::Motion { x, y } => {
+                bytes.extend(x.to_le_bytes());
+                bytes.extend(y.to_le_bytes());
+                18
+            }
+            Self::Button { x, y, pressed } => {
+                bytes.extend(x.to_le_bytes());
+                bytes.extend(y.to_le_bytes());
+                bytes.push(u8::from(pressed));
+                19
+            }
+            Self::Scroll { lines } => {
+                bytes.extend(lines.to_le_bytes());
+                20
+            }
+            Self::Key { key, modifiers } => {
+                bytes.extend(key.encode().to_le_bytes());
+                bytes.push(modifiers.pack());
+                21
+            }
+            Self::Close => 22,
+            Self::ContextMenu { x, y } => {
+                bytes.extend(x.to_le_bytes());
+                bytes.extend(y.to_le_bytes());
+                23
+            }
+            Self::FileDrop { x, y, paths } => {
+                bytes.extend(x.to_le_bytes());
+                bytes.extend(y.to_le_bytes());
+                bytes.extend(paths.join(&0));
+                24
+            }
+        };
+        let length = bytes.len() - HEADER;
+        bytes[..HEADER].copy_from_slice(&header(tag, length));
+        bytes
+    }
+
+    pub fn read_from(stream: &mut impl Read) -> io::Result<Self> {
+        let mut head = [0; HEADER];
+        stream.read_exact(&mut head)?;
+        let length = usize::try_from(number(&head[1..])?).map_err(|_| invalid())?;
+        if head[0] == 24 {
+            if !(9..=MAX_DROP_BYTES).contains(&length) {
+                return Err(invalid());
+            }
+            let mut payload = vec![0; length];
+            stream.read_exact(&mut payload)?;
+            let paths: Vec<_> = payload[8..]
+                .split(|byte| *byte == 0)
+                .map(<[u8]>::to_vec)
+                .collect();
+            if paths.iter().any(Vec::is_empty) {
+                return Err(invalid());
+            }
+            return Ok(Self::FileDrop {
+                x: signed(&payload[..4])?,
+                y: signed(&payload[4..8])?,
+                paths,
+            });
+        }
+        let mut payload = [0; 12];
+        let bytes = payload.get_mut(..length).ok_or_else(invalid)?;
+        stream.read_exact(bytes)?;
+        match (head[0], bytes.len()) {
+            (16, 12) => {
+                let config = Configure {
+                    serial: number(&bytes[..4])?,
+                    width: number(&bytes[4..8])?,
+                    height: number(&bytes[8..])?,
+                };
+                config.byte_len().ok_or_else(invalid)?;
+                Ok(Self::Configure(config))
+            }
+            (17, 1) if bytes[0] <= 1 => Ok(Self::Focus(bytes[0] == 1)),
+            (18, 8) => Ok(Self::Motion {
+                x: signed(&bytes[..4])?,
+                y: signed(&bytes[4..])?,
+            }),
+            (19, 9) if bytes[8] <= 1 => Ok(Self::Button {
+                x: signed(&bytes[..4])?,
+                y: signed(&bytes[4..8])?,
+                pressed: bytes[8] == 1,
+            }),
+            (20, 4) => Ok(Self::Scroll {
+                lines: signed(bytes)?,
+            }),
+            (21, 5) if bytes[4] <= 15 => Ok(Self::Key {
+                key: Key::decode(number(&bytes[..4])?)?,
+                modifiers: Modifiers::unpack(bytes[4]),
+            }),
+            (22, 0) => Ok(Self::Close),
+            (23, 8) => Ok(Self::ContextMenu {
+                x: signed(&bytes[..4])?,
+                y: signed(&bytes[4..])?,
+            }),
+            _ => Err(invalid()),
+        }
+    }
+}
+
+pub struct RequestReader {
+    bytes: Vec<u8>,
+    filled: usize,
+}
+
+impl Default for RequestReader {
+    fn default() -> Self {
+        Self {
+            bytes: vec![0; HEADER],
+            filled: 0,
+        }
+    }
+}
+
+impl RequestReader {
+    /// Reads at most the byte budget, retaining an incomplete message for the next turn.
+    pub fn receive(&mut self, stream: &mut impl Read, budget: &mut usize) -> io::Result<bool> {
+        loop {
+            if self.filled == self.bytes.len() {
+                if self.bytes.len() != HEADER {
+                    return Ok(true);
+                }
+                let length = number(&self.bytes[1..HEADER])? as usize;
+                let allowed = match self.bytes[0] {
+                    1 => length == 4,
+                    2 => (1..=MAX_TITLE).contains(&length),
+                    3 => (8..=MAX_PAYLOAD).contains(&length) && length.is_multiple_of(4),
+                    4 => length == 1,
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(invalid());
+                }
+                self.bytes.resize(HEADER + length, 0);
+            }
+            if *budget == 0 {
+                return Ok(false);
+            }
+            let end = self.bytes.len().min(self.filled + *budget);
+            match stream.read(&mut self.bytes[self.filled..end]) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(count) => {
+                    self.filled += count;
+                    *budget -= count;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Call after `receive` returns true. The returned payload borrows the receive buffer.
+    pub fn request(&self) -> io::Result<Request<'_>> {
+        if self.filled != self.bytes.len() || self.filled <= HEADER {
+            return Err(invalid());
+        }
+        let bytes = &self.bytes[HEADER..self.filled];
+        match self.bytes[0] {
+            1 => Ok(Request::Hello(number(bytes)?)),
+            2 => Ok(Request::Title(
+                std::str::from_utf8(bytes).map_err(|_| invalid())?,
+            )),
+            3 => Ok(Request::Present {
+                serial: number(&bytes[..4])?,
+                pixels: &bytes[4..],
+            }),
+            4 => [
+                WindowAction::Move,
+                WindowAction::Minimize,
+                WindowAction::Maximize,
+                WindowAction::Close,
+            ]
+            .into_iter()
+            .find(|action| *action as u8 == bytes[0])
+            .map(Request::Window)
+            .ok_or_else(invalid),
+            _ => Err(invalid()),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.bytes.truncate(HEADER);
+        self.filled = 0;
+    }
+}
+
+pub fn hello(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&VERSION.to_le_bytes())
+}
+
+pub fn hello_decorated(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&CLIENT_DECORATIONS_VERSION.to_le_bytes())
+}
+
+pub fn hello_context_menu(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&CONTEXT_MENU_VERSION.to_le_bytes())
+}
+
+pub fn hello_file_drop(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&FILE_DROP_VERSION.to_le_bytes())
+}
+
+pub fn window_action(stream: &mut impl Write, action: WindowAction) -> io::Result<()> {
+    let mut message = [0; HEADER + 1];
+    message[..HEADER].copy_from_slice(&header(4, 1));
+    message[HEADER] = action as u8;
+    stream.write_all(&message)
+}
+
+pub fn title(stream: &mut impl Write, title: &str) -> io::Result<()> {
+    let title = title.trim();
+    let end = title.floor_char_boundary(MAX_TITLE.min(title.len()));
+    let text = if end == 0 {
+        "Application"
+    } else {
+        &title[..end]
+    };
+    stream.write_all(&header(2, text.len()))?;
+    stream.write_all(text.as_bytes())
+}
+
+pub fn present(stream: &mut impl Write, config: Configure, rgba: &[u8]) -> io::Result<()> {
+    if Some(rgba.len()) != config.byte_len() {
+        return Err(invalid());
+    }
+    stream.write_all(&header(3, 4 + rgba.len()))?;
+    stream.write_all(&config.serial.to_le_bytes())?;
+    stream.write_all(rgba)
+}
+
+fn header(tag: u8, size: usize) -> [u8; HEADER] {
+    let mut bytes = [tag; HEADER];
+    bytes[1..].copy_from_slice(&(size as u32).to_le_bytes());
+    bytes
+}
+
+fn number(bytes: &[u8]) -> io::Result<u32> {
+    Ok(u32::from_le_bytes(bytes.try_into().map_err(|_| invalid())?))
+}
+
+fn signed(bytes: &[u8]) -> io::Result<i32> {
+    Ok(i32::from_le_bytes(bytes.try_into().map_err(|_| invalid())?))
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid Senin display message")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn accepts_fragmented_frames_and_rejects_oversized_headers() {
+        let config = Configure {
+            serial: 7,
+            width: 1,
+            height: 1,
+        };
+        let mut bytes = Vec::new();
+        present(&mut bytes, config, &[10, 20, 30, 255]).unwrap();
+        bytes.extend(header(3, MAX_PAYLOAD + 4));
+        let mut stream = Cursor::new(bytes);
+        let mut reader = RequestReader::default();
+        while !reader.receive(&mut stream, &mut 2).unwrap() {}
+        assert!(matches!(
+            reader.request().unwrap(),
+            Request::Present {
+                serial: 7,
+                pixels: [10, 20, 30, 255]
+            }
+        ));
+        reader.reset();
+        assert_eq!(
+            reader.receive(&mut stream, &mut 32).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn round_trips_configure_and_signed_pointer_coordinates() {
+        let config = Configure {
+            serial: 77,
+            width: 800,
+            height: 520,
+        };
+        assert!(
+            matches!(Event::read_from(&mut Event::Configure(config).encode().as_slice()).unwrap(), Event::Configure(got) if got == config)
+        );
+        let event = Event::Button {
+            x: -18,
+            y: 200,
+            pressed: true,
+        };
+        assert!(matches!(
+            Event::read_from(&mut event.encode().as_slice()).unwrap(),
+            Event::Button {
+                x: -18,
+                y: 200,
+                pressed: true
+            }
+        ));
+    }
+}

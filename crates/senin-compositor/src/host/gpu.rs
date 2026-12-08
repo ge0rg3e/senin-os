@@ -1,0 +1,442 @@
+use std::{collections::HashMap, ffi::CStr};
+
+use fontdue::Font;
+use glow::{HasContext, NativeTexture, NativeUniformLocation};
+
+use super::egl::WindowContext;
+use crate::{
+    geometry::{Rectangle, Size},
+    render::{label_pixels, Image, Scene, Surface},
+    state::Desktop,
+    Error,
+};
+
+const VERTEX: &str = "
+    attribute vec2 corner;
+    uniform vec4 destination;
+    uniform vec4 source;
+    varying highp vec2 uv;
+    void main() {
+        gl_Position = vec4(destination.xy + corner * destination.zw, 0.0, 1.0);
+        uv = source.xy + corner * source.zw;
+    }";
+
+const FRAGMENT: &str = "
+    precision mediump float;
+    uniform sampler2D pixels;
+    uniform vec4 modulation;
+    uniform float opaque;
+    varying highp vec2 uv;
+    void main() {
+        vec4 color = texture2D(pixels, uv).bgra;
+        color.a = max(color.a, opaque);
+        gl_FragColor = color * modulation;
+    }";
+
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+enum Key {
+    Image(u64),
+    Window(u64),
+    Label,
+}
+
+struct Texture {
+    name: NativeTexture,
+    size: Size,
+    revision: u64,
+    touched: u64,
+}
+
+pub(super) struct Renderer {
+    pub description: String,
+    gl: glow::Context,
+    // Dropping the EGL context releases every GL allocation still owned by it.
+    egl: WindowContext,
+    destination: NativeUniformLocation,
+    source: NativeUniformLocation,
+    modulation: NativeUniformLocation,
+    opaque: NativeUniformLocation,
+    white: NativeTexture,
+    textures: HashMap<Key, Texture>,
+    frame: u64,
+    output: Size,
+    allocation_failed: bool,
+    uploaded: u64,
+    presented: u64,
+}
+
+impl Renderer {
+    pub fn new(window: u32, visual: u32, allow_software: bool) -> Result<Self, Error> {
+        if cfg!(target_endian = "big") {
+            return Err("the EGL renderer requires little-endian client buffers".into());
+        }
+        let egl = WindowContext::new(window, visual)?;
+        // The GL symbols are valid while the EGL context is current on this thread.
+        let gl = unsafe {
+            glow::Context::from_loader_function_cstr(|name: &CStr| egl.proc_address(name))
+        };
+        let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
+        let renderer_lower = renderer.to_ascii_lowercase();
+        let software = [
+            "llvmpipe",
+            "softpipe",
+            "swrast",
+            "swiftshader",
+            "lavapipe",
+            "software rasterizer",
+        ]
+        .iter()
+        .any(|name| renderer_lower.contains(name));
+        if software && !allow_software {
+            return Err(format!("EGL selected the software renderer {renderer}").into());
+        }
+
+        // All GL state belongs to this context. The quad and shader stay bound between frames.
+        unsafe {
+            let program = gl.create_program()?;
+            for (kind, source) in [
+                (glow::VERTEX_SHADER, VERTEX),
+                (glow::FRAGMENT_SHADER, FRAGMENT),
+            ] {
+                let shader = gl.create_shader(kind)?;
+                gl.shader_source(shader, source);
+                gl.compile_shader(shader);
+                if !gl.get_shader_compile_status(shader) {
+                    return Err(gl.get_shader_info_log(shader).into());
+                }
+                gl.attach_shader(program, shader);
+                gl.delete_shader(shader);
+            }
+            gl.bind_attrib_location(program, 0, "corner");
+            gl.link_program(program);
+            if !gl.get_program_link_status(program) {
+                return Err(gl.get_program_info_log(program).into());
+            }
+            gl.use_program(Some(program));
+            let uniform = |name| {
+                gl.get_uniform_location(program, name)
+                    .ok_or("missing compositor shader uniform")
+            };
+            let (destination, source, modulation, opaque) = (
+                uniform("destination")?,
+                uniform("source")?,
+                uniform("modulation")?,
+                uniform("opaque")?,
+            );
+            gl.uniform_1_i32(Some(&uniform("pixels")?), 0);
+            let unit: [f32; 8] = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0];
+            let quad = gl.create_buffer()?;
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(quad));
+            gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                bytemuck::cast_slice(&unit),
+                glow::STATIC_DRAW,
+            );
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
+            gl.enable_vertex_attrib_array(0);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            let white = create_texture(&gl, false)?;
+            upload(&gl, (1, 1).into(), &[255; 4], false);
+            if gl.get_error() != glow::NO_ERROR {
+                return Err("could not initialize OpenGL ES compositor state".into());
+            }
+            tracing::info!(%renderer, software, "EGL/OpenGL ES desktop renderer selected");
+            Ok(Self {
+                description: format!(
+                    "EGL/OpenGL ES ({}) — {renderer}",
+                    if software { "software" } else { "accelerated" }
+                ),
+                gl,
+                egl,
+                destination,
+                source,
+                modulation,
+                opaque,
+                white,
+                textures: HashMap::new(),
+                frame: 0,
+                output: Size::default(),
+                allocation_failed: false,
+                uploaded: 0,
+                presented: 0,
+            })
+        }
+    }
+
+    pub fn present(&mut self, desktop: &mut Desktop) -> Result<(), Error> {
+        self.output = desktop.output;
+        self.frame += 1;
+        let surface = self.egl.size()?;
+        if surface.w == 0 || surface.h == 0 {
+            return Ok(());
+        }
+        unsafe {
+            self.gl.viewport(0, 0, surface.w, surface.h);
+            self.gl
+                .clear_color(23.0 / 255.0, 28.0 / 255.0, 37.0 / 255.0, 1.0);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        if let Some(image) = desktop.wallpaper() {
+            self.wallpaper(image);
+        }
+        desktop.render_layers(self, None);
+        self.textures.retain(|_, texture| {
+            let keep = texture.touched == self.frame;
+            if !keep {
+                unsafe { self.gl.delete_texture(texture.name) };
+            }
+            keep
+        });
+        let error = unsafe { self.gl.get_error() };
+        if self.allocation_failed || error != glow::NO_ERROR {
+            return Err(format!("OpenGL ES composition failed (GL error 0x{error:04x})").into());
+        }
+        self.egl.swap()?;
+        self.presented += 1;
+        tracing::trace!(
+            frame = self.presented,
+            uploads = self.uploaded,
+            "presented EGL scene"
+        );
+        Ok(())
+    }
+
+    fn wallpaper(&mut self, image: &Image) {
+        let bounds = Rectangle::from_size(self.output);
+        let output = (self.output.w as f32, self.output.h as f32);
+        let size = (image.size.w as f32, image.size.h as f32);
+        let factor = (output.0 / size.0).max(output.1 / size.1);
+        let (w, h) = (output.0 / (size.0 * factor), output.1 / (size.1 * factor));
+        if let Some(texture) = self.texture(Key::Image(image.id), image.size, 0, &image.bgra, true)
+        {
+            self.quad(
+                texture,
+                bounds,
+                [(1.0 - w) * 0.5, (1.0 - h) * 0.5, w, h],
+                [1.0; 4],
+                true,
+            );
+        }
+    }
+
+    fn texture(
+        &mut self,
+        key: Key,
+        size: Size,
+        revision: u64,
+        bytes: &[u8],
+        linear: bool,
+    ) -> Option<NativeTexture> {
+        let entry = self.textures.get_mut(&key);
+        if let Some(texture) = entry {
+            texture.touched = self.frame;
+            if texture.revision != revision || texture.size != size {
+                unsafe {
+                    self.gl.bind_texture(glow::TEXTURE_2D, Some(texture.name));
+                    upload(&self.gl, size, bytes, texture.size == size);
+                }
+                texture.revision = revision;
+                texture.size = size;
+                self.uploaded += 1;
+            }
+            return Some(texture.name);
+        }
+        let Ok(name) = (unsafe { create_texture(&self.gl, linear) }) else {
+            self.allocation_failed = true;
+            return None;
+        };
+        unsafe { upload(&self.gl, size, bytes, false) };
+        self.textures.insert(
+            key,
+            Texture {
+                name,
+                size,
+                revision,
+                touched: self.frame,
+            },
+        );
+        self.uploaded += 1;
+        Some(name)
+    }
+
+    fn quad(
+        &self,
+        texture: NativeTexture,
+        bounds: Rectangle,
+        uv: [f32; 4],
+        color: [f32; 4],
+        opaque: bool,
+    ) {
+        if bounds.size.w <= 0 || bounds.size.h <= 0 {
+            return;
+        }
+        let sx = 2.0 / self.output.w as f32;
+        let sy = 2.0 / self.output.h as f32;
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            self.gl.uniform_4_f32(
+                Some(&self.destination),
+                bounds.loc.x as f32 * sx - 1.0,
+                1.0 - bounds.loc.y as f32 * sy,
+                bounds.size.w as f32 * sx,
+                -bounds.size.h as f32 * sy,
+            );
+            self.gl.uniform_4_f32_slice(Some(&self.source), &uv);
+            self.gl.uniform_4_f32_slice(Some(&self.modulation), &color);
+            self.gl
+                .uniform_1_f32(Some(&self.opaque), if opaque { 1.0 } else { 0.0 });
+            self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+}
+
+impl Scene for Renderer {
+    fn fill(&mut self, bounds: Rectangle, color: u32) {
+        let [_, r, g, b] = color.to_be_bytes();
+        self.quad(
+            self.white,
+            bounds,
+            [0.0, 0.0, 1.0, 1.0],
+            [r, g, b, 255].map(|c| f32::from(c) / 255.0),
+            true,
+        );
+    }
+
+    fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8) {
+        if opacity == 0 {
+            return;
+        }
+        if let Some(texture) = self.texture(Key::Image(image.id), image.size, 0, &image.bgra, false)
+        {
+            self.quad(
+                texture,
+                bounds,
+                [0.0, 0.0, 1.0, 1.0],
+                [f32::from(opacity) / 255.0; 4],
+                false,
+            );
+        }
+    }
+
+    fn fill_translucent(&mut self, bounds: Rectangle, color: u32, alpha: u8) {
+        let [_, r, g, b] = color.to_be_bytes();
+        let alpha = f32::from(alpha) / 255.0;
+        self.quad(
+            self.white,
+            bounds,
+            [0.0, 0.0, 1.0, 1.0],
+            [r, g, b, 255].map(|channel| f32::from(channel) * alpha / 255.0),
+            false,
+        );
+    }
+
+    fn surface(&mut self, window: u64, bounds: Rectangle, surface: &Surface, clip: Rectangle) {
+        let visible = Rectangle::new(
+            bounds.loc,
+            (
+                surface.size.w.min(bounds.size.w),
+                surface.size.h.min(bounds.size.h),
+            )
+                .into(),
+        );
+        let Some(region) = visible.intersection(clip) else {
+            return;
+        };
+        let offset = region.loc - bounds.loc;
+        let (w, h) = (surface.size.w as f32, surface.size.h as f32);
+        if let Some(texture) = self.texture(
+            Key::Window(window),
+            surface.size,
+            surface.revision,
+            bytemuck::cast_slice(&surface.pixels),
+            false,
+        ) {
+            self.quad(
+                texture,
+                region,
+                [
+                    offset.x as f32 / w,
+                    offset.y as f32 / h,
+                    region.size.w as f32 / w,
+                    region.size.h as f32 / h,
+                ],
+                [1.0; 4],
+                true,
+            );
+        }
+    }
+
+    fn label(&mut self, font: &Font, bounds: Rectangle, text: &str, color: u32, size: f32) {
+        // Legacy server decorations have small text masks. Native decorated windows
+        // already include their glyphs in the retained client texture.
+        let Some(clip) = bounds.intersection(Rectangle::from_size(self.output)) else {
+            return;
+        };
+        let mut mask = vec![0; (clip.size.w * clip.size.h * 4) as usize];
+        let [_, r, g, b] = color.to_be_bytes();
+        label_pixels(font, bounds, clip, text, size, |x, y, a| {
+            let start = (((y - clip.loc.y) * clip.size.w + x - clip.loc.x) * 4) as usize;
+            let premultiply = |value| (u16::from(value) * u16::from(a) / 255) as u8;
+            mask[start..start + 4].copy_from_slice(&[
+                premultiply(b),
+                premultiply(g),
+                premultiply(r),
+                a,
+            ]);
+        });
+        if let Some(texture) = self.texture(
+            Key::Label,
+            clip.size,
+            self.uploaded.wrapping_add(1),
+            &mask,
+            false,
+        ) {
+            self.quad(texture, clip, [0.0, 0.0, 1.0, 1.0], [1.0; 4], false);
+        }
+    }
+}
+
+unsafe fn create_texture(gl: &glow::Context, linear: bool) -> Result<NativeTexture, String> {
+    let texture = gl.create_texture()?;
+    gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+    let filter = if linear { glow::LINEAR } else { glow::NEAREST } as i32;
+    for (parameter, value) in [
+        (glow::TEXTURE_MIN_FILTER, filter),
+        (glow::TEXTURE_MAG_FILTER, filter),
+        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32),
+        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32),
+    ] {
+        gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value);
+    }
+    Ok(texture)
+}
+
+unsafe fn upload(gl: &glow::Context, size: Size, bytes: &[u8], reuse: bool) {
+    let pixels = glow::PixelUnpackData::Slice(Some(bytes));
+    if reuse {
+        gl.tex_sub_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            0,
+            0,
+            size.w,
+            size.h,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            pixels,
+        );
+    } else {
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA as i32,
+            size.w,
+            size.h,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            pixels,
+        );
+    }
+}
