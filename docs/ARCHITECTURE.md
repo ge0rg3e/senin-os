@@ -17,3 +17,11 @@ The VM launcher can start Brave Origin on the session's Xorg display. Openbox ma
 Plymouth draws the Senin logo from the initramfs during boot. The graphical greeter draws through the Senin compositor and submits authentication responses to greetd over its Unix socket. PAM verifies the credentials and greetd starts a fresh session as the authenticated user. That session draws the desktop below a retained sign-in image and translates the image up as the desktop appears. The user's reduced-motion setting replaces the slide with a brief fade.
 
 The dock slides out when a visible window enters its clearance area. The bottom edge can reveal it over that window. Native windows and the dock share Senin's scene. In an X11 compatibility session Senin tracks external window geometry and presents overlapping shell panels in shaped windows above those clients.
+
+## Direct Linux display
+
+The optional `drm-backend` feature adds a second output backend to the same compositor and display protocol. `--drm` takes an active local seat through libseat and selects a connected DRM/KMS output with a mode that fits the current surface limits. The CPU renderer writes into two XRGB8888 scanout buffers and schedules the next update when KMS completes the previous page flip.
+
+Libinput opens input devices through the seat manager. XKB translates evdev keycodes to Senin keyboard events, and the same desktop handles pointer hit testing, window movement and focus. When the seat is deactivated, input and scanout devices are released. When it is reactivated, the backend reopens them and redraws the existing desktop. On normal exit, the backend restores the previous CRTC configuration.
+
+Direct output currently covers one monitor, CPU composition and native Senin apps. The existing X11 backend provides accelerated EGL and X11 app compatibility. The [validation guide](TESTING.md#direct-linux-display) describes how to start a direct session.

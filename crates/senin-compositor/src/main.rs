@@ -1,3 +1,4 @@
+mod backend;
 mod geometry;
 mod host;
 mod icon_image;
@@ -25,7 +26,7 @@ use std::{
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use senin_display::DISPLAY_ENV;
 
-use crate::{host::Host, render::Canvas, shell::Shell, state::Desktop};
+use crate::{render::Canvas, shell::Shell, state::Desktop};
 
 pub(crate) type Error = Box<dyn std::error::Error>;
 
@@ -90,6 +91,7 @@ fn main() -> Result<(), Error> {
         tracing_subscriber::fmt().with_writer(io::stderr).init();
     }
     let mut args = std::env::args_os().skip(1).peekable();
+    let direct = args.next_if(|flag| flag == "--drm").is_some();
     let session = args.next_if(|flag| flag == "--session").is_some();
     let greeter = args.next_if(|flag| flag == "--greeter").is_some();
     let reveal = !greeter && args.next_if(|flag| flag == "--login-transition").is_some();
@@ -104,7 +106,7 @@ fn main() -> Result<(), Error> {
         Some(flag) if flag == "--" => Some(args.next().ok_or("missing client program after --")?),
         None => None,
         _ => return Err(
-            "usage: senin-compositor [--session] [--greeter|--login-transition] [--desktop WALLPAPER.jpg] [-- PROGRAM [ARG ...]]"
+            "usage: senin-compositor [--drm] [--session] [--greeter|--login-transition] [--desktop WALLPAPER.jpg] [-- PROGRAM [ARG ...]]"
                 .into(),
         ),
     };
@@ -113,11 +115,17 @@ fn main() -> Result<(), Error> {
             "a login session requires --session and --desktop without a client command".into(),
         );
     }
+    if direct && (greeter || reveal) {
+        return Err("start the direct display backend from an authenticated Linux VT".into());
+    }
+    if direct {
+        std::env::remove_var("SENIN_X11_APPS");
+    }
     let shell = wallpaper.as_deref().map(Shell::new).transpose()?;
     let socket = DisplaySocket::open()?;
-    let mut host = Host::new(session)?;
+    let mut host = backend::open(direct, session)?;
     socket.report_renderer(host.renderer_name());
-    let mut desktop = Desktop::new(socket.path.clone(), shell, host.size)?;
+    let mut desktop = Desktop::new(socket.path.clone(), shell, host.size())?;
     if greeter {
         host.focus_greeter()?;
         desktop.greeter = Some(login::Greeter::new()?);
@@ -144,7 +152,7 @@ fn main() -> Result<(), Error> {
         });
     }
     let mut next_frame = Instant::now();
-    while desktop.running && !(session && child_exited.load(Ordering::Acquire)) {
+    while desktop.running && !((session || direct) && child_exited.load(Ordering::Acquire)) {
         let host_drained = host.poll(&mut desktop)?;
         if !desktop.running {
             break;
@@ -155,14 +163,14 @@ fn main() -> Result<(), Error> {
             break;
         }
         let frame_start = Instant::now();
-        if desktop.needs_frame() && frame_start >= next_frame {
+        if host.can_present() && desktop.needs_frame() && frame_start >= next_frame {
             let damage = desktop.advance_shell(frame_start);
             let used_egl = host.uses_egl();
             host.paint(&mut desktop, &mut scene, damage)?;
             if used_egl && !host.uses_egl() {
                 socket.report_renderer(host.renderer_name());
             }
-            let interval = host.frame_interval;
+            let interval = host.frame_interval();
             // Keep the frame phase through small wake-up delays. After a stall,
             // start a new interval and avoid a burst of closely spaced frames.
             let phase = if frame_start.duration_since(next_frame) < interval / 2 {
@@ -183,15 +191,16 @@ fn main() -> Result<(), Error> {
             } else {
                 Duration::from_millis(100)
             };
-            if desktop.needs_frame() {
+            if host.can_present() && desktop.needs_frame() {
                 timeout = timeout.min(next_frame.saturating_duration_since(Instant::now()));
             }
+            timeout = timeout.min(host.wait_timeout());
             let timeout = Timespec {
                 tv_sec: timeout.as_secs() as _,
                 tv_nsec: timeout.subsec_nanos().into(),
             };
             let mut sources = Vec::with_capacity(14);
-            sources.push(PollFd::from_borrowed_fd(host.fd(), PollFlags::IN));
+            host.poll_fds(&mut sources);
             if !greeter {
                 sources.push(PollFd::new(&socket.listener, PollFlags::IN));
             }

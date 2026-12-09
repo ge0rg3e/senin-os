@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+drm-backend = ["dep:drm", "dep:input", "dep:libseat", "dep:signal-hook", "dep:xkbcommon"]
+
 [dependencies]
 senin-display = { path = "../senin-display" }
 senin-files = { path = "../senin-files" }
@@ -21,6 +24,11 @@ libc = "0.2"
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd", "png-format"] }
 greetd_ipc = { version = "=0.10.3", features = ["sync-codec"] }
 zeroize = "1"
+drm = { version = "=0.15.0", optional = true }
+input = { version = "=0.10.0", default-features = false, features = ["libinput_1_19", "udev"], optional = true }
+libseat = { version = "=0.2.4", default-features = false, optional = true }
+signal-hook = { version = "=0.3.18", optional = true }
+xkbcommon = { version = "=0.9.0", default-features = false, optional = true }
 
 [build-dependencies]
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd", "png-format"] }

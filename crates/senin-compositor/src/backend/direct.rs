@@ -1,0 +1,357 @@
+mod keyboard;
+mod scanout;
+mod seat;
+
+use std::{
+    cell::RefCell,
+    os::fd::OwnedFd,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    time::{Duration, Instant},
+};
+
+use input::{
+    event::{
+        keyboard::{KeyState, KeyboardEvent, KeyboardEventTrait},
+        pointer::{Axis, ButtonState, PointerEvent, PointerScrollEvent},
+        Event,
+    },
+    Libinput,
+};
+use libseat::{Seat, SeatEvent};
+use rustix::event::{PollFd, PollFlags};
+
+use crate::{
+    geometry::{Point, Rectangle, Size},
+    render::Canvas,
+    state::{ClipboardRequest, Desktop},
+    Error,
+};
+
+use super::Backend;
+use keyboard::{Action, Keyboard};
+use scanout::Scanout;
+use seat::{Console, InputDevices, SharedSeat};
+
+struct Active {
+    display: Scanout,
+    input: Libinput,
+    keyboard: Keyboard,
+}
+
+impl Active {
+    fn open(seat: &SharedSeat) -> Result<Self, Error> {
+        let display = Scanout::open(seat)?;
+        let name = seat.borrow_mut().name().to_owned();
+        let mut input = Libinput::new_with_udev(InputDevices::new(seat));
+        input
+            .udev_assign_seat(&name)
+            .map_err(|()| "could not assign input devices to the active seat")?;
+        let keyboard = Keyboard::new()?;
+        Ok(Self {
+            display,
+            input,
+            keyboard,
+        })
+    }
+}
+
+pub(super) struct Direct {
+    active: Option<Active>,
+    seat: SharedSeat,
+    tty: Option<Console>,
+    seat_fd: OwnedFd,
+    events: mpsc::Receiver<SeatEvent>,
+    size: Size,
+    pointer: Point<f64>,
+    scroll: f64,
+    clipboard: String,
+    stopping: Arc<AtomicBool>,
+}
+
+impl Direct {
+    pub fn new() -> Result<Self, Error> {
+        let stopping = Arc::new(AtomicBool::new(false));
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            signal_hook::flag::register(signal, Arc::clone(&stopping))?;
+        }
+        let (sender, events) = mpsc::channel();
+        let mut seat = Seat::open(move |_, event| {
+            let _ = sender.send(event);
+        })?;
+        let seat_fd = seat.get_fd()?.try_clone_to_owned()?;
+        let seat = Rc::new(RefCell::new(seat));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            seat.borrow_mut().dispatch(100)?;
+            if events
+                .try_iter()
+                .any(|event| matches!(event, SeatEvent::Enable))
+            {
+                break;
+            }
+            if stopping.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                return Err("the direct backend requires an active local seat".into());
+            }
+        }
+        let active = Active::open(&seat)?;
+        let size = active.display.size();
+        Ok(Self {
+            active: Some(active),
+            seat,
+            tty: Console::open().ok(),
+            seat_fd,
+            events,
+            size,
+            pointer: (f64::from(size.w) / 2.0, f64::from(size.h) / 2.0).into(),
+            scroll: 0.0,
+            clipboard: String::new(),
+            stopping,
+        })
+    }
+
+    fn point(&self) -> Point {
+        (self.pointer.x.round() as i32, self.pointer.y.round() as i32).into()
+    }
+
+    fn position(&mut self, desktop: &mut Desktop, x: f64, y: f64) {
+        let before = self.point();
+        self.pointer = (
+            x.clamp(0.0, f64::from(self.size.w - 1)),
+            y.clamp(0.0, f64::from(self.size.h - 1)),
+        )
+            .into();
+        let position = self.point();
+        desktop.motion(position);
+        desktop.redraw |= position != before;
+    }
+
+    fn scroll(&mut self, desktop: &mut Desktop, lines: f64) {
+        self.scroll += lines;
+        let steps = self.scroll.trunc();
+        self.scroll -= steps;
+        desktop.scroll(steps as i32);
+    }
+
+    fn input(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
+        let Some(active) = &mut self.active else {
+            return Ok(true);
+        };
+        active.input.dispatch()?;
+        let mut drained = true;
+        for index in 0..256 {
+            let Some(active) = &mut self.active else {
+                break;
+            };
+            let Some(event) = active.input.next() else {
+                break;
+            };
+            drained = index < 255;
+            match event {
+                Event::Keyboard(KeyboardEvent::Key(event)) => {
+                    let pressed = event.key_state() == KeyState::Pressed;
+                    if event.seat_key_count() == u32::from(pressed) {
+                        match active.keyboard.key(event.key(), pressed) {
+                            Some(Action::Key(key, mods)) => desktop.key(key, mods),
+                            Some(Action::SwitchVt(vt)) => self.switch_vt(vt),
+                            None => {}
+                        }
+                    }
+                }
+                Event::Pointer(PointerEvent::Motion(event)) => {
+                    self.position(
+                        desktop,
+                        self.pointer.x + event.dx(),
+                        self.pointer.y + event.dy(),
+                    );
+                }
+                Event::Pointer(PointerEvent::MotionAbsolute(event)) => {
+                    self.position(
+                        desktop,
+                        event.absolute_x_transformed(self.size.w as u32),
+                        event.absolute_y_transformed(self.size.h as u32),
+                    );
+                }
+                Event::Pointer(PointerEvent::Button(event)) => {
+                    desktop.motion(self.point());
+                    match event.button() {
+                        0x110 => desktop.button(event.button_state() == ButtonState::Pressed),
+                        0x111 if event.button_state() == ButtonState::Pressed => {
+                            desktop.context_menu()
+                        }
+                        _ => {}
+                    }
+                }
+                Event::Pointer(PointerEvent::ScrollWheel(event)) => {
+                    self.scroll(desktop, -event.scroll_value_v120(Axis::Vertical) / 120.0)
+                }
+                Event::Pointer(PointerEvent::ScrollFinger(event)) => {
+                    self.scroll(desktop, -event.scroll_value(Axis::Vertical) / 12.0)
+                }
+                Event::Pointer(PointerEvent::ScrollContinuous(event)) => {
+                    self.scroll(desktop, -event.scroll_value(Axis::Vertical) / 12.0)
+                }
+                _ => {}
+            }
+        }
+        if let Some((key, mods)) = self
+            .active
+            .as_mut()
+            .and_then(|active| active.keyboard.repeat())
+        {
+            desktop.key(key, mods);
+        }
+        Ok(drained)
+    }
+
+    fn switch_vt(&self, vt: i32) {
+        if let Err(error) = self.seat.borrow_mut().switch_session(vt) {
+            // Minimal logind installations can lack the session-switch policy
+            // service. The kernel also accepts requests from the controlling VT.
+            if self.tty.as_ref().is_some_and(|tty| tty.activate(vt)) {
+                tracing::debug!(vt, "switched using the controlling VT");
+            } else {
+                tracing::warn!(vt, %error, "could not switch virtual terminal");
+            }
+        }
+    }
+
+    fn draw_cursor(&self, canvas: &mut Canvas) {
+        let point = self.point();
+        for (row, (left, right)) in [
+            (0, 0),
+            (0, 1),
+            (0, 2),
+            (0, 3),
+            (0, 4),
+            (0, 5),
+            (0, 6),
+            (0, 7),
+            (0, 8),
+            (0, 9),
+            (0, 10),
+            (0, 7),
+            (0, 6),
+            (0, 6),
+            (0, 7),
+            (0, 7),
+            (5, 8),
+            (6, 8),
+            (6, 7),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = point.y + row as i32;
+            canvas.fill(
+                Rectangle::new((point.x + left, y).into(), (right - left + 1, 1).into()),
+                0x080c14,
+            );
+            if right - left > 1 && row != 10 {
+                canvas.fill(
+                    Rectangle::new((point.x + left + 1, y).into(), (right - left - 1, 1).into()),
+                    0xf8fafc,
+                );
+            }
+        }
+    }
+}
+
+impl Backend for Direct {
+    fn size(&self) -> Size {
+        self.size
+    }
+
+    fn frame_interval(&self) -> Duration {
+        // The outstanding KMS flip controls pacing on this backend.
+        Duration::ZERO
+    }
+
+    fn renderer_name(&self) -> &str {
+        "CPU/DRM/KMS"
+    }
+
+    fn can_present(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.display.can_present())
+    }
+
+    fn poll_fds<'a>(&'a self, sources: &mut Vec<PollFd<'a>>) {
+        sources.push(PollFd::new(&self.seat_fd, PollFlags::IN));
+        if let Some(active) = &self.active {
+            sources.push(PollFd::new(&active.display, PollFlags::IN));
+            sources.push(PollFd::new(&active.input, PollFlags::IN));
+        }
+    }
+
+    fn wait_timeout(&self) -> Duration {
+        self.active
+            .as_ref()
+            .map_or(Duration::MAX, |active| active.keyboard.timeout())
+    }
+
+    fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
+        if self.stopping.load(Ordering::Relaxed) {
+            desktop.running = false;
+            return Ok(true);
+        }
+        self.seat.borrow_mut().dispatch(0)?;
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                SeatEvent::Enable if self.active.is_none() => {
+                    let active = Active::open(&self.seat)?;
+                    self.size = active.display.size();
+                    desktop.resize(self.size);
+                    desktop.redraw = true;
+                    self.position(desktop, self.pointer.x, self.pointer.y);
+                    self.active = Some(active);
+                }
+                SeatEvent::Disable => {
+                    self.active.take();
+                    desktop.leave();
+                    self.scroll = 0.0;
+                    self.seat.borrow_mut().disable()?;
+                }
+                SeatEvent::Enable => {}
+            }
+        }
+        if let Some(active) = &mut self.active {
+            active.display.dispatch()?;
+        }
+        self.input(desktop)
+    }
+
+    fn paint(
+        &mut self,
+        desktop: &mut Desktop,
+        canvas: &mut Canvas,
+        _: Option<Rectangle>,
+    ) -> Result<(), Error> {
+        if canvas.size != self.size {
+            *canvas = Canvas::new(self.size);
+        }
+        desktop.render(canvas, None);
+        self.draw_cursor(canvas);
+        if let Some(active) = &mut self.active {
+            active.display.paint(canvas)?;
+        }
+        Ok(())
+    }
+
+    fn update_clipboard(&mut self, desktop: &mut Desktop, requests: Vec<ClipboardRequest>) {
+        if self.active.is_some() {
+            for request in requests {
+                match request {
+                    ClipboardRequest::Copy(text) => self.clipboard = text,
+                    ClipboardRequest::Paste(client) => {
+                        desktop.paste_text(client, self.clipboard.clone())
+                    }
+                }
+            }
+        }
+    }
+}

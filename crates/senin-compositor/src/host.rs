@@ -520,26 +520,34 @@ impl Host {
         } else {
             normal
         };
-        let key = match symbol {
-            0xff1b => NamedKey::Escape,
-            0xff0d | 0xff8d => NamedKey::Enter,
-            0xff08 => NamedKey::Backspace,
-            0xffff => NamedKey::Delete,
-            0xff09 | 0xfe20 => NamedKey::Tab,
-            0xff51 => NamedKey::Left,
-            0xff53 => NamedKey::Right,
-            0xff52 => NamedKey::Up,
-            0xff54 => NamedKey::Down,
-            0xff50 => NamedKey::Home,
-            0xff57 => NamedKey::End,
-            0xffc1 => NamedKey::F4,
-            0xffbf => NamedKey::F2,
-            0xffc2 => NamedKey::F5,
-            0xffc8 => NamedKey::F11,
-            _ => return Some((Key::Text(text(symbol)?), modifiers)),
-        };
-        Some((Key::Named(key), modifiers))
+        Some((
+            named_key(symbol)
+                .map(Key::Named)
+                .or_else(|| text(symbol).map(Key::Text))?,
+            modifiers,
+        ))
     }
+}
+
+pub(crate) fn named_key(symbol: u32) -> Option<NamedKey> {
+    Some(match symbol {
+        0xff1b => NamedKey::Escape,
+        0xff0d | 0xff8d => NamedKey::Enter,
+        0xff08 => NamedKey::Backspace,
+        0xffff => NamedKey::Delete,
+        0xff09 | 0xfe20 => NamedKey::Tab,
+        0xff51 => NamedKey::Left,
+        0xff53 => NamedKey::Right,
+        0xff52 => NamedKey::Up,
+        0xff54 => NamedKey::Down,
+        0xff50 => NamedKey::Home,
+        0xff57 => NamedKey::End,
+        0xffc1 => NamedKey::F4,
+        0xffbf => NamedKey::F2,
+        0xffc2 => NamedKey::F5,
+        0xffc8 => NamedKey::F11,
+        _ => return None,
+    })
 }
 
 fn output_size(width: u16, height: u16) -> Size {

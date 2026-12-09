@@ -41,3 +41,14 @@ LIBGL_ALWAYS_SOFTWARE=1 SENIN_RENDERER=auto SENIN_EXPECT_RENDERER=CPU/X11 sh tes
 Run `cat "${SENIN_DISPLAY%.sock}.renderer"` in Senin Terminal to identify the active renderer. It reports the EGL driver or the CPU fallback for that session.
 
 The host window manager can reserve shortcuts such as Alt+Tab and Alt+F4 during a nested run. The taskbar and title-bar controls are available from the nested window. Physical display, GPU, and keyboard layout coverage require separate runs.
+
+## Direct Linux display
+
+Build on Linux with the development packages for libseat, libinput, libudev and libxkbcommon. On Debian these are `libseat-dev`, `libinput-dev`, `libudev-dev` and `libxkbcommon-dev`. Run from an authenticated local text VT with an active logind or seatd session and a connected KMS display.
+
+```sh
+cargo build --workspace --locked --release --features senin-compositor/drm-backend
+target/release/senin-compositor --drm --desktop wallpaper.jpg
+```
+
+The compositor should report `CPU/DRM/KMS` in the session's `.renderer` file. Open Terminal from the taskbar and type a command. Switch to a different VT with **Ctrl+Alt+F2** and return to the original VT to verify the desktop and window contents recover. Use **Start → Power → Log out** to verify the original text VT returns.
