@@ -4,4 +4,11 @@ case ${1-} in
     ''|--greeter|--login-transition) ;;
     *) exit 2 ;;
 esac
-exec startx /usr/local/bin/senin-xclient "$@" -- :0 "vt${XDG_VTNR:-1}" -keeptty -nolisten tcp
+
+# Xorg can expose the text VT while changing sessions. Clear it before starting
+# X and keep startup diagnostics in the system journal.
+if [ -t 1 ]; then
+    printf '\033[0m\033[2J\033[H\033[?25l'
+fi
+exec systemd-cat --identifier=senin-session \
+    startx /usr/local/bin/senin-xclient "$@" -- :0 "vt${XDG_VTNR:-1}" -keeptty -nolisten tcp
