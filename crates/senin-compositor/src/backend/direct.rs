@@ -270,6 +270,12 @@ impl Backend for Direct {
         Duration::ZERO
     }
 
+    fn refresh_hz(&self) -> u16 {
+        self.active
+            .as_ref()
+            .map_or(0, |active| active.display.refresh_hz())
+    }
+
     fn renderer_name(&self) -> &str {
         "CPU/DRM/KMS"
     }

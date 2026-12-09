@@ -166,6 +166,10 @@ impl Scanout {
         (i32::from(w), i32::from(h)).into()
     }
 
+    pub fn refresh_hz(&self) -> u16 {
+        u16::try_from(self.mode.vrefresh()).unwrap_or(u16::MAX)
+    }
+
     pub fn can_present(&self) -> bool {
         self.flip.is_none()
     }

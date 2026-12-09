@@ -9,7 +9,6 @@ use crate::{
     windows::WindowId,
 };
 
-mod appearance;
 mod assets;
 mod desktop;
 mod desktop_actions;
@@ -25,9 +24,9 @@ pub(crate) use desktop_actions::launch as launch_desktop_action;
 use desktop_files::DesktopFiles;
 pub(crate) use dock_menu::DockCommand;
 use launcher::Launcher;
-use motion::{PanelKind, PanelMotion, Slide};
+use motion::Slide;
 use palette::{icon, Icon};
-use preferences::{Setting, Store};
+use preferences::Store;
 
 const HEIGHT: i32 = 54;
 const DOCK_CLEARANCE: i32 = 14;
@@ -59,15 +58,17 @@ pub(crate) enum App {
     Editor,
     Media,
     BraveOrigin,
+    Settings,
 }
 
 impl App {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Files,
         Self::Terminal,
         Self::Editor,
         Self::Media,
         Self::BraveOrigin,
+        Self::Settings,
     ];
     const BRAVE: &str = "/usr/bin/brave-origin";
 
@@ -78,6 +79,7 @@ impl App {
             Self::Editor => c"senin-editor.desktop",
             Self::Media => c"senin-media.desktop",
             Self::BraveOrigin => c"brave-origin.desktop",
+            Self::Settings => c"senin-settings.desktop",
         }
     }
 
@@ -88,6 +90,7 @@ impl App {
             Self::Editor => "Editor",
             Self::Media => "Media",
             Self::BraveOrigin => "Brave Origin",
+            Self::Settings => "Settings",
         }
     }
 
@@ -98,6 +101,7 @@ impl App {
             Self::Editor => "senin-editor",
             Self::Media => "senin-media",
             Self::BraveOrigin => Self::BRAVE,
+            Self::Settings => "senin-settings",
         }
     }
 
@@ -150,8 +154,6 @@ impl App {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Action {
     ToggleApps,
-    ToggleAppearance,
-    ChangeAppearance(Setting),
     App(App),
     DockApp(App),
     Window(WindowId),
@@ -211,17 +213,14 @@ pub struct Shell {
     clock_check: Instant,
     network_connected: bool,
     menu: Option<Image>,
-    appearance: Option<Image>,
     size: Size<i32>,
     tasks: Vec<Task>,
     launcher: Launcher,
     brave_available: bool,
     brave_running: bool,
     brave_icon: Option<Vec<u8>>,
-    appearance_open: bool,
-    appearance_selection: usize,
     preferences: Store,
-    panel_motion: PanelMotion,
+    launcher_slide: Slide,
     hover: Option<Action>,
     pressed: Option<Action>,
     captures_button: bool,
@@ -247,11 +246,19 @@ impl Shell {
         let wallpaper = Image::new(dimensions.into(), bgra);
         let brave_available =
             std::env::var_os("SENIN_X11_APPS").is_some() && Path::new(App::BRAVE).is_file();
+        let preferences = Store::open();
+        let mut desktop_files = DesktopFiles::open();
+        desktop_files.set_visible(
+            preferences
+                .settings()
+                .get(senin_display::Setting::HideDesktopItems)
+                == 0,
+        );
         Ok(Self {
             font,
             wallpaper,
             dock: None,
-            desktop_files: DesktopFiles::open(),
+            desktop_files,
             menu_fonts: None,
             dock_menu: None,
             dock_drag: None,
@@ -261,7 +268,6 @@ impl Shell {
             clock_check: Instant::now(),
             network_connected: desktop::network_connected(),
             menu: None,
-            appearance: None,
             size: (0, 0).into(),
             tasks: Vec::new(),
             launcher: Launcher::default(),
@@ -270,10 +276,8 @@ impl Shell {
             brave_icon: brave_available
                 .then(|| assets::desktop_icon("brave-origin"))
                 .flatten(),
-            appearance_open: false,
-            appearance_selection: 0,
-            preferences: Store::open(),
-            panel_motion: PanelMotion::default(),
+            preferences,
+            launcher_slide: Slide::default(),
             hover: None,
             pressed: None,
             captures_button: false,
@@ -284,7 +288,6 @@ impl Shell {
     fn invalidate(&mut self) {
         self.dock = None;
         self.menu = None;
-        self.appearance = None;
     }
 
     pub fn update_tasks(&mut self, tasks: Vec<Task>) {
@@ -416,8 +419,7 @@ impl Shell {
         );
         self.edge_reveal =
             !dragging && (edge.contains(pointer) || (self.edge_reveal && zone.contains(pointer)));
-        let holding =
-            self.captures_button || self.dock_menu.is_some() || self.active_panel().is_some();
+        let holding = self.captures_button || self.dock_menu.is_some() || self.launcher.open;
         let visible = !blocked || self.edge_reveal || holding;
         if self.dock_slide.showing() == visible {
             return false;
@@ -488,7 +490,20 @@ impl Shell {
             if app == App::BraveOrigin && !self.brave_available {
                 continue;
             }
-            if app.name().to_lowercase().contains(&query) || app.executable().contains(&query) {
+            let settings_match = app == App::Settings
+                && [
+                    "appearance",
+                    "theme",
+                    "display",
+                    "account",
+                    "reduced motion",
+                ]
+                .iter()
+                .any(|keyword| keyword.contains(&query));
+            if app.name().to_lowercase().contains(&query)
+                || app.executable().contains(&query)
+                || settings_match
+            {
                 results.push((Action::App(app), app.name().into()));
             }
         }
@@ -501,11 +516,6 @@ impl Shell {
                 };
                 results.push((Action::Window(task.window), label));
             }
-        }
-        if self.size.h >= appearance::MIN_OUTPUT_HEIGHT
-            && "appearance settings motion transparency contrast".contains(&query)
-        {
-            results.push((Action::ToggleAppearance, "Appearance".into()));
         }
         results
     }
@@ -536,45 +546,34 @@ impl Shell {
         ))
     }
 
-    fn active_panel(&self) -> Option<PanelKind> {
-        if self.appearance_open {
-            Some(PanelKind::Appearance)
-        } else if self.launcher.open {
-            Some(PanelKind::Launcher)
+    fn panel_bounds(&self, size: Size) -> Option<Rectangle> {
+        let bounds = self.menu_bounds(size)?;
+        Some(Rectangle::new(
+            bounds.loc + (0, self.launcher_slide.offset(7)).into(),
+            bounds.size,
+        ))
+    }
+
+    fn visible_launcher(&self, size: Size) -> Option<Rectangle> {
+        if self.launcher.open || self.launcher_slide.active() {
+            self.panel_bounds(size)
         } else {
             None
         }
     }
 
-    fn panel_bounds(&self, size: Size, kind: PanelKind) -> Option<Rectangle> {
-        let bounds = match kind {
-            PanelKind::Launcher => self.menu_bounds(size),
-            PanelKind::Appearance => self.appearance_bounds(size),
-        }?;
-        Some(Rectangle::new(
-            bounds.loc + (0, self.panel_motion.offset()).into(),
-            bounds.size,
-        ))
-    }
-
     pub fn motion_active(&self) -> bool {
-        self.panel_motion.active() || self.dock_slide.active()
+        self.launcher_slide.active() || self.dock_slide.active()
     }
 
     pub fn advance_panel(&mut self, now: Instant, immediate: bool) -> Option<Rectangle> {
         let old_dock = self.dock_bounds(self.size);
         self.dock_slide.advance(now, self.reduce_motion());
         let new_dock = self.dock_bounds(self.size);
-        let old = self
-            .panel_motion
-            .kind
-            .and_then(|kind| self.panel_bounds(self.size, kind));
-        self.panel_motion
+        let old = self.visible_launcher(self.size);
+        self.launcher_slide
             .advance(now, immediate || self.preferences.current.reduce_motion);
-        let new = self
-            .panel_motion
-            .kind
-            .and_then(|kind| self.panel_bounds(self.size, kind));
+        let new = self.visible_launcher(self.size);
         let panel_damage = match (old, new) {
             (Some(old), Some(new)) => Some(old.union(new)),
             _ => old.or(new),
@@ -607,15 +606,25 @@ impl Shell {
                 changed = true;
             }
         }
-        if self.preferences.poll() {
-            self.appearance = None;
-            changed |= self.appearance_open;
-        }
+        self.preferences.poll();
         changed
     }
 
     pub fn reduce_motion(&self) -> bool {
         self.preferences.current.reduce_motion
+    }
+
+    pub fn settings(&self) -> senin_display::Settings {
+        self.preferences.settings()
+    }
+
+    pub fn change_setting(&mut self, setting: senin_display::Setting, value: u8) {
+        if self.preferences.change_setting(setting, value) {
+            if setting == senin_display::Setting::HideDesktopItems {
+                self.desktop_files.set_visible(value == 0);
+            }
+            self.retarget_panel();
+        }
     }
 
     fn menu_controls(&self, size: Size<i32>, panel: Size) -> Vec<Control> {
@@ -656,8 +665,10 @@ impl Shell {
     pub fn pointer_over(&self, size: Size<i32>, point: Point<f64>) -> bool {
         [
             self.dock_bounds(size),
-            self.active_panel()
-                .and_then(|kind| self.panel_bounds(size, kind)),
+            self.launcher
+                .open
+                .then(|| self.panel_bounds(size))
+                .flatten(),
         ]
         .into_iter()
         .flatten()
@@ -665,28 +676,22 @@ impl Shell {
     }
 
     pub fn panels_intersect(&self, size: Size, area: Rectangle) -> bool {
-        [
-            self.dock_bounds(size),
-            self.panel_motion
-                .kind
-                .and_then(|kind| self.panel_bounds(size, kind)),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|panel| panel.intersection(area).is_some())
+        [self.dock_bounds(size), self.visible_launcher(size)]
+            .into_iter()
+            .flatten()
+            .any(|panel| panel.intersection(area).is_some())
     }
 
     fn action_at(&self, size: Size<i32>, point: Point<f64>) -> Option<Action> {
-        if let Some((kind, bounds)) = self
-            .active_panel()
-            .and_then(|kind| self.panel_bounds(size, kind).map(|bounds| (kind, bounds)))
-            .filter(|(_, bounds)| bounds.to_f64().contains(point))
+        if let Some(bounds) = self
+            .launcher
+            .open
+            .then(|| self.panel_bounds(size))
+            .flatten()
+            .filter(|bounds| bounds.to_f64().contains(point))
         {
-            let controls = match kind {
-                PanelKind::Launcher => self.menu_controls(size, bounds.size),
-                PanelKind::Appearance => self.appearance_controls(bounds.size.w),
-            };
-            return controls
+            return self
+                .menu_controls(size, bounds.size)
                 .into_iter()
                 .find(|item| item.bounds.to_f64().contains(point - bounds.loc.to_f64()))
                 .map(|item| item.action);
@@ -743,8 +748,8 @@ impl Shell {
     }
 
     fn retarget_panel(&mut self) {
-        self.panel_motion.retarget(
-            self.active_panel(),
+        self.launcher_slide.set_visible(
+            self.launcher.open,
             Instant::now(),
             self.preferences.current.reduce_motion,
         );
@@ -753,7 +758,6 @@ impl Shell {
 
     fn close_panels(&mut self) {
         self.launcher.open = false;
-        self.appearance_open = false;
         self.confirm_logout = false;
         self.retarget_panel();
     }
@@ -768,33 +772,13 @@ impl Shell {
                 if self.launcher.open {
                     self.close_panels();
                 } else {
-                    self.appearance_open = false;
                     self.confirm_logout = false;
-                    if self.panel_motion.kind != Some(PanelKind::Launcher) {
+                    if !self.launcher_slide.active() {
                         self.launcher.close();
                     }
                     self.launcher.open = true;
                     self.retarget_panel();
                 }
-                None
-            }
-            Action::ToggleAppearance => {
-                if self.appearance_open {
-                    self.close_panels();
-                } else if self.appearance_bounds(self.size).is_some() {
-                    self.launcher.open = false;
-                    self.appearance_open = true;
-                    self.appearance_selection = 0;
-                    self.confirm_logout = false;
-                    self.retarget_panel();
-                }
-                None
-            }
-            Action::ChangeAppearance(setting) => {
-                self.appearance_selection = setting as usize;
-                self.preferences.toggle(setting);
-                self.desktop_files.invalidate();
-                self.retarget_panel();
                 None
             }
             Action::LogOut if !self.confirm_logout => {
@@ -880,7 +864,7 @@ impl Shell {
     pub fn scroll(&mut self, size: Size<i32>, point: Point<f64>, amount: f64) -> bool {
         if !self.launcher.open
             || !self
-                .panel_bounds(size, PanelKind::Launcher)
+                .panel_bounds(size)
                 .is_some_and(|bounds| bounds.to_f64().contains(point))
         {
             return false;
@@ -931,35 +915,11 @@ impl Shell {
         if shortcut {
             return Some(self.activate(Action::ToggleApps));
         }
-        self.active_panel()?;
+        if !self.launcher.open {
+            return None;
+        }
         if key == Key::Named(NamedKey::Escape) {
             self.close_panels();
-            return Some(None);
-        }
-        if self.appearance_open {
-            let direction = match key {
-                Key::Named(NamedKey::Up) => -1,
-                Key::Named(NamedKey::Down) => 1,
-                Key::Named(NamedKey::Tab) => {
-                    if modifiers.shift {
-                        -1
-                    } else {
-                        1
-                    }
-                }
-                Key::Text(' ') | Key::Named(NamedKey::Enter)
-                    if !modifiers.ctrl && !modifiers.alt && !modifiers.logo =>
-                {
-                    return Some(self.activate(Action::ChangeAppearance(
-                        Setting::ALL[self.appearance_selection],
-                    )));
-                }
-                _ => 0,
-            };
-            self.appearance_selection = (self.appearance_selection as i32 + direction)
-                .rem_euclid(Setting::ALL.len() as i32)
-                as usize;
-            self.appearance = None;
             return Some(None);
         }
         self.invalidate();
@@ -1017,32 +977,16 @@ impl Shell {
                 opacity: 255,
             });
         }
-        if let Some(kind) = self.panel_motion.kind {
-            if let Some(bounds) = self.panel_bounds(size, kind) {
-                let image = match kind {
-                    PanelKind::Launcher => {
-                        if self.menu.is_none() {
-                            self.menu = Some(self.paint(
-                                bounds.size,
-                                self.menu_controls(size, bounds.size),
-                                true,
-                            ));
-                        }
-                        self.menu.as_ref().unwrap()
-                    }
-                    PanelKind::Appearance => {
-                        if self.appearance.is_none() {
-                            self.appearance = Some(self.paint_appearance(bounds.size));
-                        }
-                        self.appearance.as_ref().unwrap()
-                    }
-                };
-                panels.push(Panel {
-                    bounds,
-                    image,
-                    opacity: self.panel_motion.opacity(),
-                });
+        if let Some(bounds) = self.visible_launcher(size) {
+            if self.menu.is_none() {
+                self.menu =
+                    Some(self.paint(bounds.size, self.menu_controls(size, bounds.size), true));
             }
+            panels.push(Panel {
+                bounds,
+                image: self.menu.as_ref().unwrap(),
+                opacity: self.launcher_slide.opacity(),
+            });
         }
         if (self.desktop_files.has_menu() || self.dock_menu_open()) && self.menu_fonts.is_none() {
             self.menu_fonts = senin_ui::Fonts::load().ok();
@@ -1088,6 +1032,15 @@ impl Shell {
         color
     }
 
+    fn dock_material(&self, mut color: [u8; 4]) -> [u8; 4] {
+        if self.preferences.current.light_theme {
+            for channel in &mut color[..3] {
+                *channel = 255 - *channel / 2;
+            }
+        }
+        self.material(color)
+    }
+
     fn panel_border(&self) -> [u8; 4] {
         if self.preferences.current.high_contrast {
             [190, 202, 217, 255]
@@ -1112,7 +1065,7 @@ impl Shell {
             width,
             Rectangle::new((1, 1).into(), (width - 2, size.h - 2).into()),
             radius - 1,
-            self.material(if menu { MENU } else { PANEL }),
+            self.dock_material(if menu { MENU } else { PANEL }),
         );
         if menu {
             let field = Rectangle::new((18, 15).into(), (width - 36, 36).into());
@@ -1121,14 +1074,14 @@ impl Shell {
                 width,
                 field,
                 10,
-                self.material([47, 53, 62, 241]),
+                self.dock_material([47, 53, 62, 241]),
             );
             icon(
                 &mut pixels,
                 width,
                 (32, 24),
                 Icon::Search,
-                [185, 197, 212, 255],
+                self.dock_ink([185, 197, 212, 255]),
             );
             let query = if self.launcher.query.is_empty() {
                 "Search apps and windows"
@@ -1171,7 +1124,11 @@ impl Shell {
                 let line_height = 16;
                 let x = status_x + TRAY_ICON_WIDTH;
                 let top = size.h / 2 - line_height;
-                for (line, label) in clock.taskbar().iter().enumerate() {
+                for (line, label) in clock
+                    .taskbar(self.preferences.current.clock_24_hour)
+                    .iter()
+                    .enumerate()
+                {
                     let y = top + line as i32 * line_height;
                     self.draw_text(
                         &mut pixels,
@@ -1180,7 +1137,7 @@ impl Shell {
                         label,
                         LabelStyle {
                             size: 12.0,
-                            color: [231, 236, 241, 255],
+                            color: self.dock_ink([231, 236, 241, 255]),
                             centered: true,
                         },
                     );
@@ -1191,7 +1148,7 @@ impl Shell {
                 width,
                 (status_x + 4, (size.h - 18) / 2),
                 Icon::Network(self.network_connected),
-                [166, 198, 226, 255],
+                self.dock_ink([166, 198, 226, 255]),
             );
         }
         for item in controls {
@@ -1202,7 +1159,7 @@ impl Shell {
             {
                 continue;
             }
-            let color = self.material(
+            let color = self.dock_material(
                 match (
                     self.pressed.as_ref() == Some(&item.action),
                     self.hover.as_ref() == Some(&item.action),
@@ -1239,7 +1196,7 @@ impl Shell {
                     width,
                     (x + 12, y + (h - 18) / 2),
                     Icon::Power,
-                    AMBER,
+                    self.dock_ink(AMBER),
                 );
                 self.draw_label(
                     &mut pixels,
@@ -1350,10 +1307,18 @@ impl Shell {
             label,
             LabelStyle {
                 size,
-                color,
+                color: self.dock_ink(color),
                 centered,
             },
         );
+    }
+
+    fn dock_ink(&self, color: [u8; 4]) -> [u8; 4] {
+        if self.preferences.current.light_theme {
+            [29, 34, 41, color[3]]
+        } else {
+            color
+        }
     }
 
     fn draw_text(

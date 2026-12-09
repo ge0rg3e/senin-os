@@ -2,12 +2,17 @@
 
 use std::io::{self, Read, Write};
 
+mod settings;
+
+pub use settings::{change_setting, hello_settings, Setting, Settings, SETTINGS_VERSION};
+
 pub const DISPLAY_ENV: &str = "SENIN_DISPLAY";
 pub const VERSION: u32 = 1;
 pub const CLIENT_DECORATIONS_VERSION: u32 = 2;
 pub const CONTEXT_MENU_VERSION: u32 = 3;
 pub const FILE_DROP_VERSION: u32 = 4;
 pub const CLIPBOARD_VERSION: u32 = 5;
+pub const REGION_VERSION: u32 = 7;
 pub const MAX_DROP_BYTES: usize = 64 * 1024;
 pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 pub const MAX_WIDTH: u32 = 2560;
@@ -15,6 +20,7 @@ pub const MAX_HEIGHT: u32 = 1600;
 pub const MAX_PAYLOAD: usize = 4 + MAX_WIDTH as usize * MAX_HEIGHT as usize * 4;
 pub const MAX_TITLE: usize = 256;
 const HEADER: usize = 5;
+const REGION_HEADER: usize = 12;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Modifiers {
@@ -106,14 +112,51 @@ impl Configure {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Region {
+    pub fn byte_len(self, config: Configure) -> Option<usize> {
+        (self.width > 0
+            && self.height > 0
+            && u32::from(self.x) + u32::from(self.width) <= config.width
+            && u32::from(self.y) + u32::from(self.height) <= config.height
+            && config.byte_len().is_some())
+        .then(|| usize::from(self.width) * usize::from(self.height) * 4)
+    }
+
+    fn decode(bytes: &[u8]) -> Self {
+        Self {
+            x: u16::from_le_bytes([bytes[0], bytes[1]]),
+            y: u16::from_le_bytes([bytes[2], bytes[3]]),
+            width: u16::from_le_bytes([bytes[4], bytes[5]]),
+            height: u16::from_le_bytes([bytes[6], bytes[7]]),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Request<'a> {
     Hello(u32),
     Title(&'a str),
-    Present { serial: u32, pixels: &'a [u8] },
+    Present {
+        serial: u32,
+        pixels: &'a [u8],
+    },
     Window(WindowAction),
     CopyText(&'a str),
     PasteText,
+    ChangeSetting(Setting, u8),
+    PresentRegion {
+        serial: u32,
+        region: Region,
+        pixels: &'a [u8],
+    },
 }
 
 #[repr(u8)]
@@ -137,6 +180,7 @@ pub enum Event {
     ContextMenu { x: i32, y: i32 },
     FileDrop { x: i32, y: i32, paths: Vec<Vec<u8>> },
     ClipboardText(String),
+    Settings(Settings),
 }
 
 impl Event {
@@ -188,6 +232,10 @@ impl Event {
             Self::ClipboardText(text) => {
                 bytes.extend(text.into_bytes());
                 25
+            }
+            Self::Settings(settings) => {
+                settings.encode(&mut bytes);
+                26
             }
         };
         let length = bytes.len() - HEADER;
@@ -263,6 +311,7 @@ impl Event {
                 x: signed(&bytes[..4])?,
                 y: signed(&bytes[4..])?,
             }),
+            (26, 9) => Settings::decode(bytes).map(Self::Settings),
             _ => Err(invalid()),
         }
     }
@@ -298,6 +347,11 @@ impl RequestReader {
                     4 => length == 1,
                     5 => (1..=MAX_CLIPBOARD_BYTES).contains(&length),
                     6 => length == 0,
+                    7 => length == 2,
+                    8 => {
+                        (REGION_HEADER + 4..=MAX_PAYLOAD + REGION_HEADER - 4).contains(&length)
+                            && length.is_multiple_of(4)
+                    }
                     _ => false,
                 };
                 if !allowed {
@@ -354,6 +408,15 @@ impl RequestReader {
                 std::str::from_utf8(bytes).map_err(|_| invalid())?,
             )),
             6 => Ok(Request::PasteText),
+            7 => Setting::decode(bytes[0])
+                .filter(|setting| setting.accepts(bytes[1]))
+                .map(|setting| Request::ChangeSetting(setting, bytes[1]))
+                .ok_or_else(invalid),
+            8 => Ok(Request::PresentRegion {
+                serial: number(&bytes[..4])?,
+                region: Region::decode(&bytes[4..REGION_HEADER]),
+                pixels: &bytes[REGION_HEADER..],
+            }),
             _ => Err(invalid()),
         }
     }
@@ -387,6 +450,11 @@ pub fn hello_file_drop(stream: &mut impl Write) -> io::Result<()> {
 pub fn hello_clipboard(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
     stream.write_all(&CLIPBOARD_VERSION.to_le_bytes())
+}
+
+pub fn hello_with_regions(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&REGION_VERSION.to_le_bytes())
 }
 
 pub fn copy_text(stream: &mut impl Write, text: &str) -> io::Result<()> {
@@ -426,6 +494,28 @@ pub fn present(stream: &mut impl Write, config: Configure, rgba: &[u8]) -> io::R
     }
     stream.write_all(&header(3, 4 + rgba.len()))?;
     stream.write_all(&config.serial.to_le_bytes())?;
+    stream.write_all(rgba)
+}
+
+pub fn present_region(
+    stream: &mut impl Write,
+    config: Configure,
+    region: Region,
+    rgba: &[u8],
+) -> io::Result<()> {
+    if Some(rgba.len()) != region.byte_len(config) {
+        return Err(invalid());
+    }
+    let mut prefix = [0; HEADER + REGION_HEADER];
+    prefix[..HEADER].copy_from_slice(&header(8, REGION_HEADER + rgba.len()));
+    prefix[HEADER..HEADER + 4].copy_from_slice(&config.serial.to_le_bytes());
+    for (field, bytes) in [region.x, region.y, region.width, region.height]
+        .into_iter()
+        .zip(prefix[HEADER + 4..].chunks_exact_mut(2))
+    {
+        bytes.copy_from_slice(&field.to_le_bytes());
+    }
+    stream.write_all(&prefix)?;
     stream.write_all(rgba)
 }
 

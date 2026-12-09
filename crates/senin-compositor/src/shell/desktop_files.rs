@@ -60,6 +60,7 @@ pub(crate) struct DesktopFiles {
     monitor: Sender<()>,
     directory: Option<PathBuf>,
     entries: Vec<Entry>,
+    visible: bool,
     selected: Vec<PathBuf>,
     selection_box: Option<Rectangle>,
     positions: BTreeMap<PathBuf, GridCell>,
@@ -107,6 +108,7 @@ impl DesktopFiles {
             monitor,
             directory,
             entries: Vec::new(),
+            visible: true,
             selected: Vec::new(),
             selection_box: None,
             positions,
@@ -440,7 +442,7 @@ impl DesktopFiles {
     fn layout(&self, size: Size) -> Option<(Rectangle, usize, Vec<Option<usize>>)> {
         let (rows, columns) = Self::grid(size);
         let capacity = rows * columns;
-        if capacity == 0 || self.entries.is_empty() {
+        if !self.visible || capacity == 0 || self.entries.is_empty() {
             return None;
         }
         let offset = self.offset.min(self.entries.len().saturating_sub(capacity));
@@ -471,6 +473,22 @@ impl DesktopFiles {
             (used_columns * TILE_WIDTH, used_rows * TILE_HEIGHT).into(),
         );
         Some((bounds, rows, slots))
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+        if !visible {
+            self.select(None);
+            self.clear_selection_box();
+            self.end_drag();
+            self.name = None;
+            self.name_after_create = None;
+            self.invalidate();
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        self.visible
     }
 
     pub fn path_at(&self, size: Size, point: Point) -> Option<&Path> {

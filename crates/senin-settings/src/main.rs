@@ -1,0 +1,418 @@
+mod frame;
+mod view;
+
+use std::{
+    env, fs, io,
+    os::unix::net::UnixStream,
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::{Duration, Instant},
+};
+
+use frame::Frames;
+use senin_display::{Configure, Event, Key, Modifiers, NamedKey, Setting, Settings};
+use senin_ui::{Fonts, WindowControls};
+use view::{Layout, Page, Target};
+
+type Error = Box<dyn std::error::Error>;
+const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+
+#[derive(Clone, Copy, Default)]
+enum Change {
+    #[default]
+    Instant,
+    Page,
+    Setting(Setting),
+}
+
+struct Account {
+    name: String,
+    login: String,
+    home: String,
+}
+
+impl Account {
+    fn current() -> Self {
+        let uid = rustix::process::geteuid().as_raw();
+        if let Ok(accounts) = fs::read_to_string("/etc/passwd") {
+            for entry in accounts.lines() {
+                let info: Vec<_> = entry.split(':').collect();
+                if let [login, _, id, _, gecos, home, _] = info.as_slice() {
+                    if id.parse() == Ok(uid) {
+                        let name = gecos.split(',').next().unwrap_or_default();
+                        return Self {
+                            name: if name.is_empty() { login } else { name }.to_string(),
+                            login: login.to_string(),
+                            home: home.to_string(),
+                        };
+                    }
+                }
+            }
+        }
+        let login = env::var("USER").unwrap_or_else(|_| uid.to_string());
+        Self {
+            name: login.clone(),
+            login,
+            home: env::var("HOME").unwrap_or_default(),
+        }
+    }
+
+    fn initials(&self) -> String {
+        self.name
+            .split_whitespace()
+            .take(2)
+            .filter_map(|word| word.chars().next())
+            .flat_map(char::to_uppercase)
+            .collect()
+    }
+}
+
+struct App {
+    account: Account,
+    page: Page,
+    query: String,
+    replace_query: bool,
+    scroll: usize,
+    focus: Option<Target>,
+    pressed: Option<Target>,
+    pointer: (f32, f32),
+    config: Option<Configure>,
+    settings: Settings,
+    settings_loaded: bool,
+    chrome: WindowControls,
+    change: Change,
+    animated_setting: Option<Setting>,
+}
+
+impl App {
+    fn new() -> Self {
+        Self {
+            account: Account::current(),
+            page: Page::Appearance,
+            query: String::new(),
+            replace_query: false,
+            scroll: 0,
+            focus: None,
+            pressed: None,
+            pointer: (-1.0, -1.0),
+            config: None,
+            settings: Settings::default(),
+            settings_loaded: false,
+            chrome: WindowControls::default(),
+            change: Change::Instant,
+            animated_setting: None,
+        }
+    }
+
+    fn reduced_motion(&self) -> bool {
+        self.settings.get(Setting::ReducedMotion) != 0
+    }
+
+    fn pages(&self) -> Vec<Page> {
+        let query = self.query.trim().to_lowercase();
+        Page::ALL
+            .into_iter()
+            .filter(|page| {
+                page.title().to_lowercase().contains(&query) || page.keywords().contains(&query)
+            })
+            .collect()
+    }
+
+    fn show(&mut self, page: Page) {
+        self.page = page;
+        if !self.query.is_empty() {
+            self.query.clear();
+            self.scroll = 0;
+        }
+        self.replace_query = false;
+        self.focus = Some(Target::Page(page));
+    }
+
+    fn activate(
+        &mut self,
+        stream: &mut UnixStream,
+        target: Target,
+        pointer: bool,
+    ) -> io::Result<()> {
+        match target {
+            Target::Search => self.focus = Some(target),
+            Target::Clear => {
+                self.query.clear();
+                self.scroll = 0;
+                self.focus = Some(Target::Search);
+            }
+            Target::Page(page) => {
+                if page != self.page {
+                    self.change = if pointer {
+                        Change::Page
+                    } else {
+                        Change::Instant
+                    };
+                }
+                self.show(page);
+            }
+            Target::Value(setting, value) if self.settings.available => {
+                let value = value.unwrap_or_else(|| 1 - self.settings.get(setting));
+                if self.settings.get(setting) != value {
+                    self.animated_setting = pointer.then_some(setting);
+                    senin_display::change_setting(stream, setting, value)?;
+                }
+                self.focus = Some(target);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn keyboard(
+        &mut self,
+        stream: &mut UnixStream,
+        layout: &Layout,
+        key: Key,
+        modifiers: Modifiers,
+    ) -> io::Result<bool> {
+        if modifiers.ctrl && matches!(key, Key::Text('f' | 'F')) {
+            self.focus = Some(Target::Search);
+            self.replace_query = true;
+            return Ok(true);
+        }
+        if key == Key::Named(NamedKey::Escape) {
+            self.query.clear();
+            self.replace_query = false;
+            self.focus = None;
+            self.scroll = 0;
+            return Ok(true);
+        }
+        let pages = self.pages();
+        if key == Key::Named(NamedKey::Tab) && !modifiers.ctrl && !modifiers.alt && !modifiers.logo
+        {
+            let targets: Vec<_> = std::iter::once(Target::Search)
+                .chain(pages.iter().copied().map(Target::Page))
+                .chain(layout.controls.iter().map(|(target, _)| *target))
+                .collect();
+            let index = targets
+                .iter()
+                .position(|target| Some(*target) == self.focus);
+            let index = match (index, modifiers.shift) {
+                (Some(index), true) => (index + targets.len() - 1) % targets.len(),
+                (Some(index), false) => (index + 1) % targets.len(),
+                (None, true) => targets.len() - 1,
+                (None, false) => 0,
+            };
+            self.focus = Some(targets[index]);
+            self.reveal_focused(layout);
+            return Ok(true);
+        }
+        if self.focus == Some(Target::Search) {
+            if modifiers.ctrl && matches!(key, Key::Text('a' | 'A')) {
+                self.replace_query = true;
+                return Ok(true);
+            }
+            if modifiers.ctrl || modifiers.alt || modifiers.logo {
+                return Ok(false);
+            }
+            match key {
+                Key::Text(ch) if self.query.chars().count() < 80 || self.replace_query => {
+                    if std::mem::take(&mut self.replace_query) {
+                        self.query.clear();
+                    }
+                    self.query.push(ch);
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    if std::mem::take(&mut self.replace_query) {
+                        self.query.clear();
+                    } else {
+                        self.query.pop();
+                    }
+                }
+                Key::Named(NamedKey::Enter) => {
+                    if let Some(&page) = pages.first() {
+                        self.change = Change::Instant;
+                        self.show(page);
+                        self.reveal_focused(layout);
+                    }
+                }
+                Key::Named(NamedKey::Down) => {
+                    self.focus = pages.first().copied().map(Target::Page).or(self.focus);
+                    self.reveal_focused(layout);
+                    return Ok(true);
+                }
+                _ => return Ok(false),
+            }
+            return Ok(true);
+        }
+        if modifiers.ctrl || modifiers.alt || modifiers.logo {
+            return Ok(false);
+        }
+        if let Some(target) = self.focus {
+            if matches!(key, Key::Named(NamedKey::Enter) | Key::Text(' ')) {
+                self.activate(stream, target, false)?;
+                self.reveal_focused(layout);
+                return Ok(true);
+            }
+            if let Target::Page(page) = target {
+                if let Some(index) = pages.iter().position(|&item| item == page) {
+                    let next = match key {
+                        Key::Named(NamedKey::Up) => index.checked_sub(1),
+                        Key::Named(NamedKey::Down) => Some(index + 1),
+                        _ => return Ok(false),
+                    };
+                    self.focus = next
+                        .and_then(|index| pages.get(index).copied())
+                        .map(Target::Page)
+                        .or(Some(Target::Search));
+                    self.reveal_focused(layout);
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn reveal_focused(&mut self, layout: &Layout) {
+        if let Some(Target::Page(page)) = self.focus {
+            let pages = self.pages();
+            if let Some(index) = pages
+                .iter()
+                .filter(|&&page| page != Page::Account)
+                .position(|&item| item == page)
+            {
+                self.scroll = self
+                    .scroll
+                    .min(index)
+                    .max((index + 1).saturating_sub(layout.rows));
+            }
+        }
+    }
+
+    fn input(&mut self, stream: &mut UnixStream, event: Event) -> io::Result<bool> {
+        if let Event::Configure(config) = event {
+            self.config = Some(config);
+            self.pressed = None;
+            self.change = Change::Instant;
+            return Ok(true);
+        }
+        if let Event::Settings(settings) = event {
+            if let Some(setting) = self
+                .animated_setting
+                .filter(|&setting| settings.get(setting) != self.settings.get(setting))
+            {
+                self.animated_setting = None;
+                if setting != Setting::LightTheme {
+                    self.change = Change::Setting(setting);
+                }
+            }
+            self.settings = settings;
+            self.settings_loaded = true;
+            return Ok(true);
+        }
+        let Some(config) = self.config else {
+            return Ok(false);
+        };
+        let layout = Layout::new(self, config);
+        let old_hover = layout.hover(self, self.pointer);
+        if let Event::Motion { x, y } | Event::Button { x, y, .. } = event {
+            self.pointer = (x as f32, y as f32);
+        }
+        let hover_changed = old_hover != layout.hover(self, self.pointer);
+        let window_input = self
+            .chrome
+            .input(stream, &event, layout.titlebar(), layout.width)?;
+        if let Event::Focus(focused) = event {
+            if !focused {
+                self.pressed = None;
+                self.pointer = (-1.0, -1.0);
+                self.replace_query = false;
+            }
+            return Ok(true);
+        }
+        if let Some(repaint) = window_input {
+            if matches!(event, Event::Button { pressed: true, .. }) {
+                self.pressed = None;
+            }
+            return Ok(repaint || hover_changed);
+        }
+        match event {
+            Event::Motion { .. } => Ok(hover_changed),
+            Event::Button { pressed, .. } => {
+                let target = layout.hit(self.pointer);
+                if pressed {
+                    self.focus = None;
+                    self.replace_query = false;
+                    self.pressed = target;
+                } else if let Some(target) =
+                    self.pressed.take().filter(|item| Some(*item) == target)
+                {
+                    self.activate(stream, target, true)?;
+                }
+                Ok(true)
+            }
+            Event::Key { key, modifiers } => self.keyboard(stream, &layout, key, modifiers),
+            Event::Scroll { lines } if self.pointer.0 < layout.side => {
+                let scroll = self
+                    .scroll
+                    .saturating_add_signed(-(lines as isize))
+                    .min(layout.max_scroll);
+                Ok(std::mem::replace(&mut self.scroll, scroll) != scroll)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+fn main() -> Result<(), Error> {
+    let path = env::var_os(senin_display::DISPLAY_ENV).ok_or("start Settings from Senin")?;
+    let mut stream = UnixStream::connect(path)?;
+    let fonts = Fonts::load()?;
+    let mut app = App::new();
+    senin_display::hello_with_regions(&mut stream)?;
+    senin_display::title(&mut stream, "Settings")?;
+    let mut reader = stream.try_clone()?;
+    let (sender, events) = mpsc::sync_channel(64);
+    thread::spawn(move || loop {
+        let event = Event::read_from(&mut reader);
+        let done = event.is_err() || matches!(event, Ok(Event::Close));
+        if sender.send(event).is_err() || done {
+            break;
+        }
+    });
+
+    let mut frames = Frames::default();
+    let mut next_frame = Instant::now();
+    'display: loop {
+        let first = if frames.animating() {
+            match events.recv_timeout(next_frame.saturating_duration_since(Instant::now())) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match events.recv() {
+                Ok(event) => Some(event),
+                Err(_) => break,
+            }
+        };
+        let mut dirty = false;
+        for event in first.into_iter().chain(events.try_iter()).take(32) {
+            match event {
+                Ok(Event::Close) => break 'display,
+                Ok(event) => dirty |= app.input(&mut stream, event)?,
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break 'display,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let Some(config) = app.config.filter(|_| app.settings_loaded) else {
+            continue;
+        };
+        let now = Instant::now();
+        if dirty {
+            let change = std::mem::take(&mut app.change);
+            frames.update(&mut stream, &app, &fonts, config, change, now)?;
+        }
+        if frames.animating() && now >= next_frame {
+            frames.animate(&mut stream, config, &fonts, now)?;
+            next_frame = now + FRAME_INTERVAL;
+        }
+    }
+    Ok(())
+}

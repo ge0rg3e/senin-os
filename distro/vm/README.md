@@ -28,7 +28,7 @@ Open **Brave Origin** from the dock or launcher. Senin reads the browser's icon 
 
 Click **Terminal** to open a Linux shell in the desktop. Drag across terminal text and press **Ctrl+Shift+C** to copy it. Use **Ctrl+Shift+V** to paste, the mouse wheel to browse output, **Ctrl+C** to interrupt a command, and `exit` to close the terminal. **Editor** uses **Ctrl+X**, **Ctrl+C** and **Ctrl+V**. Both share the text clipboard with X11 apps such as Brave Origin.
 
-Search for **Media** to view photos or play clips from a guest path. Clips also open from Files. The VM provides a virtual audio device for Media and the Windows launcher routes it through SDL. Open the **Editor** for text and choose **Appearance** in the launcher to save your shell preferences.
+Search for **Media** to view photos or play clips from a guest path. Clips also open from Files. The VM provides a virtual audio device for Media and the Windows launcher routes it through SDL. Open the **Editor** for text. Open **Settings** from the launcher to change the desktop theme, motion, dock preferences, and the compositor's frame rate limit, or to view your local account.
 
 For files on older preview disks, pass the matching image directory with `-ImageDirectory`. The Dawn image is in `dist/senin-vm-dawn` and uses the previous display stack.
 

@@ -200,6 +200,27 @@ def test_protocol(runtime):
     print("PASS: native protocol, invalid message, pixels, focus, keyboard, drag, resize, maximize, fullscreen, restore, close, socket cleanup")
 
 
+def test_present_region(runtime):
+    base = 0xDE6E46
+    update = 0x3B92DF
+    with server(runtime) as (process, address, window):
+        with Client(address) as client:
+            client.send(1, struct.pack("<I", 7))
+            serial, width, height = struct.unpack("<III", client.event(16))
+            client.send(3, struct.pack("<I", serial) + bytes.fromhex("de6e46ff") * (width * height))
+            x, y, _, _ = until(lambda: bounds(window, base), "version 7 full buffer")
+            client.send(8, struct.pack("<I4H", serial, 24, 30, 20, 12) + bytes.fromhex("3b92dfff") * 240)
+            until(lambda: bounds(window, update) == (x + 24, y + 30, x + 43, y + 41),
+                  "region presented at its window-local coordinates")
+            width, _, pixels = capture(window)
+            assert pixels[(y + 30) * width + x + 23] == base
+            client.send(8, struct.pack("<I4H", serial, 65535, 0, 1, 1) + bytes(4))
+            until(lambda: bounds(window, base) is None, "out-of-bounds region rejected")
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS: regional presentation uses local coordinates and preserves surrounding pixels")
+
+
 def test_text_clipboard(runtime):
     text = "Bună, Senin!\nClipboard corect.".encode()
     with server(runtime) as (process, address, _):
@@ -496,7 +517,8 @@ def test_dock_menu(runtime):
         dock_menu()
         run("xdotool", "key", "Up", "Return")
         settings = home / ".config" / "senin" / "appearance.conf"
-        until(lambda: settings.is_file() and "unpinned_apps=2" in settings.read_text(), "dock pin saved")
+        until(lambda: settings.is_file() and "unpinned_apps=34" in settings.read_text().splitlines(),
+              "dock pin saved")
         run("xdotool", "key", "ctrl+shift+space")
         run("xdotool", "type", "terminal")
         run("xdotool", "key", "Return")
@@ -507,12 +529,12 @@ def test_dock_menu(runtime):
         until(running_dot, "running app remains in the dock")
         dock_menu()
         run("xdotool", "key", "Up", "Up", "Return")
-        until(lambda: "unpinned_apps=0" in settings.read_text(), "running app pinned again")
+        until(lambda: "unpinned_apps=32" in settings.read_text().splitlines(), "running app pinned again")
         dock_menu()
         run("xdotool", "key", "Up", "Return")
         until(lambda: not terminal_visible(), "Terminal closed from the dock menu")
         drag(window, *icon, -50, 0)
-        until(lambda: "dock_order=1,0,2,3,4" in settings.read_text(), "taskbar drag order saved")
+        until(lambda: "dock_order=1,0,2,3,4,5" in settings.read_text().splitlines(), "taskbar drag order saved")
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
 
@@ -811,42 +833,68 @@ def test_editor(runtime):
     print("PASS: Senin Editor launch, new document, external edit protected, save copy")
 
 
-def test_appearance(runtime):
-    home = runtime / "appearance-home"
+def test_settings(runtime):
+    home = runtime / "settings-home"
     home.mkdir()
-    settings = home / ".config/senin/appearance.conf"
+    preferences = home / ".config/senin/appearance.conf"
+    preferences.parent.mkdir(parents=True)
+    preferences.write_text("unpinned_apps=2\ndock_order=3,1,0,2,4\n")
 
-    def open_appearance(window):
+    def open_settings(window, query):
         run("xdotool", "key", "ctrl+shift+space")
-        run("xdotool", "type", "appearance")
+        run("xdotool", "type", query)
         run("xdotool", "key", "Return")
 
+    def locate(window, color):
+        def find():
+            width, height, pixels = capture(window)
+            left = (width - 900) * 3 // 5
+            top = (height - 74 - 710) // 3
+            return (left, top) if pixels[(top + 250) * width + left + 480] == color else None
+        return until(find, "Settings window and expected theme")
+
+    def saved(*lines):
+        return all(line in preferences.read_text().splitlines() for line in lines)
+
     with server(runtime, home=home, desktop=True) as (process, address, window):
-        until(lambda: capture(window)[2][0] != 0, "appearance desktop wallpaper")
-        width, height, before = capture(window)
-        dock_sample = (height - 60) * width + width // 2 - 57
-        before_dock = before[dock_sample]
-        open_appearance(window)
-        until(lambda: bounds(window, 0x505F68), "Appearance panel")
-        run("xdotool", "key", "space", "Down", "space", "Down", "space")
-        until(lambda: settings.exists() and settings.read_text().count("=true") == 3, "saved appearance preferences")
-        until(lambda: capture(window)[2][dock_sample] == 0x101417, "opaque dock after changing appearance")
-        assert before_dock != 0x101417
+        open_settings(window, "quick appearance")
+        time.sleep(0.35)
+        assert bounds(window, 0x505F68) is None, "legacy appearance panel is gone"
         run("xdotool", "key", "Escape")
-        until(lambda: not bounds(window, 0x8CD2BB), "Appearance panel closes with reduced motion")
+        time.sleep(0.35)
+        open_settings(window, "settings")
+        left, top = locate(window, 0x171717)
+        width, _, _ = capture(window)
+        mouse(window, left + 760, top + 92, "click", "1")
+        locate(window, 0xF6F6F7)
+        mouse(window, left + 840, top + 168, "click", "1")
+        until(lambda: saved("light_theme=true", "reduce_motion=true", "unpinned_apps=34",
+                            "dock_order=3,1,0,2,4,5"), "appearance preferences and existing dock order")
+
+        mouse(window, left + 95, top + 146, "click", "1")
+        mouse(window, left + 840, top + 92, "click", "1")
+        mouse(window, left + 840, top + 148, "click", "1")
+        until(lambda: saved("opaque_panels=true", "high_contrast=true"), "General panel preferences")
+
+        run("xdotool", "key", "ctrl+f")
+        run("xdotool", "type", "refresh rate")
+        run("xdotool", "key", "Return")
+        mouse(window, left + 780, top + 200, "click", "1")
+        until(lambda: saved("frame_limit=30"), "saved display frame rate limit")
+        mouse(window, left + 40, top + 94, "click", "1")
+        until(lambda: capture(window)[2][(top + 94) * width + left + 13] == 0xD7D8DC,
+              "local Account selected from the sidebar")
+        mouse(window, left + 880, top + 22, "click", "1")
+        until(lambda: not bounds(window, 0xF6F6F7), "Settings window closed from its right control")
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
 
     with server(runtime, home=home, desktop=True) as (process, address, window):
-        until(lambda: capture(window)[2][dock_sample] == 0x101417, "restored opaque dock on restart")
-        open_appearance(window)
-        top = height - 64 - 224 - 12
-        switch_x = width // 2 + 184 - 63
-        until(lambda: all(capture(window)[2][(top + 70 + row * 48) * width + switch_x] == 0x8CD2BB
-                          for row in range(3)), "restored enabled Appearance switches")
+        open_settings(window, "appearance")
+        locate(window, 0xF6F6F7)
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
-    print("PASS: Appearance keyboard controls, solid panels, reduced motion, settings persistence")
+    print("PASS: Settings launcher, light theme, reduced motion, display controls and persistence")
 
 
 def test_media(runtime):
@@ -942,6 +990,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         runtime = pathlib.Path(name)
         test_protocol(runtime)
+        test_present_region(runtime)
         test_text_clipboard(runtime)
         test_files(runtime)
         test_desktop_items(runtime)
@@ -953,5 +1002,5 @@ if __name__ == "__main__":
         test_x11_window_move(runtime)
         test_terminal(runtime)
         test_editor(runtime)
-        test_appearance(runtime)
+        test_settings(runtime)
         test_media(runtime)

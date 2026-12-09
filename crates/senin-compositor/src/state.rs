@@ -42,6 +42,8 @@ pub(crate) struct Desktop {
     pub running: bool,
     pub greeter: Option<Greeter>,
     pub reveal: Option<Reveal>,
+    pub refresh_hz: u16,
+    client_damage: Option<Rectangle>,
     socket: PathBuf,
     font: Font,
     shell: Option<Shell>,
@@ -70,6 +72,8 @@ impl Desktop {
             running: true,
             greeter: None,
             reveal: None,
+            refresh_hz: 0,
+            client_damage: None,
             socket,
             font: Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?,
             shell,
@@ -101,8 +105,22 @@ impl Desktop {
     pub fn needs_frame(&self) -> bool {
         self.redraw
             || self.drag_moved
+            || self.client_damage.is_some()
             || self.reveal.is_some()
             || self.shell.as_ref().is_some_and(Shell::motion_active)
+    }
+
+    pub fn frame_interval(&self, output_interval: Duration) -> Duration {
+        match self
+            .shell
+            .as_ref()
+            .map(|shell| shell.settings().frame_limit)
+        {
+            Some(limit) if limit != 0 => {
+                output_interval.max(Duration::from_secs_f64(1.0 / f64::from(limit)))
+            }
+            _ => output_interval,
+        }
     }
 
     pub fn advance_shell(&mut self, now: Instant) -> Option<Rectangle> {
@@ -112,11 +130,20 @@ impl Desktop {
             }
             self.redraw = true;
         }
-        let immediate = !self.shell_visible() || self.drag_window().is_some();
-        let shell = self.shell.as_mut().filter(|shell| shell.motion_active())?;
-        let damage = shell.advance_panel(now, immediate);
-        self.redraw |= immediate && damage.is_some();
-        damage
+        let client_damage = self.client_damage.take();
+        let window_dragging = self.drag_window().is_some();
+        self.redraw |= window_dragging && client_damage.is_some();
+        let immediate = !self.shell_visible() || window_dragging;
+        let shell_damage = self
+            .shell
+            .as_mut()
+            .filter(|shell| shell.motion_active())
+            .and_then(|shell| shell.advance_panel(now, immediate));
+        self.redraw |= immediate && shell_damage.is_some();
+        match (client_damage, shell_damage) {
+            (Some(client), Some(shell)) => Some(client.union(shell)),
+            _ => client_damage.or(shell_damage),
+        }
     }
 
     pub fn drag_window(&self) -> Option<(WindowId, Rectangle, i32)> {
@@ -248,6 +275,14 @@ impl Desktop {
             match window.peer.poll(window.content().size, window.bounds.size) {
                 Ok((changed, action)) => {
                     self.redraw |= changed;
+                    if let Some(mut damage) = window.peer.damage.take().filter(|_| window.visible())
+                    {
+                        damage.loc = damage.loc + window.content().loc;
+                        self.client_damage = Some(
+                            self.client_damage
+                                .map_or(damage, |previous| previous.union(damage)),
+                        );
+                    }
                     if let Some(action) = action {
                         actions.push((window.id, action));
                     }
@@ -281,8 +316,21 @@ impl Desktop {
                 PeerAction::PasteText if self.focused == Some(id) => {
                     clipboard.push(ClipboardRequest::Paste(id));
                 }
+                PeerAction::ChangeSetting(setting, value) if self.focused == Some(id) => {
+                    if let Some(shell) = &mut self.shell {
+                        shell.change_setting(setting, value);
+                        self.redraw = true;
+                    }
+                }
                 _ => {}
             }
+        }
+        let mut settings = self.shell.as_ref().map(Shell::settings).unwrap_or_default();
+        settings.width = self.output.w as u16;
+        settings.height = self.output.h as u16;
+        settings.refresh_hz = self.refresh_hz;
+        for window in &mut self.windows {
+            window.peer.update_settings(settings);
         }
         self.update_dock();
         Ok(clipboard)
@@ -485,6 +533,15 @@ impl Desktop {
             self.activate_desktop = true;
         }
         match action {
+            Action::App(App::Settings) => {
+                if let Some(window) = self.windows.iter().rev().find(|window| {
+                    window.peer.app == Some(App::Settings) && window.peer.frame.is_some()
+                }) {
+                    self.focus(Some(window.id));
+                } else {
+                    App::Settings.launch(self.socket.as_os_str(), None);
+                }
+            }
             Action::App(app) => app.launch(self.socket.as_os_str(), None),
             Action::DockApp(app) => self.dock_app(app),
             Action::Window(id) => self.focus(Some(id)),
@@ -507,7 +564,7 @@ impl Desktop {
                 }
             }
             Action::LogOut => self.running = false,
-            Action::ToggleApps | Action::ToggleAppearance | Action::ChangeAppearance(_) => {}
+            Action::ToggleApps => {}
         }
         self.redraw = true;
     }
@@ -667,9 +724,11 @@ impl Desktop {
             self.focus(None);
             if let Some(shell) = &mut self.shell {
                 shell.close_app_panels();
-                shell
-                    .desktop_files
-                    .open_menu(self.output, point, &self.socket);
+                if shell.desktop_files.visible() {
+                    shell
+                        .desktop_files
+                        .open_menu(self.output, point, &self.socket);
+                }
             }
         }
         self.redraw = true;
@@ -1052,7 +1111,7 @@ impl Desktop {
                         shell.desktop_files.select(Some(path.clone()));
                     }
                     self.grab = Some(Grab::DesktopEntry(path, point));
-                } else {
+                } else if shell.desktop_files.visible() {
                     shell.desktop_files.select(None);
                     self.grab = Some(Grab::DesktopSelection(point));
                 }
@@ -1145,6 +1204,25 @@ impl Desktop {
             return;
         }
         self.render_layers(scene, omit);
+    }
+
+    pub fn render_region(&mut self, scene: &mut Canvas, area: Rectangle) {
+        if self.greeter.is_some() || (self.shell.is_some() && self.wallpaper.is_none()) {
+            self.render(scene, None);
+            return;
+        }
+        scene.clip_region = Some(area);
+        if let Some(wallpaper) = &self.wallpaper {
+            for y in area.loc.y..area.loc.y + area.size.h {
+                let start = (y * scene.size.w + area.loc.x) as usize;
+                let row = start..start + area.size.w as usize;
+                scene.pixels[row.clone()].copy_from_slice(&wallpaper[row]);
+            }
+        } else {
+            scene.fill(area, 0x171c25);
+        }
+        self.render_layers(scene, None);
+        scene.clip_region = None;
     }
 
     pub fn wallpaper(&self) -> Option<&Image> {

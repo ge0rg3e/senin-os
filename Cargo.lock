@@ -616,6 +616,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "senin-settings"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "senin-display",
+ "senin-ui",
+ "tiny-skia",
+]
+
+[[package]]
 name = "senin-terminal"
 version = "0.1.0"
 dependencies = [

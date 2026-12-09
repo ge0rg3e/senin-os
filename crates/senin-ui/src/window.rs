@@ -15,10 +15,6 @@ const ACTIONS: [WindowAction; 3] = [
 const RIGHT_INSET: f32 = 20.0;
 const BUTTON_STEP: f32 = 25.0;
 
-fn button_center(width: f32, index: usize) -> f32 {
-    width - RIGHT_INSET - BUTTON_STEP * index as f32
-}
-
 #[derive(Default)]
 pub struct WindowControls {
     hovered: Option<WindowAction>,
@@ -34,6 +30,10 @@ struct Click {
 }
 
 impl WindowControls {
+    fn center(width: f32, index: usize) -> f32 {
+        width - RIGHT_INSET - BUTTON_STEP * index as f32
+    }
+
     pub fn input(
         &mut self,
         stream: &mut impl Write,
@@ -42,19 +42,12 @@ impl WindowControls {
         width: f32,
     ) -> io::Result<Option<bool>> {
         let hit = |x: i32, y: i32| {
-            ACTIONS
-                .iter()
-                .copied()
-                .enumerate()
-                .find_map(|(index, action)| {
-                    let area = Area::new(
-                        button_center(width, index) - BUTTON_STEP * 0.5,
-                        7.0,
-                        BUTTON_STEP,
-                        30.0,
-                    );
-                    area.contains((x as f32, y as f32)).then_some(action)
-                })
+            ACTIONS.into_iter().enumerate().find_map(|(index, action)| {
+                let cx = Self::center(width, index);
+                Area::new(cx - BUTTON_STEP * 0.5, 7.0, BUTTON_STEP, 30.0)
+                    .contains((x as f32, y as f32))
+                    .then_some(action)
+            })
         };
         Ok(match *event.borrow() {
             Event::Focus(focused) => {
@@ -123,7 +116,7 @@ impl WindowControls {
         };
         let colors = [(230, 131, 118), (128, 198, 171), (227, 183, 109)];
         for (index, ((r, g, b), action)) in colors.into_iter().zip(ACTIONS).enumerate() {
-            let x = button_center(width as f32, index);
+            let x = Self::center(width as f32, index);
             let y = HEADER_HEIGHT * 0.5;
             let hovered = self.hovered == Some(action);
             let pressed = self.pressed == Some(action) && hovered;

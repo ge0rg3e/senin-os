@@ -6,13 +6,13 @@ use std::{
 
 use rustix::event::{PollFd, PollFlags};
 use senin_display::{
-    Configure, Event, Request, RequestReader, WindowAction, CLIENT_DECORATIONS_VERSION,
-    CLIPBOARD_VERSION, CONTEXT_MENU_VERSION, FILE_DROP_VERSION, MAX_CLIPBOARD_BYTES,
-    MAX_DROP_BYTES, VERSION,
+    Configure, Event, Request, RequestReader, Setting, Settings, WindowAction,
+    CLIENT_DECORATIONS_VERSION, CLIPBOARD_VERSION, CONTEXT_MENU_VERSION, FILE_DROP_VERSION,
+    MAX_CLIPBOARD_BYTES, MAX_DROP_BYTES, REGION_VERSION, SETTINGS_VERSION, VERSION,
 };
 
 use crate::{
-    geometry::Size,
+    geometry::{Rectangle, Size},
     render::{rgb, Surface},
     shell::App,
 };
@@ -24,6 +24,7 @@ pub(crate) enum Action {
     Window(WindowAction),
     CopyText(String),
     PasteText,
+    ChangeSetting(Setting, u8),
 }
 
 pub(crate) struct Peer {
@@ -39,6 +40,11 @@ pub(crate) struct Peer {
     pub context_input: bool,
     pub file_drop: bool,
     clipboard: bool,
+    settings_client: bool,
+    regions: bool,
+    last_settings: Option<Settings>,
+    presented_serial: Option<u32>,
+    pub damage: Option<Rectangle>,
     pub config: Option<Configure>,
     pub frame: Option<Surface>,
 }
@@ -74,6 +80,11 @@ impl Peer {
             context_input: false,
             file_drop: false,
             clipboard: false,
+            settings_client: false,
+            regions: false,
+            last_settings: None,
+            presented_serial: None,
+            damage: None,
             config: None,
             frame: None,
         })
@@ -108,6 +119,13 @@ impl Peer {
         self.send(Event::Configure(config));
     }
 
+    pub fn update_settings(&mut self, settings: Settings) {
+        if self.settings_client && self.last_settings != Some(settings) {
+            self.last_settings = Some(settings);
+            self.send(Event::Settings(settings));
+        }
+    }
+
     pub fn poll(&mut self, size: Size, client_size: Size) -> io::Result<(bool, Option<Action>)> {
         if self.dropped
             || (self.config.is_none() && self.connected.elapsed() > Duration::from_secs(5))
@@ -130,13 +148,17 @@ impl Peer {
                         version @ (CLIENT_DECORATIONS_VERSION
                         | CONTEXT_MENU_VERSION
                         | FILE_DROP_VERSION
-                        | CLIPBOARD_VERSION),
+                        | CLIPBOARD_VERSION
+                        | SETTINGS_VERSION
+                        | REGION_VERSION),
                     ),
                 ) => {
                     self.decorated = true;
                     self.context_input = version >= CONTEXT_MENU_VERSION;
                     self.file_drop = version >= FILE_DROP_VERSION;
                     self.clipboard = version >= CLIPBOARD_VERSION;
+                    self.settings_client = version >= SETTINGS_VERSION;
+                    self.regions = version >= REGION_VERSION;
                     self.configure(client_size);
                 }
                 (Some(_), Request::Title(title)) => {
@@ -154,10 +176,47 @@ impl Peer {
                     frame
                         .pixels
                         .extend(pixels.chunks_exact(4).map(|p| rgb(p[0], p[1], p[2])));
+                    self.presented_serial = Some(serial);
                     changed = true;
                 }
                 (Some(config), Request::Present { serial, .. })
                     if config.serial.wrapping_sub(serial) < u32::MAX / 2 => {}
+                (
+                    Some(config),
+                    Request::PresentRegion {
+                        serial,
+                        region,
+                        pixels,
+                    },
+                ) if self.regions && serial == config.serial => {
+                    if self.presented_serial != Some(serial)
+                        || Some(pixels.len()) != region.byte_len(config)
+                    {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    let frame = self.frame.as_mut().ok_or(io::ErrorKind::InvalidData)?;
+                    let stride = config.width as usize;
+                    let width = usize::from(region.width);
+                    let x = usize::from(region.x);
+                    let y = usize::from(region.y);
+                    for (row, source) in pixels.chunks_exact(width * 4).enumerate() {
+                        let start = (y + row) * stride + x;
+                        for (pixel, p) in frame.pixels[start..start + width]
+                            .iter_mut()
+                            .zip(source.chunks_exact(4))
+                        {
+                            *pixel = rgb(p[0], p[1], p[2]);
+                        }
+                    }
+                    frame.revision = frame.revision.wrapping_add(1);
+                    let damage = Rectangle::new(
+                        (i32::from(region.x), i32::from(region.y)).into(),
+                        (i32::from(region.width), i32::from(region.height)).into(),
+                    );
+                    self.damage = Some(self.damage.map_or(damage, |old| old.union(damage)));
+                }
+                (Some(config), Request::PresentRegion { serial, .. })
+                    if self.regions && config.serial.wrapping_sub(serial) < u32::MAX / 2 => {}
                 (Some(_), Request::Window(command)) if self.decorated => {
                     action = Some(Action::Window(command));
                 }
@@ -165,6 +224,9 @@ impl Peer {
                     action = Some(Action::CopyText(text.to_owned()));
                 }
                 (Some(_), Request::PasteText) if self.clipboard => action = Some(Action::PasteText),
+                (Some(_), Request::ChangeSetting(setting, value)) if self.settings_client => {
+                    action = Some(Action::ChangeSetting(setting, value));
+                }
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
             self.reader.reset();

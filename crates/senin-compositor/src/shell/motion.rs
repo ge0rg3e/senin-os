@@ -1,57 +1,11 @@
 use std::time::Instant;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PanelKind {
-    Launcher,
-    Appearance,
-}
-
-#[derive(Default)]
-pub(super) struct PanelMotion {
-    pub kind: Option<PanelKind>,
-    spring: Slide,
-}
-
 #[derive(Default)]
 pub(super) struct Slide {
     progress: f64,
     velocity: f64,
     target: f64,
     since: Option<Instant>,
-}
-
-impl PanelMotion {
-    pub fn retarget(&mut self, target: Option<PanelKind>, now: Instant, immediate: bool) {
-        self.advance(now, immediate);
-        if let Some(kind) = target {
-            self.kind = Some(kind);
-        }
-        self.spring.set_visible(target.is_some(), now, immediate);
-        self.clear_hidden();
-    }
-
-    pub fn active(&self) -> bool {
-        self.spring.active()
-    }
-
-    pub fn advance(&mut self, now: Instant, immediate: bool) {
-        self.spring.advance(now, immediate);
-        self.clear_hidden();
-    }
-
-    pub fn offset(&self) -> i32 {
-        self.spring.offset(7)
-    }
-
-    pub fn opacity(&self) -> u8 {
-        (self.spring.progress.clamp(0.0, 1.0) * 255.0).round() as u8
-    }
-
-    fn clear_hidden(&mut self) {
-        if !self.spring.active() && self.spring.progress == 0.0 {
-            self.kind = None;
-        }
-    }
 }
 
 impl Slide {
@@ -107,6 +61,10 @@ impl Slide {
         ((1.0 - self.progress.clamp(0.0, 1.0)) * f64::from(distance)).round() as i32
     }
 
+    pub fn opacity(&self) -> u8 {
+        (self.progress.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+
     fn finish(&mut self) {
         self.progress = self.target;
         self.velocity = 0.0;
@@ -122,19 +80,16 @@ mod tests {
     #[test]
     fn reversing_motion_keeps_position_and_velocity() {
         let now = Instant::now();
-        let mut motion = PanelMotion::default();
-        motion.retarget(Some(PanelKind::Launcher), now, false);
+        let mut motion = Slide::default();
+        motion.set_visible(true, now, false);
         let middle = now + Duration::from_millis(70);
         motion.advance(middle, false);
-        let progress = motion.spring.progress;
-        let velocity = motion.spring.velocity;
-        motion.retarget(None, middle, false);
-        assert_eq!(
-            (motion.spring.progress, motion.spring.velocity),
-            (progress, velocity)
-        );
+        let progress = motion.progress;
+        let velocity = motion.velocity;
+        motion.set_visible(false, middle, false);
+        assert_eq!((motion.progress, motion.velocity), (progress, velocity));
         motion.advance(middle + Duration::from_millis(500), false);
-        assert!(motion.kind.is_none());
+        assert_eq!(motion.opacity(), 0);
         assert!(!motion.active());
     }
 }

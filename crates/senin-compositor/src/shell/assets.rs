@@ -17,8 +17,8 @@ pub(super) fn tile<'a>(action: &Action, brave: Option<&'a [u8]>) -> Option<&'a [
             App::Editor => include_bytes!(concat!(env!("OUT_DIR"), "/editor.bgra")),
             App::Media => include_bytes!(concat!(env!("OUT_DIR"), "/media.bgra")),
             App::BraveOrigin => return brave,
+            App::Settings => include_bytes!(concat!(env!("OUT_DIR"), "/settings.bgra")),
         },
-        Action::ToggleAppearance => include_bytes!(concat!(env!("OUT_DIR"), "/settings.bgra")),
         _ => return None,
     })
 }

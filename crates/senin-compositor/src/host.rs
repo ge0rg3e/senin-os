@@ -49,6 +49,7 @@ pub(crate) struct Host {
     shell_overlays: Vec<overlay::Overlay>,
     edge_probe: Instant,
     pub frame_interval: Duration,
+    pub refresh_hz: u16,
     presentation: Presentation,
     pub size: Size,
 }
@@ -204,6 +205,7 @@ impl Host {
             shell_overlays: Vec::new(),
             edge_probe: Instant::now(),
             frame_interval: Duration::from_secs_f64(1.0 / DEFAULT_HZ),
+            refresh_hz: 0,
             presentation: Presentation::default(),
             size,
         };
@@ -288,6 +290,7 @@ impl Host {
 
     fn refresh_output(&mut self) {
         let refresh_hz = self.randr.then(|| self.output_hz()).flatten();
+        self.refresh_hz = refresh_hz.map_or(0, |hz| hz.round() as u16);
         let hz = refresh_hz.unwrap_or(DEFAULT_HZ);
         self.frame_interval = Duration::from_secs_f64(1.0 / hz);
         tracing::debug!(

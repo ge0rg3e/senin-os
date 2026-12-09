@@ -5,7 +5,7 @@
 
 <p align="center"><em>A human said “What if?” | AI wrote an OS.</em></p>
 
-Senin is an experimental Linux distribution that builds its desktop from scratch in **Rust** and keeps external dependencies to a minimum. It has its own display server, compositor, window manager, and shell, along with built-in Files, Terminal, Editor, and Media apps.
+Senin is an experimental Linux distribution that builds its desktop from scratch in **Rust** and keeps external dependencies to a minimum. It has its own display server, compositor, window manager, and shell, along with built-in Files, Terminal, Editor, Media, and Settings apps.
 
 <img src=".github/preview.png" alt="SeninOS Preview">
 

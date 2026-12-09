@@ -42,6 +42,7 @@ pub(crate) trait Scene {
 pub(crate) struct Canvas {
     pub size: Size,
     pub pixels: Vec<u32>,
+    pub clip_region: Option<Rectangle>,
 }
 
 impl Scene for Canvas {
@@ -96,6 +97,7 @@ impl Canvas {
         Self {
             size,
             pixels: vec![0; (size.w * size.h) as usize],
+            clip_region: None,
         }
     }
 
@@ -191,6 +193,9 @@ impl Canvas {
 
     pub fn label(&mut self, font: &Font, bounds: Rectangle, text: &str, color: u32, size: f32) {
         let (left, top, right, bottom) = self.clip(bounds);
+        if left >= right || top >= bottom {
+            return;
+        }
         let clip = Rectangle::new((left, top).into(), (right - left, bottom - top).into());
         label_pixels(font, bounds, clip, text, size, |x, y, a| {
             let pixel = &mut self.pixels[(y * self.size.w + x) as usize];
@@ -203,11 +208,17 @@ impl Canvas {
     }
 
     fn clip(&self, bounds: Rectangle) -> (i32, i32, i32, i32) {
+        let region = self
+            .clip_region
+            .unwrap_or_else(|| Rectangle::from_size(self.size));
+        let Some(bounds) = bounds.intersection(region) else {
+            return (0, 0, 0, 0);
+        };
         (
-            bounds.loc.x.clamp(0, self.size.w),
-            bounds.loc.y.clamp(0, self.size.h),
-            (bounds.loc.x + bounds.size.w).clamp(0, self.size.w),
-            (bounds.loc.y + bounds.size.h).clamp(0, self.size.h),
+            bounds.loc.x,
+            bounds.loc.y,
+            bounds.loc.x + bounds.size.w,
+            bounds.loc.y + bounds.size.h,
         )
     }
 }
@@ -224,7 +235,7 @@ pub(crate) fn label_pixels(
     let mut pen = bounds.loc.x as f32;
     for ch in text.chars() {
         let (glyph, coverage) = font.rasterize(ch, size);
-        if pen + glyph.advance_width > (clip.loc.x + clip.size.w) as f32 {
+        if pen + glyph.advance_width > (bounds.loc.x + bounds.size.w) as f32 {
             break;
         }
         let x0 = pen.round() as i32 + glyph.xmin;

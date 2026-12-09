@@ -1,0 +1,11 @@
+[package]
+name = "senin-settings"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+senin-display = { path = "../senin-display" }
+senin-ui = { path = "../senin-ui" }
+tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }
+rustix = { version = "1", features = ["process"] }

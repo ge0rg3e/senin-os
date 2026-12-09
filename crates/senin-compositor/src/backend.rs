@@ -16,6 +16,7 @@ mod direct;
 pub(crate) trait Backend {
     fn size(&self) -> Size;
     fn frame_interval(&self) -> Duration;
+    fn refresh_hz(&self) -> u16;
     fn renderer_name(&self) -> &str;
     fn poll_fds<'a>(&'a self, sources: &mut Vec<PollFd<'a>>);
     fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error>;
@@ -57,6 +58,9 @@ impl Backend for Host {
     }
     fn frame_interval(&self) -> Duration {
         self.frame_interval
+    }
+    fn refresh_hz(&self) -> u16 {
+        self.refresh_hz
     }
     fn renderer_name(&self) -> &str {
         self.renderer_name()

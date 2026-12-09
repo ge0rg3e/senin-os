@@ -5,6 +5,7 @@ use crate::{
     geometry::{Point, Rectangle, Size},
     peer::Peer,
     render::{Canvas, Scene},
+    shell::App,
 };
 
 pub(crate) type WindowId = u64;
@@ -127,7 +128,12 @@ impl Window {
     pub fn new(id: WindowId, peer: Peer, work: Rectangle) -> Self {
         let usable = work.size;
         let w = (usable.w - 24).clamp(1, 900);
-        let h = (usable.h - 24).clamp(1, 620);
+        let ideal_height = if peer.app == Some(App::Settings) {
+            710
+        } else {
+            620
+        };
+        let h = (usable.h - 24).clamp(1, ideal_height);
         let offset = ((id - 1) % 6) as i32 * 24;
         let x = (((usable.w - w) * 3 / 5 + offset).min(usable.w - w)).max(0);
         let y = (((usable.h - h) / 3 + offset).min(usable.h - h)).max(0);

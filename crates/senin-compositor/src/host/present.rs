@@ -155,15 +155,16 @@ impl Host {
             desktop.drag_moved = false;
         } else {
             self.clear_drag()?;
-            desktop.render(scene, None);
             if let Some(area) = motion_damage
                 .filter(|_| partial)
                 .and_then(|area| area.intersection(output))
             {
+                desktop.render_region(scene, area);
                 self.presentation.patch.copy_region_from(scene, area);
                 self.upload(target, &self.presentation.patch, area.loc)?;
                 self.copy(target, self.window, area, area.loc)?;
             } else {
+                desktop.render(scene, None);
                 self.upload(target, scene, Point::default())?;
                 self.copy(target, self.window, output, output.loc)?;
             }

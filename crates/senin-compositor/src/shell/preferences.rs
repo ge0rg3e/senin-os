@@ -9,12 +9,17 @@ use std::{
 };
 
 use super::App;
+use senin_display::{Setting as SessionSetting, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Preferences {
     pub reduce_motion: bool,
     pub opaque_panels: bool,
     pub high_contrast: bool,
+    pub light_theme: bool,
+    pub clock_24_hour: bool,
+    hide_desktop_items: bool,
+    frame_limit: u8,
     unpinned_apps: u8,
     dock_order: [u8; App::ALL.len()],
 }
@@ -25,74 +30,70 @@ impl Default for Preferences {
             reduce_motion: false,
             opaque_panels: false,
             high_contrast: false,
-            unpinned_apps: 0,
+            light_theme: false,
+            clock_24_hour: false,
+            hide_desktop_items: false,
+            frame_limit: 0,
+            unpinned_apps: 1 << App::Settings as u8,
             dock_order: App::ALL.map(|app| app as u8),
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Setting {
-    Motion,
-    Transparency,
-    Contrast,
-}
-
-impl Setting {
-    pub const ALL: [Self; 3] = [Self::Motion, Self::Transparency, Self::Contrast];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Motion => "Reduce motion",
-            Self::Transparency => "Opaque panels",
-            Self::Contrast => "Increase contrast",
-        }
-    }
-
-    pub(super) fn enabled(self, preferences: Preferences) -> bool {
-        match self {
-            Self::Motion => preferences.reduce_motion,
-            Self::Transparency => preferences.opaque_panels,
-            Self::Contrast => preferences.high_contrast,
-        }
-    }
-
-    fn toggle(self, preferences: &mut Preferences) {
-        let field = match self {
-            Self::Motion => &mut preferences.reduce_motion,
-            Self::Transparency => &mut preferences.opaque_panels,
-            Self::Contrast => &mut preferences.high_contrast,
-        };
-        *field = !*field;
-    }
-}
-
 impl Preferences {
+    fn setting_mut(&mut self, setting: SessionSetting) -> Option<&mut bool> {
+        Some(match setting {
+            SessionSetting::LightTheme => &mut self.light_theme,
+            SessionSetting::ReducedMotion => &mut self.reduce_motion,
+            SessionSetting::OpaquePanels => &mut self.opaque_panels,
+            SessionSetting::HighContrast => &mut self.high_contrast,
+            SessionSetting::HideDesktopItems => &mut self.hide_desktop_items,
+            SessionSetting::Clock24Hour => &mut self.clock_24_hour,
+            SessionSetting::FrameLimit => return None,
+        })
+    }
+
     fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let mut legacy_order = false;
+        let mut pins = settings.unpinned_apps;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
             if key == "unpinned_apps" {
                 if let Ok(value) = value.trim().parse() {
-                    settings.unpinned_apps = value;
+                    pins = value;
                 }
                 continue;
             }
             if key == "dock_order" {
-                let order: Option<Vec<u8>> = value
+                let Some(mut order) = value
                     .trim()
                     .split(',')
                     .map(|item| item.parse().ok())
-                    .collect();
-                if let Some(order) = order {
-                    if let Ok(order) = <[u8; App::ALL.len()]>::try_from(order) {
-                        let mut sorted = order;
-                        sorted.sort_unstable();
-                        if sorted == App::ALL.map(|app| app as u8) {
-                            settings.dock_order = order;
-                        }
+                    .collect::<Option<Vec<u8>>>()
+                else {
+                    continue;
+                };
+                let legacy = order.len() == App::ALL.len() - 1;
+                if legacy {
+                    order.push(App::Settings as u8);
+                }
+                if let Ok(order) = <[u8; App::ALL.len()]>::try_from(order) {
+                    let mut sorted = order;
+                    sorted.sort_unstable();
+                    if sorted == App::ALL.map(|app| app as u8) {
+                        settings.dock_order = order;
+                        legacy_order = legacy;
+                    }
+                }
+                continue;
+            }
+            if key == "frame_limit" {
+                if let Ok(value) = value.trim().parse::<u8>() {
+                    if SessionSetting::FrameLimit.accepts(value) {
+                        settings.frame_limit = value;
                     }
                 }
                 continue;
@@ -106,19 +107,32 @@ impl Preferences {
                 "reduce_motion" => settings.reduce_motion = enabled,
                 "opaque_panels" => settings.opaque_panels = enabled,
                 "high_contrast" => settings.high_contrast = enabled,
+                "light_theme" => settings.light_theme = enabled,
+                "hide_desktop_items" => settings.hide_desktop_items = enabled,
+                "clock_24_hour" => settings.clock_24_hour = enabled,
                 _ => {}
             }
         }
+        settings.unpinned_apps = pins
+            | if legacy_order {
+                1 << App::Settings as u8
+            } else {
+                0
+            };
         settings
     }
 
     fn write(self, file: &mut File) -> io::Result<()> {
         writeln!(
             file,
-            "reduce_motion={}\nopaque_panels={}\nhigh_contrast={}\nunpinned_apps={}\ndock_order={}",
+            "reduce_motion={}\nopaque_panels={}\nhigh_contrast={}\nlight_theme={}\nhide_desktop_items={}\nclock_24_hour={}\nframe_limit={}\nunpinned_apps={}\ndock_order={}",
             self.reduce_motion,
             self.opaque_panels,
             self.high_contrast,
+            self.light_theme,
+            self.hide_desktop_items,
+            self.clock_24_hour,
+            self.frame_limit,
             self.unpinned_apps,
             self.dock_order.map(|index| index.to_string()).join(",")
         )
@@ -137,13 +151,45 @@ impl Preferences {
 
 pub(super) struct Store {
     pub current: Preferences,
-    pub save_error: bool,
+    save_error: bool,
     sender: Option<Sender<Preferences>>,
     results: Receiver<bool>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Store {
+    pub fn settings(&self) -> Settings {
+        let current = self.current;
+        let mut settings = Settings::default();
+        for (setting, enabled) in [
+            (SessionSetting::LightTheme, current.light_theme),
+            (SessionSetting::ReducedMotion, current.reduce_motion),
+            (SessionSetting::OpaquePanels, current.opaque_panels),
+            (SessionSetting::HighContrast, current.high_contrast),
+            (SessionSetting::HideDesktopItems, current.hide_desktop_items),
+            (SessionSetting::Clock24Hour, current.clock_24_hour),
+        ] {
+            settings.set(setting, enabled.into());
+        }
+        settings.frame_limit = current.frame_limit;
+        settings.available = true;
+        settings.save_error = self.save_error;
+        settings
+    }
+
+    pub fn change_setting(&mut self, setting: SessionSetting, value: u8) -> bool {
+        if !setting.accepts(value) || self.settings().get(setting) == value {
+            return false;
+        }
+        if let Some(field) = self.current.setting_mut(setting) {
+            *field = value != 0;
+        } else {
+            self.current.frame_limit = value;
+        }
+        self.enqueue_save();
+        true
+    }
+
     pub fn open() -> Self {
         let (reports, results) = mpsc::channel();
         let Some(path) = config_path() else {
@@ -187,11 +233,6 @@ impl Store {
         }
     }
 
-    pub fn toggle(&mut self, setting: Setting) {
-        setting.toggle(&mut self.current);
-        self.enqueue_save();
-    }
-
     pub fn set_pinned(&mut self, app: App, pinned: bool) {
         let bit = 1 << app as u8;
         if pinned {
@@ -230,13 +271,10 @@ impl Store {
         }
     }
 
-    pub fn poll(&mut self) -> bool {
-        let Some(failed) = self.results.try_iter().last() else {
-            return false;
-        };
-        let changed = failed != self.save_error;
-        self.save_error = failed;
-        changed
+    pub fn poll(&mut self) {
+        if let Some(failed) = self.results.try_iter().last() {
+            self.save_error = failed;
+        }
     }
 }
 
