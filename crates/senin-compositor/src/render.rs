@@ -32,6 +32,9 @@ pub(crate) trait Scene {
     fn fill(&mut self, bounds: Rectangle, color: u32);
     fn fill_translucent(&mut self, bounds: Rectangle, color: u32, alpha: u8);
     fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8);
+    fn opaque_image(&mut self, bounds: Rectangle, image: &Image) {
+        self.overlay(bounds, image, 255);
+    }
     fn surface(&mut self, window: u64, bounds: Rectangle, surface: &Surface, clip: Rectangle);
     fn label(&mut self, font: &Font, bounds: Rectangle, text: &str, color: u32, size: f32);
 }
@@ -67,6 +70,16 @@ impl Scene for Canvas {
 
     fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8) {
         self.overlay(bounds, image, opacity);
+    }
+
+    fn opaque_image(&mut self, bounds: Rectangle, image: &Image) {
+        if cfg!(target_endian = "little") {
+            if let Ok(pixels) = bytemuck::try_cast_slice(&image.bgra) {
+                self.surface_clipped(bounds, image.size, pixels, Rectangle::from_size(self.size));
+                return;
+            }
+        }
+        self.overlay(bounds, image, 255);
     }
 
     fn surface(&mut self, _: u64, bounds: Rectangle, surface: &Surface, clip: Rectangle) {

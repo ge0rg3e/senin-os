@@ -38,6 +38,9 @@ const APP_SLOT: i32 = 44;
 const START_WIDTH: i32 = APP_SLOT + GAP;
 const TASK_GAP: i32 = 14;
 const GAP: i32 = 6;
+const CLOCK_WIDTH: i32 = 76;
+const TRAY_ICON_WIDTH: i32 = 22;
+const TRAY_WIDTH: i32 = GAP + TRAY_ICON_WIDTH + CLOCK_WIDTH;
 const MENU_HEADER: i32 = 68;
 const MENU_FOOTER: i32 = 56;
 const ROW_HEIGHT: i32 = 106;
@@ -329,8 +332,7 @@ impl Shell {
     }
 
     fn dock_apps(&self, size: Size) -> impl Iterator<Item = App> {
-        let visible = ((size.w - Self::tray_width(size) - START_WIDTH - 4 * INSET + GAP)
-            / (APP_SLOT + GAP))
+        let visible = ((size.w - TRAY_WIDTH - START_WIDTH - 4 * INSET + GAP) / (APP_SLOT + GAP))
             .max(0) as usize;
         self.preferences
             .current
@@ -353,30 +355,14 @@ impl Shell {
     }
 
     fn dock_tasks(&self, size: Size) -> usize {
-        let available = size.w
-            - self.pins_width(size)
-            - START_WIDTH
-            - Self::tray_width(size)
-            - 4 * INSET
-            - TASK_GAP;
+        let available =
+            size.w - self.pins_width(size) - START_WIDTH - TRAY_WIDTH - 4 * INSET - TASK_GAP;
         let capacity = ((available + GAP) / (APP_SLOT + GAP)).max(0) as usize;
         self.tasks
             .iter()
             .filter(|task| task.app.is_none())
             .count()
             .min(capacity)
-    }
-
-    fn clock_width(size: Size) -> i32 {
-        if size.w >= 530 {
-            122
-        } else {
-            54
-        }
-    }
-
-    fn tray_width(size: Size) -> i32 {
-        GAP + Self::clock_width(size) + 22
     }
 
     fn dock_home(&self, size: Size<i32>) -> Option<Rectangle<i32>> {
@@ -387,7 +373,7 @@ impl Shell {
         } else {
             tasks * (APP_SLOT + GAP) - GAP + if apps_width > 0 { TASK_GAP } else { 0 }
         };
-        let width = 2 * INSET + START_WIDTH + apps_width + task_width + Self::tray_width(size);
+        let width = 2 * INSET + START_WIDTH + apps_width + task_width + TRAY_WIDTH;
         Self::shell_fits(size).then(|| {
             Rectangle::new(
                 ((size.w - width) / 2, size.h - HEIGHT - INSET).into(),
@@ -1173,8 +1159,7 @@ impl Shell {
                 self.panel_border(),
             );
         } else {
-            let clock_width = Self::clock_width(self.size);
-            let status_x = width - INSET - 22 - clock_width;
+            let status_x = width - INSET - TRAY_ICON_WIDTH - CLOCK_WIDTH;
             rounded(
                 &mut pixels,
                 width,
@@ -1183,17 +1168,23 @@ impl Shell {
                 self.panel_border(),
             );
             if let Some(clock) = self.clock {
-                self.draw_text(
-                    &mut pixels,
-                    width,
-                    Rectangle::new((status_x + 22, 0).into(), (clock_width, size.h).into()),
-                    &clock.headline(clock_width > 54),
-                    LabelStyle {
-                        size: 12.0,
-                        color: [231, 236, 241, 255],
-                        centered: true,
-                    },
-                );
+                let line_height = 16;
+                let x = status_x + TRAY_ICON_WIDTH;
+                let top = size.h / 2 - line_height;
+                for (line, label) in clock.taskbar().iter().enumerate() {
+                    let y = top + line as i32 * line_height;
+                    self.draw_text(
+                        &mut pixels,
+                        width,
+                        Rectangle::new((x, y).into(), (CLOCK_WIDTH, line_height).into()),
+                        label,
+                        LabelStyle {
+                            size: 12.0,
+                            color: [231, 236, 241, 255],
+                            centered: true,
+                        },
+                    );
+                }
             }
             icon(
                 &mut pixels,

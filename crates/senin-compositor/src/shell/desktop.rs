@@ -14,27 +14,11 @@ pub(super) fn network_connected() -> bool {
     })
 }
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-const WEEK: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Clock {
-    month: usize,
-    date: i32,
-    weekday: usize,
+    year: i32,
+    month: i32,
+    day: i32,
     hour: i32,
     minute: i32,
 }
@@ -51,25 +35,44 @@ impl Clock {
         }
         let time = unsafe { local.assume_init() };
         Some(Self {
-            month: time.tm_mon as usize,
-            date: time.tm_mday,
-            weekday: (time.tm_wday as usize + 6) % 7,
+            year: time.tm_year + 1900,
+            month: time.tm_mon + 1,
+            day: time.tm_mday,
             hour: time.tm_hour,
             minute: time.tm_min,
         })
     }
 
-    pub(crate) fn headline(self, full: bool) -> String {
-        let time = format!("{:02}:{:02}", self.hour, self.minute);
-        if full {
-            format!(
-                "{} {:02} {}   {time}",
-                WEEK[self.weekday],
-                self.date,
-                &MONTHS[self.month][..3]
-            )
-        } else {
-            time
-        }
+    pub(crate) fn time_24h(self) -> String {
+        format!("{:02}:{:02}", self.hour, self.minute)
+    }
+
+    pub(super) fn taskbar(self) -> [String; 2] {
+        let hour = (self.hour + 11) % 12 + 1;
+        let period = if self.hour < 12 { "AM" } else { "PM" };
+        [
+            format!("{hour}:{:02} {period}", self.minute),
+            format!("{}/{}/{:04}", self.month, self.day, self.year),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Clock;
+
+    #[test]
+    fn taskbar_uses_unpadded_date_and_twelve_hour_time() {
+        let clock = Clock {
+            year: 2026,
+            month: 12,
+            day: 9,
+            hour: 10,
+            minute: 9,
+        };
+        assert_eq!(clock.taskbar(), ["10:09 AM", "12/9/2026"]);
+        assert_eq!(Clock { hour: 0, ..clock }.taskbar()[0], "12:09 AM");
+        assert_eq!(Clock { hour: 12, ..clock }.taskbar()[0], "12:09 PM");
+        assert_eq!(Clock { hour: 23, ..clock }.taskbar()[0], "11:09 PM");
     }
 }

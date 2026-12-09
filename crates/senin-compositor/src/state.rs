@@ -12,7 +12,7 @@ use senin_files::{Command as FileCommand, Operation};
 
 use crate::{
     geometry::{Point, Rectangle, Size},
-    login::{Greeter, Reveal},
+    login::{self, Greeter, Reveal},
     peer::{Action as PeerAction, Peer},
     render::{Canvas, Image, Scene},
     shell::{launch_desktop_action, Action, App, DockCommand, Panel, Shell, Task, FONT},
@@ -825,8 +825,8 @@ impl Desktop {
         }
         let old = self.pointer;
         self.pointer = point;
-        if self.greeter.is_some() {
-            self.redraw = true;
+        if let Some(greeter) = &self.greeter {
+            self.redraw |= greeter.hover_changed(self.output, old, point);
             return;
         }
         let (output, usable) = (self.output, self.usable());
@@ -1129,12 +1129,20 @@ impl Desktop {
         if let Some(image) = self.wallpaper() {
             if self.wallpaper.is_none() {
                 scene.wallpaper(image);
+                if self.greeter.is_some() {
+                    login::dim(scene, self.output);
+                }
                 self.wallpaper = Some(scene.pixels.clone());
             } else if let Some(pixels) = &self.wallpaper {
                 scene.pixels.copy_from_slice(pixels);
             }
         } else {
             scene.pixels.fill(0x171c25);
+        }
+        if let Some(greeter) = &self.greeter {
+            greeter.draw(scene, &self.font, self.output, self.pointer);
+            self.redraw = false;
+            return;
         }
         self.render_layers(scene, omit);
     }
@@ -1145,6 +1153,7 @@ impl Desktop {
 
     pub fn render_layers(&mut self, scene: &mut impl Scene, omit: Option<WindowId>) {
         if let Some(greeter) = &self.greeter {
+            login::dim(scene, self.output);
             greeter.draw(scene, &self.font, self.output, self.pointer);
             self.redraw = false;
             return;

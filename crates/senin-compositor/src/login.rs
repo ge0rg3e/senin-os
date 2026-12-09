@@ -239,6 +239,13 @@ impl Greeter {
         self.pressed = None;
     }
 
+    pub fn hover_changed(&self, size: Size, previous: Point, next: Point) -> bool {
+        let layout = Layout::new(size);
+        let changed = |bounds: Rectangle| bounds.contains(previous) != bounds.contains(next);
+        (self.status.is_some() && changed(layout.submit))
+            || (self.accounts.len() > 1 && (changed(layout.previous) || changed(layout.next)))
+    }
+
     fn switch(&mut self, delta: isize) {
         if self.accounts.len() < 2 || self.waiting() {
             return;
@@ -373,6 +380,7 @@ impl Reveal {
         if self.frame.as_ref().is_none_or(|frame| frame.size != output) {
             let mut canvas = Canvas::new(output);
             canvas.wallpaper(wallpaper);
+            dim(&mut canvas, output);
             draw(
                 &mut canvas,
                 font,
@@ -411,7 +419,12 @@ impl Reveal {
             } else {
                 255
             };
-            scene.overlay(Rectangle::new((0, y).into(), output), frame, alpha);
+            let bounds = Rectangle::new((0, y).into(), output);
+            if reduced_motion {
+                scene.overlay(bounds, frame, alpha);
+            } else {
+                scene.opaque_image(bounds, frame);
+            }
         }
     }
 }
@@ -430,13 +443,16 @@ struct View<'a> {
     clock: Option<Clock>,
 }
 
+pub(crate) fn dim(scene: &mut impl Scene, output: Size) {
+    scene.fill_translucent(Rectangle::from_size(output), 0x070b1f, 78);
+}
+
 fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     let layout = Layout::new(output);
-    scene.fill_translucent(Rectangle::from_size(output), 0x070b1f, 78);
     scene.overlay(rect(30, 30, 20, 20), login_logo(), 255);
     scene.label(font, rect(61, 26, 160, 28), "SeninOS", 0xf6f7ff, 17.0);
     if let Some(clock) = view.clock.filter(|_| output.w >= 320) {
-        let label = clock.headline(false);
+        let label = clock.time_24h();
         let width = text_width(font, &label, 17.0) + 2;
         scene.label(
             font,

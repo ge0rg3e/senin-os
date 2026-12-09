@@ -237,7 +237,7 @@ def test_files(runtime):
     with server(runtime, home=home, desktop=True) as (process, address, window):
         until(lambda: capture(window)[2][0] != 0, "wallpaper")
         width, height, pixels = capture(window)
-        start_x = width // 2 - 175
+        start_x = width // 2 - 152
         assert any(pixels[y * width + x] == 0xFFFFFF
                    for y in range(height - 46, height - 23) for x in range(start_x - 10, start_x + 10))
         mouse(window, start_x, height - 37, "click", "1")
@@ -245,7 +245,7 @@ def test_files(runtime):
         run("xdotool", "key", "Return")
         until(lambda: (match := bounds(window, 0x181B20)) and match[2] - match[0] > 600,
               "Files launched through the application menu")
-        dock_x = width // 2 - 125
+        dock_x = width // 2 - 102
         indicator = (height - 14) * width + dock_x
         assert capture(window)[2][indicator] != pixels[indicator], "running dot below the same Files icon"
         run("xdotool", "key", "ctrl+shift+n")
@@ -478,7 +478,7 @@ def test_dock_menu(runtime):
 
     with server(runtime, home=home, desktop=True) as (process, address, window):
         width, height, _ = capture(window)
-        icon = (width // 2 - 75, height - 36)
+        icon = (width // 2 - 52, height - 36)
         left, top = (width - 900) * 3 // 5, (height - 74 - 620) // 3
         terminal_sample = (top + 250) * width + left + 450
 
@@ -518,7 +518,7 @@ def test_dock_menu(runtime):
 
     with server(runtime, home=home, desktop=True) as (process, address, window):
         width, height, _ = capture(window)
-        icon = (width // 2 - 125, height - 36)
+        icon = (width // 2 - 102, height - 36)
         dock_menu()
         marker.unlink()
         run("xdotool", "key", "Down", "Return")
@@ -533,8 +533,8 @@ def test_start_power(runtime):
     home.mkdir()
     with server(runtime, home=home, desktop=True) as (process, address, window):
         width, height, _ = capture(window)
-        start_x = width // 2 - 175
-        menu_left = min((width - 414) // 2, width - 580)
+        start_x = width // 2 - 152
+        menu_left = min((width - 368) // 2, width - 580)
         power_x = menu_left + 570 - 166 + 20
         power_y = height - 64 - 12 - 28
         mouse(window, start_x, height - 37, "click", "1")
@@ -586,7 +586,7 @@ def test_x11_window_move(runtime):
                 until(lambda: capture(root)[2][sample] == above, "dock hides and exposes the X11 window")
                 run("xdotool", "mousemove", str(width // 2), str(height - 1))
                 until(lambda: capture(root)[2][sample] < 0x555555, "dock is available to click over X11")
-                run("xdotool", "mousemove", str(width // 2 - 75), str(height - 37), "click", "1")
+                run("xdotool", "mousemove", str(width // 2 - 52), str(height - 37), "click", "1")
                 until(lambda: run("xdotool", "getactivewindow").decode().strip() == window,
                       "selecting Terminal raises the native desktop")
                 until(lambda: bounds(window, 0x111719), "Terminal opens from the X11 overlay")
@@ -725,7 +725,7 @@ def test_terminal(runtime):
         initial = until(lambda: read_terminal_size(dimensions), "shell returned after Ctrl+C")
         assert not unexpected.exists()
 
-        dock_sample = (height - 29) * width + (width - 414) // 2 + 7
+        dock_sample = (height - 29) * width + (width - 368) // 2 + 7
         dock_before = capture(window)[2][dock_sample]
         assert capture(window)[2][top * width + left] == wallpaper[top * width + left], "rounded corner clips to wallpaper"
         mouse(window, left + 130, top + 22, "mousedown", "1")
@@ -841,7 +841,7 @@ def test_appearance(runtime):
         until(lambda: capture(window)[2][dock_sample] == 0x101417, "restored opaque dock on restart")
         open_appearance(window)
         top = height - 64 - 224 - 12
-        switch_x = width // 2 + 207 - 63
+        switch_x = width // 2 + 184 - 63
         until(lambda: all(capture(window)[2][(top + 70 + row * 48) * width + switch_x] == 0x8CD2BB
                           for row in range(3)), "restored enabled Appearance switches")
         run("xdotool", "key", "alt+F4")

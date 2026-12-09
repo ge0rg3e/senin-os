@@ -1,5 +1,5 @@
 param(
-    [string]$ImageDirectory = (Join-Path $PSScriptRoot '..\dist\senin-vm-text-clipboard'),
+    [string]$ImageDirectory = (Join-Path $PSScriptRoot '..\dist\senin-vm-fast-login'),
     [string]$Qemu,
     [switch]$Software,
     [switch]$Gpu

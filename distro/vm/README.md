@@ -10,11 +10,11 @@ From the LinuxDistro directory, run the launcher below.
 powershell -NoProfile -File .\senin\preview.ps1
 ```
 
-The launcher opens the QEMU window maximized and defaults to `dist/senin-vm-text-clipboard`. It expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
+The launcher opens the QEMU window maximized and defaults to `dist/senin-vm-fast-login`. It expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
 
 Pass `-Gpu` to expose an accelerated VirGL device when the host QEMU build supports SDL OpenGL and VirGL. The standard preview uses basic virtio graphics. CPU virtualization is independent and can be changed to software emulation with `-Software`. Run `cat "${SENIN_DISPLAY%.sock}.renderer"` in Senin Terminal to see the active renderer.
 
-The floating taskbar groups the Senin logo, applications, network status, and local date and time. Its width follows the displayed applications. A dot indicates an open window. The dock slides away when a window approaches it. Move the pointer to the bottom edge to reveal the dock over the window and move away to dismiss it. Click an icon to open or restore its app, or click the focused native app's icon to minimize it. Click the **Senin logo** or press **Ctrl+Shift+Space** to search apps, settings and open windows. The power button in the Start footer opens the **Log out** confirmation. Use **Tab** to focus that button from the keyboard. Logging out returns to the graphical sign-in. Files and folders in `~/Desktop` appear on the desktop. Double-click an item or select it and press **Enter** to open it.
+The floating taskbar groups the Senin logo, applications, network status, and local date and time. The clock shows `h:mm AM/PM` above `M/D/YYYY`. The taskbar width follows the displayed applications. A dot indicates an open window. The dock slides away when a window approaches it. Move the pointer to the bottom edge to reveal the dock over the window and move away to dismiss it. Click an icon to open or restore its app, or click the focused native app's icon to minimize it. Click the **Senin logo** or press **Ctrl+Shift+Space** to search apps, settings and open windows. The power button in the Start footer opens the **Log out** confirmation. Use **Tab** to focus that button from the keyboard. Logging out returns to the graphical sign-in. Files and folders in `~/Desktop` appear on the desktop. Double-click an item or select it and press **Enter** to open it.
 
 Right-click an app in the taskbar or Start menu to show its standard actions and any additional actions listed in its installed `.desktop` entry. **Pin to taskbar** keeps an app visible when closed. Drag application icons over one another to change their order. Pins and order persist across sessions. Window controls in the native apps sit on the right, with Close at the edge.
 
@@ -39,10 +39,10 @@ Use a builder with debootstrap, e2fsprogs, util-linux, qemu-utils and curl. Buil
 You can set `SENIN_PREVIEW_PASSWORD` in the build environment to choose the `senin` account password for the image. A custom VM launcher should pass `quiet splash` to the kernel to show the boot logo.
 
 ```sh
-cargo build --workspace --locked
-sudo bash distro/vm/build.sh target/debug/senin-compositor /var/tmp/senin-image
+cargo build --workspace --locked --release
+sudo bash distro/vm/build.sh target/release/senin-compositor /var/tmp/senin-image
 cd /var/tmp/senin-image
 sha256sum -c SHA256SUMS
 ```
 
-Copy the three image files and `SHA256SUMS` to `dist/senin-vm-text-clipboard` on Windows. The VM uses direct kernel boot. Installer support, OS updates and a direct display backend have separate acceptance milestones.
+Copy the three image files and `SHA256SUMS` to `dist/senin-vm-fast-login` on Windows. The VM uses direct kernel boot. Installer support, OS updates and a direct display backend have separate acceptance milestones.
