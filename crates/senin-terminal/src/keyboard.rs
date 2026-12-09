@@ -1,5 +1,25 @@
 use senin_display::{Key, Modifiers, NamedKey};
 
+pub(crate) fn paste(text: &str, bracketed: bool) -> Vec<u8> {
+    let text = text.replace("\r\n", "\n");
+    let mut bytes = Vec::with_capacity(text.len() + 12);
+    if bracketed {
+        bytes.extend(b"\x1b[200~");
+    }
+    for ch in text.chars() {
+        match ch {
+            '\r' | '\n' => bytes.push(b'\r'),
+            '\t' => bytes.push(b'\t'),
+            ch if !ch.is_control() => bytes.extend(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+            _ => {}
+        }
+    }
+    if bracketed {
+        bytes.extend(b"\x1b[201~");
+    }
+    bytes
+}
+
 pub(crate) fn encode(key: Key, mods: Modifiers, application_cursor: bool) -> Vec<u8> {
     if mods.logo {
         return Vec::new();
@@ -82,5 +102,14 @@ mod tests {
         assert_eq!(encode(up, Modifiers::default(), false), b"\x1b[A");
         assert_eq!(encode(up, Modifiers::default(), true), b"\x1bOA");
         assert_eq!(encode(up, ctrl, true), b"\x1b[1;5A");
+    }
+
+    #[test]
+    fn paste_keeps_text_and_excludes_embedded_control_sequences() {
+        assert_eq!(
+            paste("Bună\r\nSenin\x00\x1b\t", true),
+            "\x1b[200~Bună\rSenin\t\x1b[201~".as_bytes()
+        );
+        assert_eq!(paste("line\nnext", false), b"line\rnext");
     }
 }

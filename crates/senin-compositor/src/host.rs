@@ -15,10 +15,11 @@ use x11rb::{
 
 use crate::{
     geometry::{Point, Rectangle, Size},
-    state::Desktop,
+    state::{ClipboardRequest, Desktop},
     Error,
 };
 
+mod clipboard;
 mod compat;
 mod egl;
 mod gpu;
@@ -43,6 +44,8 @@ pub(crate) struct Host {
     randr: bool,
     gpu: Option<gpu::Renderer>,
     brave_updates: Option<Receiver<compat::Windows>>,
+    clipboard: clipboard::Clipboard,
+    keyboard_focus: bool,
     shell_overlays: Vec<overlay::Overlay>,
     edge_probe: Instant,
     pub frame_interval: Duration,
@@ -196,6 +199,8 @@ impl Host {
             randr: false,
             gpu,
             brave_updates: None,
+            clipboard: clipboard::Clipboard::default(),
+            keyboard_focus: false,
             shell_overlays: Vec::new(),
             edge_probe: Instant::now(),
             frame_interval: Duration::from_secs_f64(1.0 / DEFAULT_HZ),
@@ -207,8 +212,36 @@ impl Host {
         host.refresh_output();
         if x11_apps {
             host.brave_updates = Some(compat::start(window));
+            if let Err(error) = host.clipboard.enable_x11(&host.connection, root) {
+                tracing::warn!(%error, "could not enable the X11 clipboard");
+            }
         }
         Ok(host)
+    }
+
+    pub fn update_clipboard(&mut self, desktop: &mut Desktop, requests: Vec<ClipboardRequest>) {
+        self.clipboard.expire(&self.connection);
+        if !self.keyboard_focus {
+            return;
+        }
+        for request in requests {
+            let result = match request {
+                ClipboardRequest::Copy(text) => {
+                    self.clipboard.copy(&self.connection, self.window, text)
+                }
+                ClipboardRequest::Paste(client) => self
+                    .clipboard
+                    .paste(&self.connection, self.window, client)
+                    .map(|text| {
+                        if let Some(text) = text {
+                            desktop.paste_text(client, text);
+                        }
+                    }),
+            };
+            if let Err(error) = result {
+                tracing::debug!(%error, "clipboard request failed");
+            }
+        }
     }
 
     pub fn fd(&self) -> BorrowedFd<'_> {
@@ -348,6 +381,11 @@ impl Host {
             if let Some(point) = motion.take() {
                 desktop.motion(point);
             }
+            match self.clipboard.event(&self.connection, &event) {
+                Ok(Some((client, text))) if self.keyboard_focus => desktop.paste_text(client, text),
+                Err(error) => tracing::debug!(%error, "could not transfer the X11 selection"),
+                _ => {}
+            }
             match event {
                 Event::Expose(_) => desktop.redraw = true,
                 Event::ConfigureNotify(event) if event.window == self.window => {
@@ -365,7 +403,11 @@ impl Host {
                 Event::DestroyNotify(event) if event.window == self.window => {
                     desktop.running = false
                 }
-                Event::FocusOut(_) => desktop.leave(),
+                Event::FocusIn(event) if event.event == self.window => self.keyboard_focus = true,
+                Event::FocusOut(event) if event.event == self.window => {
+                    self.keyboard_focus = false;
+                    desktop.leave();
+                }
                 Event::LeaveNotify(event)
                     if event.mode != NotifyMode::GRAB && event.event == self.window =>
                 {

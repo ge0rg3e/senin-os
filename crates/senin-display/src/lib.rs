@@ -7,7 +7,9 @@ pub const VERSION: u32 = 1;
 pub const CLIENT_DECORATIONS_VERSION: u32 = 2;
 pub const CONTEXT_MENU_VERSION: u32 = 3;
 pub const FILE_DROP_VERSION: u32 = 4;
+pub const CLIPBOARD_VERSION: u32 = 5;
 pub const MAX_DROP_BYTES: usize = 64 * 1024;
+pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 pub const MAX_WIDTH: u32 = 2560;
 pub const MAX_HEIGHT: u32 = 1600;
 pub const MAX_PAYLOAD: usize = 4 + MAX_WIDTH as usize * MAX_HEIGHT as usize * 4;
@@ -110,6 +112,8 @@ pub enum Request<'a> {
     Title(&'a str),
     Present { serial: u32, pixels: &'a [u8] },
     Window(WindowAction),
+    CopyText(&'a str),
+    PasteText,
 }
 
 #[repr(u8)]
@@ -132,6 +136,7 @@ pub enum Event {
     Close,
     ContextMenu { x: i32, y: i32 },
     FileDrop { x: i32, y: i32, paths: Vec<Vec<u8>> },
+    ClipboardText(String),
 }
 
 impl Event {
@@ -180,6 +185,10 @@ impl Event {
                 bytes.extend(paths.join(&0));
                 24
             }
+            Self::ClipboardText(text) => {
+                bytes.extend(text.into_bytes());
+                25
+            }
         };
         let length = bytes.len() - HEADER;
         bytes[..HEADER].copy_from_slice(&header(tag, length));
@@ -190,6 +199,16 @@ impl Event {
         let mut head = [0; HEADER];
         stream.read_exact(&mut head)?;
         let length = usize::try_from(number(&head[1..])?).map_err(|_| invalid())?;
+        if head[0] == 25 {
+            if length > MAX_CLIPBOARD_BYTES {
+                return Err(invalid());
+            }
+            let mut payload = vec![0; length];
+            stream.read_exact(&mut payload)?;
+            return Ok(Self::ClipboardText(
+                String::from_utf8(payload).map_err(|_| invalid())?,
+            ));
+        }
         if head[0] == 24 {
             if !(9..=MAX_DROP_BYTES).contains(&length) {
                 return Err(invalid());
@@ -277,10 +296,15 @@ impl RequestReader {
                     2 => (1..=MAX_TITLE).contains(&length),
                     3 => (8..=MAX_PAYLOAD).contains(&length) && length.is_multiple_of(4),
                     4 => length == 1,
+                    5 => (1..=MAX_CLIPBOARD_BYTES).contains(&length),
+                    6 => length == 0,
                     _ => false,
                 };
                 if !allowed {
                     return Err(invalid());
+                }
+                if length == 0 {
+                    return Ok(true);
                 }
                 self.bytes.resize(HEADER + length, 0);
             }
@@ -303,7 +327,7 @@ impl RequestReader {
 
     /// Call after `receive` returns true. The returned payload borrows the receive buffer.
     pub fn request(&self) -> io::Result<Request<'_>> {
-        if self.filled != self.bytes.len() || self.filled <= HEADER {
+        if self.filled != self.bytes.len() || self.filled < HEADER {
             return Err(invalid());
         }
         let bytes = &self.bytes[HEADER..self.filled];
@@ -326,6 +350,10 @@ impl RequestReader {
             .find(|action| *action as u8 == bytes[0])
             .map(Request::Window)
             .ok_or_else(invalid),
+            5 => Ok(Request::CopyText(
+                std::str::from_utf8(bytes).map_err(|_| invalid())?,
+            )),
+            6 => Ok(Request::PasteText),
             _ => Err(invalid()),
         }
     }
@@ -354,6 +382,23 @@ pub fn hello_context_menu(stream: &mut impl Write) -> io::Result<()> {
 pub fn hello_file_drop(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
     stream.write_all(&FILE_DROP_VERSION.to_le_bytes())
+}
+
+pub fn hello_clipboard(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&CLIPBOARD_VERSION.to_le_bytes())
+}
+
+pub fn copy_text(stream: &mut impl Write, text: &str) -> io::Result<()> {
+    if !(1..=MAX_CLIPBOARD_BYTES).contains(&text.len()) {
+        return Err(invalid());
+    }
+    stream.write_all(&header(5, text.len()))?;
+    stream.write_all(text.as_bytes())
+}
+
+pub fn paste_text(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(6, 0))
 }
 
 pub fn window_action(stream: &mut impl Write, action: WindowAction) -> io::Result<()> {
@@ -457,5 +502,24 @@ mod tests {
                 pressed: true
             }
         ));
+    }
+
+    #[test]
+    fn reads_empty_paste_between_fragmented_requests() {
+        let text = "Bună\nSenin";
+        let mut bytes = Vec::new();
+        paste_text(&mut bytes).unwrap();
+        copy_text(&mut bytes, text).unwrap();
+        let mut stream = Cursor::new(bytes);
+        let mut reader = RequestReader::default();
+        while !reader.receive(&mut stream, &mut 2).unwrap() {}
+        assert!(matches!(reader.request().unwrap(), Request::PasteText));
+        reader.reset();
+        while !reader.receive(&mut stream, &mut 3).unwrap() {}
+        assert!(matches!(reader.request().unwrap(), Request::CopyText(value) if value == text));
+        let reply = Event::ClipboardText(text.to_owned()).encode();
+        assert!(
+            matches!(Event::read_from(&mut reply.as_slice()).unwrap(), Event::ClipboardText(value) if value == text)
+        );
     }
 }

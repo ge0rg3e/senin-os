@@ -13,13 +13,18 @@ use senin_files::{Command as FileCommand, Operation};
 use crate::{
     geometry::{Point, Rectangle, Size},
     login::{Greeter, Reveal},
-    peer::Peer,
+    peer::{Action as PeerAction, Peer},
     render::{Canvas, Image, Scene},
     shell::{launch_desktop_action, Action, App, DockCommand, Panel, Shell, Task, FONT},
     windows::{Control, Edges, Hit, Mode, Window, WindowId},
 };
 
 const MAX_PEERS: usize = 12;
+
+pub(crate) enum ClipboardRequest {
+    Copy(String),
+    Paste(WindowId),
+}
 
 enum Grab {
     Move(WindowId, Point, Rectangle),
@@ -214,12 +219,12 @@ impl Desktop {
             .find(|window| window.visible() && window.contains(point))
     }
 
-    pub fn poll(&mut self, listener: &UnixListener) -> io::Result<()> {
+    pub fn poll(&mut self, listener: &UnixListener) -> io::Result<Vec<ClipboardRequest>> {
         if let Some(greeter) = &mut self.greeter {
             let (changed, signed_in) = greeter.poll();
             self.redraw |= changed;
             self.running &= !signed_in;
-            return Ok(());
+            return Ok(Vec::new());
         }
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_preferences);
         let usable = self.usable();
@@ -266,11 +271,29 @@ impl Desktop {
         {
             self.focus(self.top().map(|w| w.id));
         }
+        let mut clipboard = Vec::new();
         for (id, action) in actions {
-            self.window_action(id, action);
+            match action {
+                PeerAction::Window(action) => self.window_action(id, action),
+                PeerAction::CopyText(text) if self.focused == Some(id) => {
+                    clipboard.push(ClipboardRequest::Copy(text));
+                }
+                PeerAction::PasteText if self.focused == Some(id) => {
+                    clipboard.push(ClipboardRequest::Paste(id));
+                }
+                _ => {}
+            }
         }
         self.update_dock();
-        Ok(())
+        Ok(clipboard)
+    }
+
+    pub fn paste_text(&mut self, id: WindowId, text: String) {
+        if self.focused == Some(id) {
+            if let Some(window) = self.window_mut(id) {
+                window.peer.send(Event::ClipboardText(text));
+            }
+        }
     }
 
     fn window_action(&mut self, id: WindowId, action: WindowAction) {

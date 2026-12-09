@@ -7,7 +7,8 @@ use std::{
 use rustix::event::{PollFd, PollFlags};
 use senin_display::{
     Configure, Event, Request, RequestReader, WindowAction, CLIENT_DECORATIONS_VERSION,
-    CONTEXT_MENU_VERSION, FILE_DROP_VERSION, MAX_DROP_BYTES, VERSION,
+    CLIPBOARD_VERSION, CONTEXT_MENU_VERSION, FILE_DROP_VERSION, MAX_CLIPBOARD_BYTES,
+    MAX_DROP_BYTES, VERSION,
 };
 
 use crate::{
@@ -16,8 +17,14 @@ use crate::{
     shell::App,
 };
 
-const MAX_PENDING_EVENTS: usize = 8192 + MAX_DROP_BYTES;
+const MAX_PENDING_EVENTS: usize = 8192 + MAX_DROP_BYTES + MAX_CLIPBOARD_BYTES;
 const READ_BUDGET: usize = 1024 * 1024;
+
+pub(crate) enum Action {
+    Window(WindowAction),
+    CopyText(String),
+    PasteText,
+}
 
 pub(crate) struct Peer {
     stream: UnixStream,
@@ -31,6 +38,7 @@ pub(crate) struct Peer {
     pub decorated: bool,
     pub context_input: bool,
     pub file_drop: bool,
+    clipboard: bool,
     pub config: Option<Configure>,
     pub frame: Option<Surface>,
 }
@@ -65,6 +73,7 @@ impl Peer {
             decorated: false,
             context_input: false,
             file_drop: false,
+            clipboard: false,
             config: None,
             frame: None,
         })
@@ -99,11 +108,7 @@ impl Peer {
         self.send(Event::Configure(config));
     }
 
-    pub fn poll(
-        &mut self,
-        size: Size,
-        client_size: Size,
-    ) -> io::Result<(bool, Option<WindowAction>)> {
+    pub fn poll(&mut self, size: Size, client_size: Size) -> io::Result<(bool, Option<Action>)> {
         if self.dropped
             || (self.config.is_none() && self.connected.elapsed() > Duration::from_secs(5))
         {
@@ -124,12 +129,14 @@ impl Peer {
                     Request::Hello(
                         version @ (CLIENT_DECORATIONS_VERSION
                         | CONTEXT_MENU_VERSION
-                        | FILE_DROP_VERSION),
+                        | FILE_DROP_VERSION
+                        | CLIPBOARD_VERSION),
                     ),
                 ) => {
                     self.decorated = true;
                     self.context_input = version >= CONTEXT_MENU_VERSION;
-                    self.file_drop = version == FILE_DROP_VERSION;
+                    self.file_drop = version >= FILE_DROP_VERSION;
+                    self.clipboard = version >= CLIPBOARD_VERSION;
                     self.configure(client_size);
                 }
                 (Some(_), Request::Title(title)) => {
@@ -151,7 +158,13 @@ impl Peer {
                 }
                 (Some(config), Request::Present { serial, .. })
                     if config.serial.wrapping_sub(serial) < u32::MAX / 2 => {}
-                (Some(_), Request::Window(command)) if self.decorated => action = Some(command),
+                (Some(_), Request::Window(command)) if self.decorated => {
+                    action = Some(Action::Window(command));
+                }
+                (Some(_), Request::CopyText(text)) if self.clipboard => {
+                    action = Some(Action::CopyText(text.to_owned()));
+                }
+                (Some(_), Request::PasteText) if self.clipboard => action = Some(Action::PasteText),
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
             self.reader.reset();

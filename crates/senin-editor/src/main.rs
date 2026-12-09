@@ -371,7 +371,7 @@ impl Editor {
         }
     }
 
-    fn event(&mut self, event: Event) {
+    fn event(&mut self, event: Event, stream: &mut UnixStream) -> io::Result<()> {
         match event {
             Event::Configure(config) => {
                 self.config = Some(config);
@@ -400,10 +400,49 @@ impl Editor {
                     .saturating_add_signed(lines.saturating_mul(-3) as isize)
                     .min(self.buffer.lines().saturating_sub(self.layout().rows));
             }
-            Event::Key { key, modifiers } => self.key(key, modifiers),
+            Event::Key { key, modifiers } => {
+                if modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+                    match key {
+                        Key::Text('c' | 'C' | 'x' | 'X') if self.dialog.is_none() => {
+                            if let Some(text) = self.buffer.selected_text() {
+                                senin_display::copy_text(stream, text)?;
+                                if matches!(key, Key::Text('x' | 'X')) {
+                                    self.delete(false);
+                                    self.reveal_cursor();
+                                }
+                            }
+                            return Ok(());
+                        }
+                        Key::Text('v' | 'V')
+                            if !matches!(self.dialog, Some(Dialog::Confirm(_))) =>
+                        {
+                            return senin_display::paste_text(stream);
+                        }
+                        _ => {}
+                    }
+                }
+                self.key(key, modifiers);
+            }
+            Event::ClipboardText(text) if self.focused && !text.is_empty() => {
+                match &mut self.dialog {
+                    Some(Dialog::Path { value, .. }) => {
+                        let line = text.lines().next().unwrap_or_default();
+                        let available = 4096usize.saturating_sub(value.len());
+                        let length = line.floor_char_boundary(line.len().min(available));
+                        value.push_str(&line[..length]);
+                        self.status = None;
+                    }
+                    Some(Dialog::Confirm(_)) => {}
+                    None => {
+                        self.insert(&text);
+                        self.reveal_cursor();
+                    }
+                }
+            }
             Event::Close => self.request(Next::Close),
             _ => {}
         }
+        Ok(())
     }
 }
 
@@ -411,7 +450,7 @@ fn main() -> Result<(), Error> {
     let address =
         env::var_os(DISPLAY_ENV).ok_or("start Senin Editor in a Senin desktop session")?;
     let mut stream = UnixStream::connect(address)?;
-    senin_display::hello_decorated(&mut stream)?;
+    senin_display::hello_clipboard(&mut stream)?;
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or(env::current_dir()?);
@@ -441,7 +480,7 @@ fn main() -> Result<(), Error> {
                         .input(&mut stream, &event, title, width)?
                         .is_none()
                     {
-                        editor.event(event);
+                        editor.event(event, &mut stream)?;
                     }
                 }
                 Err(error) if disconnected(&error) => return Ok(()),

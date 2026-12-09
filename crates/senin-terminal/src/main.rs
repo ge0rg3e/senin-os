@@ -4,6 +4,7 @@ mod render;
 
 use std::{
     env, io,
+    ops::Range,
     os::unix::net::UnixStream,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
@@ -40,9 +41,16 @@ struct Terminal {
     parser: vt100::Parser<Replies>,
     focused: bool,
     chrome: WindowControls,
+    selection: Option<((u16, u16), (u16, u16))>,
+    selecting: bool,
 }
 
 impl Terminal {
+    fn selection(&self) -> Option<Range<(u16, u16)>> {
+        let (start, end) = self.selection?;
+        Some(start.min(end)..start.max(end))
+    }
+
     fn update(&mut self, message: Message, stream: &mut UnixStream) -> Result<Update, Error> {
         if let Message::Display(Ok(event)) = &message {
             let header = Area::new(0.0, 0.0, self.config.width as f32, HEADER_HEIGHT);
@@ -60,14 +68,33 @@ impl Terminal {
         match message {
             Message::Display(Ok(Event::Configure(config))) => {
                 if (config.width, config.height) != (self.config.width, self.config.height) {
+                    self.selection = None;
+                    self.selecting = false;
                     let grid = Grid::from_config(config);
                     self.parser.set_size(grid.rows, grid.cols);
                     self.pty.resize(grid.pty_size())?;
                 }
                 self.config = config;
             }
-            Message::Display(Ok(Event::Focus(focused))) => self.focused = focused,
+            Message::Display(Ok(Event::Focus(focused))) => {
+                self.focused = focused;
+                self.selecting &= focused;
+            }
+            Message::Display(Ok(Event::Button { x, y, pressed })) => {
+                self.selecting = pressed && y >= HEADER_HEIGHT as i32;
+                if self.selecting {
+                    let start = Grid::from_config(self.config).text_position(x, y);
+                    self.selection = Some((start, start));
+                }
+            }
+            Message::Display(Ok(Event::Motion { x, y })) if self.selecting && x >= 0 && y >= 0 => {
+                if let Some((_, end)) = &mut self.selection {
+                    *end = Grid::from_config(self.config).text_position(x, y);
+                }
+            }
             Message::Display(Ok(Event::Scroll { lines })) => {
+                self.selection = None;
+                self.selecting = false;
                 let screen = self.parser.screen_mut();
                 let offset = screen
                     .scrollback()
@@ -75,6 +102,31 @@ impl Terminal {
                 screen.set_scrollback(offset);
             }
             Message::Display(Ok(Event::Key { key, modifiers })) => {
+                if modifiers.ctrl && modifiers.shift && !modifiers.alt && !modifiers.logo {
+                    match key {
+                        Key::Text('c' | 'C') => {
+                            if let Some(range) = self.selection() {
+                                let text = self.parser.screen().contents_between(
+                                    range.start.0,
+                                    range.start.1,
+                                    range.end.0,
+                                    range.end.1,
+                                );
+                                if !text.is_empty() {
+                                    senin_display::copy_text(stream, &text)?;
+                                }
+                            }
+                            return Ok(Update::Keep);
+                        }
+                        Key::Text('v' | 'V') => {
+                            senin_display::paste_text(stream)?;
+                            return Ok(Update::Keep);
+                        }
+                        _ => {}
+                    }
+                }
+                let cleared_selection = self.selection.take().is_some();
+                self.selecting = false;
                 let screen = self.parser.screen_mut();
                 if modifiers.shift && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
                     match key {
@@ -94,12 +146,24 @@ impl Terminal {
                     modifiers,
                     screen.application_cursor(),
                 ));
-                if screen.scrollback() == 0 {
+                if screen.scrollback() == 0 && !cleared_selection {
                     return Ok(Update::Keep);
                 }
                 screen.set_scrollback(0);
             }
+            Message::Display(Ok(Event::ClipboardText(text)))
+                if self.focused && !text.is_empty() =>
+            {
+                let screen = self.parser.screen_mut();
+                let bytes = keyboard::paste(&text, screen.bracketed_paste());
+                self.pty.send(bytes);
+                screen.set_scrollback(0);
+                self.selection = None;
+                self.selecting = false;
+            }
             Message::Output(bytes) => {
+                self.selection = None;
+                self.selecting = false;
                 self.parser.process(&bytes);
                 for reply in self.parser.callbacks_mut().0.drain(..) {
                     self.pty.send(reply);
@@ -161,7 +225,7 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(address)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    senin_display::hello_decorated(&mut stream)?;
+    senin_display::hello_clipboard(&mut stream)?;
     senin_display::title(&mut stream, "Senin Terminal")?;
     let config = match Event::read_from(&mut stream)? {
         Event::Configure(config) => config,
@@ -184,6 +248,8 @@ fn main() -> Result<(), Error> {
         ),
         focused: false,
         chrome: WindowControls::default(),
+        selection: None,
+        selecting: false,
     };
     thread::spawn(move || loop {
         let event = Event::read_from(&mut reader);
@@ -202,6 +268,7 @@ fn main() -> Result<(), Error> {
                 terminal.parser.screen(),
                 terminal.focused,
                 &terminal.chrome,
+                terminal.selection(),
             );
             if let Err(error) = senin_display::present(&mut stream, terminal.config, frame) {
                 if disconnected(&error) {

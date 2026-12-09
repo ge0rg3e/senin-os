@@ -10,7 +10,7 @@ From the LinuxDistro directory, run the launcher below.
 powershell -NoProfile -File .\senin\preview.ps1
 ```
 
-The launcher opens the QEMU window maximized and defaults to `dist/senin-vm-quiet-login`. It expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
+The launcher opens the QEMU window maximized and defaults to `dist/senin-vm-text-clipboard`. It expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
 
 Pass `-Gpu` to expose an accelerated VirGL device when the host QEMU build supports SDL OpenGL and VirGL. The standard preview uses basic virtio graphics. CPU virtualization is independent and can be changed to software emulation with `-Software`. Run `cat "${SENIN_DISPLAY%.sock}.renderer"` in Senin Terminal to see the active renderer.
 
@@ -26,7 +26,7 @@ New desktop items start with **New File** or **New Folder** and focus their name
 
 Open **Brave Origin** from the dock or launcher. Senin reads the browser's icon from its installed desktop entry. The preview installs the release package from Brave's signed APT repository and registers it for HTTP, HTTPS and HTML. Senin rounds floating X11 windows like Brave's and removes the mask when they maximize or go fullscreen. Use **Super+Tab** to switch between Brave and the Senin desktop. The browser may offer **Proceed with Origin for free** on its first launch.
 
-Click **Terminal** to open a Linux shell in the desktop. Use the mouse wheel to browse terminal output, **Ctrl+C** to interrupt a command, and `exit` to close the terminal.
+Click **Terminal** to open a Linux shell in the desktop. Drag across terminal text and press **Ctrl+Shift+C** to copy it. Use **Ctrl+Shift+V** to paste, the mouse wheel to browse output, **Ctrl+C** to interrupt a command, and `exit` to close the terminal. **Editor** uses **Ctrl+X**, **Ctrl+C** and **Ctrl+V**. Both share the text clipboard with X11 apps such as Brave Origin.
 
 Search for **Media** to view photos or play clips from a guest path. Clips also open from Files. The VM provides a virtual audio device for Media and the Windows launcher routes it through SDL. Open the **Editor** for text and choose **Appearance** in the launcher to save your shell preferences.
 
@@ -45,4 +45,4 @@ cd /var/tmp/senin-image
 sha256sum -c SHA256SUMS
 ```
 
-Copy the three image files and `SHA256SUMS` to `dist/senin-vm-quiet-login` on Windows. The VM uses direct kernel boot. Installer support, OS updates and a direct display backend have separate acceptance milestones.
+Copy the three image files and `SHA256SUMS` to `dist/senin-vm-text-clipboard` on Windows. The VM uses direct kernel boot. Installer support, OS updates and a direct display backend have separate acceptance milestones.

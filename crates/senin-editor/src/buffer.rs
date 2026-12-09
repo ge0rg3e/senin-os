@@ -94,6 +94,11 @@ impl Buffer {
         anchor.min(position)..anchor.max(position)
     }
 
+    pub fn selected_text(&self) -> Option<&str> {
+        let selection = self.selection();
+        (!selection.is_empty()).then(|| &self.text[selection])
+    }
+
     pub fn selection_in(&self, row: usize) -> Option<Range<usize>> {
         let selected = self.selection();
         let line = self.range(row);

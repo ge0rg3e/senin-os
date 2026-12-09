@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs, num::NonZeroU16};
+use std::{collections::HashMap, fs, num::NonZeroU16, ops::Range};
 
 use fontdue::{Font, Metrics};
 use portable_pty::PtySize;
@@ -12,6 +12,7 @@ type Rgb = [u8; 3];
 const BACKGROUND: Rgb = [17, 23, 25];
 const FOREGROUND: Rgb = [226, 235, 232];
 const CURSOR: Rgb = [155, 216, 192];
+const SELECTION: Rgb = [42, 87, 92];
 const CELL_WIDTH: usize = 10;
 const CELL_HEIGHT: usize = 21;
 const INSET: usize = 14;
@@ -42,6 +43,14 @@ impl Grid {
             pixel_width: self.cols.get() * CELL_WIDTH as u16,
             pixel_height: self.rows.get() * CELL_HEIGHT as u16,
         }
+    }
+
+    pub fn text_position(&self, x: i32, y: i32) -> (u16, u16) {
+        let column = ((x - INSET as i32 + CELL_WIDTH as i32 / 2) / CELL_WIDTH as i32)
+            .clamp(0, i32::from(self.cols.get()));
+        let row = ((y - (HEADER + INSET) as i32) / CELL_HEIGHT as i32)
+            .clamp(0, i32::from(self.rows.get() - 1));
+        (row as u16, column as u16)
     }
 }
 
@@ -75,6 +84,7 @@ impl Renderer {
         screen: &Screen,
         focused: bool,
         chrome: &WindowControls,
+        selection: Option<Range<(u16, u16)>>,
     ) -> &[u8] {
         self.frame.w = config.width as usize;
         self.frame.h = config.height as usize;
@@ -104,6 +114,13 @@ impl Renderer {
                 }
                 if cell.dim() {
                     fg = blend(bg, fg, 165);
+                }
+                if selection
+                    .as_ref()
+                    .is_some_and(|text| text.contains(&(row, col)))
+                {
+                    bg = SELECTION;
+                    fg = FOREGROUND;
                 }
                 let at_cursor = cursor == Some((row, col));
                 let cursor_block = at_cursor

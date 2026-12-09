@@ -200,6 +200,35 @@ def test_protocol(runtime):
     print("PASS: native protocol, invalid message, pixels, focus, keyboard, drag, resize, maximize, fullscreen, restore, close, socket cleanup")
 
 
+def test_text_clipboard(runtime):
+    text = "Bună, Senin!\nClipboard corect.".encode()
+    with server(runtime) as (process, address, _):
+        with Client(address) as sender:
+            sender.send(1, struct.pack("<I", 5))
+            sender.frame(bytes([222, 110, 70, 255]))
+            assert sender.event(17) == b"\x01"
+            sender.send(5, text)
+            sender.send(6, b"")
+            assert sender.event(25) == text
+            with Client(address) as other:
+                other.send(1, struct.pack("<I", 5))
+                other.frame(bytes([92, 163, 72, 255]))
+                assert other.event(17) == b"\x01"
+                assert sender.event(17) == b"\x00"
+                sender.send(5, b"Unfocused request")
+                other.send(6, b"")
+                assert other.event(25) == text
+        with Client(address) as reader:
+            reader.send(1, struct.pack("<I", 5))
+            reader.frame(bytes([92, 163, 72, 255]))
+            assert reader.event(17) == b"\x01"
+            reader.send(6, b"")
+            assert reader.event(25) == text
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS: native text clipboard respects focus and outlives its source window")
+
+
 def test_files(runtime):
     home = runtime / "home"
     home.mkdir()
@@ -913,6 +942,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         runtime = pathlib.Path(name)
         test_protocol(runtime)
+        test_text_clipboard(runtime)
         test_files(runtime)
         test_desktop_items(runtime)
         test_file_actions(runtime)

@@ -149,7 +149,8 @@ fn main() -> Result<(), Error> {
         if !desktop.running {
             break;
         }
-        desktop.poll(&socket.listener)?;
+        let clipboard = desktop.poll(&socket.listener)?;
+        host.update_clipboard(&mut desktop, clipboard);
         if !desktop.running {
             break;
         }

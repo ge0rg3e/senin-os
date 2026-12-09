@@ -17,6 +17,8 @@ The desktop tests share a temporary scaled copy of the bundled wallpaper. The Me
 
 The file actions test uses a temporary home directory and Trash. It opens both context menus, creates a file and folder, transfers a file using the shared file clipboard, renames with F2, trashes and restores a file, drags it onto another folder, and checks the working directory of the terminal launched from Files.
 
+The text clipboard test copies multiline UTF-8 through the native protocol, verifies that a background window cannot overwrite it, and pastes it after the source window closes.
+
 The desktop selection test checks the visible rectangle and translucent fill during a pointer drag, verifies that the rectangle disappears on release, and moves both selected items into Files with Cut and Paste.
 
 The desktop naming and drag test confirms that the icon follows the pointer while held and snaps to an invisible grid on release, including a drop at the far right edge. It checks that labels render directly over the wallpaper, rename text is centered, and successful file operations show no toast. It creates a folder on the desktop, restores a changed icon position after restarting the shell, and drops a file into an open Files window.
