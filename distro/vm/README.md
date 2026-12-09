@@ -10,7 +10,7 @@ From the LinuxDistro directory, run the launcher below.
 powershell -NoProfile -File .\senin\preview.ps1
 ```
 
-The launcher opens the QEMU window maximized and defaults to `dist/senin-vm-login-dock-v2`. It expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
+The launcher opens the QEMU window maximized and defaults to `dist/senin-vm-wallpaper-login`. It expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
 
 Pass `-Gpu` to expose an accelerated VirGL device when the host QEMU build supports SDL OpenGL and VirGL. The standard preview uses basic virtio graphics. CPU virtualization is independent and can be changed to software emulation with `-Software`. Run `cat "${SENIN_DISPLAY%.sock}.renderer"` in Senin Terminal to see the active renderer.
 
@@ -45,4 +45,4 @@ cd /var/tmp/senin-image
 sha256sum -c SHA256SUMS
 ```
 
-Copy the three image files and `SHA256SUMS` to `dist/senin-vm-login-dock-v2` on Windows. The VM uses direct kernel boot. Installer support, OS updates and a direct display backend have separate acceptance milestones.
+Copy the three image files and `SHA256SUMS` to `dist/senin-vm-wallpaper-login` on Windows. The VM uses direct kernel boot. Installer support, OS updates and a direct display backend have separate acceptance milestones.

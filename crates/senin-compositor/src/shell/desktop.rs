@@ -31,7 +31,7 @@ const MONTHS: [&str; 12] = [
 const WEEK: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Clock {
+pub(crate) struct Clock {
     month: usize,
     date: i32,
     weekday: usize,
@@ -59,7 +59,7 @@ impl Clock {
         })
     }
 
-    pub(super) fn headline(self, full: bool) -> String {
+    pub(crate) fn headline(self, full: bool) -> String {
         let time = format!("{:02}:{:02}", self.hour, self.minute);
         if full {
             format!(

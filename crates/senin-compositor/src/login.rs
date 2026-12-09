@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use crate::{
     geometry::{Point, Rectangle, Size},
     render::{Canvas, Image, Scene},
-    shell::{login_logo, rounded},
+    shell::{login_logo, rounded, Clock},
     Error,
 };
 
@@ -73,24 +73,41 @@ enum Target {
 }
 
 struct Layout {
-    panel: Rectangle,
+    avatar: Rectangle,
+    name: Rectangle,
     previous: Rectangle,
     next: Rectangle,
+    field: Rectangle,
     answer: Rectangle,
     submit: Rectangle,
+    message: Rectangle,
 }
 
 impl Layout {
     fn new(output: Size) -> Self {
-        let w = output.w.clamp(1, 396);
-        let y = ((output.h - 282) * 44 / 100).max(0);
-        let x = (output.w - w) / 2;
+        let center = output.w / 2;
+        let diameter = (output.h * 15 / 100).clamp(64, 148);
+        let y = (output.h / 2 - diameter - 14).max(0);
+        let name_y = y + diameter + 18;
+        let field_y = name_y + 52;
+        let width = (output.w - 24).clamp(52, 272);
+        let field_x = center - width / 2;
+        let button_size = 34;
+        let message_width = output.w.clamp(1, 440);
         Self {
-            panel: rect(x, y, w, 282),
-            previous: rect(x + 24, y + 97, 40, 40),
-            next: rect(x + w - 64, y + 97, 40, 40),
-            answer: rect(x + 26, y + 181, (w - 110).max(1), 46),
-            submit: rect(x + w - 74, y + 181, 48, 46),
+            avatar: rect(center - diameter / 2, y, diameter, diameter),
+            name: rect(center - message_width / 2, name_y, message_width, 36),
+            previous: rect(center - diameter / 2 - 60, y + diameter / 2 - 19, 38, 38),
+            next: rect(center + diameter / 2 + 22, y + diameter / 2 - 19, 38, 38),
+            field: rect(field_x, field_y, width, 46),
+            answer: rect(field_x, field_y, width - button_size - 10, 46),
+            submit: rect(
+                field_x + width - button_size - 6,
+                field_y + 6,
+                button_size,
+                button_size,
+            ),
+            message: rect(center - message_width / 2, field_y + 57, message_width, 24),
         }
     }
 }
@@ -103,6 +120,7 @@ pub(crate) struct Greeter {
     denied: bool,
     focus: Target,
     pressed: Option<Target>,
+    clock: Option<Clock>,
     auth: Auth,
     socket: PathBuf,
 }
@@ -119,6 +137,7 @@ impl Greeter {
             denied: false,
             focus: Target::Answer,
             pressed: None,
+            clock: Clock::now(),
             auth: Auth::spawn(socket.clone()),
             socket,
         };
@@ -127,10 +146,13 @@ impl Greeter {
     }
 
     pub fn poll(&mut self) -> (bool, bool) {
+        let clock = Clock::now();
+        let clock_changed = clock != self.clock;
+        self.clock = clock;
         let status = match self.auth.status.try_recv() {
             Ok(status) => status,
             Err(TryRecvError::Disconnected) if self.status.is_none() => Status::Unavailable,
-            Err(_) => return (false, false),
+            Err(_) => return (clock_changed, false),
         };
         match status {
             Status::Started => return (true, true),
@@ -193,7 +215,9 @@ impl Greeter {
                 Some(Target::Submit)
             } else if layout.answer.contains(point) {
                 Some(Target::Answer)
-            } else if layout.previous.contains(point) || layout.next.contains(point) {
+            } else if self.accounts.len() > 1
+                && (layout.previous.contains(point) || layout.next.contains(point))
+            {
                 Some(Target::Account)
             } else {
                 None
@@ -257,7 +281,12 @@ impl Greeter {
 
     pub fn draw(&self, scene: &mut impl Scene, font: &Font, output: Size, pointer: Point) {
         let prompt = match &self.status {
-            Some(Status::Prompt { text, .. }) => text.trim_end_matches(':').trim(),
+            Some(Status::Prompt { text, .. })
+                if text.trim().trim_end_matches(':') == "Password" =>
+            {
+                "Enter password"
+            }
+            Some(Status::Prompt { text, .. }) => text.trim().trim_end_matches(':'),
             Some(Status::Ready) => "Continue to desktop",
             Some(Status::Unavailable) => "Sign-in unavailable. Retry with Enter.",
             _ if self.accounts.is_empty() => "No local accounts available",
@@ -293,6 +322,7 @@ impl Greeter {
                 focus: Some(self.focus),
                 pointer,
                 pressed: self.pressed == Some(Target::Submit),
+                clock: self.clock,
             },
         );
     }
@@ -358,6 +388,7 @@ impl Reveal {
                     focus: None,
                     pointer: (-1, -1).into(),
                     pressed: false,
+                    clock: Clock::now(),
                 },
             );
             let pixels = canvas
@@ -396,32 +427,25 @@ struct View<'a> {
     focus: Option<Target>,
     pointer: Point,
     pressed: bool,
+    clock: Option<Clock>,
 }
 
 fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     let layout = Layout::new(output);
-    let Rectangle {
-        loc: Point { x, y },
-        size: Size { w, .. },
-    } = layout.panel;
-    scene.fill_translucent(Rectangle::from_size(output), 0x070b1f, 115);
+    scene.fill_translucent(Rectangle::from_size(output), 0x070b1f, 78);
     scene.overlay(rect(30, 30, 20, 20), login_logo(), 255);
     scene.label(font, rect(61, 26, 160, 28), "SeninOS", 0xf6f7ff, 17.0);
-    rounded_fill(scene, layout.panel, 26, [103, 128, 178, 242]);
-    rounded_fill(
-        scene,
-        rect(x + 1, y + 1, (w - 2).max(1), 280),
-        25,
-        [18, 27, 48, 250],
-    );
-    centered(
-        scene,
-        font,
-        rect(x + 24, y + 20, (w - 48).max(1), 34),
-        "Sign in to Senin",
-        0xf6f7ff,
-        23.0,
-    );
+    if let Some(clock) = view.clock.filter(|_| output.w >= 320) {
+        let label = clock.headline(false);
+        let width = text_width(font, &label, 17.0) + 2;
+        scene.label(
+            font,
+            rect(output.w - 30 - width, 26, width, 28),
+            &label,
+            0xf6f7ff,
+            17.0,
+        );
+    }
 
     if let Some(account) = view.account {
         let initials: String = account
@@ -431,60 +455,69 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
             .take(2)
             .flat_map(char::to_uppercase)
             .collect();
-        let badge = rect(x + w / 2 - 25, y + 61, 50, 50);
-        rounded_fill(scene, badge, 25, [58, 81, 135, 255]);
-        centered(scene, font, badge, &initials, 0xf6f7ff, 21.0);
+        let avatar = layout.avatar;
+        let radius = avatar.size.w / 2;
+        let shadow = rect(avatar.loc.x, avatar.loc.y + 5, avatar.size.w, avatar.size.h);
+        rounded_fill(scene, shadow, radius, [4, 8, 24, 76]);
+        rounded_fill(scene, avatar, radius, [162, 191, 248, 210]);
+        rounded_fill(scene, inset(avatar, 1), radius - 1, [56, 83, 148, 240]);
         centered(
             scene,
             font,
-            rect(x + 66, y + 114, (w - 132).max(1), 30),
-            &account.label,
+            avatar,
+            &initials,
             0xf6f7ff,
-            19.0,
+            avatar.size.w as f32 * 0.37,
         );
+        let name_shadow = rect(
+            layout.name.loc.x,
+            layout.name.loc.y + 2,
+            layout.name.size.w,
+            36,
+        );
+        centered(scene, font, name_shadow, &account.label, 0x0b1021, 25.0);
+        centered(scene, font, layout.name, &account.label, 0xf6f7ff, 25.0);
         if view.multiple {
             for (bounds, label) in [(layout.previous, "‹"), (layout.next, "›")] {
                 let color = if bounds.contains(view.pointer) || view.focus == Some(Target::Account)
                 {
-                    [64, 86, 132, 255]
+                    [122, 153, 212, 176]
                 } else {
-                    [39, 54, 86, 255]
+                    [51, 71, 125, 179]
                 };
-                rounded_fill(scene, bounds, 12, color);
+                rounded_fill(scene, bounds, bounds.size.h / 2, color);
                 centered(scene, font, bounds, label, 0xe7eeff, 21.0);
             }
         }
     }
 
-    scene.label(
-        font,
-        rect(x + 26, y + 153, (w - 52).max(1), 22),
-        view.prompt,
-        0xc3cfe8,
-        14.0,
-    );
     let border = if view.focus == Some(Target::Answer) && view.editing {
-        [130, 176, 250, 255]
+        [156, 190, 255, 255]
     } else {
-        [56, 73, 110, 255]
+        [149, 166, 218, 112]
     };
-    rounded_fill(scene, layout.answer, 13, border);
+    rounded_fill(scene, layout.field, 23, border);
+    rounded_fill(scene, inset(layout.field, 1), 22, [23, 35, 67, 239]);
     let area = layout.answer;
-    rounded_fill(
-        scene,
-        rect(area.loc.x + 1, area.loc.y + 1, (area.size.w - 2).max(1), 44),
-        12,
-        [12, 19, 34, 255],
-    );
     let input_bounds = rect(
-        area.loc.x + 13,
+        area.loc.x + 17,
         area.loc.y,
-        (area.size.w - 26).max(1),
+        (area.size.w - 21).max(1),
         area.size.h,
     );
-    scene.label(font, input_bounds, view.input, 0xf6f7ff, 17.0);
+    if view.input.is_empty() {
+        let hint = rect(
+            input_bounds.loc.x + 5,
+            input_bounds.loc.y,
+            (input_bounds.size.w - 5).max(1),
+            input_bounds.size.h,
+        );
+        scene.label(font, hint, view.prompt, 0xd3ddf8, 15.0);
+    } else {
+        scene.label(font, input_bounds, view.input, 0xf6f7ff, 16.0);
+    }
     if view.focus == Some(Target::Answer) && view.editing {
-        let width = text_width(font, view.input, 17.0).clamp(0, input_bounds.size.w - 1);
+        let width = text_width(font, view.input, 16.0).clamp(0, input_bounds.size.w - 1);
         scene.fill(
             rect(input_bounds.loc.x + width, area.loc.y + 15, 1, 17),
             0xb5d2ff,
@@ -492,7 +525,7 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     }
 
     let action_color = if !view.enabled {
-        [60, 75, 110, 255]
+        [66, 83, 128, 255]
     } else if view.pressed {
         [116, 160, 244, 255]
     } else if view.focus == Some(Target::Submit) || layout.submit.contains(view.pointer) {
@@ -500,7 +533,7 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     } else {
         [154, 189, 255, 255]
     };
-    rounded_fill(scene, layout.submit, 13, action_color);
+    rounded_fill(scene, layout.submit, layout.submit.size.h / 2, action_color);
     centered(
         scene,
         font,
@@ -510,14 +543,24 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
         22.0,
     );
     if view.error {
-        scene.label(
+        centered(
+            scene,
             font,
-            rect(x + 26, y + 234, (w - 52).max(1), 24),
+            layout.message,
             "Sign-in failed. Check your password.",
             0xffb7ac,
             14.0,
         );
     }
+}
+
+fn inset(bounds: Rectangle, pixels: i32) -> Rectangle {
+    rect(
+        bounds.loc.x + pixels,
+        bounds.loc.y + pixels,
+        bounds.size.w - pixels * 2,
+        bounds.size.h - pixels * 2,
+    )
 }
 
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle {

@@ -20,7 +20,7 @@ mod motion;
 mod palette;
 mod preferences;
 
-use desktop::Clock;
+pub(crate) use desktop::Clock;
 pub(crate) use desktop_actions::launch as launch_desktop_action;
 use desktop_files::DesktopFiles;
 pub(crate) use dock_menu::DockCommand;
