@@ -25,11 +25,13 @@ pub(crate) use desktop_actions::launch as launch_desktop_action;
 use desktop_files::DesktopFiles;
 pub(crate) use dock_menu::DockCommand;
 use launcher::Launcher;
-use motion::{PanelKind, PanelMotion};
+use motion::{PanelKind, PanelMotion, Slide};
 use palette::{icon, Icon};
 use preferences::{Setting, Store};
 
 const HEIGHT: i32 = 54;
+const DOCK_CLEARANCE: i32 = 14;
+const REVEAL_EDGE: i32 = 6;
 const INSET: i32 = 10;
 const BUTTON_HEIGHT: i32 = 40;
 const APP_SLOT: i32 = 44;
@@ -200,6 +202,8 @@ pub struct Shell {
     menu_fonts: Option<senin_ui::Fonts>,
     dock_menu: Option<dock_menu::DockMenu>,
     dock_drag: Option<DockDrag>,
+    dock_slide: Slide,
+    edge_reveal: bool,
     clock: Option<Clock>,
     clock_check: Instant,
     network_connected: bool,
@@ -248,6 +252,8 @@ impl Shell {
             menu_fonts: None,
             dock_menu: None,
             dock_drag: None,
+            dock_slide: Slide::shown(),
+            edge_reveal: false,
             clock: Clock::now(),
             clock_check: Instant::now(),
             network_connected: desktop::network_connected(),
@@ -373,7 +379,7 @@ impl Shell {
         GAP + Self::clock_width(size) + 22
     }
 
-    fn dock_bounds(&self, size: Size<i32>) -> Option<Rectangle<i32>> {
+    fn dock_home(&self, size: Size<i32>) -> Option<Rectangle<i32>> {
         let tasks = self.dock_tasks(size) as i32;
         let apps_width = self.pins_width(size);
         let task_width = if tasks == 0 {
@@ -388,6 +394,53 @@ impl Shell {
                 (width, HEIGHT).into(),
             )
         })
+    }
+
+    pub fn dock_bounds(&self, size: Size) -> Option<Rectangle> {
+        let mut dock = self.dock_home(size)?;
+        dock.loc.y += self.dock_slide.offset(HEIGHT + INSET);
+        (dock.loc.y < size.h).then_some(dock)
+    }
+
+    pub fn dock_clearance(&self, size: Size) -> Option<Rectangle> {
+        let home = self.dock_home(size)?;
+        Some(Rectangle::new(
+            (home.loc.x - DOCK_CLEARANCE, home.loc.y - DOCK_CLEARANCE).into(),
+            (
+                home.size.w + 2 * DOCK_CLEARANCE,
+                HEIGHT + INSET + DOCK_CLEARANCE,
+            )
+                .into(),
+        ))
+    }
+
+    pub fn update_dock(
+        &mut self,
+        size: Size,
+        blocked: bool,
+        pointer: Point,
+        dragging: bool,
+    ) -> bool {
+        let Some(zone) = self.dock_clearance(size) else {
+            return false;
+        };
+        let edge = Rectangle::new(
+            (0, size.h - REVEAL_EDGE).into(),
+            (size.w, REVEAL_EDGE).into(),
+        );
+        self.edge_reveal =
+            !dragging && (edge.contains(pointer) || (self.edge_reveal && zone.contains(pointer)));
+        let holding =
+            self.captures_button || self.dock_menu.is_some() || self.active_panel().is_some();
+        let visible = !blocked || self.edge_reveal || holding;
+        if self.dock_slide.showing() == visible {
+            return false;
+        }
+        self.hover = None;
+        self.dock = None;
+        self.dock_slide
+            .set_visible(visible, Instant::now(), self.reduce_motion());
+        self.reduce_motion()
     }
 
     fn dock_controls(&self, size: Size) -> Vec<Control> {
@@ -478,7 +531,7 @@ impl Shell {
     }
 
     fn menu_bounds(&self, size: Size<i32>) -> Option<Rectangle<i32>> {
-        let taskbar = self.dock_bounds(size)?;
+        let taskbar = self.dock_home(size)?;
         let rows = Self::visible_rows(size);
         if rows == 0 {
             return None;
@@ -519,10 +572,13 @@ impl Shell {
     }
 
     pub fn motion_active(&self) -> bool {
-        self.panel_motion.active()
+        self.panel_motion.active() || self.dock_slide.active()
     }
 
     pub fn advance_panel(&mut self, now: Instant, immediate: bool) -> Option<Rectangle> {
+        let old_dock = self.dock_bounds(self.size);
+        self.dock_slide.advance(now, self.reduce_motion());
+        let new_dock = self.dock_bounds(self.size);
         let old = self
             .panel_motion
             .kind
@@ -533,9 +589,21 @@ impl Shell {
             .panel_motion
             .kind
             .and_then(|kind| self.panel_bounds(self.size, kind));
-        match (old, new) {
+        let panel_damage = match (old, new) {
             (Some(old), Some(new)) => Some(old.union(new)),
             _ => old.or(new),
+        };
+        let dock_damage = if old_dock == new_dock {
+            None
+        } else {
+            match (old_dock, new_dock) {
+                (Some(old), Some(new)) => Some(old.union(new)),
+                _ => old_dock.or(new_dock),
+            }
+        };
+        match (panel_damage, dock_damage) {
+            (Some(panel), Some(dock)) => Some(panel.union(dock)),
+            _ => panel_damage.or(dock_damage),
         }
     }
 
@@ -558,6 +626,10 @@ impl Shell {
             changed |= self.appearance_open;
         }
         changed
+    }
+
+    pub fn reduce_motion(&self) -> bool {
+        self.preferences.current.reduce_motion
     }
 
     fn menu_controls(&self, size: Size<i32>, panel: Size) -> Vec<Control> {
@@ -1360,7 +1432,18 @@ impl Shell {
     }
 }
 
-fn rounded(pixels: &mut [u8], stride: i32, bounds: Rectangle<i32>, radius: i32, rgba: [u8; 4]) {
+pub(crate) fn login_logo() -> &'static Image {
+    static LOGO: std::sync::OnceLock<Image> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| Image::new((20, 20).into(), assets::LOGO.to_vec()))
+}
+
+pub(crate) fn rounded(
+    pixels: &mut [u8],
+    stride: i32,
+    bounds: Rectangle<i32>,
+    radius: i32,
+    rgba: [u8; 4],
+) {
     let (w, h) = (bounds.size.w, bounds.size.h);
     let radius = radius.min(w / 2).min(h / 2);
     let premul = |channel: u8| (u16::from(channel) * u16::from(rgba[3]) / 255) as u8;

@@ -1,7 +1,7 @@
 use std::{
     os::fd::{AsFd, BorrowedFd},
     sync::mpsc::Receiver,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use senin_display::{Key, Modifiers, NamedKey, MAX_HEIGHT, MAX_WIDTH};
@@ -22,6 +22,7 @@ use crate::{
 mod compat;
 mod egl;
 mod gpu;
+mod overlay;
 mod present;
 use present::Presentation;
 
@@ -41,7 +42,9 @@ pub(crate) struct Host {
     keysyms: Vec<u32>,
     randr: bool,
     gpu: Option<gpu::Renderer>,
-    brave_updates: Option<Receiver<Option<u32>>>,
+    brave_updates: Option<Receiver<compat::Windows>>,
+    shell_overlays: Vec<overlay::Overlay>,
+    edge_probe: Instant,
     pub frame_interval: Duration,
     presentation: Presentation,
     pub size: Size,
@@ -193,6 +196,8 @@ impl Host {
             randr: false,
             gpu,
             brave_updates: None,
+            shell_overlays: Vec::new(),
+            edge_probe: Instant::now(),
             frame_interval: Duration::from_secs_f64(1.0 / DEFAULT_HZ),
             presentation: Presentation::default(),
             size,
@@ -208,6 +213,13 @@ impl Host {
 
     pub fn fd(&self) -> BorrowedFd<'_> {
         self.connection.stream().as_fd()
+    }
+
+    pub fn focus_greeter(&self) -> Result<(), Error> {
+        self.connection
+            .set_input_focus(InputFocus::PARENT, self.window, x11rb::CURRENT_TIME)?
+            .check()?;
+        Ok(())
     }
 
     pub fn renderer_name(&self) -> &str {
@@ -299,12 +311,23 @@ impl Host {
     }
 
     pub fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
-        if let Some(window) = self
+        if let Some(windows) = self
             .brave_updates
             .as_ref()
             .and_then(|updates| updates.try_iter().last())
         {
-            desktop.set_brave_window(window);
+            desktop.set_brave_window(windows.brave);
+            desktop.set_external_windows(windows.above_desktop);
+        }
+        let now = Instant::now();
+        if desktop.external_dock_blocked() && now >= self.edge_probe {
+            self.edge_probe = now + Duration::from_millis(16);
+            let position = self.connection.query_pointer(self.root)?.reply()?;
+            desktop.set_external_pointer(
+                position
+                    .same_screen
+                    .then(|| (i32::from(position.root_x), i32::from(position.root_y)).into()),
+            );
         }
         let mut motion: Option<Point> = None;
         let mut drained = false;
@@ -315,7 +338,9 @@ impl Host {
                 break;
             };
             if let Event::MotionNotify(event) = event {
-                if desktop.drag_window().is_some() || desktop.dragging_desktop_items() {
+                if event.event == self.window
+                    && (desktop.drag_window().is_some() || desktop.dragging_desktop_items())
+                {
                     motion = Some((i32::from(event.event_x), i32::from(event.event_y)).into());
                     continue;
                 }
@@ -325,7 +350,7 @@ impl Host {
             }
             match event {
                 Event::Expose(_) => desktop.redraw = true,
-                Event::ConfigureNotify(event) => {
+                Event::ConfigureNotify(event) if event.window == self.window => {
                     self.size = output_size(event.width, event.height);
                     desktop.resize(self.size);
                     output_changed = true;
@@ -341,15 +366,33 @@ impl Host {
                     desktop.running = false
                 }
                 Event::FocusOut(_) => desktop.leave(),
-                Event::LeaveNotify(event) if event.mode != NotifyMode::GRAB => desktop.leave(),
-                Event::EnterNotify(event) => {
-                    desktop.motion((i32::from(event.event_x), i32::from(event.event_y)).into())
+                Event::LeaveNotify(event)
+                    if event.mode != NotifyMode::GRAB && event.event == self.window =>
+                {
+                    desktop.leave()
                 }
-                Event::MotionNotify(event) => {
-                    desktop.motion((i32::from(event.event_x), i32::from(event.event_y)).into())
-                }
+                Event::EnterNotify(event) => desktop.motion(self.point(
+                    event.event,
+                    event.event_x,
+                    event.event_y,
+                    event.root_x,
+                    event.root_y,
+                )),
+                Event::MotionNotify(event) => desktop.motion(self.point(
+                    event.event,
+                    event.event_x,
+                    event.event_y,
+                    event.root_x,
+                    event.root_y,
+                )),
                 Event::ButtonPress(event) => {
-                    desktop.motion((i32::from(event.event_x), i32::from(event.event_y)).into());
+                    desktop.motion(self.point(
+                        event.event,
+                        event.event_x,
+                        event.event_y,
+                        event.root_x,
+                        event.root_y,
+                    ));
                     match event.detail {
                         1 => desktop.button(true),
                         3 => desktop.context_menu(),
@@ -359,7 +402,13 @@ impl Host {
                     }
                 }
                 Event::ButtonRelease(event) if event.detail == 1 => {
-                    desktop.motion((i32::from(event.event_x), i32::from(event.event_y)).into());
+                    desktop.motion(self.point(
+                        event.event,
+                        event.event_x,
+                        event.event_y,
+                        event.root_x,
+                        event.root_y,
+                    ));
                     desktop.button(false);
                 }
                 Event::KeyPress(event) => {
@@ -381,6 +430,11 @@ impl Host {
         if output_changed && desktop.running {
             self.refresh_output();
         }
+        if desktop.take_desktop_activation() {
+            if let Err(error) = compat::focus(&self.connection, self.root, self.window) {
+                tracing::debug!(%error, "could not focus the native desktop");
+            }
+        }
         if let Some(window) = desktop.take_brave_activation() {
             if let Err(error) = compat::focus(&self.connection, self.root, window) {
                 tracing::debug!(%error, "could not focus the X11 browser");
@@ -392,6 +446,14 @@ impl Host {
             }
         }
         Ok(drained && !output_changed)
+    }
+
+    fn point(&self, source: u32, x: i16, y: i16, root_x: i16, root_y: i16) -> Point {
+        if source == self.window {
+            (i32::from(x), i32::from(y)).into()
+        } else {
+            (i32::from(root_x), i32::from(root_y)).into()
+        }
     }
 
     fn key(&self, event: KeyPressEvent) -> Option<(Key, Modifiers)> {

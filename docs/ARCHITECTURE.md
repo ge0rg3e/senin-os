@@ -6,10 +6,14 @@ Senin composites the wallpaper, client windows, decorations and shell panels int
 
 The event loop polls the backend and client sockets, bounds work per connection, and redraws after scene changes. The desktop performs window hit-testing before sending input events. The shell shares geometry between its paint and hit tests, starts native apps as child processes, and can restore minimized clients.
 
-Senin Files runs in a separate process. It draws its own interface, reads directories and thumbnails on a worker, and submits RGBA frames on the native socket. See the [display stack decision](decisions/0002-native-display.md) and [wire protocol](DISPLAY_PROTOCOL.md).
+Senin Files runs in a separate process. It draws its own interface, reads directories and thumbnails on a worker, and submits RGBA frames on the native socket. See the [wire protocol](DISPLAY_PROTOCOL.md).
 
 Senin Terminal is a separate native client. Its PTY runs the user's shell. The terminal translates native keyboard messages into terminal input, parses the resulting byte stream, and rasterizes its text grid into RGBA frames. Separate reader and writer workers keep PTY I/O off the renderer's event loop.
 
 Senin Editor and Senin Media are separate native clients. Editor writes UTF-8 documents with an atomic rename and checks the file contents before replacing the version it opened. Media runs FFprobe and FFmpeg as child processes and draws the current decoded frame through the native socket. FFmpeg handles audio through the guest's ALSA output when available.
 
 The VM launcher can start Brave Origin on the session's Xorg display. Openbox manages the host-level browser and desktop windows. The native compositor continues to own the windows inside the Senin desktop. The browser receives the X11 display credentials from the session environment, and native clients receive the Senin socket.
+
+Plymouth draws the Senin logo from the initramfs during boot. The graphical greeter draws through the Senin compositor and submits authentication responses to greetd over its Unix socket. PAM verifies the credentials and greetd starts a fresh session as the authenticated user. That session draws the desktop below a retained sign-in image and translates the image up as the desktop appears. The user's reduced-motion setting replaces the slide with a brief fade.
+
+The dock slides out when a visible window enters its clearance area. The bottom edge can reveal it over that window. Native windows and the dock share Senin's scene. In an X11 compatibility session Senin tracks external window geometry and presents overlapping shell panels in shaped windows above those clients.

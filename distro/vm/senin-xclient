@@ -1,5 +1,12 @@
 #!/bin/sh
+set -eu
+wallpaper=/usr/local/share/senin/wallpaper-session.jpg
+[ -f "$wallpaper" ] || wallpaper=/usr/local/share/senin/wallpaper.jpg
+export LANG="${LANG:-C.UTF-8}"
+if [ "${1-}" = --greeter ]; then
+    unset SENIN_X11_APPS
+    exec /usr/local/bin/senin-compositor --session --greeter --desktop "$wallpaper"
+fi
 openbox --config-file /etc/xdg/senin/openbox.xml &
 export SENIN_X11_APPS=1
-export LANG="${LANG:-C.UTF-8}"
-exec /usr/local/bin/senin-compositor --session --desktop /usr/local/share/senin/wallpaper.jpg
+exec /usr/local/bin/senin-compositor --session "$@" --desktop "$wallpaper"

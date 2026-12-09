@@ -19,6 +19,8 @@ fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
 jpeg-decoder = { version = "=0.3.2", default-features = false }
 libc = "0.2"
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd", "png-format"] }
+greetd_ipc = { version = "=0.10.3", features = ["sync-codec"] }
+zeroize = "1"
 
 [build-dependencies]
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd", "png-format"] }

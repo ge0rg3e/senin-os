@@ -1,5 +1,11 @@
 # Engineering status
 
+## Boot logo, graphical sign-in and adaptive dock
+
+The `dist/senin-vm-login-dock-v2` image passed SHA-256, offline ext4 and QCOW2 checks. QEMU displayed the Plymouth logo and Senin greeter. PAM rejected an incorrect password, accepted the preview account password and opened the desktop. Framebuffer captures show the sign-in surface moving up with the desktop visible below it. Logging out returned to the greeter.
+
+The dock retracted near Terminal, rose above it at the bottom edge and stayed visible while the pointer was over it. The nested tests exercised the same behavior on CPU and EGL, including raising the dock over an external X11 window and bringing Terminal into focus from that overlay. The locked build, Clippy and 14 Rust unit tests passed.
+
 ## Start power control, Editor toolbar and X11 window movement
 
 The `dist/senin-vm-window-fixes` image passed SHA-256, offline ext4 and QCOW2 checks and booted in a maximized Windows QEMU preview. Editor's Open, Save and Close controls responded independently in the packaged VM. The Start power control was checked in QEMU, including keyboard focus and the confirmation screen. The nested test confirmed that accepting the prompt exits the session.

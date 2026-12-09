@@ -2,7 +2,7 @@
 
 The native display stack provides a Rust server, application socket, shell, files app, and a nested X11 backend. It includes server decorations, focus, interactive move and resize, minimize and restore, maximize, and fullscreen.
 
-Senin can composite the X11 output with EGL/OpenGL ES and falls back to CPU rendering. The next display milestone is a direct Linux hardware backend for output and input, with seat management, display configuration, and recovery to a TTY. Rendering work includes shared GPU buffers, damage tracking and KMS presentation. The X11 compatibility path needs separate coverage for application rendering, focus, dialogs and clipboard. The [display stack decision](decisions/0002-native-display.md) describes the current scope.
+Senin can composite the X11 output with EGL/OpenGL ES and falls back to CPU rendering. The next display milestone is a direct Linux hardware backend for output and input, with seat management, display configuration, and recovery to a TTY. Rendering work includes shared GPU buffers, damage tracking and KMS presentation. The X11 compatibility path needs separate coverage for application rendering, focus, dialogs and clipboard. The [display architecture](ARCHITECTURE.md) describes the current scope.
 
 ## Graphics on physical hardware
 

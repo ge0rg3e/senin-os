@@ -9,6 +9,11 @@ pub(super) enum PanelKind {
 #[derive(Default)]
 pub(super) struct PanelMotion {
     pub kind: Option<PanelKind>,
+    spring: Slide,
+}
+
+#[derive(Default)]
+pub(super) struct Slide {
     progress: f64,
     velocity: f64,
     target: f64,
@@ -21,7 +26,50 @@ impl PanelMotion {
         if let Some(kind) = target {
             self.kind = Some(kind);
         }
-        self.target = if target.is_some() { 1.0 } else { 0.0 };
+        self.spring.set_visible(target.is_some(), now, immediate);
+        self.clear_hidden();
+    }
+
+    pub fn active(&self) -> bool {
+        self.spring.active()
+    }
+
+    pub fn advance(&mut self, now: Instant, immediate: bool) {
+        self.spring.advance(now, immediate);
+        self.clear_hidden();
+    }
+
+    pub fn offset(&self) -> i32 {
+        self.spring.offset(7)
+    }
+
+    pub fn opacity(&self) -> u8 {
+        (self.spring.progress.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+
+    fn clear_hidden(&mut self) {
+        if !self.spring.active() && self.spring.progress == 0.0 {
+            self.kind = None;
+        }
+    }
+}
+
+impl Slide {
+    pub fn shown() -> Self {
+        Self {
+            progress: 1.0,
+            target: 1.0,
+            ..Self::default()
+        }
+    }
+
+    pub fn showing(&self) -> bool {
+        self.target == 1.0
+    }
+
+    pub fn set_visible(&mut self, visible: bool, now: Instant, immediate: bool) {
+        self.advance(now, immediate);
+        self.target = if visible { 1.0 } else { 0.0 };
         if immediate || (self.progress == self.target && self.velocity == 0.0) {
             self.finish();
         } else {
@@ -55,21 +103,14 @@ impl PanelMotion {
         }
     }
 
-    pub fn offset(&self) -> i32 {
-        ((1.0 - self.progress.clamp(0.0, 1.0)) * 7.0).round() as i32
-    }
-
-    pub fn opacity(&self) -> u8 {
-        (self.progress.clamp(0.0, 1.0) * 255.0).round() as u8
+    pub fn offset(&self, distance: i32) -> i32 {
+        ((1.0 - self.progress.clamp(0.0, 1.0)) * f64::from(distance)).round() as i32
     }
 
     fn finish(&mut self) {
         self.progress = self.target;
         self.velocity = 0.0;
         self.since = None;
-        if self.target == 0.0 {
-            self.kind = None;
-        }
     }
 }
 
@@ -85,10 +126,13 @@ mod tests {
         motion.retarget(Some(PanelKind::Launcher), now, false);
         let middle = now + Duration::from_millis(70);
         motion.advance(middle, false);
-        let progress = motion.progress;
-        let velocity = motion.velocity;
+        let progress = motion.spring.progress;
+        let velocity = motion.spring.velocity;
         motion.retarget(None, middle, false);
-        assert_eq!((motion.progress, motion.velocity), (progress, velocity));
+        assert_eq!(
+            (motion.spring.progress, motion.spring.velocity),
+            (progress, velocity)
+        );
         motion.advance(middle + Duration::from_millis(500), false);
         assert!(motion.kind.is_none());
         assert!(!motion.active());

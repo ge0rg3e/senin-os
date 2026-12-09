@@ -1,6 +1,7 @@
 mod geometry;
 mod host;
 mod icon_image;
+mod login;
 mod peer;
 mod render;
 mod shell;
@@ -90,6 +91,8 @@ fn main() -> Result<(), Error> {
     }
     let mut args = std::env::args_os().skip(1).peekable();
     let session = args.next_if(|flag| flag == "--session").is_some();
+    let greeter = args.next_if(|flag| flag == "--greeter").is_some();
+    let reveal = !greeter && args.next_if(|flag| flag == "--login-transition").is_some();
     let wallpaper = if args.next_if(|flag| flag == "--desktop").is_some() {
         Some(PathBuf::from(
             args.next().ok_or("missing wallpaper after --desktop")?,
@@ -101,18 +104,32 @@ fn main() -> Result<(), Error> {
         Some(flag) if flag == "--" => Some(args.next().ok_or("missing client program after --")?),
         None => None,
         _ => return Err(
-            "usage: senin-compositor [--session] [--desktop WALLPAPER.jpg] [-- PROGRAM [ARG ...]]"
+            "usage: senin-compositor [--session] [--greeter|--login-transition] [--desktop WALLPAPER.jpg] [-- PROGRAM [ARG ...]]"
                 .into(),
         ),
     };
+    if (greeter || reveal) && (!session || wallpaper.is_none() || child.is_some()) {
+        return Err(
+            "a login session requires --session and --desktop without a client command".into(),
+        );
+    }
     let shell = wallpaper.as_deref().map(Shell::new).transpose()?;
     let socket = DisplaySocket::open()?;
     let mut host = Host::new(session)?;
     socket.report_renderer(host.renderer_name());
     let mut desktop = Desktop::new(socket.path.clone(), shell, host.size)?;
+    if greeter {
+        host.focus_greeter()?;
+        desktop.greeter = Some(login::Greeter::new()?);
+    }
+    if reveal {
+        desktop.reveal = Some(login::Reveal::new());
+    }
     let mut scene = Canvas::new(Default::default());
-    println!("{DISPLAY_ENV}={}", socket.path.display());
-    io::stdout().flush()?;
+    if !greeter {
+        println!("{DISPLAY_ENV}={}", socket.path.display());
+        io::stdout().flush()?;
+    }
 
     let child_exited = Arc::new(AtomicBool::new(false));
     if let Some(program) = child {
@@ -133,6 +150,9 @@ fn main() -> Result<(), Error> {
             break;
         }
         desktop.poll(&socket.listener)?;
+        if !desktop.running {
+            break;
+        }
         let frame_start = Instant::now();
         if desktop.needs_frame() && frame_start >= next_frame {
             let damage = desktop.advance_shell(frame_start);
@@ -152,7 +172,16 @@ fn main() -> Result<(), Error> {
             next_frame = phase + interval;
         }
         if host_drained {
-            let mut timeout = Duration::from_millis(100);
+            let mut timeout = if desktop
+                .greeter
+                .as_ref()
+                .is_some_and(login::Greeter::waiting)
+                || desktop.external_dock_blocked()
+            {
+                Duration::from_millis(16)
+            } else {
+                Duration::from_millis(100)
+            };
             if desktop.needs_frame() {
                 timeout = timeout.min(next_frame.saturating_duration_since(Instant::now()));
             }
@@ -162,7 +191,9 @@ fn main() -> Result<(), Error> {
             };
             let mut sources = Vec::with_capacity(14);
             sources.push(PollFd::from_borrowed_fd(host.fd(), PollFlags::IN));
-            sources.push(PollFd::new(&socket.listener, PollFlags::IN));
+            if !greeter {
+                sources.push(PollFd::new(&socket.listener, PollFlags::IN));
+            }
             sources.extend(desktop.client_fds());
             if let Err(error) = poll(&mut sources, Some(&timeout)) {
                 if error != rustix::io::Errno::INTR {

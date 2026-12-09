@@ -12,6 +12,7 @@ use senin_files::{Command as FileCommand, Operation};
 
 use crate::{
     geometry::{Point, Rectangle, Size},
+    login::{Greeter, Reveal},
     peer::Peer,
     render::{Canvas, Image, Scene},
     shell::{launch_desktop_action, Action, App, DockCommand, Panel, Shell, Task, FONT},
@@ -34,6 +35,8 @@ pub(crate) struct Desktop {
     pub redraw: bool,
     pub drag_moved: bool,
     pub running: bool,
+    pub greeter: Option<Greeter>,
+    pub reveal: Option<Reveal>,
     socket: PathBuf,
     font: Font,
     shell: Option<Shell>,
@@ -46,6 +49,9 @@ pub(crate) struct Desktop {
     grab: Option<Grab>,
     last_title_click: Option<(WindowId, Point, Instant)>,
     brave_window: Option<u32>,
+    external_windows: Vec<Rectangle>,
+    external_pointer: Option<Point>,
+    activate_desktop: bool,
     activate_brave: Option<u32>,
     close_brave: Option<u32>,
 }
@@ -57,6 +63,8 @@ impl Desktop {
             redraw: true,
             drag_moved: false,
             running: true,
+            greeter: None,
+            reveal: None,
             socket,
             font: Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?,
             shell,
@@ -69,6 +77,9 @@ impl Desktop {
             grab: None,
             last_title_click: None,
             brave_window: None,
+            external_windows: Vec::new(),
+            external_pointer: None,
+            activate_desktop: false,
             activate_brave: None,
             close_brave: None,
         })
@@ -83,10 +94,19 @@ impl Desktop {
     }
 
     pub fn needs_frame(&self) -> bool {
-        self.redraw || self.drag_moved || self.shell.as_ref().is_some_and(Shell::motion_active)
+        self.redraw
+            || self.drag_moved
+            || self.reveal.is_some()
+            || self.shell.as_ref().is_some_and(Shell::motion_active)
     }
 
     pub fn advance_shell(&mut self, now: Instant) -> Option<Rectangle> {
+        if let Some(reveal) = &mut self.reveal {
+            if !reveal.advance(now, self.shell.as_ref().is_some_and(Shell::reduce_motion)) {
+                self.reveal = None;
+            }
+            self.redraw = true;
+        }
         let immediate = !self.shell_visible() || self.drag_window().is_some();
         let shell = self.shell.as_mut().filter(|shell| shell.motion_active())?;
         let damage = shell.advance_panel(now, immediate);
@@ -141,6 +161,50 @@ impl Desktop {
     fn shell_visible(&self) -> bool {
         self.top()
             .is_none_or(|window| window.mode != Mode::Fullscreen)
+            || self
+                .shell
+                .as_ref()
+                .is_some_and(|shell| shell.dock_bounds(self.output).is_some())
+    }
+
+    pub fn set_external_windows(&mut self, windows: Vec<Rectangle>) {
+        self.external_windows = windows;
+        self.redraw = true;
+    }
+
+    pub fn external_dock_blocked(&self) -> bool {
+        self.shell
+            .as_ref()
+            .and_then(|shell| shell.dock_clearance(self.output))
+            .is_some_and(|zone| {
+                self.external_windows
+                    .iter()
+                    .any(|bounds| bounds.intersection(zone).is_some())
+            })
+    }
+
+    pub fn set_external_pointer(&mut self, point: Option<Point>) {
+        self.external_pointer = point;
+    }
+
+    fn update_dock(&mut self) {
+        let external = self.external_dock_blocked();
+        let Some(shell) = &mut self.shell else { return };
+        let blocked = external
+            || shell.dock_clearance(self.output).is_some_and(|zone| {
+                self.windows
+                    .iter()
+                    .any(|window| window.visible() && window.bounds.intersection(zone).is_some())
+            });
+        let pointer = self
+            .external_pointer
+            .filter(|_| external)
+            .unwrap_or(self.pointer);
+        let dragging = matches!(
+            self.grab,
+            Some(Grab::Move(..) | Grab::Resize(..) | Grab::Client(..))
+        );
+        self.redraw |= shell.update_dock(self.output, blocked, pointer, dragging);
     }
 
     fn hit(&self, point: Point) -> Option<&Window> {
@@ -151,6 +215,12 @@ impl Desktop {
     }
 
     pub fn poll(&mut self, listener: &UnixListener) -> io::Result<()> {
+        if let Some(greeter) = &mut self.greeter {
+            let (changed, signed_in) = greeter.poll();
+            self.redraw |= changed;
+            self.running &= !signed_in;
+            return Ok(());
+        }
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_preferences);
         let usable = self.usable();
         for _ in 0..MAX_PEERS {
@@ -199,6 +269,7 @@ impl Desktop {
         for (id, action) in actions {
             self.window_action(id, action);
         }
+        self.update_dock();
         Ok(())
     }
 
@@ -322,6 +393,10 @@ impl Desktop {
         self.activate_brave.take()
     }
 
+    pub fn take_desktop_activation(&mut self) -> bool {
+        std::mem::take(&mut self.activate_desktop)
+    }
+
     pub fn take_brave_close(&mut self) -> Option<u32> {
         self.close_brave.take()
     }
@@ -370,18 +445,29 @@ impl Desktop {
             .find(|window| window.visible())
             .or_else(|| current.next());
         match target.map(|window| window.id) {
-            Some(id) if self.focused == Some(id) => self.minimize(id),
+            Some(id) if self.focused == Some(id) && !self.activate_desktop => self.minimize(id),
             Some(id) => self.focus(Some(id)),
             None => app.launch(self.socket.as_os_str(), None),
         }
     }
 
     fn apply(&mut self, action: Action) {
+        if self.external_dock_blocked()
+            && match &action {
+                Action::App(app) | Action::DockApp(app) => *app != App::BraveOrigin,
+                Action::Window(_) | Action::ToggleWindow(_) => true,
+                _ => false,
+            }
+        {
+            self.activate_desktop = true;
+        }
         match action {
             Action::App(app) => app.launch(self.socket.as_os_str(), None),
             Action::DockApp(app) => self.dock_app(app),
             Action::Window(id) => self.focus(Some(id)),
-            Action::ToggleWindow(id) if self.focused == Some(id) => self.minimize(id),
+            Action::ToggleWindow(id) if self.focused == Some(id) && !self.activate_desktop => {
+                self.minimize(id)
+            }
             Action::ToggleWindow(id) => self.focus(Some(id)),
             Action::CycleWindows { backwards } => {
                 let next = self
@@ -404,6 +490,11 @@ impl Desktop {
     }
 
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
+        if let Some(greeter) = &mut self.greeter {
+            greeter.key(key, modifiers);
+            self.redraw = true;
+            return;
+        }
         if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
             if let Some(command) = shell.dock_menu_key(self.output, key) {
                 self.dock_command(command);
@@ -505,6 +596,9 @@ impl Desktop {
     }
 
     pub fn context_menu(&mut self) {
+        if self.greeter.is_some() {
+            return;
+        }
         if self.finish_desktop_name() {
             return;
         }
@@ -678,6 +772,9 @@ impl Desktop {
     }
 
     pub fn leave(&mut self) {
+        if let Some(greeter) = &mut self.greeter {
+            greeter.leave();
+        }
         if let Some(Grab::Client(id, _)) = self.grab.take() {
             if let Some(window) = self.window_mut(id) {
                 window.peer.send(Event::Button {
@@ -705,6 +802,10 @@ impl Desktop {
         }
         let old = self.pointer;
         self.pointer = point;
+        if self.greeter.is_some() {
+            self.redraw = true;
+            return;
+        }
         let (output, usable) = (self.output, self.usable());
         if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
             self.redraw |= shell.dock_menu_motion(output, point);
@@ -789,6 +890,11 @@ impl Desktop {
     }
 
     pub fn button(&mut self, pressed: bool) {
+        if let Some(greeter) = &mut self.greeter {
+            greeter.button(self.output, self.pointer, pressed);
+            self.redraw = true;
+            return;
+        }
         if pressed && self.finish_desktop_name() {
             return;
         }
@@ -965,6 +1071,9 @@ impl Desktop {
     }
 
     pub fn scroll(&mut self, lines: i32) {
+        if self.greeter.is_some() {
+            return;
+        }
         if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
             self.redraw |= shell.dock_menu_scroll(self.output, lines);
             return;
@@ -1012,6 +1121,11 @@ impl Desktop {
     }
 
     pub fn render_layers(&mut self, scene: &mut impl Scene, omit: Option<WindowId>) {
+        if let Some(greeter) = &self.greeter {
+            greeter.draw(scene, &self.font, self.output, self.pointer);
+            self.redraw = false;
+            return;
+        }
         if let Some(shell) = &mut self.shell {
             shell.update_tasks(
                 self.windows
@@ -1071,6 +1185,15 @@ impl Desktop {
         }
         if let (Some(shell), Some(Grab::DesktopEntry(_, start))) = (&self.shell, &self.grab) {
             shell.draw_desktop_drag(scene, self.pointer - *start);
+        }
+        if let (Some(reveal), Some(shell)) = (&mut self.reveal, &self.shell) {
+            reveal.draw(
+                scene,
+                shell.wallpaper(),
+                &self.font,
+                self.output,
+                shell.reduce_motion(),
+            );
         }
         self.redraw = false;
         self.drag_moved = false;

@@ -190,8 +190,7 @@ impl Window {
                     size,
                 )
             }
-            Mode::Maximized => work,
-            Mode::Fullscreen => Rectangle::from_size(output),
+            Mode::Maximized | Mode::Fullscreen => Rectangle::from_size(output),
         };
         if self.peer.config.is_some() {
             self.peer.configure(self.content().size);

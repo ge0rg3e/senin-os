@@ -541,13 +541,33 @@ def test_x11_window_move(runtime):
                           "desktop pixels restored while Senin is paused", timeout=5)
                 finally:
                     desktop.send_signal(signal.SIGCONT)
+                width, height, _ = capture(root)
+                sample = (height - 29) * width + width // 2 + 125
+                run("xdotool", "windowsize", "--sync", other, "550", "420")
+                run("xdotool", "windowmove", "--sync", other, str(width // 2 - 275), str(height - 420))
+                run("xdotool", "mousemove", str(width // 2), str(height - 130))
+                def external_pixel():
+                    pixel = capture(root)[2][sample]
+                    return pixel if pixel > 0xaaaaaa else None
+
+                above = until(external_pixel, "external window paints over the dock position")
+                run("xdotool", "mousemove", str(width // 2), str(height - 1))
+                until(lambda: capture(root)[2][sample] < 0x555555, "dock revealed above the external X11 window")
+                run("xdotool", "mousemove", str(width // 2), str(height - 130))
+                until(lambda: capture(root)[2][sample] == above, "dock hides and exposes the X11 window")
+                run("xdotool", "mousemove", str(width // 2), str(height - 1))
+                until(lambda: capture(root)[2][sample] < 0x555555, "dock is available to click over X11")
+                run("xdotool", "mousemove", str(width // 2 - 75), str(height - 37), "click", "1")
+                until(lambda: run("xdotool", "getactivewindow").decode().strip() == window,
+                      "selecting Terminal raises the native desktop")
+                until(lambda: bounds(window, 0x111719), "Terminal opens from the X11 overlay")
             finally:
                 client.terminate()
                 client.wait(timeout=8)
         run("xdotool", "windowactivate", "--sync", window)
         run("xdotool", "key", "alt+F4")
         assert desktop.wait(timeout=8) == 0 and not address.exists()
-    print("PASS: X11 window moves without clearing the desktop underneath")
+    print("PASS: X11 movement retains the desktop and the dock rises above the external window")
 
 
 def test_desktop_inline(runtime):
@@ -683,14 +703,21 @@ def test_terminal(runtime):
         run("xdotool", "mousemove_relative", "40", "160")
         until(lambda: capture(window)[2][(top + 250) * width + left + 920] == 0x111719,
               "terminal toolbar drag follows pointer while held")
-        until(lambda: capture(window)[2][dock_sample] not in (dock_before, 0x111719),
-              "taskbar composited above the dragged terminal")
+        until(lambda: capture(window)[2][dock_sample] == 0x111719,
+              "dock retracts when the dragged terminal reaches it")
         run("xdotool", "mousemove_relative", "--", "-40", "-160")
         until(lambda: capture(window)[2][dock_sample] == dock_before, "exposed taskbar restored during drag")
         run("xdotool", "mouseup", "1")
 
         mouse(window, left + 855, top + 22, "click", "1")
         until(lambda: capture(window)[2][200 * width + 18] == 0x111719, "terminal maximized")
+        until(lambda: capture(window)[2][dock_sample] == 0x111719, "maximized terminal fills the dock area")
+        mouse(window, width // 2, height - 1)
+        until(lambda: capture(window)[2][dock_sample] != 0x111719, "bottom edge reveals the dock over Terminal")
+        mouse(window, width // 2, height - 37)
+        assert capture(window)[2][dock_sample] != 0x111719, "dock stays visible while the pointer is over it"
+        mouse(window, width // 2, height - 140)
+        until(lambda: capture(window)[2][dock_sample] == 0x111719, "leaving the dock hides it again")
         dimensions.unlink()
         command(f"stty size > {shlex.quote(str(dimensions))}")
         expanded = until(lambda: read_terminal_size(dimensions), "resized PTY dimensions")

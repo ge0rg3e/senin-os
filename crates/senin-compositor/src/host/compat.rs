@@ -11,7 +11,7 @@ use x11rb::{
         shape::{self, ConnectionExt as _, SK, SO},
         xproto::{
             Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ClipOrdering,
-            ConnectionExt as _, EventMask, Rectangle as XRect, Window,
+            ConnectionExt as _, EventMask, MapState, Rectangle as XRect, Window,
         },
         Event,
     },
@@ -57,7 +57,13 @@ struct Client {
     brave: bool,
 }
 
-pub(super) fn start(desktop: Window) -> Receiver<Option<Window>> {
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct Windows {
+    pub brave: Option<Window>,
+    pub above_desktop: Vec<Rectangle>,
+}
+
+pub(super) fn start(desktop: Window) -> Receiver<Windows> {
     let (updates, receiver) = mpsc::channel();
     thread::spawn(move || {
         if let Err(error) = monitor(desktop, updates) {
@@ -67,7 +73,7 @@ pub(super) fn start(desktop: Window) -> Receiver<Option<Window>> {
     receiver
 }
 
-fn monitor(desktop: Window, updates: Sender<Option<Window>>) -> Result<(), Error> {
+fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
     let (connection, screen) = x11rb::connect(None)?;
     if connection
         .extension_information(shape::X11_EXTENSION_NAME)?
@@ -89,21 +95,31 @@ fn monitor(desktop: Window, updates: Sender<Option<Window>>) -> Result<(), Error
         max_v: atom(b"_NET_WM_STATE_MAXIMIZED_VERT")?,
         pid: atom(b"_NET_WM_PID")?,
     };
-    watch(&connection, root, EventMask::PROPERTY_CHANGE)?;
+    watch(
+        &connection,
+        root,
+        EventMask::PROPERTY_CHANGE | EventMask::SUBSTRUCTURE_NOTIFY,
+    )?;
     let mut clients = Vec::new();
     sync_clients(&connection, &atoms, root, desktop, &mut clients);
-    let mut previous = None;
+    let mut previous = Windows::default();
     loop {
-        let brave = clients
-            .iter()
-            .rev()
-            .find(|client| client.brave)
-            .map(|client| client.window);
-        if brave != previous {
-            if updates.send(brave).is_err() {
+        let current = Windows {
+            brave: clients
+                .iter()
+                .rev()
+                .find(|client| client.brave)
+                .map(|client| client.window),
+            above_desktop: overlapping_windows(&connection, root, desktop, &clients),
+        };
+        if current != previous {
+            previous = Windows {
+                brave: current.brave,
+                above_desktop: current.above_desktop.clone(),
+            };
+            if updates.send(current).is_err() {
                 return Ok(());
             }
-            previous = brave;
         }
         let event = connection.wait_for_event()?;
         match event {
@@ -146,6 +162,47 @@ fn monitor(desktop: Window, updates: Sender<Option<Window>>) -> Result<(), Error
             _ => {}
         }
     }
+}
+
+fn overlapping_windows(
+    connection: &RustConnection,
+    root: Window,
+    desktop: Window,
+    clients: &[Client],
+) -> Vec<Rectangle> {
+    if clients.is_empty() {
+        return Vec::new();
+    }
+    let Some(desktop) = top_level(connection, root, desktop) else {
+        return Vec::new();
+    };
+    let Ok(request) = connection.query_tree(root) else {
+        return Vec::new();
+    };
+    let Ok(tree) = request.reply() else {
+        return Vec::new();
+    };
+    tree.children
+        .into_iter()
+        .skip_while(|window| *window != desktop)
+        .skip(1)
+        .filter(|window| clients.iter().any(|client| client.frame == *window))
+        .filter_map(|window| {
+            let attributes = connection
+                .get_window_attributes(window)
+                .ok()?
+                .reply()
+                .ok()?;
+            if attributes.map_state != MapState::VIEWABLE {
+                return None;
+            }
+            let geometry = connection.get_geometry(window).ok()?.reply().ok()?;
+            Some(Rectangle::new(
+                (i32::from(geometry.x), i32::from(geometry.y)).into(),
+                (i32::from(geometry.width), i32::from(geometry.height)).into(),
+            ))
+        })
+        .collect()
 }
 
 fn watch(connection: &RustConnection, window: Window, mask: EventMask) -> Result<(), Error> {

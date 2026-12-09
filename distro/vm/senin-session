@@ -1,3 +1,7 @@
 #!/bin/sh
 set -eu
-exec startx /usr/local/bin/senin-xclient -- :0 vt1 -keeptty -nolisten tcp
+case ${1-} in
+    ''|--greeter|--login-transition) ;;
+    *) exit 2 ;;
+esac
+exec startx /usr/local/bin/senin-xclient "$@" -- :0 "vt${XDG_VTNR:-1}" -keeptty -nolisten tcp

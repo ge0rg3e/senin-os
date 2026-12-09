@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Senin
+Description=Senin startup logo
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/senin
+ScriptFile=/usr/share/plymouth/themes/senin/senin.script

@@ -25,7 +25,9 @@ The taskbar test uses an app entry with a custom action, selects it with the key
 
 The Start power test opens the menu from the taskbar, clicks the power button, and confirms logout with Enter.
 
-The Editor test clicks the toolbar's Open and Save buttons and closes the window from the top-right control. The X11 drag check pauses Senin while an external window moves and checks that the pixels underneath remain visible without waiting for the next desktop frame.
+The Editor test clicks the toolbar's Open and Save buttons and closes the window from the top-right control. The X11 drag check pauses Senin while an external window moves and checks that the pixels underneath remain visible without waiting for the next desktop frame. It then moves the external window over the dock, raises the dock above it, and selects Terminal to bring the native desktop forward.
+
+The Terminal test verifies dock retraction when a window moves into its space, edge reveal while Terminal is maximized, and retraction when the pointer leaves. For the VM login check, boot with `quiet splash`, verify the boot logo, reject an incorrect password, and sign in with the preview account. The transition should show the desktop below the moving sign-in surface. Log out to verify that greetd restores the greeter.
 
 Use Mesa EGL and Xvfb to exercise the OpenGL ES scene and the automatic software fallback. The expected prefix is checked at each server startup.
 

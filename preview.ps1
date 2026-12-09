@@ -1,5 +1,5 @@
 param(
-    [string]$ImageDirectory = (Join-Path $PSScriptRoot '..\dist\senin-vm-window-fixes'),
+    [string]$ImageDirectory = (Join-Path $PSScriptRoot '..\dist\senin-vm-login-dock-v2'),
     [string]$Qemu,
     [switch]$Software,
     [switch]$Gpu
@@ -36,7 +36,7 @@ $qemuArgs = $accel + @(
     '-audiodev', 'sdl,id=senin-audio', '-device', 'ich9-intel-hda', '-device', 'hda-output,audiodev=senin-audio',
     '-usb', '-device', 'usb-tablet', '-nic', 'user,model=virtio-net-pci', '-display', $display,
     '-kernel', ('"' + $kernel + '"'), '-initrd', ('"' + $initrd + '"'),
-    '-append', '"root=LABEL=senin-root rw console=tty0"', '-drive', ('"' + $drive + '"')
+    '-append', '"root=LABEL=senin-root rw console=tty0 quiet splash"', '-drive', ('"' + $drive + '"')
 )
 $process = Start-Process -FilePath $Qemu -ArgumentList $qemuArgs -WindowStyle Maximized -PassThru -Wait
 if ($process.ExitCode) { throw "Senin VM exited with code $($process.ExitCode)." }

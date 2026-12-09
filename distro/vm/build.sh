@@ -24,7 +24,7 @@ disk=$work/root.raw
 truncate -s 6G "$disk"
 mkfs.ext4 -q -L senin-root "$disk"
 mount -o loop "$disk" "$root"
-packages=linux-image-amd64,initramfs-tools,systemd-sysv,libpam-systemd,dbus-user-session,xserver-xorg-core,xserver-xorg-input-libinput,xdotool,xinit,xauth,x11-xkb-utils,xkb-data,xdg-user-dirs,fonts-dejavu-core,iproute2,systemd-resolved,ca-certificates,ffmpeg,alsa-utils,libegl1,libegl-mesa0,libgles2,libgl1-mesa-dri,libglib2.0-0t64
+packages=linux-image-amd64,initramfs-tools,systemd-sysv,libpam-systemd,dbus-user-session,xserver-xorg-core,xserver-xorg-input-libinput,xdotool,xinit,xauth,x11-xkb-utils,xkb-data,xdg-user-dirs,fonts-dejavu-core,iproute2,systemd-resolved,ca-certificates,ffmpeg,alsa-utils,libegl1,libegl-mesa0,libgles2,libgl1-mesa-dri,libglib2.0-0t64,greetd,plymouth,plymouth-themes
 debootstrap --variant=minbase --include=ca-certificates trixie "$root" https://deb.debian.org/debian
 mount -t proc proc "$root/proc"
 mount -t sysfs -o ro sysfs "$root/sys"
@@ -35,27 +35,14 @@ chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-instal
 bash "$(dirname "$0")/senin-install-browser" "$root"
 rm "$root/usr/sbin/policy-rc.d"
 chroot "$root" apt-get clean
-umount "$root/sys" "$root/proc"
-chroot "$root" useradd -m -s /bin/bash -G audio senin
+chroot "$root" useradd -m -c Senin -s /bin/bash -G audio senin
 chroot "$root" runuser -u senin -- env HOME=/home/senin LANG=C.UTF-8 xdg-user-dirs-update
 install -m 755 "$binary" "$root/usr/local/bin/senin-compositor"
 for app in "${applications[@]}"; do install -m 755 "$binary_dir/$app" "$root/usr/local/bin/$app"; done
-install -m 755 "$(dirname "$0")/senin-session" "$root/usr/local/bin/senin-session"
-install -m 755 "$(dirname "$0")/senin-xclient" "$root/usr/local/bin/senin-xclient"
 install -Dm 644 "$assets/wallpaper.jpg" "$root/usr/local/share/senin/wallpaper.jpg"
 install -Dm 644 "$assets/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
-mkdir -p "$root/etc/systemd/system/getty@tty1.service.d"
-cat > "$root/etc/systemd/system/getty@tty1.service.d/preview.conf" <<'EOF'
-[Service]
-ExecStart=
-ExecStart=-/sbin/agetty --autologin senin --noclear %I linux
-EOF
-cat > "$root/home/senin/.bash_profile" <<'EOF'
-if [ "$(tty)" = /dev/tty1 ]; then
-    senin-session
-    printf '\nSenin session ended. Run senin-session to reopen it.\n'
-fi
-EOF
+bash "$(dirname "$0")/senin-install-login" "$root"
+umount "$root/sys" "$root/proc"
 printf 'senin-preview\n' > "$root/etc/hostname"
 printf 'LABEL=senin-root / ext4 defaults 0 1\n' > "$root/etc/fstab"
 mkdir -p "$root/etc/systemd/network"

@@ -51,7 +51,7 @@ impl Host {
     ) -> Result<(), Error> {
         if let Some(renderer) = &mut self.gpu {
             match renderer.present(desktop) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return self.present_overlays(desktop),
                 Err(error) => {
                     tracing::warn!(%error, "EGL presentation failed, switching to the CPU desktop renderer");
                     self.gpu = None;
@@ -168,8 +168,7 @@ impl Host {
                 self.copy(target, self.window, output, output.loc)?;
             }
         }
-        self.connection.flush()?;
-        Ok(())
+        self.present_overlays(desktop)
     }
 
     fn back_buffer(&mut self) -> Result<u32, Error> {
@@ -229,7 +228,12 @@ impl Host {
         Ok(())
     }
 
-    fn upload(&self, target: u32, canvas: &Canvas, destination: Point) -> Result<(), Error> {
+    pub(super) fn upload(
+        &self,
+        target: u32,
+        canvas: &Canvas,
+        destination: Point,
+    ) -> Result<(), Error> {
         let width = canvas.size.w as usize;
         let available = self
             .connection

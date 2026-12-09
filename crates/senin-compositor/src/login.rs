@@ -1,0 +1,568 @@
+mod auth;
+
+use std::{
+    fs,
+    path::PathBuf,
+    sync::mpsc::TryRecvError,
+    time::{Duration, Instant},
+};
+
+use fontdue::Font;
+use senin_display::{Key, Modifiers, NamedKey};
+use zeroize::Zeroizing;
+
+use crate::{
+    geometry::{Point, Rectangle, Size},
+    render::{Canvas, Image, Scene},
+    shell::{login_logo, rounded},
+    Error,
+};
+
+use self::auth::{Auth, Command, Status};
+
+#[derive(Clone)]
+struct Account {
+    username: String,
+    label: String,
+}
+
+fn accounts() -> Vec<Account> {
+    let uid_min = fs::read_to_string("/etc/login.defs")
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let mut fields = line.split_whitespace();
+                (fields.next()? == "UID_MIN").then(|| fields.next()?.parse::<u32>().ok())?
+            })
+        })
+        .unwrap_or(1000);
+    fs::read_to_string("/etc/passwd")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split(':').collect();
+            let [username, _, uid, _, gecos, _, shell] = fields.as_slice() else {
+                return None;
+            };
+            let uid = uid.parse::<u32>().ok()?;
+            if !(uid_min..65534).contains(&uid)
+                || shell.ends_with("/nologin")
+                || shell.ends_with("/false")
+            {
+                return None;
+            }
+            let full_name = gecos.split(',').next().unwrap_or_default().trim();
+            Some(Account {
+                username: (*username).to_owned(),
+                label: if full_name.is_empty() {
+                    *username
+                } else {
+                    full_name
+                }
+                .to_owned(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Account,
+    Answer,
+    Submit,
+}
+
+struct Layout {
+    panel: Rectangle,
+    previous: Rectangle,
+    next: Rectangle,
+    answer: Rectangle,
+    submit: Rectangle,
+}
+
+impl Layout {
+    fn new(output: Size) -> Self {
+        let w = output.w.clamp(1, 396);
+        let y = ((output.h - 282) * 44 / 100).max(0);
+        let x = (output.w - w) / 2;
+        Self {
+            panel: rect(x, y, w, 282),
+            previous: rect(x + 24, y + 97, 40, 40),
+            next: rect(x + w - 64, y + 97, 40, 40),
+            answer: rect(x + 26, y + 181, (w - 110).max(1), 46),
+            submit: rect(x + w - 74, y + 181, 48, 46),
+        }
+    }
+}
+
+pub(crate) struct Greeter {
+    accounts: Vec<Account>,
+    selected: usize,
+    answer: Zeroizing<String>,
+    status: Option<Status>,
+    denied: bool,
+    focus: Target,
+    pressed: Option<Target>,
+    auth: Auth,
+    socket: PathBuf,
+}
+
+impl Greeter {
+    pub fn new() -> Result<Self, Error> {
+        let socket =
+            PathBuf::from(std::env::var_os("GREETD_SOCK").ok_or("GREETD_SOCK is required")?);
+        let mut greeter = Self {
+            accounts: accounts(),
+            selected: 0,
+            answer: Zeroizing::default(),
+            status: None,
+            denied: false,
+            focus: Target::Answer,
+            pressed: None,
+            auth: Auth::spawn(socket.clone()),
+            socket,
+        };
+        greeter.select();
+        Ok(greeter)
+    }
+
+    pub fn poll(&mut self) -> (bool, bool) {
+        let status = match self.auth.status.try_recv() {
+            Ok(status) => status,
+            Err(TryRecvError::Disconnected) if self.status.is_none() => Status::Unavailable,
+            Err(_) => return (false, false),
+        };
+        match status {
+            Status::Started => return (true, true),
+            Status::Denied => {
+                self.denied = true;
+                self.select();
+            }
+            status => self.status = Some(status),
+        }
+        (true, false)
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.status.is_none() && !self.accounts.is_empty()
+    }
+
+    pub fn key(&mut self, key: Key, mods: Modifiers) {
+        match key {
+            Key::Named(NamedKey::Tab) => {
+                self.focus = match (self.focus, mods.shift, self.accounts.len() > 1) {
+                    (Target::Answer, false, _) | (Target::Account, true, _) => Target::Submit,
+                    (Target::Submit, false, true) | (Target::Answer, true, true) => Target::Account,
+                    _ => Target::Answer,
+                };
+            }
+            Key::Named(NamedKey::Left | NamedKey::Right) if self.focus == Target::Account => {
+                self.switch(if key == Key::Named(NamedKey::Left) {
+                    -1
+                } else {
+                    1
+                });
+            }
+            Key::Named(NamedKey::Enter) if self.focus == Target::Account => {
+                self.focus = Target::Answer
+            }
+            Key::Named(NamedKey::Enter) => self.submit(),
+            Key::Named(NamedKey::Escape) => self.answer = Zeroizing::default(),
+            Key::Named(NamedKey::Backspace) if self.focus == Target::Answer => {
+                self.answer.pop();
+            }
+            Key::Text(ch)
+                if self.focus == Target::Answer
+                    && matches!(self.status, Some(Status::Prompt { .. }))
+                    && !mods.ctrl
+                    && !mods.logo
+                    && !ch.is_control()
+                    && self.answer.len() < 1024 =>
+            {
+                self.answer.push(ch);
+                self.denied = false;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn button(&mut self, size: Size, point: Point, pressed: bool) {
+        let layout = Layout::new(size);
+        if pressed {
+            self.pressed = if layout.submit.contains(point) {
+                Some(Target::Submit)
+            } else if layout.answer.contains(point) {
+                Some(Target::Answer)
+            } else if layout.previous.contains(point) || layout.next.contains(point) {
+                Some(Target::Account)
+            } else {
+                None
+            };
+            if let Some(target) = self.pressed {
+                self.focus = target;
+            }
+        } else {
+            match self.pressed.take() {
+                Some(Target::Submit) if layout.submit.contains(point) => self.submit(),
+                Some(Target::Account) if layout.previous.contains(point) => self.switch(-1),
+                Some(Target::Account) if layout.next.contains(point) => self.switch(1),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn leave(&mut self) {
+        self.pressed = None;
+    }
+
+    fn switch(&mut self, delta: isize) {
+        if self.accounts.len() < 2 || self.waiting() {
+            return;
+        }
+        self.selected =
+            (self.selected as isize + delta).rem_euclid(self.accounts.len() as isize) as usize;
+        self.denied = false;
+        self.select();
+    }
+
+    fn select(&mut self) {
+        let Some(account) = self.accounts.get(self.selected) else {
+            return;
+        };
+        let command = Command::Select(account.username.clone());
+        if let Err(failed) = self.auth.commands.send(command) {
+            self.auth = Auth::spawn(self.socket.clone());
+            let _ = self.auth.commands.send(failed.0);
+        }
+        self.answer = Zeroizing::default();
+        self.status = None;
+    }
+
+    fn submit(&mut self) {
+        if matches!(self.status, Some(Status::Unavailable)) {
+            self.select();
+            return;
+        }
+        if matches!(self.status, Some(Status::Prompt { .. } | Status::Ready)) {
+            let command = Command::Submit(std::mem::take(&mut self.answer));
+            self.status = self
+                .auth
+                .commands
+                .send(command)
+                .err()
+                .map(|_| Status::Unavailable);
+            self.focus = Target::Answer;
+        }
+    }
+
+    pub fn draw(&self, scene: &mut impl Scene, font: &Font, output: Size, pointer: Point) {
+        let prompt = match &self.status {
+            Some(Status::Prompt { text, .. }) => text.trim_end_matches(':').trim(),
+            Some(Status::Ready) => "Continue to desktop",
+            Some(Status::Unavailable) => "Sign-in unavailable. Retry with Enter.",
+            _ if self.accounts.is_empty() => "No local accounts available",
+            _ => "Signing in…",
+        };
+        let input = match self.status {
+            Some(Status::Prompt { masked: true, .. }) => {
+                "•".repeat(self.answer.chars().count().min(24))
+            }
+            Some(Status::Prompt { masked: false, .. }) => self
+                .answer
+                .chars()
+                .rev()
+                .take(24)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect(),
+            _ => String::new(),
+        };
+        draw(
+            scene,
+            font,
+            output,
+            &View {
+                account: self.accounts.get(self.selected),
+                multiple: self.accounts.len() > 1,
+                input: &input,
+                prompt,
+                error: self.denied,
+                enabled: self.status.is_some() && !self.accounts.is_empty(),
+                editing: matches!(self.status, Some(Status::Prompt { .. })),
+                focus: Some(self.focus),
+                pointer,
+                pressed: self.pressed == Some(Target::Submit),
+            },
+        );
+    }
+}
+
+pub(crate) struct Reveal {
+    account: Option<Account>,
+    frame: Option<Image>,
+    start: Option<Instant>,
+    progress: f64,
+}
+
+impl Reveal {
+    const DURATION: Duration = Duration::from_millis(380);
+
+    pub fn new() -> Self {
+        let username = std::env::var("USER").unwrap_or_default();
+        Self {
+            account: accounts()
+                .into_iter()
+                .find(|account| account.username == username),
+            frame: None,
+            start: None,
+            progress: 0.0,
+        }
+    }
+
+    pub fn advance(&mut self, now: Instant, reduced_motion: bool) -> bool {
+        let duration = if reduced_motion {
+            Duration::from_millis(120)
+        } else {
+            Self::DURATION
+        };
+        self.progress = self.start.map_or(0.0, |start| {
+            now.saturating_duration_since(start).as_secs_f64() / duration.as_secs_f64()
+        });
+        self.progress < 1.0
+    }
+
+    pub fn draw(
+        &mut self,
+        scene: &mut impl Scene,
+        wallpaper: &Image,
+        font: &Font,
+        output: Size,
+        reduced_motion: bool,
+    ) {
+        if self.frame.as_ref().is_none_or(|frame| frame.size != output) {
+            let mut canvas = Canvas::new(output);
+            canvas.wallpaper(wallpaper);
+            draw(
+                &mut canvas,
+                font,
+                output,
+                &View {
+                    account: self.account.as_ref(),
+                    multiple: false,
+                    input: "",
+                    prompt: "Signing in…",
+                    error: false,
+                    enabled: false,
+                    editing: false,
+                    focus: None,
+                    pointer: (-1, -1).into(),
+                    pressed: false,
+                },
+            );
+            let pixels = canvas
+                .pixels
+                .into_iter()
+                .flat_map(|pixel| (pixel | 0xff000000).to_le_bytes())
+                .collect();
+            self.frame = Some(Image::new(output, pixels));
+        }
+        self.start.get_or_insert_with(Instant::now);
+        if let Some(frame) = &self.frame {
+            let progress = 1.0 - (1.0 - self.progress.clamp(0.0, 1.0)).powi(3);
+            let y = if reduced_motion {
+                0
+            } else {
+                -(progress * f64::from(output.h)).round() as i32
+            };
+            let alpha = if reduced_motion {
+                (255.0 * (1.0 - progress)).round() as u8
+            } else {
+                255
+            };
+            scene.overlay(Rectangle::new((0, y).into(), output), frame, alpha);
+        }
+    }
+}
+
+struct View<'a> {
+    account: Option<&'a Account>,
+    multiple: bool,
+    input: &'a str,
+    prompt: &'a str,
+    error: bool,
+    enabled: bool,
+    editing: bool,
+    focus: Option<Target>,
+    pointer: Point,
+    pressed: bool,
+}
+
+fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
+    let layout = Layout::new(output);
+    let Rectangle {
+        loc: Point { x, y },
+        size: Size { w, .. },
+    } = layout.panel;
+    scene.fill_translucent(Rectangle::from_size(output), 0x070b1f, 115);
+    scene.overlay(rect(30, 30, 20, 20), login_logo(), 255);
+    scene.label(font, rect(61, 26, 160, 28), "SeninOS", 0xf6f7ff, 17.0);
+    rounded_fill(scene, layout.panel, 26, [103, 128, 178, 242]);
+    rounded_fill(
+        scene,
+        rect(x + 1, y + 1, (w - 2).max(1), 280),
+        25,
+        [18, 27, 48, 250],
+    );
+    centered(
+        scene,
+        font,
+        rect(x + 24, y + 20, (w - 48).max(1), 34),
+        "Sign in to Senin",
+        0xf6f7ff,
+        23.0,
+    );
+
+    if let Some(account) = view.account {
+        let initials: String = account
+            .label
+            .split_whitespace()
+            .filter_map(|name| name.chars().next())
+            .take(2)
+            .flat_map(char::to_uppercase)
+            .collect();
+        let badge = rect(x + w / 2 - 25, y + 61, 50, 50);
+        rounded_fill(scene, badge, 25, [58, 81, 135, 255]);
+        centered(scene, font, badge, &initials, 0xf6f7ff, 21.0);
+        centered(
+            scene,
+            font,
+            rect(x + 66, y + 114, (w - 132).max(1), 30),
+            &account.label,
+            0xf6f7ff,
+            19.0,
+        );
+        if view.multiple {
+            for (bounds, label) in [(layout.previous, "‹"), (layout.next, "›")] {
+                let color = if bounds.contains(view.pointer) || view.focus == Some(Target::Account)
+                {
+                    [64, 86, 132, 255]
+                } else {
+                    [39, 54, 86, 255]
+                };
+                rounded_fill(scene, bounds, 12, color);
+                centered(scene, font, bounds, label, 0xe7eeff, 21.0);
+            }
+        }
+    }
+
+    scene.label(
+        font,
+        rect(x + 26, y + 153, (w - 52).max(1), 22),
+        view.prompt,
+        0xc3cfe8,
+        14.0,
+    );
+    let border = if view.focus == Some(Target::Answer) && view.editing {
+        [130, 176, 250, 255]
+    } else {
+        [56, 73, 110, 255]
+    };
+    rounded_fill(scene, layout.answer, 13, border);
+    let area = layout.answer;
+    rounded_fill(
+        scene,
+        rect(area.loc.x + 1, area.loc.y + 1, (area.size.w - 2).max(1), 44),
+        12,
+        [12, 19, 34, 255],
+    );
+    let input_bounds = rect(
+        area.loc.x + 13,
+        area.loc.y,
+        (area.size.w - 26).max(1),
+        area.size.h,
+    );
+    scene.label(font, input_bounds, view.input, 0xf6f7ff, 17.0);
+    if view.focus == Some(Target::Answer) && view.editing {
+        let width = text_width(font, view.input, 17.0).clamp(0, input_bounds.size.w - 1);
+        scene.fill(
+            rect(input_bounds.loc.x + width, area.loc.y + 15, 1, 17),
+            0xb5d2ff,
+        );
+    }
+
+    let action_color = if !view.enabled {
+        [60, 75, 110, 255]
+    } else if view.pressed {
+        [116, 160, 244, 255]
+    } else if view.focus == Some(Target::Submit) || layout.submit.contains(view.pointer) {
+        [185, 210, 255, 255]
+    } else {
+        [154, 189, 255, 255]
+    };
+    rounded_fill(scene, layout.submit, 13, action_color);
+    centered(
+        scene,
+        font,
+        layout.submit,
+        "→",
+        if view.enabled { 0x10213e } else { 0xb2bde0 },
+        22.0,
+    );
+    if view.error {
+        scene.label(
+            font,
+            rect(x + 26, y + 234, (w - 52).max(1), 24),
+            "Sign-in failed. Check your password.",
+            0xffb7ac,
+            14.0,
+        );
+    }
+}
+
+fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle {
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
+fn text_width(font: &Font, label: &str, size: f32) -> i32 {
+    label
+        .chars()
+        .map(|ch| font.metrics(ch, size).advance_width)
+        .sum::<f32>()
+        .ceil() as i32
+}
+
+fn centered(
+    scene: &mut impl Scene,
+    font: &Font,
+    bounds: Rectangle,
+    text: &str,
+    color: u32,
+    size: f32,
+) {
+    let offset = ((bounds.size.w - text_width(font, text, size)) / 2).max(0);
+    scene.label(
+        font,
+        rect(
+            bounds.loc.x + offset,
+            bounds.loc.y,
+            bounds.size.w - offset,
+            bounds.size.h,
+        ),
+        text,
+        color,
+        size,
+    );
+}
+
+fn rounded_fill(scene: &mut impl Scene, bounds: Rectangle, radius: i32, rgba: [u8; 4]) {
+    let mut pixels = vec![0; (bounds.size.w * bounds.size.h * 4) as usize];
+    rounded(
+        &mut pixels,
+        bounds.size.w,
+        Rectangle::from_size(bounds.size),
+        radius,
+        rgba,
+    );
+    scene.overlay(bounds, &Image::new(bounds.size, pixels), 255);
+}

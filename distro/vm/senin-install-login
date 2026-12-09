@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+root=$(realpath "${1:?pass the Debian image root}")
+test "$root" != /
+files=$(realpath "$(dirname "$0")")
+password=${SENIN_PREVIEW_PASSWORD:-senin-preview}
+if [[ $password == *$'\n'* || $password == *$'\r'* ]]; then
+    echo 'SENIN_PREVIEW_PASSWORD must fit on one line.' >&2
+    exit 1
+fi
+
+printf 'senin:%s\n' "$password" | chroot "$root" chpasswd
+install -m 755 "$files/senin-session" "$files/senin-xclient" "$root/usr/local/bin/"
+chroot "$root" ffmpeg -v error -y -i /usr/local/share/senin/wallpaper.jpg \
+    -vf scale=1920:-2 -frames:v 1 -threads 1 -q:v 3 /usr/local/share/senin/wallpaper-session.jpg
+
+cat > "$root/etc/greetd/config.toml" <<'EOF'
+[terminal]
+vt = 7
+
+[default_session]
+command = "/usr/local/bin/senin-session --greeter"
+user = "_greetd"
+EOF
+systemctl --root="$root" set-default graphical.target
+systemctl --root="$root" enable greetd.service
+
+theme="$root/usr/share/plymouth/themes/senin"
+install -d "$theme"
+install -m 644 "$files/boot/senin.plymouth" "$files/boot/senin.script" "$theme/"
+install -m 644 "$files/../../icons/logo.png" "$theme/logo.png"
+chroot "$root" plymouth-set-default-theme senin
+if ! grep -Fxq virtio_gpu "$root/etc/initramfs-tools/modules"; then
+    printf '\nvirtio_gpu\n' >> "$root/etc/initramfs-tools/modules"
+fi
+chroot "$root" update-initramfs -u
