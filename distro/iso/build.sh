@@ -86,14 +86,10 @@ install -d "$theme"
 install -m 644 "$repo/distro/vm/boot/"* "$theme/"
 install -m 644 "$repo/icons/logo.png" "$theme/logo.png"
 install -Dm 755 "$repo/distro/vm/senin-configure-x11" "$root/tmp/senin-configure-x11"
+install -Dm 755 "$repo/distro/common/senin-system-identity" "$root/tmp/senin-system-identity"
 chmod 755 config/hooks/normal/*.hook.chroot
 
-graphics=config/includes.installer/usr/share/graphics
-install -d "$graphics"
-rsvg-convert --height=58 --background-color='#eef1f5' "$repo/.github/logo-dark.svg" \
-    > "$graphics/logo_debian.png"
-rsvg-convert --height=58 --background-color='#181b20' "$repo/.github/logo.svg" \
-    > "$graphics/logo_debian_dark.png"
+bash "$iso_dir/installer/stage.sh" config/includes.installer
 rsvg-convert --page-width=800 --page-height=600 --width=286 --left=76 --top=153 \
     --background-color='#181b20' "$repo/.github/logo.svg" \
     > config/bootloaders/grub-pc/splash.png

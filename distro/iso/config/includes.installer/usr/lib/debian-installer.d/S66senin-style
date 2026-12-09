@@ -1,0 +1,13 @@
+if [ "${DEBIAN_FRONTEND:-}" = gtk ]; then
+    senin_module=/usr/lib/senin/installer-shell.so
+    export GTK_MODULES="${GTK_MODULES:+$GTK_MODULES:}$senin_module"
+    unset senin_module
+    case " $(cat /proc/cmdline) " in
+        *" senin-welcome "*)
+            if [ -z "$(debconf-get debian-installer/theme)" ] &&
+                [ "$(debconf-get auto-install/enable)" != true ]; then
+                /usr/lib/senin/installer-welcome || true
+            fi
+            ;;
+    esac
+fi

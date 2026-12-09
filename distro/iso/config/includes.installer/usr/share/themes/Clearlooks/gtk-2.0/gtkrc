@@ -1,0 +1,113 @@
+gtk-font-name = "DejaVu Sans 10"
+
+style "senin"
+{
+    fg[NORMAL]      = "#ece9f2"
+    fg[PRELIGHT]    = "#ffffff"
+    fg[ACTIVE]      = "#f7f4ff"
+    fg[SELECTED]    = "#ffffff"
+    fg[INSENSITIVE] = "#a6a0b2"
+
+    bg[NORMAL]      = "#26242d"
+    bg[PRELIGHT]    = "#3e394b"
+    bg[ACTIVE]      = "#1e1c25"
+    bg[SELECTED]    = "#8b74e6"
+    bg[INSENSITIVE] = "#2d2936"
+
+    base[NORMAL]      = "#201e28"
+    base[PRELIGHT]    = "#333043"
+    base[ACTIVE]      = "#403758"
+    base[SELECTED]    = "#5b4796"
+    base[INSENSITIVE] = "#272430"
+
+    text[NORMAL]      = "#f0edf5"
+    text[PRELIGHT]    = "#ffffff"
+    text[ACTIVE]      = "#f7f4ff"
+    text[SELECTED]    = "#ffffff"
+    text[INSENSITIVE] = "#a6a0b2"
+
+    xthickness = 2
+    ythickness = 2
+    GtkWidget::focus-line-width = 2
+    GtkWidget::focus-padding = 2
+    GtkCheckButton::indicator-size = 15
+    GtkTreeView::vertical-separator = 3
+    GtkTreeView::horizontal-separator = 14
+    GtkTreeView::expander-size = 15
+    GtkRange::slider-width = 13
+    GtkRange::stepper-size = 13
+    GtkScrollbar::min-slider-length = 30
+
+    engine "clearlooks"
+    {
+        style = GUMMY
+        animation = FALSE
+        scrollbar_color = "#726684"
+    }
+}
+
+style "senin-canvas" = "senin"
+{
+    bg[NORMAL] = "#191720"
+}
+
+style "senin-title" = "senin"
+{
+    font_name = "DejaVu Sans 18"
+    fg[NORMAL] = "#f7f4ff"
+}
+
+style "senin-welcome-title" = "senin-title"
+{
+    font_name = "DejaVu Sans 27"
+    fg[NORMAL] = "#f4f7ff"
+}
+
+style "senin-welcome-description" = "senin"
+{
+    font_name = "DejaVu Sans 11"
+    fg[NORMAL] = "#bbc6db"
+}
+
+style "senin-button" = "senin"
+{
+    bg[NORMAL]   = "#373340"
+    bg[PRELIGHT] = "#484054"
+    bg[ACTIVE]   = "#312d3a"
+    GtkButton::inner-border = { 12, 12, 5, 5 }
+    GtkButton::default-border = { 0, 0, 0, 0 }
+}
+
+style "senin-primary" = "senin-button"
+{
+    fg[NORMAL]   = "#160f29"
+    fg[PRELIGHT] = "#160f29"
+    fg[ACTIVE]   = "#160f29"
+    bg[NORMAL]   = "#ae9aff"
+    bg[PRELIGHT] = "#c0adff"
+    bg[ACTIVE]   = "#a28cf0"
+}
+
+style "senin-entry" = "senin"
+{
+    xthickness = 5
+    ythickness = 4
+    GtkEntry::inner-border = { 6, 6, 3, 3 }
+}
+
+style "senin-description" = "senin"
+{
+    text[NORMAL] = "#d1c9de"
+}
+
+class "GtkWidget" style "senin"
+class "GtkButton" style "senin-button"
+class "GtkEntry" style "senin-entry"
+class "GtkTextView" style "senin-description"
+widget "*senin-canvas" style "senin-canvas"
+widget "*senin-title.*" style "senin-title"
+widget "*senin-progress-title" style "senin-title"
+widget "*senin-welcome-title" style "senin-welcome-title"
+widget "*senin-welcome-description" style "senin-welcome-description"
+widget "*senin-primary" style "senin-primary"
+widget "*senin-primary.*" style "senin-primary"

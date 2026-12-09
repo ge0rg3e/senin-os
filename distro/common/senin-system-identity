@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+root=$(realpath "${1:?pass the Senin image root}")
+
+# Keep the Senin identity when Debian's base-files package is upgraded.
+dpkg-divert --root "$root" --quiet --local --rename --add /usr/lib/os-release
+cat > "$root/usr/lib/os-release" <<'EOF'
+NAME="Senin OS"
+PRETTY_NAME="Senin OS"
+ID=senin
+ID_LIKE=debian
+VERSION_CODENAME=trixie
+LOGO=senin
+HOME_URL="https://github.com/ge0rg3e/senin-os"
+BUG_REPORT_URL="https://github.com/ge0rg3e/senin-os/issues"
+EOF
+ln -sfn ../usr/lib/os-release "$root/etc/os-release"
+
+printf '%s\n\n' 'Senin OS \n \l' > "$root/etc/issue"
+printf 'Senin OS\n' > "$root/etc/issue.net"
+printf 'Senin OS\n' > "$root/etc/motd"

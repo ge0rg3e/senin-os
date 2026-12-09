@@ -42,6 +42,7 @@ for app in "${applications[@]}"; do install -m 755 "$binary_dir/$app" "$root/usr
 install -Dm 644 "$assets/wallpaper.jpg" "$root/usr/local/share/senin/wallpaper.jpg"
 install -Dm 644 "$assets/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 bash "$(dirname "$0")/senin-install-login" "$root"
+sh "$assets/distro/common/senin-system-identity" "$root"
 umount "$root/sys" "$root/proc"
 printf 'senin-preview\n' > "$root/etc/hostname"
 printf 'LABEL=senin-root / ext4 defaults 0 1\n' > "$root/etc/fstab"

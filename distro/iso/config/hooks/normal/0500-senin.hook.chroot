@@ -2,7 +2,8 @@
 set -euo pipefail
 
 bash /tmp/senin-configure-x11 /
-rm /tmp/senin-configure-x11
+/tmp/senin-system-identity /
+rm /tmp/senin-configure-x11 /tmp/senin-system-identity
 install -d /etc/skel/{Desktop,Documents,Downloads,Music,Pictures,Videos,Templates,Public}
 ffmpeg -v error -y -i /usr/local/share/senin/wallpaper.jpg \
     -vf scale=1920:-2 -frames:v 1 -threads 1 -q:v 3 /usr/local/share/senin/wallpaper-session.jpg

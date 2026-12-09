@@ -20,8 +20,8 @@ Install the build tools.
 ```bash
 sudo apt-get update
 sudo apt-get install -y apt-utils binutils build-essential ca-certificates cpio \
-    curl debootstrap dosfstools git grub-efi-amd64-bin grub-pc-bin librsvg2-bin \
-    live-build mtools squashfs-tools xorriso
+    curl debootstrap dosfstools fonts-dejavu-core git grub-efi-amd64-bin grub-pc-bin libgtk2.0-dev \
+    librsvg2-bin live-build mtools pkg-config squashfs-tools xorriso
 ```
 
 If Rustup is missing, install it as your regular user and load its environment. Cargo will use the toolchain pinned in `rust-toolchain.toml` when you run it in the checkout. [Rustup installation](https://rustup.rs/)
@@ -108,7 +108,7 @@ qemu-img create -f qcow2 dist/senin-install.qcow2 24G &&
 
 1. Select **Try Senin OS (live)** and check that the desktop opens.
 2. Restart from the ISO, select **Install Senin OS (graphical)**, and install to the empty virtual disk. Create a test account during installation.
-3. Shut down the VM after installation. Boot from the virtual disk and sign in with that account.
+3. Shut down the VM after installation. Boot from the virtual disk and sign in with that account. Run `cat /etc/os-release` and check for `PRETTY_NAME="Senin OS"`.
 
 ```bash
 qemu-system-x86_64 -m 4096 -smp 2 -vga virtio \
