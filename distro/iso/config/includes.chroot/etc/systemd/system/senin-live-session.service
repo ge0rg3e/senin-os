@@ -1,0 +1,8 @@
+[Unit]
+Description=Configure the Senin live desktop session
+ConditionKernelCommandLine=boot=live
+After=live-config.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/cp /usr/share/senin/greetd-live.toml /etc/greetd/config.toml

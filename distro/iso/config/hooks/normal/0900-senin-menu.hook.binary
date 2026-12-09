@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+sed -i \
+    -e 's/"Live system (amd64)"/"Try Senin OS (live)"/' \
+    -e 's/"Live system (amd64 fail-safe mode)"/"Try Senin OS (safe graphics)"/' \
+    boot/grub/grub.cfg
+grep -q 'Try Senin OS (live)' boot/grub/grub.cfg
+sed -i 's/^title-text:.*/title-text: ""/' boot/grub/live-theme/theme.txt

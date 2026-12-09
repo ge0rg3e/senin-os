@@ -14,14 +14,7 @@ install -m 755 "$files/senin-session" "$files/senin-xclient" "$root/usr/local/bi
 chroot "$root" ffmpeg -v error -y -i /usr/local/share/senin/wallpaper.jpg \
     -vf scale=1920:-2 -frames:v 1 -threads 1 -q:v 3 /usr/local/share/senin/wallpaper-session.jpg
 
-cat > "$root/etc/greetd/config.toml" <<'EOF'
-[terminal]
-vt = 7
-
-[default_session]
-command = "/usr/local/bin/senin-session --greeter"
-user = "_greetd"
-EOF
+install -m 644 "$files/greetd.toml" "$root/etc/greetd/config.toml"
 systemctl --root="$root" set-default graphical.target
 systemctl --root="$root" enable greetd.service
 

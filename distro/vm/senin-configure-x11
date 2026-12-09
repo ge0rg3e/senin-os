@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+root=$(realpath "${1:?pass the Debian image root}")
+root=${root%/}
+
+install -d "$root/etc/xdg/senin" "$root/etc/xdg/gtk-3.0" "$root/etc/xdg/gtk-4.0"
+# Leave native shortcuts available to Senin and use Super+Tab for X11 windows.
+sed -e 's/key="A-Tab"/key="W-Tab"/' \
+    -e 's/key="A-S-Tab"/key="W-S-Tab"/' \
+    -e 's/key="A-F4"/key="C-W-F4"/' \
+    -e 's#<name>Clearlooks</name>#<name>Onyx</name>#' \
+    -e 's#<titleLayout>[^<]*</titleLayout>#<titleLayout>NLIMC</titleLayout>#' \
+    "$root/etc/xdg/openbox/rc.xml" > "$root/etc/xdg/senin/openbox.xml"
+cat > "$root/etc/xdg/gtk-3.0/settings.ini" <<'EOF'
+[Settings]
+gtk-decoration-layout=:minimize,maximize,close
+gtk-application-prefer-dark-theme=true
+EOF
+cp "$root/etc/xdg/gtk-3.0/settings.ini" "$root/etc/xdg/gtk-4.0/settings.ini"

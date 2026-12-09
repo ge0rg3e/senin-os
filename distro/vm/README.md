@@ -45,4 +45,4 @@ cd /var/tmp/senin-image
 sha256sum -c SHA256SUMS
 ```
 
-Copy the three image files and `SHA256SUMS` to `dist/senin-vm-fast-login` on Windows. The VM uses direct kernel boot. Installer support, OS updates and a direct display backend have separate acceptance milestones.
+Copy the three image files and `SHA256SUMS` to `dist/senin-vm-fast-login` on Windows. The VM uses direct kernel boot. For a bootable DVD or USB image with Debian Installer, see the [Senin installation ISO](../iso/README.md).

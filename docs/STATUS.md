@@ -1,5 +1,11 @@
 # Engineering status
 
+## Installation ISO
+
+The first `dist/iso/senin-amd64.iso` passed SHA-256 verification. QEMU booted the live desktop with UEFI Secure Boot firmware and displayed the Senin-branded graphical installer. A separate offline installation used guided partitioning on a blank virtual disk, installed BIOS GRUB, and created the requested user. The installed system booted without the ISO and the new account opened the graphical desktop.
+
+The ISO uses Debian Installer for advanced storage and rescue options. The installation test covered the guided BIOS path. UEFI installation, encrypted storage, dual boot, and physical hardware remain outside the verified test coverage. Build, customization, and sharing instructions are in the [installation guide](../distro/iso/README.md).
+
 ## Boot logo, graphical sign-in and adaptive dock
 
 The `dist/senin-vm-login-dock-v2` image passed SHA-256, offline ext4 and QCOW2 checks. QEMU displayed the Plymouth logo and Senin greeter. PAM rejected an incorrect password, accepted the preview account password and opened the desktop. Framebuffer captures show the sign-in surface moving up with the desktop visible below it. Logging out returned to the greeter.

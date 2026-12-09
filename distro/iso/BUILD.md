@@ -1,0 +1,131 @@
+# Build the Senin OS ISO
+
+This guide builds `senin-amd64.iso` and its `SHA256SUMS` manifest from a Senin source checkout. The build has two stages. Cargo compiles the desktop and apps for Linux. The ISO script packages those binaries with Debian 13, the Senin live session, and Debian Installer. [Debian Live Build reference](https://manpages.debian.org/trixie/live-build/lb_build.1.en.html)
+
+## 1. Prepare the builder
+
+Use **Debian 13 (trixie) amd64** with internet access and an account that can run `sudo`. If your host runs Windows or another OS, run the commands inside a Debian 13 amd64 VM and keep the checkout on the VM's Linux filesystem. Allow at least 12 GiB of free disk space for the build. The temporary filesystem under `/var/tmp` needs most of that space. Allow additional room for the Cargo target directory and the finished ISO if they are on a separate filesystem.
+
+Run the following checks in the builder. Expect `trixie` and `amd64` before the disk-space report.
+
+```bash
+. /etc/os-release
+printf '%s\n' "$VERSION_CODENAME"
+dpkg --print-architecture
+df -h . /var/tmp
+```
+
+Install the build tools.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y apt-utils binutils build-essential ca-certificates cpio \
+    curl debootstrap dosfstools git grub-efi-amd64-bin grub-pc-bin librsvg2-bin \
+    live-build mtools squashfs-tools xorriso
+```
+
+If Rustup is missing, install it as your regular user and load its environment. Cargo will use the toolchain pinned in `rust-toolchain.toml` when you run it in the checkout. [Rustup installation](https://rustup.rs/)
+
+```bash
+(
+    set -e
+    rustup_installer=$(mktemp)
+    trap 'rm -f -- "$rustup_installer"' EXIT
+    curl -fsSL https://sh.rustup.rs -o "$rustup_installer"
+    sh "$rustup_installer" -y --profile minimal --default-toolchain none
+) && . "$HOME/.cargo/env"
+```
+
+## 2. Build the Senin binaries
+
+Use your existing Senin checkout in the Debian builder or clone a fresh copy.
+
+```bash
+git clone https://github.com/ge0rg3e/senin-os.git
+cd senin-os
+```
+
+Run the following from the repository root as your regular user. The first command checks the working directory. Cargo writes the optimized Linux binaries to `target/release`.
+
+```bash
+test -f distro/iso/build.sh &&
+    cargo build --workspace --locked --release --target-dir target
+```
+
+The ISO script checks the required executables in `target/release` before it starts. Run the Cargo build again after changing the Rust sources.
+
+## 3. Assemble the ISO
+
+From the same directory, run the ISO script with the binary directory and a **new output directory**. The script creates the output directory and uses a separate temporary directory to assemble the image. Keep the build log to diagnose failures.
+
+```bash
+mkdir -p dist
+(
+    set -o pipefail
+    sudo bash distro/iso/build.sh target/release dist/iso 2>&1 | tee dist/iso-build.log
+)
+```
+
+The build downloads Debian packages and the installer, compresses the live filesystem, and assembles the bootable image. The first tested build took about 27 minutes in a Debian VM. Download speed and CPU performance affect the duration.
+
+If `dist/iso` already exists, use a fresh name such as `dist/iso-next` in the build and verification commands. If `/var/tmp` is short on space, set `TMPDIR` through `sudo env`. In this example, `/mnt/build/senin-tmp` must already exist on a Linux filesystem with enough free space.
+
+```bash
+sudo env TMPDIR=/mnt/build/senin-tmp bash distro/iso/build.sh target/release dist/iso-next
+```
+
+## 4. Verify the files
+
+A successful build produces these two files in the chosen output directory.
+
+| File | Purpose |
+| --- | --- |
+| `senin-amd64.iso` | Hybrid ISO for an amd64 USB drive or virtual DVD |
+| `SHA256SUMS` | Checksum manifest for the exact ISO built |
+
+```bash
+(cd dist/iso && sha256sum -c SHA256SUMS)
+```
+
+Expect `senin-amd64.iso: OK`. Copy the ISO and manifest together when moving or sharing them, then verify the copied ISO at its destination. On Windows, run `Get-FileHash .\senin-amd64.iso -Algorithm SHA256` in PowerShell and compare the result with `SHA256SUMS`. Debian packages come from the mirrors at build time, so two builds of the same Senin commit can produce different checksums.
+
+To inspect the boot entries without starting a VM, run the following. Expect a BIOS entry and a UEFI entry in the El Torito report.
+
+```bash
+xorriso -indev dist/iso/senin-amd64.iso -report_el_torito plain
+```
+
+## 5. Test the installer
+
+Run the following in a graphical Linux session with QEMU installed. On Debian, the packages are `qemu-system-x86` and `qemu-utils`. Use a new virtual disk file for each installation test.
+
+```bash
+qemu-img create -f qcow2 dist/senin-install.qcow2 24G &&
+    qemu-system-x86_64 -m 4096 -smp 2 -vga virtio -boot once=d \
+        -drive file=dist/senin-install.qcow2,if=virtio,format=qcow2 \
+        -cdrom dist/iso/senin-amd64.iso
+```
+
+1. Select **Try Senin OS (live)** and check that the desktop opens.
+2. Restart from the ISO, select **Install Senin OS (graphical)**, and install to the empty virtual disk. Create a test account during installation.
+3. Shut down the VM after installation. Boot from the virtual disk and sign in with that account.
+
+```bash
+qemu-system-x86_64 -m 4096 -smp 2 -vga virtio \
+    -drive file=dist/senin-install.qcow2,if=virtio,format=qcow2
+```
+
+These commands test legacy BIOS. Record UEFI, Secure Boot, and physical hardware results separately when you test those configurations. For installation from USB, see the [installation guide](README.md#boot-and-install).
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| `Expected a Linux amd64 executable` | Confirm Cargo completed in the Debian builder and the first script argument points to its `target/release` directory. Run `readelf -h target/release/senin-compositor` and look for `X86-64`. |
+| `The output directory already exists` | Pass a new output directory. Keep the original ISO and its matching manifest together. |
+| `No space left on device` | Run `df -h dist /var/tmp`. If you set `TMPDIR`, check that path too. Use a larger filesystem for the temporary build or output. |
+| Mirror, DNS, or package download error | Check network access inside the builder and run `sudo apt-get update` there. Retry the build after the connection or package mirror recovers. |
+| Build fails during `lb build` | Read `dist/iso-build.log` and find the path printed as `Build directory:`. The ISO script keeps that directory after a failure. In the disposable VM, run `sudo lb build` from that directory to diagnose the failed stage. Use the ISO script for a fresh build and final artifact verification. |
+| SHA-256 mismatch | Verify you are using the manifest from that exact build, then copy the files again or rebuild. |
+
+When reporting a problem, include the source commit from `git rev-parse --short HEAD`, the builder architecture, the command that failed, and the first error with nearby log lines. Report ISO verification, live boot, and installation results individually so another person or agent can see which steps completed.
