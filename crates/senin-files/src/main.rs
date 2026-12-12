@@ -479,6 +479,9 @@ impl Files {
         }
         let directory = self.directory().clone();
         match (command, target) {
+            (FileCommand::Wallpaper, Some(path)) => {
+                self.perform(Operation::Wallpaper(Some(path)), false, None)
+            }
             (FileCommand::Open, Some(path)) if path.is_dir() => self.show(path),
             (FileCommand::Open, Some(path)) => self.open_file(path),
             (FileCommand::Rename, Some(path)) => self.start_name(directory, Some(path), false),
@@ -616,7 +619,13 @@ impl Files {
         self.drag = None;
         self.pointer = point;
         self.menu = Some((
-            senin_files::context_menu(point, target.is_some(), &self.socket, self.showing_trash()),
+            senin_files::context_menu(
+                point,
+                target.as_deref(),
+                &self.socket,
+                false,
+                self.showing_trash(),
+            ),
             target,
         ));
     }

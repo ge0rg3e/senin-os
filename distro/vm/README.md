@@ -1,5 +1,7 @@
 # Debian VM preview
 
+Right-click an RGB JPEG in Files or on the desktop and choose **Set as Wallpaper**. Senin keeps a private copy up to 32 MiB. Right-click empty desktop space and choose **Reset Wallpaper** to restore the original.
+
 Choose a blue, purple, pink, orange or green accent in Appearance. Settings, Quick Settings, Notification Center and the window and desktop indicators share your selection.
 
 Enable **Keep Dock Visible** in Settings under Desktop & Dock to keep the dock above overlapping windows.

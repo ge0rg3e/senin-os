@@ -321,6 +321,10 @@ impl Desktop {
             self.running &= !signed_in;
             return Ok(Vec::new());
         }
+        if self.shell.as_mut().is_some_and(Shell::poll_wallpaper) {
+            self.wallpaper = None;
+            self.redraw = true;
+        }
         self.poll_capture();
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_preferences);
         let usable = self.usable();
@@ -1034,6 +1038,12 @@ impl Desktop {
         };
         let socket = self.socket.as_os_str();
         match (command, target) {
+            (FileCommand::Wallpaper, Some(path)) => shell
+                .desktop_files
+                .perform(self.socket.clone(), Operation::Wallpaper(Some(path))),
+            (FileCommand::ResetWallpaper, _) => shell
+                .desktop_files
+                .perform(self.socket.clone(), Operation::Wallpaper(None)),
             (FileCommand::Open, Some(path)) => App::Files.launch(socket, Some(&path)),
             (FileCommand::Rename, Some(path)) => {
                 shell.desktop_files.begin_rename(path);

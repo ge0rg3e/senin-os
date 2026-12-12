@@ -1,3 +1,5 @@
+pub mod wallpaper;
+
 use std::{
     env, fs,
     io::{self, ErrorKind, Read, Write},
@@ -24,14 +26,18 @@ pub enum Command {
     NewFolder,
     Refresh,
     Terminal,
+    Wallpaper,
+    ResetWallpaper,
 }
 
 pub fn context_menu(
     anchor: (f32, f32),
-    target: bool,
+    path: Option<&Path>,
     socket: &Path,
+    desktop: bool,
     trash: bool,
 ) -> senin_ui::ContextMenu<Command> {
+    let target = path.is_some();
     let paste = socket.with_extension("files-clipboard").is_file();
     let items = if trash {
         if target {
@@ -42,7 +48,18 @@ pub fn context_menu(
     } else {
         commands(target)
     };
-    file_menu(anchor, items, paste, target)
+    let mut items = items.to_vec();
+    if !trash
+        && path
+            .and_then(Path::extension)
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
+    {
+        items.push(Command::Wallpaper);
+    } else if desktop && !target && wallpaper::location().is_some_and(|p| p.is_file()) {
+        items.push(Command::ResetWallpaper);
+    }
+    file_menu(anchor, &items, paste, target)
 }
 
 pub fn selection_menu(anchor: (f32, f32)) -> senin_ui::ContextMenu<Command> {
@@ -118,6 +135,8 @@ impl Command {
             Self::NewFolder => "New Folder…",
             Self::Refresh => "Refresh",
             Self::Terminal => "Open in Terminal",
+            Self::Wallpaper => "Set as Wallpaper",
+            Self::ResetWallpaper => "Reset Wallpaper",
         }
     }
 
@@ -136,6 +155,7 @@ impl Command {
 }
 
 pub enum Operation {
+    Wallpaper(Option<PathBuf>),
     Create {
         parent: PathBuf,
         name: String,
@@ -162,6 +182,7 @@ pub enum Operation {
 impl Operation {
     pub fn run(self, socket: &Path) -> io::Result<&'static str> {
         match self {
+            Self::Wallpaper(source) => wallpaper::set(source),
             Self::Create {
                 parent,
                 name,

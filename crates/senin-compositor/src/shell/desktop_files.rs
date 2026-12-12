@@ -339,7 +339,7 @@ impl DesktopFiles {
         let view = if self.selected.len() > 1 {
             senin_files::selection_menu(anchor)
         } else {
-            senin_files::context_menu(anchor, target.is_some(), socket, false)
+            senin_files::context_menu(anchor, target.as_deref(), socket, true, false)
         };
         self.menu = Some(Popup {
             view,

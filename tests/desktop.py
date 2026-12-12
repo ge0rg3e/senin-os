@@ -137,6 +137,23 @@ def test_dock(runtime):
     print("PASS Settings dock and accent preferences")
 
 
+def test_wallpaper(runtime):
+    from nested import mouse
+    picture = runtime / "Desktop/Red.jpg"
+    picture.parent.mkdir()
+    run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", str(picture))
+    with server(runtime, home=runtime, desktop=True) as (_, _, window):
+        before = until(lambda: capture(window)[2][0], "initial background")
+        mouse(window, 70,80,"click","3")
+        run("xdotool", "key", "Up", "Return")
+        until(lambda: capture(window)[2][0] >> 16 > 245, "red wallpaper")
+        picture.unlink()
+        mouse(window, 380,230,"click","3")
+        run("xdotool", "key", "Up", "Return")
+        until(lambda: capture(window)[2][0] == before, "restored default background")
+    print("PASS custom JPEG wallpaper and reset")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         test_spaces(pathlib.Path(name))
@@ -150,3 +167,5 @@ if __name__ == "__main__":
         test_notifications(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_dock(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_wallpaper(pathlib.Path(name))

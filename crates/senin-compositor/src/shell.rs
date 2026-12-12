@@ -1,7 +1,7 @@
-use std::{ffi::OsStr, io::Cursor, path::Path, process::Command, time::Instant};
+use std::{ffi::OsStr, path::Path, process::Command, time::Instant};
 
 use fontdue::{Font, FontSettings};
-use senin_display::{Key, Modifiers, NamedKey, MAX_HEIGHT, MAX_WIDTH};
+use senin_display::{Key, Modifiers, NamedKey};
 
 use crate::{
     geometry::{Point, Rectangle, Size},
@@ -211,6 +211,8 @@ pub(crate) struct Panel<'a> {
 pub struct Shell {
     font: Font,
     wallpaper: Image,
+    custom: Option<Image>,
+    backgrounds: std::sync::mpsc::Receiver<Option<Image>>,
     dock: Option<Image>,
     pub(crate) desktop_files: DesktopFiles,
     menu_fonts: Option<senin_ui::Fonts>,
@@ -242,15 +244,8 @@ pub struct Shell {
 }
 
 pub(crate) fn load_wallpaper(wallpaper: &Path) -> Result<Image, crate::Error> {
-    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(std::fs::read(wallpaper)?));
-    decoder.set_max_decoding_buffer_size(32 * 1024 * 1024);
-    decoder.scale(MAX_WIDTH as u16, MAX_HEIGHT as u16)?;
-    let rgb = decoder.decode()?;
-    let image = decoder.info().ok_or("wallpaper dimensions are missing")?;
-    if image.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
-        return Err("wallpaper must be an RGB JPEG".into());
-    }
-    let dimensions = (i32::from(image.width), i32::from(image.height));
+    let bytes = senin_files::wallpaper::read(wallpaper)?;
+    let (dimensions, rgb) = senin_files::wallpaper::decode(&bytes)?;
     let bgra: Vec<u8> = rgb
         .chunks_exact(3)
         .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 255])
@@ -262,6 +257,27 @@ impl Shell {
     pub fn new(wallpaper: &Path, session: bool) -> Result<Self, crate::Error> {
         let font = Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?;
         let wallpaper = load_wallpaper(wallpaper)?;
+        let (sender, backgrounds) = std::sync::mpsc::sync_channel(1);
+        if let Some(path) = senin_files::wallpaper::location() {
+            std::thread::spawn(move || {
+                use std::os::unix::fs::MetadataExt;
+                let mut previous = None;
+                loop {
+                    let current = path
+                        .metadata()
+                        .ok()
+                        .map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
+                    if current != previous {
+                        previous = current;
+                        let image = current.and_then(|_| load_wallpaper(&path).ok());
+                        if sender.send(image).is_err() {
+                            break;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            });
+        }
         let brave_available =
             std::env::var_os("SENIN_X11_APPS").is_some() && Path::new(App::BRAVE).is_file();
         let preferences = Store::open();
@@ -275,6 +291,8 @@ impl Shell {
         Ok(Self {
             font,
             wallpaper,
+            backgrounds,
+            custom: None,
             dock: None,
             desktop_files,
             menu_fonts: None,
@@ -1216,8 +1234,16 @@ impl Shell {
         Some(action.and_then(|action| self.activate(action)))
     }
 
+    pub fn poll_wallpaper(&mut self) -> bool {
+        if let Ok(image) = self.backgrounds.try_recv() {
+            self.custom = image;
+            return true;
+        }
+        false
+    }
+
     pub fn wallpaper(&self) -> &Image {
-        &self.wallpaper
+        self.custom.as_ref().unwrap_or(&self.wallpaper)
     }
 
     pub fn panels(&mut self, size: Size<i32>) -> Vec<Panel<'_>> {
