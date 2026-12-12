@@ -16,6 +16,15 @@ Pass `-Gpu` to expose an accelerated VirGL device when the host QEMU build suppo
 
 The floating taskbar groups the Senin logo, applications, network status, and local date and time. The clock shows `h:mm AM/PM` above `M/D/YYYY`. The taskbar width follows the displayed applications. A dot indicates an open window. The dock slides away when a window approaches it. Move the pointer to the bottom edge to reveal the dock over the window and move away to dismiss it. Click an icon to open or restore its app, or click the focused native app's icon to minimize it. Click the **Senin logo** or press **Ctrl+Shift+Space** to search apps, settings and open windows. The Start footer offers logout and available system power actions. Use **Tab** to focus the footer and **Left** or **Right** to select an action. Activate twice to confirm.
 
+For window snapping and animations, pass `-ImageDirectory .\senin\dist\senin-vm-motion` from the LinuxDistro directory. Keep the senin-vm-unlock disk alongside it. Drag a native title bar to either side for half the desktop, to a corner for a quarter or to the top center to maximize. Release to place the window or press Escape to cancel. Drag the title bar away to return to a floating window.
+
+| Shortcut | Native window action |
+| --- | --- |
+| Super + Left or Right | Tile on that side |
+| Super + Ctrl + Up or Down | Move a tiled window to the top or bottom quarter of its side when space permits |
+| Super + Up | Maximize |
+| Super + Down | Restore a tiled or maximized window, or minimize a floating window |
+
 For keyboard and mouse controls, pass `-ImageDirectory .\senin\dist\senin-vm-input` from the LinuxDistro directory. Keep the senin-vm-unlock base disk alongside this preview. In Settings, select Keyboard & Mouse. Pointer speed affects relative mice. The QEMU tablet uses absolute positioning. Tap-to-click appears only for compatible touchpads.
 
 For display controls, pass `-ImageDirectory .\senin\dist\senin-vm-scaling` from the LinuxDistro directory. In Settings, open Displays and use the minus and plus buttons to preview available modes and native desktop scale. Keep the senin-vm-unlock base disk alongside this preview. The compositor follows the active refresh rate automatically. Choose Keep for the current session, or press Escape to revert. Unconfirmed changes expire after 15 seconds. The refresh rate buttons appear only when the current resolution offers multiple rates.

@@ -1,4 +1,6 @@
+mod motion;
 use fontdue::Font;
+use motion::{Motion, Velocity};
 use senin_display::{Event, MAX_HEIGHT, MAX_WIDTH};
 
 use crate::{
@@ -52,11 +54,132 @@ fn corner_inset(radius: i32, row: i32) -> i32 {
     (f64::from(radius) - dx).round() as i32
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Row {
+    Full,
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
+    Tiled { right: bool, row: Row },
     Floating,
     Maximized,
     Fullscreen,
+}
+
+impl Mode {
+    pub fn quarters_fit(work: Rectangle) -> bool {
+        work.size.h >= 2 * MIN_HEIGHT && work.size.w >= 2
+    }
+
+    pub fn edge(point: Point, output: Size, work: Rectangle) -> Option<Self> {
+        const EDGE: i32 = 12;
+        const CORNER: i32 = 48;
+        let left = point.x < EDGE;
+        let right = point.x >= output.w - EDGE;
+        let top = point.y < EDGE;
+        let bottom = point.y >= output.h - EDGE;
+        if !left && !right && !top && !bottom {
+            return None;
+        }
+        let corner = (left || right || point.x < CORNER || point.x >= output.w - CORNER)
+            && (top || bottom || point.y < CORNER || point.y >= output.h - CORNER);
+        if corner && Self::quarters_fit(work) {
+            return Some(Self::Tiled {
+                right: point.x >= output.w / 2,
+                row: if point.y < output.h / 2 {
+                    Row::Top
+                } else {
+                    Row::Bottom
+                },
+            });
+        }
+        if (left || right) && work.size.w >= 2 {
+            return Some(Self::Tiled {
+                right,
+                row: Row::Full,
+            });
+        }
+        top.then_some(Self::Maximized)
+    }
+
+    pub fn placement(self, output: Size, work: Rectangle) -> Rectangle {
+        let Self::Tiled { right, row } = self else {
+            return Rectangle::from_size(output);
+        };
+        let row = if Self::quarters_fit(work) {
+            row
+        } else {
+            Row::Full
+        };
+        let (w, h) = (work.size.w, work.size.h);
+        let x = if right { w / 2 } else { 0 };
+        let y = if row == Row::Bottom { h / 2 } else { 0 };
+        let width = if right { w - x } else { w / 2 };
+        let height = if row == Row::Top { h / 2 } else { h - y };
+        Rectangle::new(
+            work.loc + (x, y).into(),
+            (width.max(1), height.max(1)).into(),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MoveDrag {
+    pub velocity: Velocity,
+    pub mode: Mode,
+    pub original: Rectangle,
+    anchor: Point,
+    start: Rectangle,
+    pub active: bool,
+    pub snap: Option<Mode>,
+}
+
+impl MoveDrag {
+    pub fn begin(window: &Window, anchor: Point, work: Rectangle) -> Self {
+        let mut start = window.bounds;
+        if window.mode != Mode::Floating {
+            // Keep the grabbed part of the title bar under the pointer when detaching.
+            let offset = anchor - window.bounds.loc;
+            start.size.w = window.floating.size.w.min(work.size.w);
+            start.size.h = window.floating.size.h.min(work.size.h);
+            start.loc = anchor
+                - (
+                    offset.x * start.size.w / window.bounds.size.w.max(1),
+                    offset.y,
+                )
+                    .into();
+        }
+        let mut velocity = Velocity::default();
+        velocity.track(anchor);
+        Self {
+            velocity,
+            mode: window.mode,
+            original: window.floating,
+            anchor,
+            start,
+            active: false,
+            snap: None,
+        }
+    }
+
+    pub fn translated(&self, mut bounds: Rectangle, point: Point) -> Rectangle {
+        bounds.loc = bounds.loc + (point - self.anchor);
+        bounds
+    }
+
+    pub fn update(&mut self, point: Point, output: Size, work: Rectangle) -> Option<Rectangle> {
+        let delta = point - self.anchor;
+        if !self.active && delta.x.abs().max(delta.y.abs()) < 5 {
+            return None;
+        }
+        self.velocity.track(point);
+        self.active = true;
+        self.snap = Mode::edge(point, output, work);
+        Some(Rectangle::new(self.start.loc + delta, self.start.size))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,6 +245,47 @@ pub(crate) struct Window {
     pub mode: Mode,
     pub fullscreen_from: Mode,
     pub minimized: bool,
+    lift: motion::Lift,
+    motion: Option<Motion>,
+}
+
+pub(crate) const SHADOW: i32 = 16;
+
+pub(crate) fn shadow_area(bounds: Rectangle) -> Rectangle {
+    Rectangle::new(
+        bounds.loc - (SHADOW, SHADOW).into(),
+        (bounds.size.w + 2 * SHADOW, bounds.size.h + 2 * SHADOW).into(),
+    )
+}
+
+pub(crate) fn outside(bounds: Rectangle, pad: i32) -> [Rectangle; 4] {
+    let (x, y, w, h) = (bounds.loc.x, bounds.loc.y, bounds.size.w, bounds.size.h);
+    [
+        Rectangle::new((x - pad, y - pad).into(), (w + 2 * pad, pad).into()),
+        Rectangle::new((x - pad, y + h).into(), (w + 2 * pad, pad).into()),
+        Rectangle::new((x - pad, y).into(), (pad, h).into()),
+        Rectangle::new((x + w, y).into(), (pad, h).into()),
+    ]
+}
+
+pub(crate) fn paint_shadow(scene: &mut impl Scene, bounds: Rectangle, amount: u8) {
+    if amount == 0 {
+        return;
+    }
+    for depth in 0..SHADOW {
+        let d = SHADOW - depth;
+        let alpha = (amount as i32 * d * d / (SHADOW * SHADOW * 3)) as u8;
+        if alpha == 0 {
+            continue;
+        }
+        let inner = Rectangle::new(
+            bounds.loc - (depth, depth).into(),
+            (bounds.size.w + 2 * depth, bounds.size.h + 2 * depth).into(),
+        );
+        for rect in outside(inner, 1) {
+            scene.fill_translucent(rect, 0x040717, alpha);
+        }
+    }
 }
 
 fn fit_position(bounds: Rectangle, work: Rectangle) -> Point {
@@ -156,6 +320,8 @@ impl Window {
             mode: Mode::Floating,
             fullscreen_from: Mode::Floating,
             minimized: false,
+            lift: Default::default(),
+            motion: None,
         }
     }
 
@@ -214,7 +380,7 @@ impl Window {
                     size,
                 )
             }
-            Mode::Maximized | Mode::Fullscreen => Rectangle::from_size(output),
+            mode => mode.placement(output, work),
         };
         if self.peer.config.is_some() {
             self.peer.configure(self.content().size);
@@ -267,8 +433,11 @@ impl Window {
     }
 
     pub fn point_event(&mut self, point: Point, pressed: Option<bool>) {
-        let local = point - self.content().loc;
-        let (x, y) = (local.x, local.y);
+        let content = self.content();
+        let local = point - content.loc;
+        let size = self.peer.frame.as_ref().map_or(content.size, |f| f.size);
+        let x = (local.x * size.w).div_euclid(content.size.w.max(1));
+        let y = (local.y * size.h).div_euclid(content.size.h.max(1));
         self.peer.send(match pressed {
             Some(pressed) => Event::Button { x, y, pressed },
             None => Event::Motion { x, y },
@@ -294,6 +463,7 @@ impl Window {
     }
 
     pub fn draw(&self, canvas: &mut impl Scene, font: &Font, active: bool, pointer: Point) {
+        paint_shadow(canvas, self.bounds, self.lift_amount());
         if self.radius() != 0 {
             for region in window_regions(self.bounds, self.radius()) {
                 canvas.fill(region, 0x151b21);
@@ -367,6 +537,61 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edges_and_corners_share_the_available_area() {
+        let output: Size = (1281, 801).into();
+        let work = Rectangle::from_size((1281, 727).into());
+        let target = |x, y| {
+            Mode::edge((x, y).into(), output, work)
+                .unwrap()
+                .placement(output, work)
+        };
+        assert_eq!(target(0, 200), Rectangle::from_size((640, 727).into()));
+        assert_eq!(
+            target(1280, 200),
+            Rectangle::new((640, 0).into(), (641, 727).into())
+        );
+        assert_eq!(target(640, 0), Rectangle::from_size(output));
+        assert_eq!(
+            target(1270, 799),
+            Rectangle::new((640, 363).into(), (641, 364).into())
+        );
+        assert_eq!(target(3, 5), Rectangle::from_size((640, 363).into()));
+        assert_eq!(Mode::edge((640, 800).into(), output, work), None);
+        assert_eq!(Mode::edge((400, 400).into(), output, work), None);
+    }
+
+    #[test]
+    fn drag_requires_motion_and_releases_the_preview_away_from_edges() {
+        let output: Size = (1200, 800).into();
+        let original = Rectangle::new((0, 0).into(), (640, 400).into());
+        let mut drag = MoveDrag {
+            velocity: Default::default(),
+            anchor: (20, 5).into(),
+            original,
+            start: original,
+            mode: Mode::Floating,
+            active: false,
+            snap: None,
+        };
+        let work = Rectangle::from_size(output);
+        assert!(drag.update((22, 6).into(), output, work).is_none());
+        drag.update((0, 300).into(), output, work);
+        assert_eq!(
+            drag.snap,
+            Some(Mode::Tiled {
+                right: false,
+                row: Row::Full
+            })
+        );
+        assert_eq!(
+            drag.update((100, 100).into(), output, work).unwrap().loc,
+            (80, 95).into()
+        );
+        assert_eq!(drag.snap, None);
+        assert_eq!(drag.original, original);
+    }
 
     #[test]
     fn smaller_output_keeps_confirmation_buttons_visible() {

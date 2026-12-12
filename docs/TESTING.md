@@ -1,5 +1,11 @@
 # Validation
 
+## Native window snapping
+
+Resize Terminal along its right edge and watch for blank strips while the application redraws. Drag it by the title bar and check that the shadow fades after release. Snap it, then drag it away and verify it returns to the resized width. Press Super+Up and quickly press Super+Down during the transition. Verify that the window reverses smoothly and lands at the original bounds. Enable Reduced Motion in Appearance and repeat to check that transitions are immediate.
+
+Tile Terminal left with Super+Left and drag Files to the right edge. Check that the preview disappears on release and the windows meet without covering the dock. Press Super+Ctrl+Up or Down to select a quarter. Test corner drops, dragging away from a tile, and pressing Escape during a move. Drag to the top center and check that Super+Down returns to the previous floating size and position. Verify that F11 twice returns to the same tile. Test minimizing and reopening from the dock. Repeat after changing display scale. The dock should remain visible for tiles when no other window obstructs it.
+
 ## Keyboard and mouse
 
 In an X11 session, open Keyboard & Mouse in Settings. Change the layout and type into search or Terminal. Check the Romanian standard layout with the left bracket key and the programmers layout with right Alt+A. Hold a letter with Key Repeat off and on. Verify that changing the layout still allows locking and unlocking the session. Log out and back in to check that the user preferences return.

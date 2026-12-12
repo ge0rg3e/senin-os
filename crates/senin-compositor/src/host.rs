@@ -389,7 +389,9 @@ impl Host {
             };
             if let Event::MotionNotify(event) = event {
                 if event.event == self.window
-                    && (desktop.drag_window().is_some() || desktop.dragging_desktop_items())
+                    && (desktop.drag_window().is_some()
+                        || desktop.resizing()
+                        || desktop.dragging_desktop_items())
                 {
                     motion = Some(self.logical_point(event.event_x, event.event_y));
                     continue;

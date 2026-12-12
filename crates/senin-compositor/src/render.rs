@@ -84,7 +84,11 @@ impl Scene for Canvas {
     }
 
     fn surface(&mut self, _: u64, bounds: Rectangle, surface: &Surface, clip: Rectangle) {
-        self.surface_clipped(bounds, surface.size, &surface.pixels, clip);
+        if bounds.size == surface.size {
+            self.surface_clipped(bounds, surface.size, &surface.pixels, clip);
+        } else {
+            self.resample(bounds, clip, surface.size, &surface.pixels);
+        }
     }
 
     fn label(&mut self, font: &Font, bounds: Rectangle, text: &str, color: u32, size: f32) {
@@ -103,6 +107,18 @@ impl Canvas {
 
     /// Resample opaque XRGB pixels at pixel centers for software output.
     pub fn scale_from(&mut self, source: &Self) {
+        let bounds = Rectangle::from_size(self.size);
+        self.resample(bounds, bounds, source.size, &source.pixels);
+    }
+
+    fn resample(&mut self, bounds: Rectangle, clip: Rectangle, size: Size, pixels: &[u32]) {
+        let Some(region) = bounds.intersection(clip) else {
+            return;
+        };
+        let (left, top, right, bottom) = self.clip(region);
+        if left >= right || top >= bottom || size.w < 1 || size.h < 1 {
+            return;
+        }
         let sample = |i: i32, src: i32, dst: i32| {
             let p = (((2 * i + 1) * src * 128 / dst) - 128).clamp(0, (src - 1) * 256);
             (
@@ -115,18 +131,16 @@ impl Canvas {
             let channel = |mask| (((a & mask) * (256 - t) + (b & mask) * t) >> 8) & mask;
             channel(0xff00ff) | channel(0xff00)
         };
-        let sw = source.size.w as usize;
-        let xs: Vec<_> = (0..self.size.w)
-            .map(|x| sample(x, source.size.w, self.size.w))
+        let sw = size.w as usize;
+        let xs: Vec<_> = (left..right)
+            .map(|x| sample(x - bounds.loc.x, size.w, bounds.size.w))
             .collect();
-        for (y, row) in self
-            .pixels
-            .chunks_exact_mut(self.size.w as usize)
-            .enumerate()
-        {
-            let (top, bottom, v) = sample(y as i32, source.size.h, self.size.h);
-            let a = &source.pixels[top * sw..][..sw];
-            let b = &source.pixels[bottom * sw..][..sw];
+        for y in top..bottom {
+            let (y0, y1, v) = sample(y - bounds.loc.y, size.h, bounds.size.h);
+            let a = &pixels[y0 * sw..][..sw];
+            let b = &pixels[y1 * sw..][..sw];
+            let start = (y * self.size.w + left) as usize;
+            let row = &mut self.pixels[start..start + xs.len()];
             for (dst, &(l, r, u)) in row.iter_mut().zip(&xs) {
                 *dst = blend(blend(a[l], a[r], u), blend(b[l], b[r], u), v);
             }

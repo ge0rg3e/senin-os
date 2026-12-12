@@ -1,5 +1,15 @@
 # Engineering status
 
+## Native window snapping
+
+Launch with `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-motion`. Keep the senin-vm-unlock base disk in place.
+
+Native windows follow the pointer during moves and resizes. A temporary shadow marks the active window. The compositor scales the last frame while the app redraws. Snapping, maximizing and restoring use interruptible springs. Reduced Motion applies the final bounds immediately.
+
+In QEMU, Terminal retained its resized width after snapping and detaching. Frame captures verified mid-transition reversal, maximize and restore, and immediate tiling with Reduced Motion enabled in Settings.
+
+QEMU verified Terminal and Files side by side with the dock visible, a corner drop, keyboard quarter tiles, Escape cancellation, F11 restoration, top-edge maximization, dragging away from a tile and snapping Settings at 125% scale. Openbox manages external X11 windows independently. Quarter tiles use half the available height when each row can fit at least 285 logical pixels.
+
 ## Keyboard and mouse
 
 Launch with `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-input`. The image depends on the senin-vm-unlock base disk.

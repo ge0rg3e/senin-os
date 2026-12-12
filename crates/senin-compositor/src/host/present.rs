@@ -9,7 +9,7 @@ use crate::{
     geometry::{Point, Rectangle, Size},
     render::Canvas,
     state::Desktop,
-    windows::{window_regions, WindowId},
+    windows::{outside, paint_shadow, shadow_area, window_regions, WindowId, SHADOW},
     Error,
 };
 
@@ -113,10 +113,27 @@ impl Host {
             let damage = if rebuild {
                 Some(output)
             } else {
-                drag.previous.union(bounds).intersection(output)
+                shadow_area(drag.previous.union(bounds)).intersection(output)
             };
             if let Some(damage) = damage {
                 self.copy(drag.background, target, damage, damage.loc)?;
+                let lift = desktop.drag_lift();
+                if lift > 0 {
+                    // The cached scene already holds everything below the dragged window.
+                    // Update the narrow shadow strips without re-uploading that scene.
+                    for strip in outside(bounds, SHADOW) {
+                        if let Some(area) = strip.intersection(output) {
+                            let patch = &mut self.presentation.patch;
+                            patch.copy_region_from(scene, area);
+                            paint_shadow(
+                                patch,
+                                Rectangle::new(bounds.loc - area.loc, bounds.size),
+                                lift,
+                            );
+                            self.upload(target, &self.presentation.patch, area.loc)?;
+                        }
+                    }
+                }
                 let regions = window_regions(bounds, radius);
                 for visible in regions
                     .iter()

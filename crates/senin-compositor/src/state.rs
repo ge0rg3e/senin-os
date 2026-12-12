@@ -16,7 +16,7 @@ use crate::{
     peer::{Action as PeerAction, Peer},
     render::{Canvas, Image, Scene},
     shell::{launch_desktop_action, Action, App, DockCommand, Panel, Shell, Task, FONT},
-    windows::{Control, Edges, Hit, Mode, Window, WindowId},
+    windows::{Control, Edges, Hit, Mode, MoveDrag, Row, Window, WindowId},
 };
 
 const MAX_PEERS: usize = 12;
@@ -27,7 +27,7 @@ pub(crate) enum ClipboardRequest {
 }
 
 enum Grab {
-    Move(WindowId, Point, Rectangle),
+    Move(WindowId, MoveDrag),
     Resize(WindowId, Point, Rectangle, Edges),
     Control(WindowId, Control),
     Client(WindowId, Point),
@@ -120,15 +120,45 @@ impl Desktop {
         self.windows.iter().map(|window| window.peer.poll_fd())
     }
 
+    fn held_window(&self) -> Option<WindowId> {
+        match self.grab {
+            Some(Grab::Move(id, MoveDrag { active: true, .. }) | Grab::Resize(id, ..)) => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn needs_frame(&self) -> bool {
         self.redraw
             || self.drag_moved
             || self.client_damage.is_some()
+            || self
+                .windows
+                .iter()
+                .any(|w| w.transitioning() || w.lifting(self.held_window() == Some(w.id)))
             || self.reveal.is_some()
             || self.shell.as_ref().is_some_and(Shell::motion_active)
     }
 
+    fn reduced_motion(&self) -> bool {
+        self.shell.as_ref().is_some_and(Shell::reduce_motion)
+    }
+    pub fn resizing(&self) -> bool {
+        matches!(self.grab, Some(Grab::Resize(..)))
+    }
     pub fn advance_shell(&mut self, now: Instant) -> Option<Rectangle> {
+        let immediate = self.reduced_motion();
+        let held = self.held_window();
+        let cached = self.drag_window().map(|(id, _, _)| id);
+        for window in &mut self.windows {
+            self.redraw |= window.advance(now, immediate);
+            if window.advance_lift(now, held == Some(window.id), immediate) {
+                if cached == Some(window.id) {
+                    self.drag_moved = true;
+                } else {
+                    self.redraw = true;
+                }
+            }
+        }
         if let Some(reveal) = &mut self.reveal {
             if !reveal.advance(now, self.shell.as_ref().is_some_and(Shell::reduce_motion)) {
                 self.reveal = None;
@@ -152,12 +182,24 @@ impl Desktop {
     }
 
     pub fn drag_window(&self) -> Option<(WindowId, Rectangle, i32)> {
-        let Some(Grab::Move(id, _, _)) = self.grab else {
+        let Some(Grab::Move(
+            id,
+            MoveDrag {
+                active: true,
+                snap: None,
+                ..
+            },
+        )) = self.grab
+        else {
             return None;
         };
         self.top()
             .filter(|window| window.id == id)
             .map(|window| (id, window.bounds, window.radius()))
+    }
+
+    pub fn drag_lift(&self) -> u8 {
+        self.top().map_or(0, Window::lift_amount)
     }
 
     pub fn dragging_desktop_items(&self) -> bool {
@@ -235,7 +277,13 @@ impl Desktop {
             || shell.dock_clearance(self.output).is_some_and(|zone| {
                 self.windows
                     .iter()
-                    .any(|window| window.visible() && window.bounds.intersection(zone).is_some())
+                    // Tiles already reserve the dock strip. Its extra hover margin is
+                    // only for windows that can overlap the dock.
+                    .any(|window| {
+                        window.visible()
+                            && !matches!(window.mode, Mode::Tiled { .. })
+                            && window.bounds.intersection(zone).is_some()
+                    })
             });
         let pointer = self
             .external_pointer
@@ -376,19 +424,9 @@ impl Desktop {
                 let Some(Grab::Client(owner, anchor)) = self.grab else {
                     return;
                 };
-                let Some(window) = self.top().filter(|window| {
-                    owner == id && window.id == id && window.mode == Mode::Floating
-                }) else {
-                    return;
-                };
-                let start = window.bounds;
-                let (output, usable, pointer) = (self.output, self.usable(), self.pointer);
-                if let Some(window) = self.window_mut(id) {
-                    window.floating = Rectangle::new(start.loc + (pointer - anchor), start.size);
-                    window.arrange(output, usable);
+                if owner == id {
+                    self.begin_move(id, anchor);
                 }
-                self.grab = Some(Grab::Move(id, anchor, start));
-                self.redraw = true;
             }
             WindowAction::Minimize => self.minimize(id),
             WindowAction::Maximize => self.toggle_mode(id, Mode::Maximized),
@@ -396,10 +434,73 @@ impl Desktop {
         }
     }
 
+    fn begin_move(&mut self, id: WindowId, anchor: Point) {
+        let Some(window) = self
+            .top()
+            .filter(|w| w.id == id && w.mode != Mode::Fullscreen)
+        else {
+            return;
+        };
+        let drag = MoveDrag::begin(window, anchor, self.usable());
+        self.move_window(id, drag, self.pointer);
+    }
+
+    fn move_window(&mut self, id: WindowId, mut drag: MoveDrag, point: Point) {
+        let (output, work) = (self.output, self.usable());
+        let immediate = self.reduced_motion();
+        let previous_snap = drag.snap;
+        let active = drag.active;
+        if let Some(bounds) = drag.update(point, output, work) {
+            if let Some(window) = self.window_mut(id) {
+                let old = window.bounds;
+                if !active {
+                    window.interrupt();
+                }
+                window.mode = Mode::Floating;
+                window.floating = bounds;
+                window.arrange(output, work);
+                if active {
+                    window.follow_drag(old);
+                } else if drag.mode != Mode::Floating {
+                    window.transition(drag.translated(old, point), Default::default(), immediate);
+                }
+                self.drag_moved |= old != window.bounds;
+                self.redraw |= !active || previous_snap != drag.snap || drag.snap.is_some();
+            }
+        }
+        self.grab = Some(Grab::Move(id, drag));
+    }
+
+    fn finish_move(&mut self, id: WindowId, drag: MoveDrag, cancel: bool) {
+        if !drag.active {
+            return;
+        }
+        let immediate = self.reduced_motion();
+        let (output, work) = (self.output, self.usable());
+        if let Some(window) = self.window_mut(id) {
+            if let Some(mode) = if cancel { Some(drag.mode) } else { drag.snap } {
+                let from = window.bounds;
+                window.mode = mode;
+                window.floating = drag.original;
+                window.fit_output(output, work);
+                window.transition(from, drag.velocity, immediate);
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn cancel_move(&mut self) {
+        if let Some(Grab::Move(id, drag)) = self.grab {
+            self.grab = None;
+            self.finish_move(id, drag, true);
+        }
+    }
+
     pub fn resize(&mut self, size: Size) {
         if self.output == size {
             return;
         }
+        self.cancel_move();
         self.output = size;
         self.wallpaper = None;
         if matches!(self.grab, Some(Grab::DesktopEntry(..))) {
@@ -410,6 +511,7 @@ impl Desktop {
         }
         let usable = self.usable();
         for window in &mut self.windows {
+            window.end_transition();
             window.fit_output(size, usable);
         }
         self.redraw = true;
@@ -442,6 +544,7 @@ impl Desktop {
 
     fn minimize(&mut self, id: WindowId) {
         if let Some(window) = self.window_mut(id) {
+            window.end_transition();
             window.minimized = true;
         }
         if self.focused == Some(id) {
@@ -452,7 +555,9 @@ impl Desktop {
 
     fn toggle_mode(&mut self, id: WindowId, target: Mode) {
         let (output, usable) = (self.output, self.usable());
+        let immediate = self.reduced_motion();
         if let Some(window) = self.window_mut(id) {
+            let from = window.bounds;
             window.mode = match (window.mode, target) {
                 (Mode::Fullscreen, Mode::Fullscreen) => window.fullscreen_from,
                 (previous, Mode::Fullscreen) => {
@@ -463,6 +568,7 @@ impl Desktop {
                 (_, mode) => mode,
             };
             window.fit_output(output, usable);
+            window.transition(from, Default::default(), immediate);
             self.redraw = true;
         }
     }
@@ -597,7 +703,61 @@ impl Desktop {
         self.redraw = true;
     }
 
+    fn tile_shortcut(&mut self, id: WindowId, key: Key, modifiers: Modifiers) -> bool {
+        if !modifiers.logo || modifiers.shift || modifiers.alt || self.grab.is_some() {
+            return false;
+        }
+        let Some(window) = self
+            .top()
+            .filter(|w| w.id == id && w.mode != Mode::Fullscreen)
+        else {
+            return false;
+        };
+        let Key::Named(arrow) = key else {
+            return false;
+        };
+        let target = match (arrow, modifiers.ctrl) {
+            (NamedKey::Left | NamedKey::Right, false) => Mode::Tiled {
+                right: arrow == NamedKey::Right,
+                row: Row::Full,
+            },
+            (NamedKey::Up, false) => Mode::Maximized,
+            (NamedKey::Down, false) if window.mode == Mode::Floating => {
+                self.minimize(id);
+                return true;
+            }
+            (NamedKey::Down, false) => Mode::Floating,
+            (NamedKey::Up | NamedKey::Down, true) => {
+                let Mode::Tiled { right, .. } = window.mode else {
+                    return false;
+                };
+                if !Mode::quarters_fit(self.usable()) {
+                    return false;
+                }
+                Mode::Tiled {
+                    right,
+                    row: if arrow == NamedKey::Up {
+                        Row::Top
+                    } else {
+                        Row::Bottom
+                    },
+                }
+            }
+            _ => return false,
+        };
+        if target != window.mode {
+            self.toggle_mode(id, target);
+        }
+        true
+    }
+
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
+        if matches!(self.grab, Some(Grab::Move(..))) {
+            if key == Key::Named(NamedKey::Escape) {
+                self.cancel_move();
+            }
+            return;
+        }
         if let Some(greeter) = &mut self.greeter {
             greeter.key(key, modifiers);
             self.redraw = true;
@@ -668,6 +828,9 @@ impl Desktop {
             return;
         }
         if let Some(id) = self.focused {
+            if self.tile_shortcut(id, key, modifiers) {
+                return;
+            }
             if key == Key::Named(NamedKey::F11)
                 && !modifiers.ctrl
                 && !modifiers.alt
@@ -882,6 +1045,7 @@ impl Desktop {
     }
 
     pub fn leave(&mut self) {
+        self.cancel_move();
         if let Some(greeter) = &mut self.greeter {
             greeter.leave();
         }
@@ -930,18 +1094,13 @@ impl Desktop {
             return;
         }
         match self.grab {
-            Some(Grab::Move(id, anchor, start)) => {
-                if let Some(window) = self.window_mut(id) {
-                    let previous = window.bounds;
-                    window.floating = Rectangle::new(start.loc + (point - anchor), start.size);
-                    window.arrange(output, usable);
-                    let moved = window.bounds != previous;
-                    self.drag_moved |= moved;
-                }
+            Some(Grab::Move(id, drag)) => {
+                self.move_window(id, drag, point);
                 return;
             }
             Some(Grab::Resize(id, anchor, start, edges)) => {
                 if let Some(window) = self.window_mut(id) {
+                    window.interrupt();
                     window.floating = edges.resize(start, point - anchor);
                     window.arrange(output, usable);
                     self.redraw = true;
@@ -1052,8 +1211,8 @@ impl Desktop {
                     }
                     return;
                 }
-                Some(Grab::Move(..)) => {
-                    self.redraw = true;
+                Some(Grab::Move(id, drag)) => {
+                    self.finish_move(id, drag, false);
                     return;
                 }
                 Some(Grab::Resize(..)) => return,
@@ -1147,7 +1306,7 @@ impl Desktop {
             }
             return;
         };
-        let (id, bounds, hit, mode) = (window.id, window.bounds, window.hit(point), window.mode);
+        let (id, bounds, hit) = (window.id, window.bounds, window.hit(point));
         self.focus(Some(id));
         match hit {
             Hit::Resize(edges) => self.grab = Some(Grab::Resize(id, point, bounds, edges)),
@@ -1166,9 +1325,7 @@ impl Desktop {
                     self.toggle_mode(id, Mode::Maximized);
                 } else {
                     self.last_title_click = Some((id, point, Instant::now()));
-                    if mode == Mode::Floating {
-                        self.grab = Some(Grab::Move(id, point, bounds));
-                    }
+                    self.begin_move(id, point);
                 }
             }
             Hit::Contents => {
@@ -1301,7 +1458,7 @@ impl Desktop {
         let start = self
             .windows
             .iter()
-            .rposition(|w| w.visible() && w.mode == Mode::Fullscreen)
+            .rposition(|w| w.visible() && w.mode == Mode::Fullscreen && !w.transitioning())
             .unwrap_or(0);
         for window in self.windows[start..]
             .iter()
@@ -1317,6 +1474,31 @@ impl Desktop {
                     self.pointer
                 },
             );
+        }
+        if let Some(Grab::Move(
+            _,
+            MoveDrag {
+                snap: Some(target), ..
+            },
+        )) = self.grab
+        {
+            let bounds = target.placement(self.output, self.usable());
+            let (x, y) = (bounds.loc.x + 5, bounds.loc.y + 5);
+            let (w, h) = (bounds.size.w - 10, bounds.size.h - 10);
+            if w > 4 && h > 4 {
+                scene.fill_translucent(Rectangle::new((x, y).into(), (w, h).into()), 0x559dff, 72);
+                for (left, top, width, height) in [
+                    (x, y, w, 2),
+                    (x, y + h - 2, w, 2),
+                    (x, y, 2, h),
+                    (x + w - 2, y, 2, h),
+                ] {
+                    scene.fill(
+                        Rectangle::new((left, top).into(), (width, height).into()),
+                        0xa9d2ff,
+                    );
+                }
+            }
         }
         for panel in self.panels(None) {
             scene.overlay(panel.bounds, panel.image, panel.opacity);

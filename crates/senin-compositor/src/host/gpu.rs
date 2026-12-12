@@ -332,25 +332,17 @@ impl Scene for Renderer {
     }
 
     fn surface(&mut self, window: u64, bounds: Rectangle, surface: &Surface, clip: Rectangle) {
-        let visible = Rectangle::new(
-            bounds.loc,
-            (
-                surface.size.w.min(bounds.size.w),
-                surface.size.h.min(bounds.size.h),
-            )
-                .into(),
-        );
-        let Some(region) = visible.intersection(clip) else {
+        let Some(region) = bounds.intersection(clip) else {
             return;
         };
         let offset = region.loc - bounds.loc;
-        let (w, h) = (surface.size.w as f32, surface.size.h as f32);
+        let (w, h) = (bounds.size.w as f32, bounds.size.h as f32);
         if let Some(texture) = self.texture(
             Key::Window(window),
             surface.size,
             surface.revision,
             bytemuck::cast_slice(&surface.pixels),
-            false,
+            true,
         ) {
             self.quad(
                 texture,
