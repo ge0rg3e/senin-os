@@ -4,14 +4,17 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    process::{Command, Stdio},
+    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Default)]
 pub(super) struct Capture {
     saving: Option<Receiver<io::Result<()>>>,
+    recording: Option<(SyncSender<Canvas>, Instant)>,
+    encoder: Option<Receiver<io::Result<()>>>,
 }
 
 fn destination(folder: &str, prefix: &str, extension: &str) -> io::Result<File> {
@@ -49,7 +52,110 @@ fn save_png(scene: Canvas, area: Rectangle) -> io::Result<()> {
     destination("Pictures/Screenshots", "Screenshot", "png")?.write_all(&bytes)
 }
 
+fn encode(size: crate::geometry::Size, frames: Receiver<Canvas>) -> io::Result<()> {
+    let output = destination("Videos", "Recording", "mkv")?;
+    let mut child = Command::new("/usr/bin/ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            if cfg!(target_endian = "little") {
+                "bgr0"
+            } else {
+                "0rgb"
+            },
+            "-video_size",
+            &format!("{}x{}", size.w, size.h),
+            "-framerate",
+            "20",
+            "-use_wallclock_as_timestamps",
+            "1",
+            "-i",
+            "pipe:0",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-threads",
+            "2",
+            "-f",
+            "matroska",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(output)
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let result = frames
+        .iter()
+        .try_for_each(|frame| input.write_all(bytemuck::cast_slice(&frame.pixels)));
+    drop(input);
+    let status = child.wait()?;
+    result?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("Video encoding failed"))
+    }
+}
+
 impl Desktop {
+    pub(crate) fn stop_recording(&mut self) {
+        self.redraw |= self.capture.recording.take().is_some();
+    }
+
+    pub(super) fn toggle_recording(&mut self) {
+        if self.capture.recording.is_some() {
+            self.stop_recording();
+        } else if self.capture.encoder.is_none() {
+            let (tx, frames) = mpsc::sync_channel(1);
+            let (done, status) = mpsc::sync_channel(1);
+            let size = self.output;
+            self.capture.recording = Some((tx, Instant::now()));
+            self.capture.encoder = Some(status);
+            thread::spawn(move || {
+                let _ = done.send(encode(size, frames));
+            });
+            self.redraw = true;
+        }
+    }
+
+    pub(super) fn recording(&self) -> bool {
+        self.capture.recording.is_some()
+    }
+
+    fn poll_video(&mut self) {
+        if let Some(result) = self.capture.encoder.as_ref().map(Receiver::try_recv) {
+            if !matches!(result, Err(TryRecvError::Empty)) {
+                self.stop_recording();
+                self.capture.encoder = None;
+                self.capture_notice(if matches!(result, Ok(Ok(()))) {
+                    "Recording saved in Videos"
+                } else {
+                    "Could not record screen"
+                });
+                return;
+            }
+        }
+        let Some((sender, deadline)) = &mut self.capture.recording else {
+            return;
+        };
+        let now = Instant::now();
+        if now < *deadline {
+            return;
+        }
+        *deadline = now + Duration::from_millis(50);
+        let sender = sender.clone();
+        let mut scene = Canvas::new(self.output);
+        self.render(&mut scene, None);
+        self.redraw = true;
+        let _ = sender.try_send(scene);
+    }
+
     fn capture_notice(&mut self, message: &str) {
         if let Some(shell) = &mut self.shell {
             shell.desktop_files.notify(message.to_owned());
@@ -86,6 +192,7 @@ impl Desktop {
     }
 
     pub(super) fn poll_capture(&mut self) {
+        self.poll_video();
         if let Some(result) = self.capture.saving.as_ref().map(Receiver::try_recv) {
             let message = match result {
                 Err(TryRecvError::Empty) => return,

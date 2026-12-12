@@ -61,6 +61,23 @@ def test_screenshot(runtime):
     print("PASS desktop and window PNG size, color and file permissions")
 
 
+def test_recording(runtime):
+    import time
+    with server(runtime, home=runtime, desktop=True) as (_, _, window):
+        run("xdotool", "key", "super+shift+5")
+        until(lambda: bounds(window, 0xF03546), "recording badge")
+        time.sleep(1.2)
+        run("xdotool", "key", "super+shift+5")
+        until(lambda: bounds(window, 0xF03546) is None, "recording stopped")
+        video = until(lambda: next((runtime / "Videos").glob("*.mkv"), None), "recording")
+        def frames():
+            count = run("ffprobe", "-v", "error", "-count_frames", "-show_entries",
+                        "stream=nb_read_frames", "-of", "csv=p=0", str(video))
+            return count.strip().isdigit() and int(count) >= 2
+        until(frames, "decodable frames")
+    print("PASS video recording, indicator and stop")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         test_spaces(pathlib.Path(name))
@@ -68,3 +85,5 @@ if __name__ == "__main__":
         test_switcher(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_screenshot(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_recording(pathlib.Path(name))

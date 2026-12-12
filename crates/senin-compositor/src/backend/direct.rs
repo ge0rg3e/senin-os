@@ -321,6 +321,7 @@ impl Backend for Direct {
                 }
                 SeatEvent::Disable => {
                     self.active.take();
+                    desktop.stop_recording();
                     desktop.leave();
                     self.scroll = 0.0;
                     self.seat.borrow_mut().disable()?;

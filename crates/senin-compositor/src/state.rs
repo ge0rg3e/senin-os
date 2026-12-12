@@ -514,6 +514,9 @@ impl Desktop {
     }
 
     pub fn resize(&mut self, size: Size) {
+        if self.output != size {
+            self.stop_recording();
+        }
         if self.output == size {
             return;
         }
@@ -863,6 +866,10 @@ impl Desktop {
             match key {
                 Key::Text('3' | '#') => {
                     self.screenshot(false);
+                    return;
+                }
+                Key::Text('5' | '%') => {
+                    self.toggle_recording();
                     return;
                 }
                 Key::Text('4' | '$') => {
@@ -1607,6 +1614,10 @@ impl Desktop {
                 self.output,
                 shell.reduce_motion(),
             );
+        }
+        if self.recording() {
+            scene.fill(Rectangle::new((12, 12).into(), (16, 16).into()), 0xffffff);
+            scene.fill(Rectangle::new((14, 14).into(), (12, 12).into()), 0xf03546);
         }
         self.redraw = false;
         self.drag_moved = false;

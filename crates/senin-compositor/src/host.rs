@@ -426,6 +426,7 @@ impl Host {
                 Event::FocusIn(event) if event.event == self.window => self.keyboard_focus = true,
                 Event::FocusOut(event) if event.event == self.window => {
                     self.keyboard_focus = false;
+                    desktop.stop_recording();
                     desktop.leave();
                 }
                 Event::LeaveNotify(event)
