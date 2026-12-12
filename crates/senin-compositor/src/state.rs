@@ -745,7 +745,11 @@ impl Desktop {
                     ..Default::default()
                 },
             ),
-            Action::Keyboard(_) | Action::ToggleApps | Action::ToggleQuick | Action::Quick(_) => {}
+            Action::Keyboard(_)
+            | Action::ToggleApps
+            | Action::ToggleQuick
+            | Action::Tray(_)
+            | Action::Quick(_) => {}
         }
         self.redraw = true;
     }

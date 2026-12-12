@@ -26,6 +26,7 @@ mod power;
 mod preferences;
 mod quick;
 mod speech;
+mod tray;
 pub(crate) use power::Power;
 
 pub(crate) use desktop::Clock;
@@ -167,6 +168,7 @@ pub(crate) enum Action {
     Type(Key, bool),
     ToggleApps,
     ToggleQuick,
+    Tray(u64),
     Quick(quick::Change),
     App(App),
     DockApp(App),
@@ -215,6 +217,7 @@ pub(crate) struct Panel<'a> {
 
 pub struct Shell {
     speech: speech::Reader,
+    tray: tray::Tray,
     font: Font,
     wallpaper: Image,
     custom: Option<Image>,
@@ -297,6 +300,7 @@ impl Shell {
         );
         Ok(Self {
             speech: Default::default(),
+            tray: tray::Tray::new(session),
             font,
             wallpaper,
             backgrounds,
@@ -388,7 +392,9 @@ impl Shell {
     }
 
     fn dock_apps(&self, size: Size) -> impl Iterator<Item = App> {
-        let visible = ((size.w - TRAY_WIDTH - START_WIDTH - 4 * INSET + GAP) / (APP_SLOT + GAP))
+        let visible = ((size.w - self.tray.width(size) - TRAY_WIDTH - START_WIDTH - 4 * INSET
+            + GAP)
+            / (APP_SLOT + GAP))
             .max(0) as usize;
         self.preferences
             .current
@@ -411,8 +417,13 @@ impl Shell {
     }
 
     fn dock_tasks(&self, size: Size) -> usize {
-        let available =
-            size.w - self.pins_width(size) - START_WIDTH - TRAY_WIDTH - 4 * INSET - TASK_GAP;
+        let available = size.w
+            - self.tray.width(size)
+            - self.pins_width(size)
+            - START_WIDTH
+            - TRAY_WIDTH
+            - 4 * INSET
+            - TASK_GAP;
         let capacity = ((available + GAP) / (APP_SLOT + GAP)).max(0) as usize;
         self.tasks
             .iter()
@@ -429,7 +440,8 @@ impl Shell {
         } else {
             tasks * (APP_SLOT + GAP) - GAP + if apps_width > 0 { TASK_GAP } else { 0 }
         };
-        let width = 2 * INSET + START_WIDTH + apps_width + task_width + TRAY_WIDTH;
+        let width =
+            2 * INSET + START_WIDTH + apps_width + task_width + TRAY_WIDTH + self.tray.width(size);
         Self::shell_fits(size).then(|| {
             Rectangle::new(
                 ((size.w - width) / 2, size.h - HEIGHT - INSET).into(),
@@ -536,6 +548,7 @@ impl Shell {
             label: "Senin".into(),
             active: self.launcher.open,
         });
+        self.tray_controls(size, &mut controls);
         controls
     }
 
@@ -584,6 +597,12 @@ impl Shell {
                     task.title.clone()
                 };
                 results.push((Action::Window(task.window), label));
+            }
+        }
+        for item in &self.tray.items {
+            let label = format!("{} · Tray", item.title);
+            if label.to_lowercase().contains(&query) {
+                results.push((Action::Tray(item.id), label));
             }
         }
         results
@@ -721,6 +740,10 @@ impl Shell {
         let mut changed = self.desktop_files.poll() || power_changed || lock_changed;
         changed |= self.expire_hud();
         changed |= self.center.poll(self.preferences.current.quiet);
+        if self.tray.poll() {
+            self.invalidate();
+            changed = true;
+        }
         if self.quick.poll() {
             self.invalidate();
             changed = true;
@@ -983,6 +1006,18 @@ impl Shell {
 
     fn activate(&mut self, action: Action) -> Option<Action> {
         match action {
+            Action::Tray(id) => {
+                if let Some(dock) = self.dock_home(self.size) {
+                    let x = self
+                        .dock_controls(self.size)
+                        .iter()
+                        .find(|c| c.action == action)
+                        .map_or(dock.size.w / 2, |c| c.bounds.loc.x + c.bounds.size.w / 2);
+                    self.tray.click(id, false, dock.loc.x + x, dock.loc.y);
+                }
+                self.close_panels();
+                None
+            }
             Action::Keyboard(index) => self.keyboard.activate(index),
             Action::ToggleQuick => {
                 self.keyboard = Default::default();
@@ -1593,7 +1628,25 @@ impl Shell {
                 );
             } else if menu {
                 let badge = (x + (w - 44) / 2, y + 10);
-                if let Some(image) = artwork {
+                let tray_icon = if let Action::Tray(id) = item.action {
+                    self.tray
+                        .items
+                        .iter()
+                        .find(|e| e.id == id)
+                        .and_then(|e| e.pixels.as_deref())
+                } else {
+                    None
+                };
+                if let Some(image) = tray_icon {
+                    assets::draw(
+                        &mut pixels,
+                        width,
+                        badge.0 + 12,
+                        badge.1 + 12,
+                        assets::STATUS_SIZE,
+                        image,
+                    );
+                } else if let Some(image) = artwork {
                     assets::draw(
                         &mut pixels,
                         width,
@@ -1626,7 +1679,48 @@ impl Shell {
                     true,
                 );
             } else {
-                if item.action == Action::ToggleApps {
+                if let Action::Tray(id) = item.action {
+                    if let Some(entry) = self.tray.items.iter().find(|entry| entry.id == id) {
+                        let d = assets::STATUS_SIZE;
+                        if let Some(icon) = &entry.pixels {
+                            assets::draw(
+                                &mut pixels,
+                                width,
+                                x + (w - d) / 2,
+                                y + (h - d) / 2,
+                                d,
+                                icon,
+                            );
+                        } else {
+                            let letter = item
+                                .label
+                                .chars()
+                                .next()
+                                .unwrap_or('?')
+                                .to_ascii_uppercase();
+                            rounded(
+                                &mut pixels,
+                                width,
+                                Rectangle::new(
+                                    (x + (w - d) / 2, y + (h - d) / 2).into(),
+                                    (d, d).into(),
+                                ),
+                                7,
+                                palette::FALLBACK_TILE,
+                            );
+                            self.draw_label(&mut pixels, width, bounds, &letter.to_string(), true);
+                        }
+                        if entry.attention {
+                            rounded(
+                                &mut pixels,
+                                width,
+                                Rectangle::new((x + w - 8, y + 5).into(), (6, 6).into()),
+                                3,
+                                AMBER,
+                            );
+                        }
+                    }
+                } else if item.action == Action::ToggleApps {
                     let icon_size = assets::STATUS_SIZE;
                     assets::draw(
                         &mut pixels,

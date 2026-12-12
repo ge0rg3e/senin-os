@@ -74,11 +74,39 @@ pub(super) fn desktop_icon(id: &str) -> Option<Vec<u8>> {
 }
 
 fn load_icon(path: &Path) -> Option<Vec<u8>> {
+    load_sized(path, TILE_SIZE)
+}
+
+fn load_sized(path: &Path, size: i32) -> Option<Vec<u8>> {
     let metadata = fs::metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > 4 * 1024 * 1024 {
         return None;
     }
-    crate::icon_image::from_png(&fs::read(path).ok()?, TILE_SIZE as u32).ok()
+    crate::icon_image::from_png(&fs::read(path).ok()?, size as u32).ok()
+}
+
+pub(super) fn status_icon(name: &str) -> Option<Vec<u8>> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    let name = format!("{}.png", name.trim_end_matches(".png"));
+    for root in ["/usr/local/share", "/usr/share"] {
+        for size in [22, 24, 32, 48, 16, 64, 128] {
+            for category in ["status", "apps"] {
+                let path = Path::new(root)
+                    .join(format!("icons/hicolor/{size}x{size}/{category}"))
+                    .join(&name);
+                if let Some(bitmap) = load_sized(&path, STATUS_SIZE) {
+                    return Some(bitmap);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn draw(pixels: &mut [u8], width: i32, x: i32, y: i32, size: i32, image: &[u8]) {

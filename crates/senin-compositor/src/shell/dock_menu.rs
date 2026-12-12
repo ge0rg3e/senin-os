@@ -56,6 +56,10 @@ impl Shell {
             add_row(&mut items, &mut commands, label, command, starts_group);
         };
         match self.action_at(size, point.to_f64()) {
+            Some(Action::Tray(id)) => {
+                self.tray.click(id, true, point.x, point.y);
+                return true;
+            }
             Some(Action::DockApp(app) | Action::App(app)) => {
                 row(
                     format!("Open {}", app.name()).into(),
