@@ -30,6 +30,12 @@ def test_switcher(runtime):
             client.send(2, f"Window {index}".encode())
             client.frame(bytes([222, 110, 70 + index, 255]))
             until(lambda: bounds(window, 0xDE6E46 + index), "mapped window")
+        # A window title must yield no Start result. Enter keeps search open,
+        # so only the key after Escape should reach the focused client.
+        run("xdotool", "key", "ctrl+shift+space")
+        run("xdotool", "type", "window 1")
+        run("xdotool", "key", "Return", "key", "z", "key", "Escape", "key", "q")
+        assert struct.unpack("<IB", b.event(21)) == (ord("q"), 0)
         w, h, _ = capture(window)
         sample = (h//2-13)*w+w//2-58
         run("xdotool", "keydown", "alt", "key", "Tab")
@@ -38,7 +44,7 @@ def test_switcher(runtime):
         assert struct.unpack("<IB", b.event(21)) == (ord("x"), 0)
         run("xdotool", "key", "alt+Tab", "key", "y")
         assert struct.unpack("<IB", a.event(21)) == (ord("y"), 0)
-    print("PASS switcher preview, cancel and selection")
+    print("PASS Start excludes window titles, Alt+Tab preview, cancel and selection")
 
 
 def test_screenshot(runtime):

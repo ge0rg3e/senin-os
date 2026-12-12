@@ -589,16 +589,6 @@ impl Shell {
                 results.push((Action::App(app), app.name().into()));
             }
         }
-        for task in &self.tasks {
-            if task.title.to_lowercase().contains(&query) {
-                let label = if task.minimized {
-                    format!("{} · Minimized", task.title)
-                } else {
-                    task.title.clone()
-                };
-                results.push((Action::Window(task.window), label));
-            }
-        }
         for item in &self.tray.items {
             let label = format!("{} · Tray", item.title);
             if label.to_lowercase().contains(&query) {
@@ -1485,7 +1475,7 @@ impl Shell {
                 self.dock_ink([185, 197, 212, 255]),
             );
             let query = if self.launcher.query.is_empty() {
-                "Search apps and windows"
+                "Search apps and settings"
             } else {
                 &self.launcher.query
             };
@@ -1496,7 +1486,10 @@ impl Shell {
                 query,
                 false,
             );
-            if controls.len() == 1 {
+            if controls
+                .iter()
+                .all(|control| matches!(control.action, Action::Power(_)))
+            {
                 self.draw_label(
                     &mut pixels,
                     width,
