@@ -153,7 +153,8 @@ def test_dock(runtime):
         run("xdotool", "key", "Escape")
         # Check each panel's own header, independent of devices on the host.
         for query, color in [("printers", 0x687D98), ("default apps", 0x7754D7),
-                             ("bluetooth", 0x107FF1), ("removable", 0x148B82)]:
+                             ("bluetooth", 0x107FF1), ("removable", 0x148B82),
+                             ("users", 0x5367CF)]:
             run("xdotool", "key", "ctrl+f")
             run("xdotool", "type", query)
             run("xdotool", "key", "Return")

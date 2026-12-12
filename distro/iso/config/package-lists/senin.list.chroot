@@ -1,4 +1,6 @@
 alsa-utils
+adduser
+passwd
 ca-certificates
 cryptsetup-initramfs
 dbus-user-session

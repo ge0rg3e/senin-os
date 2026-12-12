@@ -440,6 +440,9 @@ impl App {
 }
 
 fn main() -> Result<(), Error> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--account-task")) {
+        return services::account_task();
+    }
     let path = env::var_os(senin_display::DISPLAY_ENV).ok_or("start Settings from Senin")?;
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;

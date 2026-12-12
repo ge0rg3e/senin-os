@@ -8,16 +8,20 @@ mod bluetooth;
 mod defaults;
 mod printers;
 mod storage;
+mod users;
 #[cfg(test)]
 pub(super) use defaults::handlers;
 pub(super) use defaults::TYPES;
 #[cfg(test)]
 pub(super) use storage::parse as parse_drives;
+pub(super) use users::account_task;
 
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Action {
+    AddUser,
+    Password(u32, String),
     Handler(usize, String),
     DefaultPrinter(String),
     Bluetooth(&'static str, String),
@@ -78,18 +82,20 @@ fn list(page: Page) -> Result<Vec<Row>> {
         Page::Printers => printers::list(),
         Page::Defaults => defaults::list(),
         Page::Storage => storage::list(),
+        Page::Users => users::list(),
         _ => Ok(Vec::new()),
     }
 }
 
 fn perform(page: Page, action: Action) -> Result<String> {
     if std::env::var_os("SENIN_SESSION").is_none() {
-        return Err("Device controls require a desktop session".into());
+        return Err("This action requires a desktop session".into());
     }
     if !list(page)?.iter().any(|row| row.action == action) {
-        return Err("Devices changed. Refresh and try again.".into());
+        return Err("The list changed. Refresh and try again.".into());
     }
     match action {
+        Action::AddUser | Action::Password(..) => users::open(action),
         Action::Handler(kind, id) => defaults::apply(kind, &id),
         Action::DefaultPrinter(name) => {
             run("/usr/bin/lpoptions", &["-d", &name])?;

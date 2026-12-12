@@ -1,5 +1,7 @@
 # Debian VM preview
 
+Open **Users** to see local login accounts. Choose **Change** to change your password, **Add User** to create a standard account or **Reset** to reset another user's password. Confirm the action, follow the prompts in Senin Terminal and refresh the list. Adding users and resetting other passwords require sudo authorization. The preview account keeps its existing permissions.
+
 In **Region & Time**, choose the dock date format and switch between 12-hour and 24-hour time. Senin saves each user's choices. The system time zone and application languages stay unchanged.
 
 In **Default Apps**, select **Choose** next to Web Browser, Email or PDF Documents to see alternatives. Select **Use**, then **Confirm** to change the per-user GIO association. Files keeps its built-in text preview and media viewer.

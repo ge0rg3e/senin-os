@@ -21,15 +21,24 @@ impl Pty {
         let pair = portable_pty::native_pty_system().openpty(size)?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
-        let shell = env::var_os("SHELL")
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "/bin/sh".into());
-        let mut command = CommandBuilder::new(shell);
-        command.arg("-i");
+        let mut args = env::args_os().skip(1);
+        let first = args.next();
+        let (mut command, directory) = if first.as_deref() == Some(std::ffi::OsStr::new("--exec")) {
+            let program = args.next().ok_or("missing executable")?;
+            let mut command = CommandBuilder::new(program);
+            command.args(args);
+            (command, None)
+        } else {
+            let shell = env::var_os("SHELL")
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "/bin/sh".into());
+            let mut command = CommandBuilder::new(shell);
+            command.arg("-i");
+            (command, first)
+        };
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        if let Some(home) = env::args_os()
-            .nth(1)
+        if let Some(home) = directory
             .or_else(|| env::var_os("HOME"))
             .map(PathBuf::from)
             .filter(|path| path.is_dir())

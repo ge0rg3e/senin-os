@@ -21,10 +21,11 @@ pub(super) enum Page {
     Defaults,
     Storage,
     Region,
+    Users,
 }
 
 impl Page {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Account,
         Self::General,
         Self::Appearance,
@@ -37,12 +38,13 @@ impl Page {
         Self::Storage,
         Self::Bluetooth,
         Self::Region,
+        Self::Users,
     ];
 
     pub fn service(self) -> bool {
         matches!(
             self,
-            Self::Bluetooth | Self::Printers | Self::Defaults | Self::Storage
+            Self::Bluetooth | Self::Printers | Self::Defaults | Self::Storage | Self::Users
         )
     }
 
@@ -60,6 +62,7 @@ impl Page {
             Self::Defaults => "Default Apps",
             Self::Storage => "Removable Drives",
             Self::Region => "Region & Time",
+            Self::Users => "Users",
         }
     }
 
@@ -74,6 +77,7 @@ impl Page {
             Self::Defaults=>"default browser email applications pdf",
             Self::Storage=>"storage usb mount unmount eject removable drives",
             Self::Region => "regional formats date clock time 24 hour calendar romania iso",
+            Self::Users => "users password add reset change local accounts",
             Self::Shortcuts=>"hotkey shortcuts keyboard center notification zoom magnifier quick",
             Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",
             Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
@@ -152,7 +156,9 @@ impl Layout {
         let row_height = ((height - 94.0) / count as f32).clamp(38.0, 56.0);
         let panel = panel::Panel::new(app, w, height);
         let h = match app.page {
-            Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => panel.height(),
+            Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
+                panel.height()
+            }
             Page::Region => 5. * row_height,
             Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
@@ -170,7 +176,7 @@ impl Layout {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
             };
             match app.page {
-                Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
+                Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
                     panel.controls(app, card, &mut controls);
                 }
                 Page::Region => {
@@ -728,7 +734,7 @@ fn pane(
                 "Keep the dock above overlapping windows.",
             );
         }
-        Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
+        Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
             layout.panel.paint(canvas, app, card, palette);
         }
         Page::Region => {

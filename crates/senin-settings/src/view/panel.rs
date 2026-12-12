@@ -236,6 +236,7 @@ fn summary(app: &App, empty: bool) -> (&'static str, &'static str, &'static str)
             Page::Bluetooth => "Checking Bluetooth…",
             Page::Printers => "Checking print queues…",
             Page::Defaults => "Checking applications…",
+            Page::Users => "Reading local accounts…",
             _ => "Checking drives…",
         };
         return (title, "", "");
@@ -244,6 +245,11 @@ fn summary(app: &App, empty: bool) -> (&'static str, &'static str, &'static str)
         return ("Could not load settings", "Refresh to try again.", "");
     }
     match (app.page, empty) {
+        (Page::Users, _) => (
+            "Local accounts",
+            "Add a user or change a password in Terminal.",
+            "Users & Passwords",
+        ),
         (Page::Bluetooth, true) => (
             "No Bluetooth adapter",
             "Connect an adapter, then refresh.",
