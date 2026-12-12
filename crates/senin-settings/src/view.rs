@@ -17,11 +17,12 @@ pub(super) enum Page {
     Shortcuts,
     Bluetooth,
     Printers,
+    Defaults,
     Storage,
 }
 
 impl Page {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Account,
         Self::General,
         Self::Appearance,
@@ -30,12 +31,16 @@ impl Page {
         Self::Input,
         Self::Shortcuts,
         Self::Printers,
+        Self::Defaults,
         Self::Storage,
         Self::Bluetooth,
     ];
 
     pub fn service(self) -> bool {
-        matches!(self, Self::Bluetooth | Self::Printers | Self::Storage)
+        matches!(
+            self,
+            Self::Bluetooth | Self::Printers | Self::Defaults | Self::Storage
+        )
     }
 
     pub fn title(self) -> &'static str {
@@ -49,6 +54,7 @@ impl Page {
             Self::Shortcuts => "Keyboard Shortcuts",
             Self::Bluetooth => "Bluetooth",
             Self::Printers => "Printers",
+            Self::Defaults => "Default Apps",
             Self::Storage => "Removable Drives",
         }
     }
@@ -61,9 +67,11 @@ impl Page {
             Self::Desktop => "desktop icons dock clock time",
             Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",
+            Self::Defaults=>"default browser email applications pdf",
             Self::Storage=>"storage usb mount unmount eject removable drives",
             Self::Shortcuts=>"hotkey shortcuts keyboard center notification zoom magnifier quick",
-            Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
+            Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",
+            Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
         }
     }
 }
@@ -132,7 +140,7 @@ impl Layout {
         };
         let row_height = ((height - 94.0) / count as f32).clamp(38.0, 56.0);
         let h = match app.page {
-            Page::Bluetooth | Page::Printers | Page::Storage => {
+            Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
                 ((height - 145.) / 54.).floor().clamp(1., 7.) * 54. + 52.
             }
             Page::Shortcuts => 4. * row_height,
@@ -151,7 +159,7 @@ impl Layout {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
             };
             match app.page {
-                Page::Bluetooth | Page::Printers | Page::Storage => {
+                Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
                     let capacity = ((h - 52.) / 54.) as usize;
                     if !app.services.busy() {
                         controls
@@ -724,21 +732,15 @@ fn pane(
                 "Keep the dock above overlapping windows.",
             );
         }
-        Page::Bluetooth | Page::Printers | Page::Storage => {
+        Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
             let service = &app.services;
             if service.rows.is_empty() {
-                let text = if service.busy() {
-                    "Working..."
-                } else {
-                    if app.page == Page::Bluetooth {
-                        "Bluetooth unavailable"
-                    } else {
-                        if app.page == Page::Printers {
-                            "No printers configured"
-                        } else {
-                            "No removable drives"
-                        }
-                    }
+                let text = match app.page {
+                    _ if service.busy() => "Working...",
+                    Page::Bluetooth => "Bluetooth unavailable",
+                    Page::Printers => "No printers configured",
+                    Page::Defaults => "No registered applications",
+                    _ => "No removable drives",
                 };
                 label(canvas, palette, row(52., 54.), 0., text, "");
             }

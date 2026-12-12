@@ -24,7 +24,7 @@ disk=$work/root.raw
 truncate -s 6G "$disk"
 mkfs.ext4 -q -L senin-root "$disk"
 mount -o loop "$disk" "$root"
-packages=linux-image-amd64,initramfs-tools,systemd-sysv,libpam-systemd,polkitd,udisks2,bluez,cups,cups-client,xss-lock,xsecurelock,dbus-user-session,xserver-xorg-core,xserver-xorg-input-libinput,xdotool,xinit,xauth,x11-xkb-utils,xkb-data,xdg-user-dirs,fonts-dejavu-core,iproute2,systemd-resolved,ca-certificates,ffmpeg,alsa-utils,libegl1,libegl-mesa0,libgles2,libgl1-mesa-dri,libglib2.0-0t64,greetd,plymouth,plymouth-themes
+packages=linux-image-amd64,initramfs-tools,systemd-sysv,libpam-systemd,polkitd,udisks2,bluez,cups,cups-client,libglib2.0-bin,desktop-file-utils,xss-lock,xsecurelock,dbus-user-session,xserver-xorg-core,xserver-xorg-input-libinput,xdotool,xinit,xauth,x11-xkb-utils,xkb-data,xdg-user-dirs,fonts-dejavu-core,iproute2,systemd-resolved,ca-certificates,ffmpeg,alsa-utils,libegl1,libegl-mesa0,libgles2,libgl1-mesa-dri,libglib2.0-0t64,greetd,plymouth,plymouth-themes
 debootstrap --variant=minbase --include=ca-certificates trixie "$root" https://deb.debian.org/debian
 mount -t proc proc "$root/proc"
 mount -t sysfs -o ro sysfs "$root/sys"

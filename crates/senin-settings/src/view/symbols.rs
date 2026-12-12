@@ -12,9 +12,12 @@ pub(super) fn search(canvas: &mut Canvas<'_>, x: f32, y: f32, color: u32) {
 pub(super) fn badge(canvas: &mut Canvas<'_>, page: Page, x: f32, y: f32) {
     let color = match page {
         Page::Input | Page::Shortcuts => 0x7554cb,
-        Page::General | Page::Bluetooth | Page::Printers | Page::Storage | Page::Desktop => {
-            0x8c8d92
-        }
+        Page::General
+        | Page::Bluetooth
+        | Page::Printers
+        | Page::Defaults
+        | Page::Storage
+        | Page::Desktop => 0x8c8d92,
         Page::Appearance => 0x171719,
         Page::Displays | Page::Account => 0x1183f5,
     };
@@ -65,7 +68,7 @@ pub(super) fn badge(canvas: &mut Canvas<'_>, page: Page, x: f32, y: f32) {
             }
             canvas.fill(area(12.5, 12.0, 4.0, 4.0), 1.5, color);
         }
-        Page::Bluetooth | Page::Printers | Page::Storage => {
+        Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
             canvas.outline_alpha(area(4., 4., 13., 13.), 3., WHITE, 255);
             line(canvas, &[(5., 12.), (16., 12.)]);
             canvas.fill(area(12., 13.5, 2., 2.), 1., WHITE);
