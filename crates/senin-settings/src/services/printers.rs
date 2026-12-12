@@ -1,7 +1,10 @@
 use super::{run, Action, Result, Row};
 
 pub(super) fn list() -> Result<Vec<Row>> {
-    let output = run("/usr/bin/lpstat", &["-p"])?;
+    let output = match run("/usr/bin/lpstat", &["-p"]) {
+        Err(error) if error.contains("No destinations added") => return Ok(Vec::new()),
+        result => result?,
+    };
     let default = run("/usr/bin/lpstat", &["-d"]).unwrap_or_default();
     Ok(parse(&output, &default))
 }
@@ -18,12 +21,8 @@ fn parse(output: &str, default: &str) -> Vec<Row> {
             let current = active == Some(name);
             Some(Row {
                 title: name.into(),
-                detail: if current {
-                    format!("Default   {status}")
-                } else {
-                    status.into()
-                },
-                button: if current { "Default" } else { "Use" },
+                detail: status.strip_prefix("is ").unwrap_or(status).into(),
+                button: if current { "Default" } else { "Set Default" },
                 action: Action::DefaultPrinter(name.into()),
             })
         })

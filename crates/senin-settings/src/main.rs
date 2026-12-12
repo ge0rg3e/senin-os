@@ -148,6 +148,16 @@ impl App {
                 self.services.activate(self.page, index);
                 self.focus = Some(target);
             }
+            Target::Choose(kind) => {
+                self.services.expanded = (self.services.expanded != Some(kind)).then_some(kind);
+                self.services.confirm = None;
+                self.services.offset = if self.services.expanded.is_some() {
+                    kind
+                } else {
+                    0
+                };
+                self.focus = Some(target);
+            }
             Target::Next(forward) => {
                 self.services.offset = if forward {
                     self.services.offset + 1
@@ -223,6 +233,9 @@ impl App {
         }
         if key == Key::Named(NamedKey::Escape) {
             self.services.confirm = None;
+            if self.services.expanded.take().is_some() {
+                self.services.offset = 0;
+            }
             if self.settings.display.seconds > 0 {
                 senin_display::DisplayAction::Revert.send(stream)?;
                 return Ok(true);
@@ -367,6 +380,7 @@ impl App {
             return Ok(false);
         };
         let layout = Layout::new(self, config);
+        self.services.offset = layout.service_start();
         let old_hover = layout.hover(self, self.pointer);
         if let Event::Motion { x, y } | Event::Button { x, y, .. } = event {
             self.pointer = (x as f32, y as f32);
@@ -411,6 +425,14 @@ impl App {
                     .saturating_add_signed(-(lines as isize))
                     .min(layout.max_scroll);
                 Ok(std::mem::replace(&mut self.scroll, scroll) != scroll)
+            }
+            Event::Scroll { lines } if self.page.service() && lines != 0 => {
+                let next = Target::Next(lines < 0);
+                if layout.controls.iter().any(|(target, _)| *target == next) {
+                    self.activate(stream, next, true)?;
+                    return Ok(true);
+                }
+                Ok(false)
             }
             _ => Ok(false),
         }

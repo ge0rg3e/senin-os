@@ -2,14 +2,28 @@ use super::{run, Action, Result, Row};
 const TOOL: &str = "/usr/bin/bluetoothctl";
 
 pub(super) fn list() -> Result<Vec<Row>> {
+    if !std::fs::read_dir("/sys/class/bluetooth").is_ok_and(|mut adapters| {
+        adapters
+            .any(|entry| entry.is_ok_and(|e| e.file_name().as_encoded_bytes().starts_with(b"hci")))
+    }) {
+        return Ok(Vec::new());
+    }
     let info = run(TOOL, &["show"])?;
     let Some(controller) = info.lines().find(|line| line.starts_with("Controller ")) else {
-        return Err("No Bluetooth adapter found".into());
+        return Ok(Vec::new());
     };
     let powered = info.lines().any(|line| line.trim() == "Powered: yes");
     let row = |title: &str, button, op| Row {
         title: title.into(),
-        detail: controller.to_owned(),
+        detail: if op == "scan" {
+            "Search for devices in pairing mode.".into()
+        } else {
+            controller
+                .split_whitespace()
+                .skip(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
         button,
         action: Action::Bluetooth(op, controller.to_owned()),
     };

@@ -11,7 +11,7 @@ pub(super) fn list() -> Result<Vec<Row>> {
     Ok(parse(&output))
 }
 
-fn parse(output: &str) -> Vec<Row> {
+pub(crate) fn parse(output: &str) -> Vec<Row> {
     // lsblk raw output escapes whitespace in field values and leaves empty
     // columns in place. Never offer system volumes or disks hosting them.
     let devices: Vec<[&str; 11]> = output
@@ -19,10 +19,9 @@ fn parse(output: &str) -> Vec<Row> {
         .filter_map(|line| line.split(' ').collect::<Vec<_>>().try_into().ok())
         .collect();
     let mut rows = Vec::new();
-    for disk in devices
-        .iter()
-        .filter(|d| d[1] == "disk" && (d[2] == "1" || d[3] == "usb"))
-    {
+    for disk in devices.iter().filter(|d| {
+        d[1] == "disk" && (d[2] == "1" || d[3] == "usb") && !d[0].starts_with("/dev/fd")
+    }) {
         let volumes: Vec<_> = devices
             .iter()
             .filter(|v| v[0] == disk[0] || v[4] == disk[0])
@@ -71,18 +70,18 @@ fn parse(output: &str) -> Vec<Row> {
                 continue;
             }
             if v[6].is_empty() {
-                add(v, "mount", "Mount", format!("{}   {}", v[0], v[5]));
+                add(
+                    v,
+                    "mount",
+                    "Mount",
+                    format!("{}  ·  Not mounted", v[5].to_uppercase()),
+                );
             } else {
                 add(v, "unmount", "Unmount", v[6].replace("\\x20", " "));
             }
         }
         if volumes.iter().all(|v| v[6].is_empty()) {
-            add(
-                disk,
-                "power-off",
-                "Eject",
-                "Disconnect the whole drive".into(),
-            );
+            add(disk, "power-off", "Eject", "Safe removal".into());
         }
     }
     rows
@@ -91,6 +90,14 @@ fn parse(output: &str) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_usb_volume_can_share_its_eject_control() {
+        let rows =
+            parse("/dev/fd0 disk 1      2:0  \n/dev/sda disk 1 usb  ext4  SeninUSB 8:0 ABC 123\n");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "SeninUSB");
+        assert!(rows[0].shares_drive(&rows[1]));
+    }
     #[test]
     fn eject_only_after_every_volume_is_unmounted() {
         let sample="/dev/sdb disk 1 usb     8:16 ABC \n/dev/sdb1 part 1  /dev/sdb vfat /media/me/USB USB 8:17  ABCD\n/dev/sdb2 part 1  /dev/sdb ext4  DATA 8:18  DATA\n";

@@ -144,13 +144,16 @@ def test_dock(runtime):
         run("xdotool", "key", "super+shift+n")
         until(lambda: capture(window)[2][70*w+w-60] != baseline, "remapped Notification Center")
         run("xdotool", "key", "Escape")
-        run("xdotool", "key", "ctrl+f")
-        run("xdotool", "type", "removable")
-        run("xdotool", "key", "Return")
-        until(lambda: capture(window)[2][(y+320)*w+x+480] == 0x1F1F1F, "storage page")
+        # Check each panel's own header, independent of devices on the host.
+        for query, color in [("printers", 0x687D98), ("default apps", 0x7754D7),
+                             ("bluetooth", 0x107FF1), ("removable", 0x148B82)]:
+            run("xdotool", "key", "ctrl+f")
+            run("xdotool", "type", query)
+            run("xdotool", "key", "Return")
+            until(lambda: capture(window)[2][(y+89)*w+x+266] == color, query)
         mouse(window, x+880, y+22, "click", "1")
         until(lambda: capture(window)[2][(y+250)*w+x+480] != 0x171717, "Settings closed")
-    print("PASS Settings dock and accent preferences")
+    print("PASS Settings dock, accent preferences and service panels")
 
 
 def test_wallpaper(runtime):

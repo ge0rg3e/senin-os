@@ -1,3 +1,4 @@
+mod panel;
 mod symbols;
 
 use senin_display::{Configure, DisplayAction as Mode, Region, Setting};
@@ -85,6 +86,7 @@ pub(super) enum Target {
     Display(Mode),
     Step(Setting, bool),
     Service(Option<usize>),
+    Choose(usize),
     Next(bool),
 }
 
@@ -99,6 +101,7 @@ pub(super) struct Layout {
     pub max_scroll: usize,
     nav: Vec<(Page, Area)>,
     card: Area,
+    panel: panel::Panel,
     pub controls: Vec<(Target, Area)>,
 }
 
@@ -107,6 +110,10 @@ fn theme_chip_width(card_width: f32) -> f32 {
 }
 
 impl Layout {
+    pub fn service_start(&self) -> usize {
+        self.panel.start
+    }
+
     pub fn new(app: &App, config: Configure) -> Self {
         let width = config.width as f32;
         let height = config.height as f32;
@@ -139,10 +146,9 @@ impl Layout {
             4
         };
         let row_height = ((height - 94.0) / count as f32).clamp(38.0, 56.0);
+        let panel = panel::Panel::new(app, w, height);
         let h = match app.page {
-            Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
-                ((height - 145.) / 54.).floor().clamp(1., 7.) * 54. + 52.
-            }
+            Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => panel.height(),
             Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
             Page::Appearance => 181.0,
@@ -160,35 +166,7 @@ impl Layout {
             };
             match app.page {
                 Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
-                    let capacity = ((h - 52.) / 54.) as usize;
-                    if !app.services.busy() {
-                        controls
-                            .push((Target::Service(None), Area::new(x + w - 96., 75., 82., 28.)));
-                        for (i, _) in app
-                            .services
-                            .rows
-                            .iter()
-                            .enumerate()
-                            .skip(app.services.offset)
-                            .take(capacity)
-                        {
-                            controls.push((
-                                Target::Service(Some(i)),
-                                Area::new(
-                                    x + w - 96.,
-                                    128. + 54. * (i - app.services.offset) as f32,
-                                    82.,
-                                    28.,
-                                ),
-                            ));
-                        }
-                        if app.services.offset > 0 {
-                            controls.push((Target::Next(false), Area::new(x + 12., 75., 32., 28.)));
-                        }
-                        if app.services.offset + capacity < app.services.rows.len() {
-                            controls.push((Target::Next(true), Area::new(x + 50., 75., 32., 28.)));
-                        }
-                    }
+                    panel.controls(app, card, &mut controls);
                 }
                 Page::Shortcuts => {
                     for (i, (key, _, _)) in Setting::SHORTCUTS.into_iter().enumerate() {
@@ -313,6 +291,7 @@ impl Layout {
             max_scroll,
             nav,
             card,
+            panel,
             controls,
         }
     }
@@ -378,6 +357,7 @@ impl Layout {
                 target,
                 Target::Page(_)
                     | Target::Service(_)
+                    | Target::Choose(_)
                     | Target::Next(_)
                     | Target::Display(_)
                     | Target::Step(..)
@@ -644,7 +624,9 @@ fn pane(
         true,
         false,
     );
-    canvas.fill(card, 12.0, palette.card);
+    if !app.page.service() {
+        canvas.fill(card, 12.0, palette.card);
+    }
     let row = |top, height| Area::new(card.x, card.y + top, card.w, height);
     match app.page {
         Page::Appearance => {
@@ -733,35 +715,7 @@ fn pane(
             );
         }
         Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
-            let service = &app.services;
-            if service.rows.is_empty() {
-                let text = match app.page {
-                    _ if service.busy() => "Working...",
-                    Page::Bluetooth => "Bluetooth unavailable",
-                    Page::Printers => "No printers configured",
-                    Page::Defaults => "No registered applications",
-                    _ => "No removable drives",
-                };
-                label(canvas, palette, row(52., 54.), 0., text, "");
-            }
-            for (i, item) in service
-                .rows
-                .iter()
-                .skip(service.offset)
-                .take(((card.h - 52.) / 54.) as usize)
-                .enumerate()
-            {
-                let top = 52. + 54. * i as f32;
-                divider(canvas, palette, row(top, 0.));
-                label(
-                    canvas,
-                    palette,
-                    row(top, 54.),
-                    94.,
-                    &item.title,
-                    &item.detail,
-                );
-            }
+            layout.panel.paint(canvas, app, card, palette);
         }
         Page::Shortcuts => {
             let h = card.h / 4.;
@@ -832,7 +786,7 @@ fn pane(
             let resolution = if app.settings.width == 0 {
                 "Unavailable".to_owned()
             } else {
-                format!("{} × {}", app.settings.width, app.settings.height)
+                format!("{} Ã— {}", app.settings.width, app.settings.height)
             };
             let refresh = if app.settings.refresh_hz == 0 {
                 "Unavailable".to_owned()
@@ -921,9 +875,14 @@ fn pane(
     }
     for &(target, bounds) in &layout.controls {
         let button = match target {
-            Target::Next(true) => Some(">"),
-            Target::Next(false) => Some("<"),
+            Target::Next(true) => Some("\u{203a}"),
+            Target::Next(false) => Some("\u{2039}"),
             Target::Service(None) => Some("Refresh"),
+            Target::Choose(kind) => Some(if app.services.expanded == Some(kind) {
+                "Done"
+            } else {
+                "Choose"
+            }),
             Target::Service(Some(i)) => Some(if app.services.confirm == Some(i) {
                 "Confirm"
             } else {
@@ -947,11 +906,16 @@ fn pane(
                 if primary {
                     palette.blue
                 } else if hover == Some(target) {
-                    palette.hover
+                    palette.selected
+                } else if app.page.service() {
+                    palette.off
                 } else {
                     palette.field
                 },
             );
+            if app.page.service() && !primary {
+                canvas.outline_alpha(bounds, 7., palette.text, 22);
+            }
             if app.focus == Some(target) || app.pressed == Some(target) {
                 canvas.outline_alpha(bounds, 7.0, palette.text, 210);
             }

@@ -8,6 +8,11 @@ mod bluetooth;
 mod defaults;
 mod printers;
 mod storage;
+#[cfg(test)]
+pub(super) use defaults::handlers;
+pub(super) use defaults::TYPES;
+#[cfg(test)]
+pub(super) use storage::parse as parse_drives;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -28,6 +33,21 @@ pub(super) struct Row {
     pub detail: String,
     pub button: &'static str,
     action: Action,
+}
+
+impl Row {
+    pub fn handler(&self) -> Option<(usize, &str)> {
+        match &self.action {
+            Action::Handler(kind, id) => Some((*kind, id.trim_end_matches(".desktop"))),
+            _ => None,
+        }
+    }
+
+    pub fn shares_drive(&self, other: &Self) -> bool {
+        matches!((&self.action, &other.action),
+            (Action::Storage { operation: "mount", identity, .. },
+             Action::Storage { operation: "power-off", identity: drive, .. }) if identity == drive)
+    }
 }
 
 fn run(program: &str, args: &[&str]) -> Result<String> {
@@ -93,13 +113,20 @@ fn perform(page: Page, action: Action) -> Result<String> {
     }
 }
 
+struct Response {
+    rows: Result<Vec<Row>>,
+    status: String,
+}
+
 #[derive(Default)]
 pub(super) struct Services {
     pub rows: Vec<Row>,
     pub offset: usize,
     pub status: String,
-    pending: Option<Receiver<(Vec<Row>, String)>>,
+    pending: Option<Receiver<Response>>,
+    pub unavailable: bool,
     pub confirm: Option<usize>,
+    pub expanded: Option<usize>,
 }
 
 impl Services {
@@ -120,7 +147,9 @@ impl Services {
             .map(|row| row.action.clone());
         self.confirm = None;
         self.offset = 0;
-        self.status = "Working…".into();
+        self.expanded = None;
+        self.unavailable = false;
+        self.status.clear();
         self.rows.clear();
         let (sender, receiver) = mpsc::channel();
         self.pending = Some(receiver);
@@ -128,11 +157,10 @@ impl Services {
             let status = action
                 .map(|op| perform(page, op).unwrap_or_else(|e| e))
                 .unwrap_or_default();
-            let (rows, status) = match list(page) {
-                Ok(rows) => (rows, status),
-                Err(message) => (Vec::new(), if status.is_empty() { message } else { status }),
-            };
-            let _ = sender.send((rows, status));
+            let _ = sender.send(Response {
+                rows: list(page),
+                status,
+            });
         });
     }
 
@@ -141,12 +169,24 @@ impl Services {
             return false;
         };
         match rx.try_recv() {
-            Ok((rows, status)) => {
+            Ok(Response {
+                rows: Ok(rows),
+                status,
+            }) => {
                 self.rows = rows;
                 self.status = status;
             }
             Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => self.status = "Service unavailable".into(),
+            Ok(Response {
+                rows: Err(message), ..
+            }) => {
+                self.status = message;
+                self.unavailable = true;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.status = "Service unavailable".into();
+                self.unavailable = true;
+            }
         }
         self.pending = None;
         true

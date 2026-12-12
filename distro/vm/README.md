@@ -1,6 +1,6 @@
 # Debian VM preview
 
-In **Default Apps**, confirm a registered application for web links, email links or PDF documents. This changes per-user GIO associations. Files keeps its built-in text preview and media viewer.
+In **Default Apps**, select **Choose** next to Web Browser, Email or PDF Documents to see alternatives. Select **Use**, then **Confirm** to change the per-user GIO association. Files keeps its built-in text preview and media viewer.
 
 Use **Printers** to choose a default from the configured CUPS queues. Right-click a PDF, TXT, JPEG or PNG in Files and select **Print to Default Printer** to submit one copy immediately.
 

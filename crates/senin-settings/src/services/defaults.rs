@@ -1,7 +1,7 @@
 use super::{run, Action, Result, Row};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
-const TYPES: [(&str, &[&str]); 3] = [
+pub(crate) const TYPES: [(&str, &[&str]); 3] = [
     (
         "Web Browser",
         &[
@@ -14,7 +14,39 @@ const TYPES: [(&str, &[&str]); 3] = [
     ("PDF Documents", &["application/pdf"]),
 ];
 
-fn handlers(kind: usize, output: &str) -> Vec<Row> {
+fn display_name(id: &str) -> String {
+    let home = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    let dirs = env::var_os("XDG_DATA_DIRS")
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    for base in home.into_iter().chain(env::split_paths(&dirs)) {
+        let file = base.join("applications").join(id);
+        if !file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024)
+        {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
+        let mut entry = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                entry = line == "[Desktop Entry]";
+            } else if entry {
+                if let Some(name) = line.strip_prefix("Name=").filter(|name| !name.is_empty()) {
+                    return name.into();
+                }
+            }
+        }
+    }
+    id.trim_end_matches(".desktop").into()
+}
+
+pub(crate) fn handlers(kind: usize, output: &str) -> Vec<Row> {
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
     for line in output.lines() {
@@ -34,7 +66,7 @@ fn handlers(kind: usize, output: &str) -> Vec<Row> {
         }
         rows.push(Row {
             title: TYPES[kind].0.into(),
-            detail: id.trim_end_matches(".desktop").into(),
+            detail: display_name(id),
             button: if default { "Default" } else { "Use" },
             action: Action::Handler(kind, id.into()),
         });
@@ -72,7 +104,7 @@ mod tests {
             assert!(super::list()
                 .unwrap()
                 .iter()
-                .any(|r| r.detail == "senin-test"));
+                .any(|r| r.detail == "Senin Test"));
             super::apply(0, "senin-test.desktop").unwrap();
             let saved = fs::read_to_string(
                 std::path::PathBuf::from(env::var_os("XDG_CONFIG_HOME").unwrap())
