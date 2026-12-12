@@ -20,10 +20,11 @@ pub(super) enum Page {
     Printers,
     Defaults,
     Storage,
+    Region,
 }
 
 impl Page {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Account,
         Self::General,
         Self::Appearance,
@@ -35,6 +36,7 @@ impl Page {
         Self::Defaults,
         Self::Storage,
         Self::Bluetooth,
+        Self::Region,
     ];
 
     pub fn service(self) -> bool {
@@ -57,6 +59,7 @@ impl Page {
             Self::Printers => "Printers",
             Self::Defaults => "Default Apps",
             Self::Storage => "Removable Drives",
+            Self::Region => "Region & Time",
         }
     }
 
@@ -70,6 +73,7 @@ impl Page {
             Self::Printers=>"print printer cups default queue",
             Self::Defaults=>"default browser email applications pdf",
             Self::Storage=>"storage usb mount unmount eject removable drives",
+            Self::Region => "regional formats date clock time 24 hour calendar romania iso",
             Self::Shortcuts=>"hotkey shortcuts keyboard center notification zoom magnifier quick",
             Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",
             Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
@@ -149,6 +153,7 @@ impl Layout {
         let panel = panel::Panel::new(app, w, height);
         let h = match app.page {
             Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => panel.height(),
+            Page::Region => 5. * row_height,
             Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
             Page::Appearance => 181.0,
@@ -167,6 +172,15 @@ impl Layout {
             match app.page {
                 Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
                     panel.controls(app, card, &mut controls);
+                }
+                Page::Region => {
+                    toggle(Setting::Clock24Hour, card.y, row_height);
+                    for i in 0..4 {
+                        controls.push((
+                            Target::Value(Setting::DateFormat, Some(i)),
+                            Area::new(x, card.y + f32::from(i + 1) * row_height, w, row_height),
+                        ));
+                    }
                 }
                 Page::Shortcuts => {
                     for (i, (key, _, _)) in Setting::SHORTCUTS.into_iter().enumerate() {
@@ -717,6 +731,30 @@ fn pane(
         Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage => {
             layout.panel.paint(canvas, app, card, palette);
         }
+        Page::Region => {
+            let h = card.h / 5.;
+            label(
+                canvas,
+                palette,
+                row(0., h),
+                55.,
+                "24-Hour Clock",
+                "Choose how time appears in the dock.",
+            );
+            for (i, (title, example)) in [
+                ("United States", "12/9/2026"),
+                ("Romania", "09.12.2026"),
+                ("United Kingdom", "09/12/2026"),
+                ("ISO 8601", "2026-12-09"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let area = row((i + 1) as f32 * h, h);
+                divider(canvas, palette, area);
+                label(canvas, palette, area, 42., title, example);
+            }
+        }
         Page::Shortcuts => {
             let h = card.h / 4.;
             for (i, (setting, title, symbol)) in Setting::SHORTCUTS.into_iter().enumerate() {
@@ -940,6 +978,20 @@ fn pane(
         let focused = app.focus == Some(target) && hover != Some(target);
         let pressed = app.pressed == Some(target) && hover == Some(target);
         match (setting, value) {
+            (Setting::DateFormat, Some(value)) => {
+                let x = bounds.x + bounds.w - 34.;
+                let y = bounds.y + (bounds.h - 18.) * 0.5;
+                let radio = Area::new(x, y, 18., 18.);
+                if current == value {
+                    canvas.fill(radio, 9., palette.blue);
+                    canvas.fill(radio.inset(5.), 4., 0xffffff);
+                } else {
+                    canvas.outline_alpha(radio, 9., palette.muted, 200);
+                }
+                if focused || pressed || hover == Some(target) {
+                    canvas.outline_alpha(bounds.inset(3.), 8., palette.blue, 180);
+                }
+            }
             (Setting::Accent, Some(value)) => {
                 let d = (bounds.w - 7.).min(21.);
                 let circle = Area::new(

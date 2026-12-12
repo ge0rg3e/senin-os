@@ -52,6 +52,7 @@ pub(super) fn badge_at(canvas: &mut Canvas<'_>, page: Page, x: f32, y: f32, size
         Page::Printers => 0x687d98,
         Page::Defaults => 0x7754d7,
         Page::Storage => 0x148b82,
+        Page::Region => 0x188aba,
         Page::Appearance => 0x171719,
         Page::Displays | Page::Account => 0x1183f5,
     };
@@ -66,6 +67,11 @@ pub(super) fn badge_at(canvas: &mut Canvas<'_>, page: Page, x: f32, y: f32, size
         canvas.stroke(&points, WHITE);
     };
     match page {
+        Page::Region => {
+            canvas.outline_alpha(area(3.5, 3.5, 14., 14.), 7. * s, WHITE, 255);
+            canvas.outline_alpha(area(7., 3.5, 7., 14.), 3.5 * s, WHITE, 255);
+            line(canvas, &[(4., 10.5), (17., 10.5)]);
+        }
         Page::Shortcuts => {
             for dx in [4., 12.5] {
                 for dy in [4., 12.5] {

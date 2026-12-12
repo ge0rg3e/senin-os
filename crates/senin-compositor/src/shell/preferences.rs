@@ -56,6 +56,7 @@ const DESKTOP_KEYS: [&str; SessionSetting::DESKTOP.len()] = [
     "shortcut_notifications",
     "shortcut_keyboard",
     "shortcut_zoom",
+    "date_format",
 ];
 const INPUT_KEYS: [&str; 5] = [
     "keyboard_layout",

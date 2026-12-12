@@ -47,7 +47,7 @@ impl Clock {
         format!("{:02}:{:02}", self.hour, self.minute)
     }
 
-    pub(super) fn taskbar(self, clock_24_hour: bool) -> [String; 2] {
+    pub(super) fn taskbar(self, clock_24_hour: bool, date_format: u8) -> [String; 2] {
         let hour = (self.hour + 11) % 12 + 1;
         let period = if self.hour < 12 { "AM" } else { "PM" };
         [
@@ -56,7 +56,12 @@ impl Clock {
             } else {
                 format!("{hour}:{:02} {period}", self.minute)
             },
-            format!("{}/{}/{:04}", self.month, self.day, self.year),
+            match date_format {
+                1 => format!("{:02}.{:02}.{:04}", self.day, self.month, self.year),
+                2 => format!("{:02}/{:02}/{:04}", self.day, self.month, self.year),
+                3 => format!("{:04}-{:02}-{:02}", self.year, self.month, self.day),
+                _ => format!("{}/{}/{:04}", self.month, self.day, self.year),
+            },
         ]
     }
 }
@@ -74,10 +79,12 @@ mod tests {
             hour: 10,
             minute: 9,
         };
-        assert_eq!(clock.taskbar(false), ["10:09 AM", "12/9/2026"]);
-        assert_eq!(clock.taskbar(true), ["10:09", "12/9/2026"]);
-        assert_eq!(Clock { hour: 0, ..clock }.taskbar(false)[0], "12:09 AM");
-        assert_eq!(Clock { hour: 12, ..clock }.taskbar(false)[0], "12:09 PM");
-        assert_eq!(Clock { hour: 23, ..clock }.taskbar(false)[0], "11:09 PM");
+        assert_eq!(clock.taskbar(false, 0), ["10:09 AM", "12/9/2026"]);
+        assert_eq!(clock.taskbar(true, 1), ["10:09", "09.12.2026"]);
+        assert_eq!(clock.taskbar(true, 2)[1], "09/12/2026");
+        assert_eq!(clock.taskbar(true, 3)[1], "2026-12-09");
+        assert_eq!(Clock { hour: 0, ..clock }.taskbar(false, 0)[0], "12:09 AM");
+        assert_eq!(Clock { hour: 12, ..clock }.taskbar(false, 0)[0], "12:09 PM");
+        assert_eq!(Clock { hour: 23, ..clock }.taskbar(false, 0)[0], "11:09 PM");
     }
 }

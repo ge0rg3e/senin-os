@@ -1468,7 +1468,12 @@ impl Shell {
                 let x = status_x + TRAY_ICON_WIDTH;
                 let top = size.h / 2 - line_height;
                 for (line, label) in clock
-                    .taskbar(self.preferences.current.clock_24_hour)
+                    .taskbar(
+                        self.preferences.current.clock_24_hour,
+                        self.preferences
+                            .current
+                            .value(senin_display::Setting::DateFormat),
+                    )
                     .iter()
                     .enumerate()
                 {
@@ -1691,7 +1696,7 @@ impl Shell {
             color,
             centered,
         } = style;
-        let size = if self
+        let mut size = if self
             .preferences
             .current
             .value(senin_display::Setting::LargeText)
@@ -1702,6 +1707,16 @@ impl Shell {
             size
         };
         let available = bounds.size.w as f32 - 6.0;
+        // Keep the entire date visible, including with larger labels enabled.
+        if bounds.size.w == CLOCK_WIDTH && bounds.size.h == 16 && centered {
+            let width: f32 = label
+                .chars()
+                .map(|ch| self.font.metrics(ch, size).advance_width)
+                .sum();
+            if width > available {
+                size *= (available - 1.) / width;
+            }
+        }
         let advance = |ch| self.font.metrics(ch, size).advance_width;
         let label_width: f32 = label.chars().map(advance).sum();
         let clipped;

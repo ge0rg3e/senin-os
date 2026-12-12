@@ -143,6 +143,7 @@ pub enum Setting {
     NoticeShortcut,
     KeyboardShortcut,
     ZoomShortcut,
+    DateFormat,
 }
 
 impl Setting {
@@ -167,7 +168,7 @@ impl Setting {
         };
         (index == 1, index == 2)
     }
-    pub const DESKTOP: [Self; 7] = [
+    pub const DESKTOP: [Self; 8] = [
         Self::KeepDock,
         Self::Accent,
         Self::LargeText,
@@ -175,6 +176,7 @@ impl Setting {
         Self::NoticeShortcut,
         Self::KeyboardShortcut,
         Self::ZoomShortcut,
+        Self::DateFormat,
     ];
     pub fn desktop_index(self) -> Option<usize> {
         (self as usize).checked_sub(Self::KeepDock as usize)
@@ -210,6 +212,7 @@ impl Setting {
             Self::Layout => usize::from(value) < LAYOUTS.len(),
             Self::PointerSpeed => value <= 10,
             Self::Accent => value < 5,
+            Self::DateFormat => value < 4,
             Self::QuickShortcut
             | Self::NoticeShortcut
             | Self::KeyboardShortcut
@@ -397,6 +400,18 @@ mod tests {
         bytes[14] = 255;
         assert!(Event::read_from(&mut bytes.as_slice()).is_err());
     }
+    #[test]
+    fn date_format_uses_last_desktop_byte() {
+        let mut settings = Settings::default();
+        settings.set(Setting::DateFormat, 3);
+        settings.set(Setting::DateFormat, 4);
+        let mut bytes = Event::Settings(settings).encode();
+        let decoded = Event::read_from(&mut bytes.as_slice()).unwrap();
+        assert!(matches!(decoded, Event::Settings(s) if s.get(Setting::DateFormat) == 3));
+        *bytes.last_mut().unwrap() = 4;
+        assert!(Event::read_from(&mut bytes.as_slice()).is_err());
+    }
+
     #[test]
     fn validates_display_actions() {
         let mut bytes = Vec::new();
