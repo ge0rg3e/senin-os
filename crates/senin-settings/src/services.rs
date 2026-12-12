@@ -1,0 +1,139 @@
+use crate::view::Page;
+use std::{
+    process::Command,
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
+};
+mod storage;
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, PartialEq, Eq)]
+enum Action {
+    Storage {
+        operation: &'static str,
+        device: String,
+        identity: String,
+    },
+}
+
+pub(super) struct Row {
+    pub title: String,
+    pub detail: String,
+    pub button: &'static str,
+    action: Action,
+}
+
+fn run(program: &str, args: &[&str]) -> Result<String> {
+    let out = Command::new("/usr/bin/timeout")
+        .args(["-k", "2", "25", program])
+        .args(args)
+        .env("LC_ALL", "C.UTF-8")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout)
+            .trim_end_matches('\n')
+            .to_owned());
+    }
+    let error = String::from_utf8_lossy(&out.stderr);
+    Err(error
+        .lines()
+        .next()
+        .unwrap_or("The request failed or timed out")
+        .chars()
+        .take(180)
+        .collect())
+}
+
+fn list(page: Page) -> Result<Vec<Row>> {
+    match page {
+        Page::Storage => storage::list(),
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn perform(page: Page, action: Action) -> Result<String> {
+    if std::env::var_os("SENIN_SESSION").is_none() {
+        return Err("Device controls require a desktop session".into());
+    }
+    if !list(page)?.iter().any(|row| row.action == action) {
+        return Err("Devices changed. Refresh and try again.".into());
+    }
+    match action {
+        Action::Storage {
+            operation, device, ..
+        } => {
+            run(
+                "/usr/bin/udisksctl",
+                &[operation, "--no-user-interaction", "-b", &device],
+            )?;
+            Ok(match operation {
+                "power-off" => "Drive ejected. It is safe to disconnect.",
+                "mount" => "Volume mounted.",
+                _ => "Volume unmounted. Eject the drive before disconnecting.",
+            }
+            .into())
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Services {
+    pub rows: Vec<Row>,
+    pub offset: usize,
+    pub status: String,
+    pending: Option<Receiver<(Vec<Row>, String)>>,
+    pub confirm: Option<usize>,
+}
+
+impl Services {
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn activate(&mut self, page: Page, index: Option<usize>) {
+        if self.busy() {
+            return;
+        }
+        if index.is_some() && self.confirm != index {
+            self.confirm = index;
+            return;
+        }
+        let action = index
+            .and_then(|i| self.rows.get(i))
+            .map(|row| row.action.clone());
+        self.confirm = None;
+        self.offset = 0;
+        self.status = "Working…".into();
+        self.rows.clear();
+        let (sender, receiver) = mpsc::channel();
+        self.pending = Some(receiver);
+        thread::spawn(move || {
+            let status = action
+                .map(|op| perform(page, op).unwrap_or_else(|e| e))
+                .unwrap_or_default();
+            let (rows, status) = match list(page) {
+                Ok(rows) => (rows, status),
+                Err(message) => (Vec::new(), if status.is_empty() { message } else { status }),
+            };
+            let _ = sender.send((rows, status));
+        });
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let Some(rx) = &self.pending else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok((rows, status)) => {
+                self.rows = rows;
+                self.status = status;
+            }
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => self.status = "Service unavailable".into(),
+        }
+        self.pending = None;
+        true
+    }
+}

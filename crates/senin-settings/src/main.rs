@@ -1,4 +1,5 @@
 mod frame;
+mod services;
 mod view;
 
 use std::{
@@ -68,6 +69,7 @@ impl Account {
 }
 
 struct App {
+    services: services::Services,
     account: Account,
     page: Page,
     query: String,
@@ -87,6 +89,7 @@ struct App {
 impl App {
     fn new() -> Self {
         Self {
+            services: Default::default(),
             account: Account::current(),
             page: Page::Appearance,
             query: String::new(),
@@ -119,6 +122,12 @@ impl App {
     }
 
     fn show(&mut self, page: Page) {
+        if self.page != page {
+            self.services = Default::default();
+            if page.service() {
+                self.services.activate(page, None);
+            }
+        }
         self.page = page;
         if !self.query.is_empty() {
             self.query.clear();
@@ -135,6 +144,19 @@ impl App {
         pointer: bool,
     ) -> io::Result<()> {
         match target {
+            Target::Service(index) => {
+                self.services.activate(self.page, index);
+                self.focus = Some(target);
+            }
+            Target::Next(forward) => {
+                self.services.offset = if forward {
+                    self.services.offset + 1
+                } else {
+                    self.services.offset.saturating_sub(1)
+                };
+                self.services.confirm = None;
+                self.focus = None;
+            }
             Target::Search => self.focus = Some(target),
             Target::Clear => {
                 self.query.clear();
@@ -200,6 +222,7 @@ impl App {
             return Ok(true);
         }
         if key == Key::Named(NamedKey::Escape) {
+            self.services.confirm = None;
             if self.settings.display.seconds > 0 {
                 senin_display::DisplayAction::Revert.send(stream)?;
                 return Ok(true);
@@ -414,8 +437,13 @@ fn main() -> Result<(), Error> {
     let mut frames = Frames::default();
     let mut next_frame = Instant::now();
     'display: loop {
-        let first = if frames.animating() {
-            match events.recv_timeout(next_frame.saturating_duration_since(Instant::now())) {
+        let first = if frames.animating() || app.services.busy() {
+            let wait = if frames.animating() {
+                next_frame.saturating_duration_since(Instant::now())
+            } else {
+                Duration::from_millis(80)
+            };
+            match events.recv_timeout(wait) {
                 Ok(event) => Some(event),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -426,7 +454,11 @@ fn main() -> Result<(), Error> {
                 Err(_) => break,
             }
         };
-        let mut dirty = false;
+        let mut dirty = app.services.poll();
+        if dirty {
+            app.pressed = None;
+            app.focus = Some(Target::Page(app.page));
+        }
         for event in first.into_iter().chain(events.try_iter()).take(32) {
             match event {
                 Ok(Event::Close) => break 'display,

@@ -15,10 +15,11 @@ pub(super) enum Page {
     Displays,
     Input,
     Shortcuts,
+    Storage,
 }
 
 impl Page {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Account,
         Self::General,
         Self::Appearance,
@@ -26,7 +27,12 @@ impl Page {
         Self::Displays,
         Self::Input,
         Self::Shortcuts,
+        Self::Storage,
     ];
+
+    pub fn service(self) -> bool {
+        matches!(self, Self::Storage)
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -37,6 +43,7 @@ impl Page {
             Self::Displays => "Displays",
             Self::Input => "Keyboard & Mouse",
             Self::Shortcuts => "Keyboard Shortcuts",
+            Self::Storage => "Removable Drives",
         }
     }
 
@@ -46,6 +53,7 @@ impl Page {
             Self::General => "contrast opaque transparency accessibility large text font size",
             Self::Appearance => "theme dark light reduced motion animations accent color",
             Self::Desktop => "desktop icons dock clock time",
+            Self::Storage=>"storage usb mount unmount eject removable drives",
             Self::Shortcuts=>"hotkey shortcuts keyboard center notification zoom magnifier quick",
             Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
         }
@@ -60,6 +68,8 @@ pub(super) enum Target {
     Value(Setting, Option<u8>),
     Display(Mode),
     Step(Setting, bool),
+    Service(Option<usize>),
+    Next(bool),
 }
 
 pub(super) struct Layout {
@@ -114,6 +124,7 @@ impl Layout {
         };
         let row_height = ((height - 94.0) / count as f32).clamp(38.0, 56.0);
         let h = match app.page {
+            Page::Storage => ((height - 145.) / 54.).floor().clamp(1., 7.) * 54. + 52.,
             Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
             Page::Appearance => 181.0,
@@ -130,6 +141,37 @@ impl Layout {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
             };
             match app.page {
+                Page::Storage => {
+                    let capacity = ((h - 52.) / 54.) as usize;
+                    if !app.services.busy() {
+                        controls
+                            .push((Target::Service(None), Area::new(x + w - 96., 75., 82., 28.)));
+                        for (i, _) in app
+                            .services
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .skip(app.services.offset)
+                            .take(capacity)
+                        {
+                            controls.push((
+                                Target::Service(Some(i)),
+                                Area::new(
+                                    x + w - 96.,
+                                    128. + 54. * (i - app.services.offset) as f32,
+                                    82.,
+                                    28.,
+                                ),
+                            ));
+                        }
+                        if app.services.offset > 0 {
+                            controls.push((Target::Next(false), Area::new(x + 12., 75., 32., 28.)));
+                        }
+                        if app.services.offset + capacity < app.services.rows.len() {
+                            controls.push((Target::Next(true), Area::new(x + 50., 75., 32., 28.)));
+                        }
+                    }
+                }
                 Page::Shortcuts => {
                     for (i, (key, _, _)) in Setting::SHORTCUTS.into_iter().enumerate() {
                         for (idx, up) in [false, true].into_iter().enumerate() {
@@ -316,7 +358,11 @@ impl Layout {
         self.hit(point).filter(|target| {
             matches!(
                 target,
-                Target::Page(_) | Target::Display(_) | Target::Step(..)
+                Target::Page(_)
+                    | Target::Service(_)
+                    | Target::Next(_)
+                    | Target::Display(_)
+                    | Target::Step(..)
             ) || Some(*target) == app.pressed
                 || Some(*target) == app.focus
         })
@@ -668,6 +714,35 @@ fn pane(
                 "Keep the dock above overlapping windows.",
             );
         }
+        Page::Storage => {
+            let service = &app.services;
+            if service.rows.is_empty() {
+                let text = if service.busy() {
+                    "Working..."
+                } else {
+                    "No removable drives"
+                };
+                label(canvas, palette, row(52., 54.), 0., text, "");
+            }
+            for (i, item) in service
+                .rows
+                .iter()
+                .skip(service.offset)
+                .take(((card.h - 52.) / 54.) as usize)
+                .enumerate()
+            {
+                let top = 52. + 54. * i as f32;
+                divider(canvas, palette, row(top, 0.));
+                label(
+                    canvas,
+                    palette,
+                    row(top, 54.),
+                    94.,
+                    &item.title,
+                    &item.detail,
+                );
+            }
+        }
         Page::Shortcuts => {
             let h = card.h / 4.;
             for (i, (setting, title, symbol)) in Setting::SHORTCUTS.into_iter().enumerate() {
@@ -826,6 +901,14 @@ fn pane(
     }
     for &(target, bounds) in &layout.controls {
         let button = match target {
+            Target::Next(true) => Some(">"),
+            Target::Next(false) => Some("<"),
+            Target::Service(None) => Some("Refresh"),
+            Target::Service(Some(i)) => Some(if app.services.confirm == Some(i) {
+                "Confirm"
+            } else {
+                app.services.rows[i].button
+            }),
             Target::Display(Mode::Keep) => Some("Keep"),
             Target::Display(Mode::Revert) => Some("Revert"),
             Target::Display(Mode::ScaleDown | Mode::Smaller | Mode::Slower)
@@ -836,7 +919,8 @@ fn pane(
             _ => None,
         };
         if let Some(name) = button {
-            let primary = target == Target::Display(Mode::Keep);
+            let primary = target == Target::Display(Mode::Keep)
+                || matches!(target,Target::Service(Some(i)) if app.services.confirm==Some(i));
             canvas.fill(
                 bounds,
                 7.0,
@@ -947,6 +1031,8 @@ fn pane(
         Some("Could not change the display mode.")
     } else if app.page == Page::Input && app.settings.input.is_some_and(|input| input.failed) {
         Some("Could not apply the input setting.")
+    } else if app.page.service() && !app.services.status.is_empty() {
+        Some(app.services.status.as_str())
     } else if app.settings.save_error {
         Some("Settings could not be saved.")
     } else {

@@ -1,5 +1,7 @@
 # Debian VM preview
 
+Open **Removable Drives** in Settings and press Refresh after plugging in a USB drive. Confirm Mount or Unmount for individual volumes. Eject becomes available when the entire drive is unmounted. Wait for confirmation before unplugging. Actions use UDisks and require a desktop session.
+
 In **Keyboard Shortcuts**, use the arrows to choose Super, Super+Shift or Super+Alt for the panel shortcuts and magnifier. The shortcuts below show the defaults.
 
 Use **Larger Text** under General in Settings for larger labels in Settings and shell panels. Application content keeps its own text size.

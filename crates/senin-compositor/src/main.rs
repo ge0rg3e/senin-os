@@ -126,6 +126,11 @@ fn main() -> Result<(), Error> {
             "a login session requires --session and --desktop without a client command".into(),
         );
     }
+    if (session || direct) && !greeter {
+        std::env::set_var("SENIN_SESSION", "1");
+    } else {
+        std::env::remove_var("SENIN_SESSION");
+    }
     if direct && (greeter || reveal) {
         return Err("start the direct display backend from an authenticated Linux VT".into());
     }
