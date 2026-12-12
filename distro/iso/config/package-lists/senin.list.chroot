@@ -23,6 +23,7 @@ plymouth
 polkitd
 sudo
 udisks2
+bluez
 wpasupplicant
 x11-xkb-utils
 xauth

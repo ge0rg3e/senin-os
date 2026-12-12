@@ -15,11 +15,12 @@ pub(super) enum Page {
     Displays,
     Input,
     Shortcuts,
+    Bluetooth,
     Storage,
 }
 
 impl Page {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Account,
         Self::General,
         Self::Appearance,
@@ -28,10 +29,11 @@ impl Page {
         Self::Input,
         Self::Shortcuts,
         Self::Storage,
+        Self::Bluetooth,
     ];
 
     pub fn service(self) -> bool {
-        matches!(self, Self::Storage)
+        matches!(self, Self::Bluetooth | Self::Storage)
     }
 
     pub fn title(self) -> &'static str {
@@ -43,6 +45,7 @@ impl Page {
             Self::Displays => "Displays",
             Self::Input => "Keyboard & Mouse",
             Self::Shortcuts => "Keyboard Shortcuts",
+            Self::Bluetooth => "Bluetooth",
             Self::Storage => "Removable Drives",
         }
     }
@@ -53,6 +56,7 @@ impl Page {
             Self::General => "contrast opaque transparency accessibility large text font size",
             Self::Appearance => "theme dark light reduced motion animations accent color",
             Self::Desktop => "desktop icons dock clock time",
+            Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Storage=>"storage usb mount unmount eject removable drives",
             Self::Shortcuts=>"hotkey shortcuts keyboard center notification zoom magnifier quick",
             Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
@@ -124,7 +128,9 @@ impl Layout {
         };
         let row_height = ((height - 94.0) / count as f32).clamp(38.0, 56.0);
         let h = match app.page {
-            Page::Storage => ((height - 145.) / 54.).floor().clamp(1., 7.) * 54. + 52.,
+            Page::Bluetooth | Page::Storage => {
+                ((height - 145.) / 54.).floor().clamp(1., 7.) * 54. + 52.
+            }
             Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
             Page::Appearance => 181.0,
@@ -141,7 +147,7 @@ impl Layout {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
             };
             match app.page {
-                Page::Storage => {
+                Page::Bluetooth | Page::Storage => {
                     let capacity = ((h - 52.) / 54.) as usize;
                     if !app.services.busy() {
                         controls
@@ -714,13 +720,17 @@ fn pane(
                 "Keep the dock above overlapping windows.",
             );
         }
-        Page::Storage => {
+        Page::Bluetooth | Page::Storage => {
             let service = &app.services;
             if service.rows.is_empty() {
                 let text = if service.busy() {
                     "Working..."
                 } else {
-                    "No removable drives"
+                    if app.page == Page::Bluetooth {
+                        "Bluetooth unavailable"
+                    } else {
+                        "No removable drives"
+                    }
                 };
                 label(canvas, palette, row(52., 54.), 0., text, "");
             }
