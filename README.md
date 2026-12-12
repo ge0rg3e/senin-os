@@ -15,4 +15,4 @@ Senin is an experimental Linux distribution that builds its desktop from scratch
 - [Build the ISO locally](distro/iso/BUILD.md), including builder setup, verification, and troubleshooting
 - [QEMU preview](distro/vm/README.md), including Windows launch and VM image builds
 - [Display architecture](docs/ARCHITECTURE.md) and [native protocol](docs/DISPLAY_PROTOCOL.md)
-- [Project status](docs/STATUS.md) and [testing](docs/TESTING.md)
+- [Roadmap](docs/ROADMAP.md), [project status](docs/STATUS.md) and [testing](docs/TESTING.md)

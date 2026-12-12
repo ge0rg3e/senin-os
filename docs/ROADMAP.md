@@ -1,33 +1,61 @@
-# Milestones
+# Senin roadmap
 
-The native display stack provides a Rust server, application socket, shell, files app, and a nested X11 backend. It includes server decorations, focus, interactive move and resize, minimize and restore, maximize, and fullscreen.
+This checklist tracks work remaining after the [VM preview at 7ca1834](https://github.com/ge0rg3e/senin-os/commit/7ca1834). See the [preview guide](../distro/vm/README.md) for available features and shortcuts, and [engineering status](STATUS.md) for results from earlier builds.
 
-Senin can composite the X11 output with EGL/OpenGL ES and falls back to CPU rendering. The optional direct backend presents the CPU scene on one DRM/KMS output and handles seat input and virtual terminal changes. Rendering work includes GPU composition on the direct backend, shared GPU buffers, and damage tracking. The X11 compatibility path needs coverage for application rendering, focus, dialogs and clipboard. The [display architecture](ARCHITECTURE.md) describes the current scope.
-
-## Graphics on physical hardware
-
-1. Boot a Senin session from a TTY on one connected DRM/KMS output. Present the CPU framebuffer with page flips, route input to the active seat, and restore the TTY on exit. This path was verified with VirtIO in QEMU and needs validation on physical outputs.
-2. Connect GPU composition to the direct display backend and measure presentation against the output's actual refresh rate. Verify on AMD, Intel and NVIDIA hardware, recording the GPU model and installed driver for each run. Exercise switching TTYs, suspend and resume, and attaching a second monitor before expanding the hardware matrix.
-3. Give native applications a way to submit GPU-backed buffers. Verify app rendering and compositor rendering independently. For a browser using the optional X11 bridge, verify window behavior and check WebGL and video decoding separately.
-
-The QEMU preview offers a basic `virtio_gpu` device and a VirGL mode. Testing vendor drivers and physical outputs requires native Linux sessions on the target hardware.
-
-## Bootable OS acceptance
-
-1. Start a usable Senin session from a Debian graphical login and recover to a TTY after logout or failure.
-2. Build a live ISO, boot it in QEMU and exercise applications, settings, networking and audio.
-3. Install onto a disposable virtual disk, detach the ISO and reboot into the installed session. Verify user files survive logout and reboot.
-4. Apply an OS update, reboot and repeat session and application checks before physical hardware trials.
+Keep desktop features in Rust and reuse existing Linux services for hardware access and authorization. For each change, run the relevant [tests](TESTING.md), record the result and update the checklist.
 
 ## Desktop feature plan
 
-The current Settings protocol covers light mode, reduced motion, opaque panels, high contrast, desktop item visibility, clock format and display controls. Expand the native Rust shell and Settings app in these steps, using existing Linux services for device management and permissions.
+### Session reliability
 
-1. **Session controls** (implemented, QEMU resume issues under investigation). Offer logout and supported suspend, restart and shutdown actions in Start.
-2. **Quick Settings** (ALSA controls verified in QEMU, PipeWire and Wi-Fi pending). Click the network indicator or clock, or press Super+A. The panel controls volume, speaker and microphone mute, default PipeWire output, Wi-Fi radio and network selection. The ISO includes PipeWire and NetworkManager. The minimal VM uses ALSA and systemd-networkd.
-3. **Lock and power management**. Installed X11 sessions use xss-lock and XSecureLock with the Senin login form for password authentication and locking on sleep. Super+L, the Quick Settings lock action, wrong-password rejection and idle locking passed QEMU checks. Verify resume and physical battery and brightness controls. The direct backend still needs a locker.
-4. **Displays and input**. Single-output X11 sessions support resolution, refresh rate and scale previews with a 15-second rollback. Add persistent per-monitor settings, monitor arrangement and hotplug handling. Extend the single-output direct backend. X11 sessions support keyboard layouts, key repeat, pointer speed, natural scrolling and tap-to-click on compatible devices. Add shortcut customization and verify physical touchpads.
-5. **Window management**. Native windows support edge snapping, corner tiles and keyboard tiling. Four native workspaces have a visual Alt+Tab switcher. Test focus restoration with minimized and external windows.
-6. **Notifications and capture**. The desktop supports notification history, Do Not Disturb, StatusNotifierItem indicators, native screenshots and silent screen recording. Add support for applications that publish DBusMenu trees.
-7. **Personalization and accessibility**. Users can choose a JPEG wallpaper, accent color, dock visibility and larger labels. Magnification, an on-screen keyboard and local speech are available. Extend speech coverage beyond the supported native controls.
-8. **System integration**. Settings supports Bluetooth pairing without a PIN, removable drives and safe eject, CUPS printer selection, default apps, dock date and time formats and local accounts. Verify privileged account changes in a disposable administrator session. Update controls remain deferred.
+- [ ] **Boot and sign-in.** Reproduce the intermittent QEMU startup freeze and the black screen after login separately. Compare WHPX and software emulation. Check that the desktop appears without keyboard input after repeated cold boots.
+- [ ] **Suspend and resume.** Recover the display and input after wake. Verify that a locked X11 session stays locked until authentication and that open apps survive. Retest restart under WHPX.
+- [ ] **Direct session lock.** Implement locking for the DRM/KMS backend. Exercise manual lock, idle timeout, suspend and TTY switching. The current XSecureLock integration covers X11 sessions.
+
+### Desktop and Settings
+
+- [ ] **Tray menus.** Render DBusMenu trees for apps that only export a menu. Handle nested items, disabled actions and live updates. Extend [the tray test](../tests/tray.py) to verify action dispatch and menu dismissal when the app exits. The dock already supports StatusNotifierItem icons, activation and context menu requests.
+- [ ] **Bluetooth.** Add interactive PIN entry and passkey confirmation to the existing BlueZ pairing flow. Handle rejection, cancellation and timeout without leaving a pending prompt.
+- [ ] **Region and time.** Add time zone and language selection. The existing per-user preferences control the dock date format and 12/24-hour clock.
+- [ ] **Single display.** Save confirmed X11 mode and scale choices across logins. Fall back to a supported mode when a saved mode is unavailable. Extend mode selection and preview rollback to the direct backend.
+
+### Accessibility
+
+- [ ] **Screen reader.** Extend focus announcements to more native controls, including login and Terminal. Keep passwords and hidden input silent. Investigate accessibility support for external X11 applications separately.
+- [ ] **Text size.** Extend Larger Text beyond Settings and shell panels. Check native app content, dialogs and buttons for clipping at the smallest supported window sizes.
+- [ ] **On-screen keyboard.** Follow the selected keyboard layout, including Romanian characters. Preserve focus and test typing in native apps.
+
+## Graphics on physical hardware
+
+The [display architecture](ARCHITECTURE.md) covers the native protocol and X11 session. The direct backend currently presents a CPU framebuffer on one DRM/KMS output.
+
+- [ ] Add GPU composition to the direct backend and measure frame pacing at the selected refresh rate. Keep the CPU fallback usable.
+- [ ] Support GPU-backed buffers in the [native protocol](DISPLAY_PROTOCOL.md) and track damaged regions to avoid unnecessary redraws. Test client rendering separately from composition.
+- [ ] Review application isolation and the [session boundaries](SECURITY.md) before wider deployment.
+
+## Implemented features that need testing
+
+Use a disposable VM for account changes and installation tests. Record the image revision, backend and hardware with each result.
+
+- [ ] **Accounts.** The preview has passed sign-in and the Add User prompt was tested through cancellation. In an authorized administrator session, create a standard account, change its password, reset it from another account and verify login. Check that an unauthorized request leaves accounts unchanged.
+- [ ] **Speech.** Verify audible playback, repeat and interruption on a real audio output. Check that speech stops on focus loss and stays silent during password entry. Local speech synthesis and the Settings switch have been exercised.
+- [ ] **Windows.** Check focus restoration across Alt+Tab, minimized windows, workspace changes and external X11 dialogs. Test clipboard exchange, browser rendering, WebGL and video decoding separately.
+- [ ] **Quick Settings.** Verify PipeWire output switching, microphone capture, Wi-Fi connection and reconnection on a system with NetworkManager. The minimal VM covers ALSA controls.
+- [ ] **Peripherals.** Test Bluetooth pairing on a physical adapter, printing through a configured CUPS queue and safe eject on a physical USB drive. Confirm that Files updates its Volumes list after mount and unmount.
+- [ ] **Laptop controls.** Verify battery reporting, brightness changes, tap-to-click and natural scrolling on physical hardware.
+- [ ] **Graphics.** Check page flips, refresh rate selection, input routing and TTY restoration on a single physical output. Record GPU model and driver for AMD, Intel and NVIDIA runs. QEMU VirtIO coverage is documented in [engineering status](STATUS.md).
+
+## Bootable OS acceptance
+
+Earlier builds passed a live UEFI boot and a guided BIOS installation in QEMU. Repeat the [installer tests](../distro/iso/BUILD.md#5-test-the-installer) with the latest desktop.
+
+- [ ] Build and verify the ISO. Boot the live desktop and exercise native apps, Settings, networking and audio.
+- [ ] Install to an empty virtual disk in BIOS and UEFI modes. Remove the ISO, boot the installed system and check that user files and preferences survive logout and reboot.
+- [ ] Apply Debian updates through APT, reboot and repeat login and application checks. Confirm TTY recovery after a failed graphical session.
+- [ ] Test encrypted storage and dual boot on disposable disks before physical installation trials.
+
+## Deferred by request
+
+- **Software Center** for graphical application installation and removal.
+- **Update Manager** for graphical system updates.
+- **Multi-monitor support**, including arrangement, hotplug and per-monitor preferences.
