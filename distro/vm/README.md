@@ -1,5 +1,7 @@
 # Debian VM preview
 
+Use **Super+Ctrl+Left/Right** to move between four native desktops. Hold Shift too to bring the focused window. Each desktop has its own native window stack, minimized windows and dock tasks. External X11 windows remain under Openbox.
+
 The preview boots a Debian 13 amd64 kernel and root filesystem. Plymouth displays the Senin logo. The graphical login lets you choose a local account and sign in. The VM's preview account is `senin` and its default password is `senin-preview`. Xorg supplies output and input. Files, Terminal, Editor and Media are native display clients.
 
 ## Windows

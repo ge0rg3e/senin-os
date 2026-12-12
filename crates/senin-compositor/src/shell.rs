@@ -14,7 +14,9 @@ mod desktop;
 mod desktop_actions;
 mod desktop_files;
 mod dock_menu;
+mod hud;
 mod launcher;
+pub(crate) use hud::SPACES;
 mod locker;
 mod motion;
 mod palette;
@@ -221,6 +223,7 @@ pub struct Shell {
     menu: Option<Image>,
     size: Size<i32>,
     tasks: Vec<Task>,
+    hud: Option<hud::Hud>,
     launcher: Launcher,
     brave_available: bool,
     brave_running: bool,
@@ -283,6 +286,7 @@ impl Shell {
             menu: None,
             size: (0, 0).into(),
             tasks: Vec::new(),
+            hud: None,
             launcher: Launcher::default(),
             brave_available,
             brave_running: false,
@@ -676,6 +680,7 @@ impl Shell {
             self.desktop_files.notify(message);
         }
         let mut changed = self.desktop_files.poll() || power_changed || lock_changed;
+        changed |= self.expire_hud();
         if self.quick.poll() {
             self.invalidate();
             changed = true;
@@ -795,6 +800,7 @@ impl Shell {
 
     pub fn pointer_over(&self, size: Size<i32>, point: Point<f64>) -> bool {
         [
+            Self::hud_panel(&self.hud, size).map(|p| p.bounds),
             self.dock_bounds(size),
             self.quick_bounds(size),
             self.launcher
@@ -809,6 +815,7 @@ impl Shell {
 
     pub fn panels_intersect(&self, size: Size, area: Rectangle) -> bool {
         [
+            Self::hud_panel(&self.hud, size).map(|p| p.bounds),
             self.dock_bounds(size),
             self.visible_launcher(size),
             self.quick_bounds(size),
@@ -1248,6 +1255,7 @@ impl Shell {
                 });
             }
         }
+        panels.extend(Self::hud_panel(&self.hud, size));
         panels
     }
 

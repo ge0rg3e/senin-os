@@ -245,6 +245,7 @@ pub(crate) struct Window {
     pub mode: Mode,
     pub fullscreen_from: Mode,
     pub minimized: bool,
+    pub space: u8,
     lift: motion::Lift,
     motion: Option<Motion>,
 }
@@ -299,7 +300,7 @@ fn fit_position(bounds: Rectangle, work: Rectangle) -> Point {
 }
 
 impl Window {
-    pub fn new(id: WindowId, peer: Peer, work: Rectangle) -> Self {
+    pub fn new(id: WindowId, peer: Peer, work: Rectangle, space: u8) -> Self {
         let usable = work.size;
         let w = (usable.w - 24).clamp(1, 900);
         let ideal_height = if peer.app == Some(App::Settings) {
@@ -320,9 +321,14 @@ impl Window {
             mode: Mode::Floating,
             fullscreen_from: Mode::Floating,
             minimized: false,
+            space,
             lift: Default::default(),
             motion: None,
         }
+    }
+
+    pub fn visible_on(&self, space: u8) -> bool {
+        self.space == space && self.visible()
     }
 
     pub fn visible(&self) -> bool {

@@ -54,6 +54,7 @@ pub(crate) struct Desktop {
     shell: Option<Shell>,
     wallpaper: Option<Vec<u32>>,
     windows: Vec<Window>,
+    space: u8,
     next_id: WindowId,
     focused: Option<WindowId>,
     pointer: Point,
@@ -89,6 +90,7 @@ impl Desktop {
             shell,
             wallpaper: None,
             windows: Vec::new(),
+            space: 0,
             next_id: 1,
             focused: None,
             pointer: (-1, -1).into(),
@@ -234,12 +236,17 @@ impl Desktop {
     }
 
     fn top(&self) -> Option<&Window> {
-        self.windows.iter().rev().find(|window| window.visible())
+        self.windows
+            .iter()
+            .rev()
+            .find(|window| window.visible_on(self.space))
     }
 
     fn shell_visible(&self) -> bool {
-        self.top()
-            .is_none_or(|window| window.mode != Mode::Fullscreen)
+        self.shell.as_ref().is_some_and(Shell::showing_hud)
+            || self
+                .top()
+                .is_none_or(|window| window.mode != Mode::Fullscreen)
             || self
                 .shell
                 .as_ref()
@@ -280,7 +287,7 @@ impl Desktop {
                     // Tiles already reserve the dock strip. Its extra hover margin is
                     // only for windows that can overlap the dock.
                     .any(|window| {
-                        window.visible()
+                        window.visible_on(self.space)
                             && !matches!(window.mode, Mode::Tiled { .. })
                             && window.bounds.intersection(zone).is_some()
                     })
@@ -300,7 +307,7 @@ impl Desktop {
         self.windows
             .iter()
             .rev()
-            .find(|window| window.visible() && window.contains(point))
+            .find(|window| window.visible_on(self.space) && window.contains(point))
     }
 
     pub fn poll(&mut self, listener: &UnixListener) -> io::Result<Vec<ClipboardRequest>> {
@@ -316,7 +323,8 @@ impl Desktop {
             match listener.accept() {
                 Ok((stream, _)) if self.windows.len() < MAX_PEERS => {
                     let peer = Peer::new(stream)?;
-                    self.windows.push(Window::new(self.next_id, peer, usable));
+                    self.windows
+                        .push(Window::new(self.next_id, peer, usable, self.space));
                     self.next_id += 1;
                 }
                 Ok(_) => {}
@@ -332,7 +340,11 @@ impl Desktop {
             match window.peer.poll(window.content().size, window.bounds.size) {
                 Ok((changed, action)) => {
                     self.redraw |= changed;
-                    if let Some(mut damage) = window.peer.damage.take().filter(|_| window.visible())
+                    if let Some(mut damage) = window
+                        .peer
+                        .damage
+                        .take()
+                        .filter(|_| window.visible_on(self.space))
                     {
                         damage.loc = damage.loc + window.content().loc;
                         self.client_damage = Some(
@@ -343,7 +355,7 @@ impl Desktop {
                     if let Some(action) = action {
                         actions.push((window.id, action));
                     }
-                    if !had_frame && window.visible() {
+                    if !had_frame && window.visible_on(self.space) {
                         mapped = Some(window.id);
                     }
                     true
@@ -519,11 +531,9 @@ impl Desktop {
 
     fn focus(&mut self, id: Option<WindowId>) {
         if let Some(id) = id {
-            let Some(index) = self
-                .windows
-                .iter()
-                .position(|window| window.id == id && window.peer.frame.is_some())
-            else {
+            let Some(index) = self.windows.iter().position(|window| {
+                window.space == self.space && window.id == id && window.peer.frame.is_some()
+            }) else {
                 return;
             };
             let mut active = self.windows.remove(index);
@@ -611,7 +621,7 @@ impl Desktop {
                 for window in self
                     .windows
                     .iter_mut()
-                    .filter(|window| window.peer.app == Some(app))
+                    .filter(|window| window.space == self.space && window.peer.app == Some(app))
                 {
                     window.peer.send(Event::Close);
                 }
@@ -639,10 +649,10 @@ impl Desktop {
             .windows
             .iter()
             .rev()
-            .filter(|window| window.peer.app == Some(app));
+            .filter(|window| window.space == self.space && window.peer.app == Some(app));
         let target = current
             .clone()
-            .find(|window| window.visible())
+            .find(|window| window.visible_on(self.space))
             .or_else(|| current.next());
         match target.map(|window| window.id) {
             Some(id) if self.focused == Some(id) && !self.activate_desktop => self.minimize(id),
@@ -664,7 +674,9 @@ impl Desktop {
         match action {
             Action::App(App::Settings) => {
                 if let Some(window) = self.windows.iter().rev().find(|window| {
-                    window.peer.app == Some(App::Settings) && window.peer.frame.is_some()
+                    window.space == self.space
+                        && window.peer.app == Some(App::Settings)
+                        && window.peer.frame.is_some()
                 }) {
                     self.focus(Some(window.id));
                 } else {
@@ -699,6 +711,26 @@ impl Desktop {
                 }
             }
             Action::ToggleApps | Action::ToggleQuick | Action::Quick(_) => {}
+        }
+        self.redraw = true;
+    }
+
+    fn switch_space(&mut self, next: u8, carry: bool) {
+        if next != self.space {
+            let carried = self.focused.filter(|_| carry);
+            if let Some(window) = carried.and_then(|id| self.window_mut(id)) {
+                window.end_transition();
+                window.space = next;
+            }
+            self.space = next;
+            if let Some(window) = self.hover.take().and_then(|id| self.window_mut(id)) {
+                window.peer.send(Event::Motion { x: -1, y: -1 });
+            }
+            self.focus(carried.or_else(|| self.top().map(|w| w.id)));
+        }
+        if let Some(shell) = &mut self.shell {
+            shell.close_app_panels();
+            shell.show_space(next);
         }
         self.redraw = true;
     }
@@ -798,6 +830,22 @@ impl Desktop {
                 self.redraw = true;
             }
             return;
+        }
+        if self.shell.is_some()
+            && self.grab.is_none()
+            && modifiers.ctrl
+            && modifiers.logo
+            && !modifiers.alt
+        {
+            let next = match key {
+                Key::Named(NamedKey::Left) => Some(self.space.saturating_sub(1)),
+                Key::Named(NamedKey::Right) => Some((self.space + 1).min(crate::shell::SPACES - 1)),
+                _ => None,
+            };
+            if let Some(next) = next {
+                self.switch_space(next, modifiers.shift);
+                return;
+            }
         }
         let visible = self.shell_visible();
         if visible
@@ -1425,7 +1473,7 @@ impl Desktop {
             shell.update_tasks(
                 self.windows
                     .iter()
-                    .filter(|w| w.peer.frame.is_some())
+                    .filter(|w| w.space == self.space && w.peer.frame.is_some())
                     .map(|window| Task {
                         window: window.id,
                         app: window.peer.app,
@@ -1458,11 +1506,13 @@ impl Desktop {
         let start = self
             .windows
             .iter()
-            .rposition(|w| w.visible() && w.mode == Mode::Fullscreen && !w.transitioning())
+            .rposition(|w| {
+                w.visible_on(self.space) && w.mode == Mode::Fullscreen && !w.transitioning()
+            })
             .unwrap_or(0);
         for window in self.windows[start..]
             .iter()
-            .filter(|window| window.visible() && Some(window.id) != omit)
+            .filter(|window| window.visible_on(self.space) && Some(window.id) != omit)
         {
             window.draw(
                 scene,
