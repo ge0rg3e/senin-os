@@ -115,7 +115,8 @@ impl Layout {
             Page::Account => 165.0,
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
             Page::Displays => 156.0,
-            Page::Desktop | Page::General => 114.0,
+            Page::Desktop => 171.,
+            Page::General => 114.0,
         };
         let card = Area::new(x, 63.0, w, h);
         let mut controls = Vec::new();
@@ -172,6 +173,7 @@ impl Layout {
                 Page::Desktop => {
                     toggle(Setting::HideDesktopItems, 63.0, 57.0);
                     toggle(Setting::Clock24Hour, 120.0, 57.0);
+                    toggle(Setting::KeepDock, 177., 57.);
                 }
                 Page::Displays => {
                     let display = app.settings.display;
@@ -605,6 +607,15 @@ fn pane(
                 55.0,
                 "24-Hour Clock",
                 "Show 24-hour time in the dock.",
+            );
+            divider(canvas, palette, row(114., 0.));
+            label(
+                canvas,
+                palette,
+                row(114., 57.),
+                55.,
+                "Keep Dock Visible",
+                "Keep the dock above overlapping windows.",
             );
         }
         Page::Input => {

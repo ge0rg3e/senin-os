@@ -16,6 +16,7 @@ pub(super) struct Preferences {
     pub input: senin_display::InputSettings,
     pub lock_minutes: u8,
     pub sleep_minutes: u8,
+    desktop: [u8; 8],
     pub quiet: bool,
     pub reduce_motion: bool,
     pub opaque_panels: bool,
@@ -33,6 +34,7 @@ impl Default for Preferences {
             input: Default::default(),
             lock_minutes: 10,
             sleep_minutes: 0,
+            desktop: [0; 8],
             quiet: false,
             reduce_motion: false,
             opaque_panels: false,
@@ -46,6 +48,7 @@ impl Default for Preferences {
     }
 }
 
+const DESKTOP_KEYS: [&str; SessionSetting::DESKTOP.len()] = ["keep_dock"];
 const INPUT_KEYS: [&str; 5] = [
     "keyboard_layout",
     "key_repeat",
@@ -54,6 +57,10 @@ const INPUT_KEYS: [&str; 5] = [
     "tap_to_click",
 ];
 impl Preferences {
+    pub fn value(self, key: SessionSetting) -> u8 {
+        self.desktop[key.desktop_index().expect("desktop setting")]
+    }
+
     fn setting_mut(&mut self, setting: SessionSetting) -> Option<&mut bool> {
         Some(match setting {
             SessionSetting::LightTheme => &mut self.light_theme,
@@ -74,6 +81,14 @@ impl Preferences {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
+            if let Some(i) = DESKTOP_KEYS.iter().position(|&name| key == name) {
+                if let Ok(value) = value.trim().parse() {
+                    if SessionSetting::DESKTOP[i].accepts(value) {
+                        settings.desktop[i] = value;
+                    }
+                }
+                continue;
+            }
             if let Some(i) = INPUT_KEYS.iter().position(|&name| key == name) {
                 if let Ok(value) = value.trim().parse() {
                     settings.input.set(SessionSetting::INPUT[i], value);
@@ -145,6 +160,9 @@ impl Preferences {
     }
 
     fn write(self, file: &mut File) -> io::Result<()> {
+        for (name, value) in DESKTOP_KEYS.into_iter().zip(self.desktop) {
+            writeln!(file, "{name}={value}")?;
+        }
         writeln!(file, "quiet={}", self.quiet)?;
         for (name, key) in INPUT_KEYS.into_iter().zip(SessionSetting::INPUT) {
             if self.input.supports(key) {
@@ -203,6 +221,7 @@ impl Store {
         ] {
             settings.set(setting, enabled.into());
         }
+        settings.desktop = Some(current.desktop);
         settings.available = true;
         settings.save_error = self.save_error;
         settings
@@ -211,6 +230,11 @@ impl Store {
     pub fn change_setting(&mut self, setting: SessionSetting, value: u8) -> bool {
         if !setting.accepts(value) || self.settings().get(setting) == value {
             return false;
+        }
+        if let Some(i) = setting.desktop_index() {
+            self.current.desktop[i] = value;
+            self.enqueue_save();
+            return true;
         }
         let Some(field) = self.current.setting_mut(setting) else {
             return false;

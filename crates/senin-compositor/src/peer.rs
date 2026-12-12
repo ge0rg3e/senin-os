@@ -46,6 +46,7 @@ pub(crate) struct Peer {
     modes: bool,
     scaling: bool,
     input: bool,
+    desktop_settings: bool,
     regions: bool,
     last_settings: Option<Settings>,
     presented_serial: Option<u32>,
@@ -89,6 +90,7 @@ impl Peer {
             modes: false,
             scaling: false,
             input: false,
+            desktop_settings: false,
             regions: false,
             last_settings: None,
             presented_serial: None,
@@ -128,6 +130,9 @@ impl Peer {
     }
 
     pub fn update_settings(&mut self, mut settings: Settings) {
+        if !self.desktop_settings {
+            settings.desktop = None;
+        }
         if !self.input {
             settings.input = None;
         }
@@ -170,7 +175,8 @@ impl Peer {
                         | REGION_VERSION
                         | MODES_VERSION
                         | SCALE_VERSION
-                        | senin_display::INPUT_VERSION),
+                        | senin_display::INPUT_VERSION
+                        | senin_display::DESKTOP_VERSION),
                     ),
                 ) => {
                     self.decorated = true;
@@ -178,6 +184,7 @@ impl Peer {
                     self.file_drop = version >= FILE_DROP_VERSION;
                     self.clipboard = version >= CLIPBOARD_VERSION;
                     self.settings_client = version >= SETTINGS_VERSION;
+                    self.desktop_settings = version >= senin_display::DESKTOP_VERSION;
                     self.input = version >= senin_display::INPUT_VERSION;
                     self.scaling = version >= SCALE_VERSION;
                     self.modes = version >= MODES_VERSION;
@@ -258,7 +265,9 @@ impl Peer {
                     action = Some(Action::Display(request));
                 }
                 (Some(_), Request::ChangeSetting(setting, value))
-                    if self.settings_client && (self.input || setting.input_index().is_none()) =>
+                    if self.settings_client
+                        && (self.desktop_settings || setting.desktop_index().is_none())
+                        && (self.input || setting.input_index().is_none()) =>
                 {
                     action = Some(Action::ChangeSetting(setting, value));
                 }

@@ -2,6 +2,13 @@ use std::io::{self, Write};
 
 use crate::{header, invalid};
 
+pub const DESKTOP_VERSION: u32 = 11;
+
+pub fn hello_desktop(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&DESKTOP_VERSION.to_le_bytes())
+}
+
 pub const INPUT_VERSION: u32 = 10;
 pub const LAYOUTS: [(&str, &str, &str); 8] = [
     ("English (US)", "us", ""),
@@ -129,6 +136,7 @@ pub enum Setting {
     PointerSpeed,
     NaturalScroll,
     TapToClick,
+    KeepDock,
 }
 
 impl Setting {
@@ -139,10 +147,21 @@ impl Setting {
         Self::NaturalScroll,
         Self::TapToClick,
     ];
+    pub const DESKTOP: [Self; 1] = [Self::KeepDock];
+    pub fn desktop_index(self) -> Option<usize> {
+        (self as usize).checked_sub(Self::KeepDock as usize)
+    }
     pub fn input_index(self) -> Option<usize> {
-        (self as usize).checked_sub(Self::Layout as usize)
+        (self as usize)
+            .checked_sub(Self::Layout as usize)
+            .filter(|i| *i < Self::INPUT.len())
     }
     pub(crate) fn decode(value: u8) -> Option<Self> {
+        if value >= Self::KeepDock as u8 {
+            return Self::DESKTOP
+                .get((value - Self::KeepDock as u8) as usize)
+                .copied();
+        }
         if value >= 8 {
             return Self::INPUT.get(usize::from(value - 8)).copied();
         }
@@ -179,6 +198,7 @@ pub struct Settings {
     pub refresh_hz: u16,
     pub display: DisplayStatus,
     pub input: Option<InputSettings>,
+    pub desktop: Option<[u8; 8]>,
     pub available: bool,
     pub save_error: bool,
 }
@@ -205,6 +225,9 @@ impl Settings {
     }
 
     pub fn get(self, setting: Setting) -> u8 {
+        if let Some(i) = setting.desktop_index() {
+            return self.desktop.unwrap_or_default()[i];
+        }
         if setting.input_index().is_some() {
             return self.input.unwrap_or_default().get(setting);
         }
@@ -213,6 +236,10 @@ impl Settings {
 
     pub fn set(&mut self, setting: Setting, value: u8) {
         if !setting.accepts(value) {
+            return;
+        }
+        if let Some(i) = setting.desktop_index() {
+            self.desktop.get_or_insert_with(Default::default)[i] = value;
             return;
         }
         if setting.input_index().is_some() {
@@ -238,9 +265,13 @@ impl Settings {
         for value in [self.width, self.height, self.refresh_hz] {
             bytes.extend(value.to_le_bytes());
         }
-        if let Some(input) = self.input {
+        if self.input.is_some() || self.desktop.is_some() {
+            let input = self.input.unwrap_or_default();
             bytes.extend(input.values);
             bytes.push(input.mask | (u8::from(input.failed) << 5));
+            if let Some(values) = self.desktop {
+                bytes.extend(values);
+            }
         }
     }
 
@@ -253,7 +284,18 @@ impl Settings {
         }
         Ok(Self {
             flags: flags & 0x3f,
-            input: if bytes.len() == 15 {
+            desktop: if bytes.len() == 23 {
+                let values: [u8; 8] = bytes[15..].try_into().map_err(|_| invalid())?;
+                for (key, value) in Setting::DESKTOP.into_iter().zip(values) {
+                    if !key.accepts(value) {
+                        return Err(invalid());
+                    }
+                }
+                Some(values)
+            } else {
+                None
+            },
+            input: if bytes.len() >= 15 {
                 Some(InputSettings::decode(&bytes[9..])?)
             } else {
                 None
@@ -291,6 +333,22 @@ pub fn change_setting(stream: &mut impl Write, setting: Setting, value: u8) -> i
 mod tests {
     use super::*;
     use crate::{Event, Request, RequestReader};
+
+    #[test]
+    fn desktop_snapshot_keeps_older_settings_lengths() {
+        let mut settings = Settings::default();
+        assert_eq!(Event::Settings(settings).encode().len(), 14);
+        settings.input = Some(InputSettings::default());
+        assert_eq!(Event::Settings(settings).encode().len(), 20);
+        settings.set(Setting::KeepDock, 1);
+        let mut bytes = Event::Settings(settings).encode();
+        assert_eq!(bytes.len(), 28);
+        assert!(
+            matches!(Event::read_from(&mut bytes.as_slice()),Ok(Event::Settings(s)) if s==settings)
+        );
+        bytes[20] = 2;
+        assert!(Event::read_from(&mut bytes.as_slice()).is_err());
+    }
 
     #[test]
     fn validates_input_snapshot() {

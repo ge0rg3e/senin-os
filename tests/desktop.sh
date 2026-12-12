@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --locked -p senin-compositor
+cargo build --locked -p senin-compositor -p senin-settings
 # Match the installed Openbox bindings, leaving Alt+Tab for the native desktop.
 sed 's/key="A-Tab"/key="W-Tab"/;s/key="A-S-Tab"/key="W-S-Tab"/' \
     /etc/xdg/openbox/rc.xml > target/desktop-rc.xml

@@ -4,7 +4,7 @@
 
 | Client request | Opcode | Payload |
 | --- | ---: | --- |
-| Hello | 1 | `u32` protocol version. Send first. Version 1 uses server decorations, version 2 adds client decorations, version 3 adds context menu input, version 4 adds desktop file drops, version 5 adds the text clipboard, version 6 adds session settings, version 7 adds regional presentation, version 8 adds display modes, version 9 adds scaling and version 10 adds input settings. |
+| Hello | 1 | `u32` protocol version. Send first. Version 1 uses server decorations, version 2 adds client decorations, version 3 adds context menu input, version 4 adds desktop file drops, version 5 adds the text clipboard, version 6 adds session settings, version 7 adds regional presentation, version 8 adds display modes, version 9 adds scaling, version 10 adds input settings and version 11 adds desktop preferences. |
 | Title | 2 | 1 to 256 bytes of UTF-8 |
 | Present | 3 | `u32` configure serial followed by exactly `width × height × 4` bytes of row-major RGBA8 pixels. The server treats client content as opaque. |
 | Window | 4 | Version 2 and later. One byte for Move (1), Minimize (2), Toggle maximize (3) or Close (4). |
@@ -26,7 +26,7 @@
 | Context menu | 23 | Version 3 and later. `i32` content-local x and y where the secondary button was pressed. |
 | Desktop file drop | 24 | Version 4 and later. `i32` content-local x and y followed by one or more absolute Unix paths separated by NUL, up to 64 KiB including coordinates. |
 | Clipboard text | 25 | Version 5 and later. Up to 1 MiB of UTF-8. |
-| Settings | 26 | Version 6 and later. `u8` preference bits, `u8` display scale percentage (zero before version 9 or if unavailable), `u8` status bits, and `u16` desktop width, height, and display refresh rate in Hz. A zero refresh rate indicates that the backend could not report it. Version 10 appends six input bytes. |
+| Settings | 26 | Version 6 and later. `u8` preference bits, `u8` display scale percentage (zero before version 9 or if unavailable), `u8` status bits, and `u16` desktop width, height, and display refresh rate in Hz. A zero refresh rate indicates that the backend could not report it. Version 10 appends six input bytes. Version 11 appends eight desktop preference bytes. Byte 0 controls Keep Dock Visible. Unassigned bytes default to zero. |
 
 The first configure accepts Hello. Present with that serial and size maps the window. On resize the server sends a new configure and may display the previous content clipped to the new bounds until it receives a matching frame. Superseded frames are discarded. Disconnecting destroys the window. The desktop sends key presses to the focused client. Pointer coordinates may be negative during a grab or when leaving the window. The current limits are 12 simultaneous connections and 2560 × 1600 pixels per surface. Named-key values and envelope limits are defined in the [Rust wire codec](../crates/senin-display/src/lib.rs).
 

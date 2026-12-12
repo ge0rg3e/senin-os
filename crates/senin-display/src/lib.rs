@@ -5,9 +5,9 @@ use std::io::{self, Read, Write};
 mod settings;
 
 pub use settings::{
-    change_setting, hello_settings, hello_with_input, scale_fits, DisplayAction, DisplayStatus,
-    InputSettings, Setting, Settings, INPUT_VERSION, LAYOUTS, MODES_VERSION, SCALE_VERSION,
-    SETTINGS_VERSION,
+    change_setting, hello_desktop, hello_settings, hello_with_input, scale_fits, DisplayAction,
+    DisplayStatus, InputSettings, Setting, Settings, DESKTOP_VERSION, INPUT_VERSION, LAYOUTS,
+    MODES_VERSION, SCALE_VERSION, SETTINGS_VERSION,
 };
 
 pub const DISPLAY_ENV: &str = "SENIN_DISPLAY";
@@ -281,7 +281,7 @@ impl Event {
                 paths,
             });
         }
-        let mut payload = [0; 15];
+        let mut payload = [0; 23];
         let bytes = payload.get_mut(..length).ok_or_else(invalid)?;
         stream.read_exact(bytes)?;
         match (head[0], bytes.len()) {
@@ -316,7 +316,7 @@ impl Event {
                 x: signed(&bytes[..4])?,
                 y: signed(&bytes[4..])?,
             }),
-            (26, 9 | 15) => Settings::decode(bytes).map(Self::Settings),
+            (26, 9 | 15 | 23) => Settings::decode(bytes).map(Self::Settings),
             _ => Err(invalid()),
         }
     }

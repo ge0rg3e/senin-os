@@ -397,7 +397,7 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
-    senin_display::hello_with_input(&mut stream)?;
+    senin_display::hello_desktop(&mut stream)?;
     senin_display::title(&mut stream, "Settings")?;
     let mut reader = stream.try_clone()?;
     let (sender, events) = mpsc::sync_channel(64);

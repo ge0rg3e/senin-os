@@ -448,7 +448,14 @@ impl Shell {
             || self.dock_menu.is_some()
             || self.launcher.open
             || self.quick.open;
-        let visible = !blocked || self.edge_reveal || holding;
+        let visible = !blocked
+            || self.edge_reveal
+            || holding
+            || self
+                .preferences
+                .current
+                .value(senin_display::Setting::KeepDock)
+                != 0;
         if self.dock_slide.showing() == visible {
             return false;
         }
