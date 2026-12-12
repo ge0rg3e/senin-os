@@ -78,6 +78,43 @@ def test_recording(runtime):
     print("PASS video recording, indicator and stop")
 
 
+def test_notifications(runtime):
+    import time
+    def notify():
+        return run("busctl", "--user", "call", "org.freedesktop.Notifications",
+                   "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+                   "Notify", "susssasa{sv}i", "Senin", "0", "", "Hello", "Test message", "0", "0", "5000")
+    with server(runtime, home=runtime, desktop=True) as (_, _, window):
+        w, _, _ = capture(window)
+        sample = 45*w+w-201
+        pixel = lambda: capture(window)[2][sample]
+        before = pixel()
+        capture_before = capture(window)[2][215*w+w-201]
+        assert until(notify, "notification service").startswith(b"u ")
+        assert b"body" in run("busctl", "--user", "call", "org.freedesktop.Notifications",
+                              "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+                              "GetCapabilities")
+        until(lambda: pixel() != before, "banner")
+        run("xdotool", "key", "super+n", "key", "d")
+        until(lambda: bounds(window, 0x358BFF), "Do Not Disturb enabled")
+        run("xdotool", "key", "Escape")
+        until(lambda: pixel() == before, "closed center")
+        notify()
+        time.sleep(.35)
+        assert pixel() == before
+        run("xdotool", "key", "super+n")
+        until(lambda: capture(window)[2][215*w+w-201] != capture_before, "two items")
+        run("xdotool", "key", "Delete")
+        until(lambda: capture(window)[2][215*w+w-201] == capture_before, "cleared history")
+        until(lambda: (runtime / ".config/senin/appearance.conf").exists(), "saved setting")
+    restart = runtime / "restart"
+    restart.mkdir(mode=0o700)
+    with server(restart, home=runtime, desktop=True) as (_, _, window):
+        run("xdotool", "key", "super+n")
+        until(lambda: bounds(window, 0x358BFF), "restored Do Not Disturb")
+    print("PASS application notifications, history and persistent Do Not Disturb")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         test_spaces(pathlib.Path(name))
@@ -87,3 +124,5 @@ if __name__ == "__main__":
         test_screenshot(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_recording(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_notifications(pathlib.Path(name))

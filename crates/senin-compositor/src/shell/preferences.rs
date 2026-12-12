@@ -16,6 +16,7 @@ pub(super) struct Preferences {
     pub input: senin_display::InputSettings,
     pub lock_minutes: u8,
     pub sleep_minutes: u8,
+    pub quiet: bool,
     pub reduce_motion: bool,
     pub opaque_panels: bool,
     pub high_contrast: bool,
@@ -32,6 +33,7 @@ impl Default for Preferences {
             input: Default::default(),
             lock_minutes: 10,
             sleep_minutes: 0,
+            quiet: false,
             reduce_motion: false,
             opaque_panels: false,
             high_contrast: false,
@@ -123,6 +125,7 @@ impl Preferences {
                 _ => continue,
             };
             match key.trim() {
+                "quiet" => settings.quiet = enabled,
                 "reduce_motion" => settings.reduce_motion = enabled,
                 "opaque_panels" => settings.opaque_panels = enabled,
                 "high_contrast" => settings.high_contrast = enabled,
@@ -142,6 +145,7 @@ impl Preferences {
     }
 
     fn write(self, file: &mut File) -> io::Result<()> {
+        writeln!(file, "quiet={}", self.quiet)?;
         for (name, key) in INPUT_KEYS.into_iter().zip(SessionSetting::INPUT) {
             if self.input.supports(key) {
                 writeln!(file, "{name}={}", self.input.get(key))?;

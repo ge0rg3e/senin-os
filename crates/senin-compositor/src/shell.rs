@@ -19,6 +19,7 @@ mod launcher;
 pub(crate) use hud::SPACES;
 mod locker;
 mod motion;
+mod notifications;
 mod palette;
 mod power;
 mod preferences;
@@ -224,6 +225,7 @@ pub struct Shell {
     size: Size<i32>,
     tasks: Vec<Task>,
     hud: Option<hud::Hud>,
+    center: notifications::Center,
     launcher: Launcher,
     brave_available: bool,
     brave_running: bool,
@@ -287,6 +289,7 @@ impl Shell {
             size: (0, 0).into(),
             tasks: Vec::new(),
             hud: None,
+            center: notifications::Center::new(session),
             launcher: Launcher::default(),
             brave_available,
             brave_running: false,
@@ -306,6 +309,7 @@ impl Shell {
     }
 
     fn invalidate(&mut self) {
+        self.center.image = None;
         self.quick_image = None;
         self.dock = None;
         self.menu = None;
@@ -681,6 +685,7 @@ impl Shell {
         }
         let mut changed = self.desktop_files.poll() || power_changed || lock_changed;
         changed |= self.expire_hud();
+        changed |= self.center.poll(self.preferences.current.quiet);
         if self.quick.poll() {
             self.invalidate();
             changed = true;
@@ -800,6 +805,7 @@ impl Shell {
 
     pub fn pointer_over(&self, size: Size<i32>, point: Point<f64>) -> bool {
         [
+            self.center.bounds(size),
             Self::hud_panel(&self.hud, size).map(|p| p.bounds),
             self.dock_bounds(size),
             self.quick_bounds(size),
@@ -815,6 +821,7 @@ impl Shell {
 
     pub fn panels_intersect(&self, size: Size, area: Rectangle) -> bool {
         [
+            self.center.bounds(size),
             Self::hud_panel(&self.hud, size).map(|p| p.bounds),
             self.dock_bounds(size),
             self.visible_launcher(size),
@@ -913,6 +920,7 @@ impl Shell {
     }
 
     fn close_panels(&mut self) {
+        self.center.close();
         self.quick.close();
         self.launcher.open = false;
         self.power.reset();
@@ -988,6 +996,11 @@ impl Shell {
         if !primary {
             return (over, None);
         }
+        if pressed && self.center_press(size, point) {
+            self.captures_button = true;
+            self.pressed = None;
+            return (true, None);
+        }
         let action = self.action_at(size, point);
         if pressed {
             if let Some(Action::DockApp(app)) = action {
@@ -1048,6 +1061,14 @@ impl Shell {
 
     pub fn scroll(&mut self, size: Size<i32>, point: Point<f64>, amount: f64) -> bool {
         if self
+            .center
+            .bounds(size)
+            .is_some_and(|b| b.to_f64().contains(point))
+        {
+            self.center.scroll(amount > 0., size);
+            return true;
+        }
+        if self
             .quick_bounds(size)
             .is_some_and(|b| b.to_f64().contains(point))
         {
@@ -1088,6 +1109,18 @@ impl Shell {
     ) -> Option<Option<Action>> {
         if key == Key::Named(NamedKey::Escape) && self.dock_drag.is_some() {
             self.reset_pointer();
+            return Some(None);
+        }
+        if shell_visible
+            && modifiers.logo
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && matches!(key, Key::Text('n' | 'N'))
+        {
+            self.toggle_center();
+            return Some(None);
+        }
+        if self.center_key(key) {
             return Some(None);
         }
         let window_action = if modifiers.alt && !modifiers.ctrl && !modifiers.logo {
@@ -1189,6 +1222,7 @@ impl Shell {
         }
         self.launcher
             .fit(self.results().len(), Self::visible_rows(size));
+        self.draw_center(size);
         let mut panels = Vec::new();
         if let Some(dock) = self.dock_bounds(size) {
             if self.dock.is_none() {
@@ -1255,6 +1289,7 @@ impl Shell {
                 });
             }
         }
+        panels.extend(self.center.panel(size));
         panels.extend(Self::hud_panel(&self.hud, size));
         panels
     }

@@ -1,5 +1,7 @@
 # Debian VM preview
 
+Open Notification Center with **Super+N** or click an application banner. Scroll or use the arrow keys to review the last 50 messages in this session. Press **D** to toggle Do Not Disturb, Delete to clear history and Escape to close. Do Not Disturb suppresses application banners while keeping history.
+
 Press **Super+Shift+5** to start or stop recording the native desktop without sound. The red indicator at the top left is included in the video. Switching X11 focus, changing desktop size or leaving the active seat stops recording. Wait for the confirmation before logging out. Videos are saved as Matroska files in `~/Videos`.
 
 Press **Super+Shift+3** to save the native desktop or **Super+Shift+4** for the focused window area. PNGs go to `~/Pictures/Screenshots` in logical pixels. External X11 windows and the hardware cursor are outside this capture.

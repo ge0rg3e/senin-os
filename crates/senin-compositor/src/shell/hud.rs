@@ -34,7 +34,7 @@ impl Shell {
         })
     }
 
-    fn glass(&self, size: Size) -> Vec<u8> {
+    pub(super) fn glass(&self, size: Size) -> Vec<u8> {
         let mut pixels = vec![0; (size.w * size.h * 4) as usize];
         rounded(
             &mut pixels,
