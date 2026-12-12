@@ -41,8 +41,30 @@ def test_switcher(runtime):
     print("PASS switcher preview, cancel and selection")
 
 
+def test_screenshot(runtime):
+    directory = runtime / "Pictures/Screenshots"
+    with server(runtime, home=runtime, desktop=True) as (_, address, window), Client(address) as client:
+        client.send(1, struct.pack("<I", 1))
+        client.send(2, b"Capture")
+        client.frame(bytes([222, 110, 70, 255]))
+        left, top, right, bottom = until(lambda: bounds(window, 0xDE6E46), "capture window")
+        width, height, _ = capture(window)
+        for key, size in (("3", (width, height)), ("4", (right-left+11, bottom-top+40))):
+            existing = set(directory.glob("*.png"))
+            run("xdotool", "key", "super+shift+" + key)
+            path = until(lambda: next(iter(set(directory.glob("*.png"))-existing), None), "PNG file")
+            until(lambda: path.stat().st_size > 32, "PNG header")
+            assert struct.unpack_from(">II", path.read_bytes(), 16) == size
+            assert path.stat().st_mode & 0o077 == 0
+            rgb = run("ffmpeg", "-v", "error", "-i", str(path), "-vf", "crop=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
+            assert rgb == bytes([222, 110, 70])
+    print("PASS desktop and window PNG size, color and file permissions")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         test_spaces(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_switcher(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_screenshot(pathlib.Path(name))

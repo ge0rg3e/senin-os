@@ -1,5 +1,7 @@
 # Debian VM preview
 
+Press **Super+Shift+3** to save the native desktop or **Super+Shift+4** for the focused window area. PNGs go to `~/Pictures/Screenshots` in logical pixels. External X11 windows and the hardware cursor are outside this capture.
+
 Hold **Alt** and press **Tab** to preview native windows on the current desktop. Use the arrow keys or Shift+Tab to change the selection. Release Alt to switch, or press Escape to cancel.
 
 Use **Super+Ctrl+Left/Right** to move between four native desktops. Hold Shift too to bring the focused window. Each desktop has its own native window stack, minimized windows and dock tasks. External X11 windows remain under Openbox.

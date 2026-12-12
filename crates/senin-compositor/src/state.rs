@@ -19,6 +19,8 @@ use crate::{
     windows::{Control, Edges, Hit, Mode, MoveDrag, Row, Window, WindowId},
 };
 
+mod capture;
+
 const MAX_PEERS: usize = 12;
 
 pub(crate) enum ClipboardRequest {
@@ -55,6 +57,7 @@ pub(crate) struct Desktop {
     wallpaper: Option<Vec<u32>>,
     windows: Vec<Window>,
     space: u8,
+    capture: capture::Capture,
     next_id: WindowId,
     focused: Option<WindowId>,
     pointer: Point,
@@ -91,6 +94,7 @@ impl Desktop {
             wallpaper: None,
             windows: Vec::new(),
             space: 0,
+            capture: Default::default(),
             next_id: 1,
             focused: None,
             pointer: (-1, -1).into(),
@@ -317,6 +321,7 @@ impl Desktop {
             self.running &= !signed_in;
             return Ok(Vec::new());
         }
+        self.poll_capture();
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_preferences);
         let usable = self.usable();
         for _ in 0..MAX_PEERS {
@@ -847,6 +852,25 @@ impl Desktop {
                 _ => self.finish_switch(false),
             }
             return;
+        }
+        if self.shell.is_some()
+            && self.grab.is_none()
+            && modifiers.logo
+            && modifiers.shift
+            && !modifiers.ctrl
+            && !modifiers.alt
+        {
+            match key {
+                Key::Text('3' | '#') => {
+                    self.screenshot(false);
+                    return;
+                }
+                Key::Text('4' | '$') => {
+                    self.screenshot(true);
+                    return;
+                }
+                _ => {}
+            }
         }
         if self.shell.is_some()
             && self.grab.is_none()
