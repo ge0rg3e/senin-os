@@ -45,6 +45,7 @@ pub(crate) struct Peer {
     settings_client: bool,
     modes: bool,
     scaling: bool,
+    input: bool,
     regions: bool,
     last_settings: Option<Settings>,
     presented_serial: Option<u32>,
@@ -87,6 +88,7 @@ impl Peer {
             settings_client: false,
             modes: false,
             scaling: false,
+            input: false,
             regions: false,
             last_settings: None,
             presented_serial: None,
@@ -126,6 +128,9 @@ impl Peer {
     }
 
     pub fn update_settings(&mut self, mut settings: Settings) {
+        if !self.input {
+            settings.input = None;
+        }
         if !self.scaling {
             settings.display.scale = 0;
         }
@@ -164,7 +169,8 @@ impl Peer {
                         | SETTINGS_VERSION
                         | REGION_VERSION
                         | MODES_VERSION
-                        | SCALE_VERSION),
+                        | SCALE_VERSION
+                        | senin_display::INPUT_VERSION),
                     ),
                 ) => {
                     self.decorated = true;
@@ -172,6 +178,7 @@ impl Peer {
                     self.file_drop = version >= FILE_DROP_VERSION;
                     self.clipboard = version >= CLIPBOARD_VERSION;
                     self.settings_client = version >= SETTINGS_VERSION;
+                    self.input = version >= senin_display::INPUT_VERSION;
                     self.scaling = version >= SCALE_VERSION;
                     self.modes = version >= MODES_VERSION;
                     self.regions = version >= REGION_VERSION;
@@ -250,7 +257,9 @@ impl Peer {
                 {
                     action = Some(Action::Display(request));
                 }
-                (Some(_), Request::ChangeSetting(setting, value)) if self.settings_client => {
+                (Some(_), Request::ChangeSetting(setting, value))
+                    if self.settings_client && (self.input || setting.input_index().is_none()) =>
+                {
                     action = Some(Action::ChangeSetting(setting, value));
                 }
                 _ => return Err(io::ErrorKind::InvalidData.into()),

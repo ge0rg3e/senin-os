@@ -45,6 +45,8 @@ pub(crate) struct Desktop {
     pub refresh_hz: u16,
     pub physical_size: Option<(u16, u16)>,
     pub display_status: senin_display::DisplayStatus,
+    pub input_status: senin_display::InputSettings,
+    pub input_request: Option<(senin_display::Setting, u8)>,
     pub display_request: Option<senin_display::DisplayAction>,
     client_damage: Option<Rectangle>,
     socket: PathBuf,
@@ -78,6 +80,8 @@ impl Desktop {
             refresh_hz: 0,
             physical_size: None,
             display_status: Default::default(),
+            input_status: Default::default(),
+            input_request: None,
             display_request: None,
             client_damage: None,
             socket,
@@ -98,6 +102,14 @@ impl Desktop {
             activate_brave: None,
             close_brave: None,
         })
+    }
+
+    pub fn input_shell(&mut self) -> Option<&mut Shell> {
+        if self.greeter.is_some() {
+            None
+        } else {
+            self.shell.as_mut()
+        }
     }
 
     fn window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
@@ -318,7 +330,13 @@ impl Desktop {
                 }
                 PeerAction::ChangeSetting(setting, value) if self.focused == Some(id) => {
                     if let Some(shell) = &mut self.shell {
-                        shell.change_setting(setting, value);
+                        if setting.input_index().is_some() {
+                            if self.input_status.supports(setting) {
+                                self.input_request = Some((setting, value));
+                            }
+                        } else {
+                            shell.change_setting(setting, value);
+                        }
                         self.redraw = true;
                     }
                 }
@@ -333,6 +351,7 @@ impl Desktop {
         }
         settings.refresh_hz = self.refresh_hz;
         settings.display = self.display_status;
+        settings.input = Some(self.input_status);
         for window in &mut self.windows {
             window.peer.update_settings(settings);
         }

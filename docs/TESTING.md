@@ -1,5 +1,11 @@
 # Validation
 
+## Keyboard and mouse
+
+In an X11 session, open Keyboard & Mouse in Settings. Change the layout and type into search or Terminal. Check the Romanian standard layout with the left bracket key and the programmers layout with right Alt+A. Hold a letter with Key Repeat off and on. Verify that changing the layout still allows locking and unlocking the session. Log out and back in to check that the user preferences return.
+
+Test pointer speed with a relative mouse. Check natural scrolling in a long document and tap-to-click with a touchpad. Disconnect and reconnect a device to check capability detection and preference restoration. Check that the touchpad row is absent without a compatible device. Nested previews must leave host input devices unchanged.
+
 ## Display modes
 
 Open Settings and select Displays in a single-output X11 session. Controls appear only when the output reports alternatives. Verify a larger and a smaller resolution, including 1024 x 768 or below. Check that the desktop, dock and window controls fit the new output. Confirm that Revert and Escape restore the original mode. Close Settings during a preview and wait 15 seconds to verify automatic rollback. Choose Keep and wait another 15 seconds to verify the session retains the new mode.

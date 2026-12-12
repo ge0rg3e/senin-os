@@ -13,15 +13,17 @@ pub(super) enum Page {
     Appearance,
     Desktop,
     Displays,
+    Input,
 }
 
 impl Page {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Account,
         Self::General,
         Self::Appearance,
         Self::Desktop,
         Self::Displays,
+        Self::Input,
     ];
 
     pub fn title(self) -> &'static str {
@@ -31,6 +33,7 @@ impl Page {
             Self::Appearance => "Appearance",
             Self::Desktop => "Desktop & Dock",
             Self::Displays => "Displays",
+            Self::Input => "Keyboard & Mouse",
         }
     }
 
@@ -40,7 +43,7 @@ impl Page {
             Self::General => "contrast opaque transparency accessibility",
             Self::Appearance => "theme dark light reduced motion animations",
             Self::Desktop => "desktop icons dock clock time",
-            Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
+            Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
         }
     }
 }
@@ -52,6 +55,7 @@ pub(super) enum Target {
     Page(Page),
     Value(Setting, Option<u8>),
     Display(Mode),
+    Step(Setting, bool),
 }
 
 pub(super) struct Layout {
@@ -98,7 +102,15 @@ impl Layout {
         let inset = if width >= 600.0 { 26.0 } else { 14.0 };
         let x = side + inset;
         let w = width - x - inset;
+        let input = app.settings.input.unwrap_or_default();
+        let count = if input.supports(Setting::TapToClick) {
+            5
+        } else {
+            4
+        };
+        let row_height = ((height - 94.0) / count as f32).clamp(38.0, 56.0);
         let h = match app.page {
+            Page::Input => count as f32 * row_height,
             Page::Appearance => 135.0,
             Page::Account => 165.0,
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
@@ -112,6 +124,35 @@ impl Layout {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
             };
             match app.page {
+                Page::Input => {
+                    for (i, key) in Setting::INPUT.into_iter().enumerate() {
+                        if !input.supports(key) {
+                            continue;
+                        }
+                        let y = 63.0 + i as f32 * row_height;
+                        if matches!(key, Setting::Layout | Setting::PointerSpeed) {
+                            for (idx, up) in [false, true].into_iter().enumerate() {
+                                if key == Setting::PointerSpeed
+                                    && input.get(key) == if up { 10 } else { 0 }
+                                {
+                                    continue;
+                                }
+                                controls.push((
+                                    Target::Step(key, up),
+                                    Area::new(
+                                        x + w - 85.0 + idx as f32 * 38.0,
+                                        y + (row_height - 28.0) * 0.5,
+                                        32.0,
+                                        28.0,
+                                    ),
+                                ));
+                            }
+                        } else {
+                            controls
+                                .push((Target::Value(key, None), Area::new(x, y, w, row_height)));
+                        }
+                    }
+                }
                 Page::Appearance => {
                     toggle(Setting::ReducedMotion, 141.0, 57.0);
                     let chip = theme_chip_width(w);
@@ -242,8 +283,10 @@ impl Layout {
 
     pub fn hover(&self, app: &App, point: (f32, f32)) -> Option<Target> {
         self.hit(point).filter(|target| {
-            matches!(target, Target::Page(_) | Target::Display(_))
-                || Some(*target) == app.pressed
+            matches!(
+                target,
+                Target::Page(_) | Target::Display(_) | Target::Step(..)
+            ) || Some(*target) == app.pressed
                 || Some(*target) == app.focus
         })
     }
@@ -564,6 +607,45 @@ fn pane(
                 "Show 24-hour time in the dock.",
             );
         }
+        Page::Input => {
+            let input = app.settings.input.unwrap_or_default();
+            let count = if input.supports(Setting::TapToClick) {
+                5
+            } else {
+                4
+            };
+            let h = card.h / count as f32;
+            let speed = match input.get(Setting::PointerSpeed) {
+                5 => "Default".to_owned(),
+                value => format!("{:+}%", (i32::from(value) - 5) * 20),
+            };
+            let layout = senin_display::LAYOUTS[usize::from(input.get(Setting::Layout))].0;
+            let rows = [
+                ("Keyboard Layout", layout),
+                ("Key Repeat", "Repeat a key while held down."),
+                ("Pointer Speed", &speed),
+                ("Natural Scrolling", "Move content with the scroll gesture."),
+                ("Tap to Click", "Tap the touchpad to click."),
+            ];
+            for (i, (title, detail)) in rows.into_iter().take(count).enumerate() {
+                let key = Setting::INPUT[i];
+                let top = i as f32 * h;
+                if i > 0 {
+                    divider(canvas, palette, row(top, 0.0));
+                }
+                let reserve = if matches!(key, Setting::Layout | Setting::PointerSpeed) {
+                    80.0
+                } else {
+                    54.0
+                };
+                let detail = if input.supports(key) {
+                    detail
+                } else {
+                    "Unavailable on this device"
+                };
+                label(canvas, palette, row(top, h), reserve, title, detail);
+            }
+        }
         Page::Displays => {
             let display = app.settings.display;
             let resolution = if app.settings.width == 0 {
@@ -657,14 +739,18 @@ fn pane(
         }
     }
     for &(target, bounds) in &layout.controls {
-        if let Target::Display(action) = target {
-            let primary = action == Mode::Keep;
-            let name = match action {
-                Mode::Keep => "Keep",
-                Mode::Revert => "Revert",
-                Mode::ScaleDown | Mode::Smaller | Mode::Slower => "-",
-                Mode::ScaleUp | Mode::Larger | Mode::Faster => "+",
-            };
+        let button = match target {
+            Target::Display(Mode::Keep) => Some("Keep"),
+            Target::Display(Mode::Revert) => Some("Revert"),
+            Target::Display(Mode::ScaleDown | Mode::Smaller | Mode::Slower)
+            | Target::Step(Setting::PointerSpeed, false) => Some("-"),
+            Target::Display(_) | Target::Step(Setting::PointerSpeed, true) => Some("+"),
+            Target::Step(_, true) => Some("\u{203a}"),
+            Target::Step(_, false) => Some("\u{2039}"),
+            _ => None,
+        };
+        if let Some(name) = button {
+            let primary = target == Target::Display(Mode::Keep);
             canvas.fill(
                 bounds,
                 7.0,
@@ -682,7 +768,11 @@ fn pane(
             canvas.text(
                 bounds,
                 name,
-                if name.len() == 1 { 17.0 } else { 12.0 },
+                if name.chars().count() == 1 {
+                    17.0
+                } else {
+                    12.0
+                },
                 if primary { 0xffffff } else { palette.text },
                 true,
                 true,
@@ -745,6 +835,8 @@ fn pane(
         Some("Session settings are unavailable.")
     } else if app.page == Page::Displays && app.settings.display.failed {
         Some("Could not change the display mode.")
+    } else if app.page == Page::Input && app.settings.input.is_some_and(|input| input.failed) {
+        Some("Could not apply the input setting.")
     } else if app.settings.save_error {
         Some("Settings could not be saved.")
     } else {

@@ -151,6 +151,21 @@ impl App {
                 }
                 self.show(page);
             }
+            Target::Step(key, up) if self.settings.available => {
+                let current = self.settings.get(key);
+                let value = if key == Setting::Layout {
+                    let n = senin_display::LAYOUTS.len() as u8;
+                    (current + if up { 1 } else { n - 1 }) % n
+                } else if up {
+                    current.saturating_add(1).min(10)
+                } else {
+                    current.saturating_sub(1)
+                };
+                if current != value {
+                    senin_display::change_setting(stream, key, value)?;
+                }
+                self.focus = Some(target);
+            }
             Target::Display(action) if self.settings.available => {
                 action.send(stream)?;
                 self.focus = Some(target);
@@ -158,7 +173,9 @@ impl App {
             Target::Value(setting, value) if self.settings.available => {
                 let value = value.unwrap_or_else(|| 1 - self.settings.get(setting));
                 if self.settings.get(setting) != value {
-                    self.animated_setting = pointer.then_some(setting);
+                    self.animated_setting = (pointer
+                        && !matches!(setting, Setting::Layout | Setting::PointerSpeed))
+                    .then_some(setting);
                     senin_display::change_setting(stream, setting, value)?;
                 }
                 self.focus = Some(target);
@@ -380,7 +397,7 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
-    senin_display::hello_with_modes(&mut stream)?;
+    senin_display::hello_with_input(&mut stream)?;
     senin_display::title(&mut stream, "Settings")?;
     let mut reader = stream.try_clone()?;
     let (sender, events) = mpsc::sync_channel(64);

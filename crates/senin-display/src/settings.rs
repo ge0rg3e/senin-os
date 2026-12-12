@@ -2,6 +2,65 @@ use std::io::{self, Write};
 
 use crate::{header, invalid};
 
+pub const INPUT_VERSION: u32 = 10;
+pub const LAYOUTS: [(&str, &str, &str); 8] = [
+    ("English (US)", "us", ""),
+    ("English (UK)", "gb", ""),
+    ("Romanian", "ro", "std"),
+    ("Romanian (Programmers)", "ro", ""),
+    ("German", "de", "nodeadkeys"),
+    ("French", "fr", "nodeadkeys"),
+    ("Spanish", "es", "nodeadkeys"),
+    ("Italian", "it", ""),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputSettings {
+    values: [u8; 5],
+    mask: u8,
+    pub failed: bool,
+}
+impl Default for InputSettings {
+    fn default() -> Self {
+        Self {
+            values: [0, 1, 5, 0, 0],
+            mask: 0,
+            failed: false,
+        }
+    }
+}
+impl InputSettings {
+    pub fn supports(self, setting: Setting) -> bool {
+        setting
+            .input_index()
+            .is_some_and(|i| self.mask & (1 << i) != 0)
+    }
+    pub fn get(self, setting: Setting) -> u8 {
+        setting.input_index().map_or(0, |i| self.values[i])
+    }
+    pub fn set(&mut self, setting: Setting, value: u8) {
+        if let Some(i) = setting.input_index().filter(|_| setting.accepts(value)) {
+            self.values[i] = value;
+            self.mask |= 1 << i;
+        }
+    }
+    fn decode(bytes: &[u8]) -> io::Result<Self> {
+        let mut input = Self::default();
+        if bytes[5] & !63 != 0 {
+            return Err(invalid());
+        }
+        for (i, key) in Setting::INPUT.into_iter().enumerate() {
+            if !key.accepts(bytes[i]) {
+                return Err(invalid());
+            }
+            input.values[i] = bytes[i];
+        }
+        input.mask = bytes[5] & 31;
+        input.failed = bytes[5] & 32 != 0;
+        Ok(input)
+    }
+}
+
 pub const SCALE_VERSION: u32 = 9;
 pub const MODES_VERSION: u32 = 8;
 
@@ -49,9 +108,9 @@ impl DisplayAction {
     }
 }
 
-pub fn hello_with_modes(stream: &mut impl Write) -> io::Result<()> {
+pub fn hello_with_input(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
-    stream.write_all(&SCALE_VERSION.to_le_bytes())
+    stream.write_all(&INPUT_VERSION.to_le_bytes())
 }
 
 pub const SETTINGS_VERSION: u32 = 6;
@@ -65,10 +124,28 @@ pub enum Setting {
     HighContrast,
     HideDesktopItems,
     Clock24Hour,
+    Layout = 8,
+    KeyRepeat,
+    PointerSpeed,
+    NaturalScroll,
+    TapToClick,
 }
 
 impl Setting {
+    pub const INPUT: [Self; 5] = [
+        Self::Layout,
+        Self::KeyRepeat,
+        Self::PointerSpeed,
+        Self::NaturalScroll,
+        Self::TapToClick,
+    ];
+    pub fn input_index(self) -> Option<usize> {
+        (self as usize).checked_sub(Self::Layout as usize)
+    }
     pub(crate) fn decode(value: u8) -> Option<Self> {
+        if value >= 8 {
+            return Self::INPUT.get(usize::from(value - 8)).copied();
+        }
         [
             Self::LightTheme,
             Self::ReducedMotion,
@@ -82,7 +159,11 @@ impl Setting {
     }
 
     pub fn accepts(self, value: u8) -> bool {
-        value <= 1
+        match self {
+            Self::Layout => usize::from(value) < LAYOUTS.len(),
+            Self::PointerSpeed => value <= 10,
+            _ => value <= 1,
+        }
     }
 
     fn bit(self) -> u8 {
@@ -97,6 +178,7 @@ pub struct Settings {
     pub height: u16,
     pub refresh_hz: u16,
     pub display: DisplayStatus,
+    pub input: Option<InputSettings>,
     pub available: bool,
     pub save_error: bool,
 }
@@ -123,11 +205,20 @@ impl Settings {
     }
 
     pub fn get(self, setting: Setting) -> u8 {
+        if setting.input_index().is_some() {
+            return self.input.unwrap_or_default().get(setting);
+        }
         u8::from(self.flags & setting.bit() != 0)
     }
 
     pub fn set(&mut self, setting: Setting, value: u8) {
         if !setting.accepts(value) {
+            return;
+        }
+        if setting.input_index().is_some() {
+            self.input
+                .get_or_insert_with(Default::default)
+                .set(setting, value);
             return;
         }
         let bit = setting.bit();
@@ -147,6 +238,10 @@ impl Settings {
         for value in [self.width, self.height, self.refresh_hz] {
             bytes.extend(value.to_le_bytes());
         }
+        if let Some(input) = self.input {
+            bytes.extend(input.values);
+            bytes.push(input.mask | (u8::from(input.failed) << 5));
+        }
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> io::Result<Self> {
@@ -158,6 +253,11 @@ impl Settings {
         }
         Ok(Self {
             flags: flags & 0x3f,
+            input: if bytes.len() == 15 {
+                Some(InputSettings::decode(&bytes[9..])?)
+            } else {
+                None
+            },
             display: DisplayStatus {
                 scale,
                 resolution: status & 4 != 0,
@@ -192,6 +292,20 @@ mod tests {
     use super::*;
     use crate::{Event, Request, RequestReader};
 
+    #[test]
+    fn validates_input_snapshot() {
+        let mut settings = Settings::default();
+        settings.set(Setting::Layout, 2);
+        settings.set(Setting::PointerSpeed, 10);
+        settings.set(Setting::PointerSpeed, 11);
+        assert_eq!(settings.get(Setting::PointerSpeed), 10);
+        let mut bytes = Event::Settings(settings).encode();
+        assert!(
+            matches!(Event::read_from(&mut bytes.as_slice()),Ok(Event::Settings(s)) if s==settings)
+        );
+        bytes[14] = 255;
+        assert!(Event::read_from(&mut bytes.as_slice()).is_err());
+    }
     #[test]
     fn validates_display_actions() {
         let mut bytes = Vec::new();

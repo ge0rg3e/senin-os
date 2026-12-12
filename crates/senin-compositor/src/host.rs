@@ -23,6 +23,7 @@ mod clipboard;
 mod compat;
 mod egl;
 mod gpu;
+mod input;
 mod modes;
 mod overlay;
 pub(crate) mod present;
@@ -44,6 +45,7 @@ pub(crate) struct Host {
     keysyms: Vec<u32>,
     randr: bool,
     modes: Option<modes::Modes>,
+    input: Option<input::Devices>,
     gpu: Option<gpu::Renderer>,
     brave_updates: Option<Receiver<compat::Windows>>,
     clipboard: clipboard::Clipboard,
@@ -201,6 +203,7 @@ impl Host {
             keysyms_per_code: 0,
             keysyms: Vec::new(),
             randr: false,
+            input: None,
             modes: session.then(modes::Modes::default),
             gpu,
             brave_updates: None,
@@ -352,6 +355,12 @@ impl Host {
     }
 
     pub fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
+        if self.modes.is_some() && desktop.input_shell().is_some() {
+            let input = self.input.get_or_insert_with(input::Devices::default);
+            if input.update(&self.connection, self.root, desktop) {
+                self.refresh_keys()?;
+            }
+        }
         if let Some(windows) = self
             .brave_updates
             .as_ref()
@@ -466,6 +475,11 @@ impl Host {
                         desktop.key(key, modifiers);
                     }
                 }
+                Event::XinputHierarchy(_) => {
+                    if let Some(devices) = &mut self.input {
+                        devices.changed = true;
+                    }
+                }
                 Event::MappingNotify(_) => self.refresh_keys()?,
                 Event::Error(error) => return Err(format!("X11 request failed: {error:?}").into()),
                 _ => {}
@@ -542,6 +556,13 @@ impl Host {
         let offset =
             usize::from(event.detail.checked_sub(self.min_keycode)?) * self.keysyms_per_code;
         let group = self.keysyms.get(offset..offset + self.keysyms_per_code)?;
+        let group = if event.state.contains(KeyButMask::MOD5)
+            && group.get(4).is_some_and(|&key| key != 0)
+        {
+            &group[4..]
+        } else {
+            group
+        };
         let normal = *group.first()?;
         let modifiers = Modifiers {
             shift: event.state.contains(KeyButMask::SHIFT),
@@ -612,6 +633,9 @@ fn mode_hz(mode: &randr::ModeInfo) -> Option<f64> {
 
 fn text(symbol: u32) -> Option<char> {
     match symbol {
+        0x1e3 => Some('\u{103}'),
+        0x1c3 => Some('\u{102}'),
+        0x20ac => Some('\u{20ac}'),
         0x20..=0x7e | 0xa0..=0xff => char::from_u32(symbol),
         0x01000100..=0x0110ffff => char::from_u32(symbol & 0x00ff_ffff),
         _ => None,

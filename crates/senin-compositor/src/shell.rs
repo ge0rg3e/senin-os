@@ -515,6 +515,12 @@ impl Shell {
                     "appearance",
                     "theme",
                     "display",
+                    "keyboard",
+                    "mouse",
+                    "pointer",
+                    "touchpad",
+                    "scroll",
+                    "layout",
                     "account",
                     "reduced motion",
                 ]
@@ -697,6 +703,14 @@ impl Shell {
 
     pub fn reduce_motion(&self) -> bool {
         self.preferences.current.reduce_motion
+    }
+
+    pub fn saved_input(&self) -> senin_display::InputSettings {
+        self.preferences.current.input
+    }
+    pub fn save_input(&mut self, setting: senin_display::Setting, value: u8) {
+        self.preferences.current.input.set(setting, value);
+        self.preferences.enqueue_save();
     }
 
     pub fn settings(&self) -> senin_display::Settings {

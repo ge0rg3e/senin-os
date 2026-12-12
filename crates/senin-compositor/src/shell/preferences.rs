@@ -13,6 +13,7 @@ use senin_display::{Setting as SessionSetting, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Preferences {
+    pub input: senin_display::InputSettings,
     pub lock_minutes: u8,
     pub sleep_minutes: u8,
     pub reduce_motion: bool,
@@ -28,6 +29,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            input: Default::default(),
             lock_minutes: 10,
             sleep_minutes: 0,
             reduce_motion: false,
@@ -42,16 +44,24 @@ impl Default for Preferences {
     }
 }
 
+const INPUT_KEYS: [&str; 5] = [
+    "keyboard_layout",
+    "key_repeat",
+    "pointer_speed",
+    "natural_scroll",
+    "tap_to_click",
+];
 impl Preferences {
-    fn setting_mut(&mut self, setting: SessionSetting) -> &mut bool {
-        match setting {
+    fn setting_mut(&mut self, setting: SessionSetting) -> Option<&mut bool> {
+        Some(match setting {
             SessionSetting::LightTheme => &mut self.light_theme,
             SessionSetting::ReducedMotion => &mut self.reduce_motion,
             SessionSetting::OpaquePanels => &mut self.opaque_panels,
             SessionSetting::HighContrast => &mut self.high_contrast,
             SessionSetting::HideDesktopItems => &mut self.hide_desktop_items,
             SessionSetting::Clock24Hour => &mut self.clock_24_hour,
-        }
+            _ => return None,
+        })
     }
 
     fn parse(text: &str) -> Self {
@@ -62,6 +72,12 @@ impl Preferences {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
+            if let Some(i) = INPUT_KEYS.iter().position(|&name| key == name) {
+                if let Ok(value) = value.trim().parse() {
+                    settings.input.set(SessionSetting::INPUT[i], value);
+                }
+                continue;
+            }
             if key == "unpinned_apps" {
                 if let Ok(value) = value.trim().parse() {
                     pins = value;
@@ -126,6 +142,11 @@ impl Preferences {
     }
 
     fn write(self, file: &mut File) -> io::Result<()> {
+        for (name, key) in INPUT_KEYS.into_iter().zip(SessionSetting::INPUT) {
+            if self.input.supports(key) {
+                writeln!(file, "{name}={}", self.input.get(key))?;
+            }
+        }
         writeln!(
             file,
             "lock_minutes={}\nsleep_minutes={}",
@@ -187,7 +208,10 @@ impl Store {
         if !setting.accepts(value) || self.settings().get(setting) == value {
             return false;
         }
-        *self.current.setting_mut(setting) = value != 0;
+        let Some(field) = self.current.setting_mut(setting) else {
+            return false;
+        };
+        *field = value != 0;
         self.enqueue_save();
         true
     }

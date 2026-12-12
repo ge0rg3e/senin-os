@@ -1,5 +1,13 @@
 # Engineering status
 
+## Keyboard and mouse
+
+Launch with `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-input`. The image depends on the senin-vm-unlock base disk.
+
+Settings uses protocol version 10. The X11 session uses setxkbmap for layout changes, X11 keyboard controls for repeat and XInput device properties for libinput preferences. The layout applies after sign-in. Per-user preferences survive logout. Nested and direct sessions leave these controls unavailable.
+
+QEMU verified Romanian and Romanian (Programmers) text input, key repeat, locking, login persistence and pointer speed with a hot-plugged USB mouse. The Terminal scrollback test verified both wheel directions. Tap-to-click still needs testing on a physical touchpad.
+
 ## Display mode and scale previews
 
 Launch with `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-scaling`. Keep `dist/senin-vm-unlock/senin.qcow2` in place as the backing disk.
