@@ -15,6 +15,7 @@ mod desktop_actions;
 mod desktop_files;
 mod dock_menu;
 mod hud;
+mod keyboard;
 mod launcher;
 pub(crate) use hud::SPACES;
 mod locker;
@@ -160,6 +161,8 @@ impl App {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Action {
+    Keyboard(usize),
+    Type(Key, bool),
     ToggleApps,
     ToggleQuick,
     Quick(quick::Change),
@@ -226,6 +229,7 @@ pub struct Shell {
     menu: Option<Image>,
     size: Size<i32>,
     tasks: Vec<Task>,
+    keyboard: keyboard::Keyboard,
     hud: Option<hud::Hud>,
     center: notifications::Center,
     launcher: Launcher,
@@ -306,6 +310,7 @@ impl Shell {
             menu: None,
             size: (0, 0).into(),
             tasks: Vec::new(),
+            keyboard: Default::default(),
             hud: None,
             center: notifications::Center::new(session),
             launcher: Launcher::default(),
@@ -327,6 +332,7 @@ impl Shell {
     }
 
     fn invalidate(&mut self) {
+        self.keyboard.image = None;
         self.center.image = None;
         self.quick_image = None;
         self.dock = None;
@@ -831,6 +837,7 @@ impl Shell {
 
     pub fn pointer_over(&self, size: Size<i32>, point: Point<f64>) -> bool {
         [
+            self.keyboard.bounds(size),
             self.center.bounds(size),
             Self::hud_panel(&self.hud, size).map(|p| p.bounds),
             self.dock_bounds(size),
@@ -847,6 +854,7 @@ impl Shell {
 
     pub fn panels_intersect(&self, size: Size, area: Rectangle) -> bool {
         [
+            self.keyboard.bounds(size),
             self.center.bounds(size),
             Self::hud_panel(&self.hud, size).map(|p| p.bounds),
             self.dock_bounds(size),
@@ -859,6 +867,13 @@ impl Shell {
     }
 
     fn action_at(&self, size: Size<i32>, point: Point<f64>) -> Option<Action> {
+        if let Some(bounds) = self
+            .keyboard
+            .bounds(size)
+            .filter(|b| b.to_f64().contains(point))
+        {
+            return self.keyboard.hit(bounds, point);
+        }
         if let Some(bounds) = self
             .quick_bounds(size)
             .filter(|b| b.to_f64().contains(point))
@@ -959,7 +974,9 @@ impl Shell {
 
     fn activate(&mut self, action: Action) -> Option<Action> {
         match action {
+            Action::Keyboard(index) => self.keyboard.activate(index),
             Action::ToggleQuick => {
+                self.keyboard = Default::default();
                 if self.launcher.open {
                     self.close_panels();
                 }
@@ -976,6 +993,7 @@ impl Shell {
                 None
             }
             Action::ToggleApps => {
+                self.keyboard = Default::default();
                 self.quick.close();
                 if self.launcher.open {
                     self.close_panels();
@@ -1146,6 +1164,15 @@ impl Shell {
             self.toggle_center();
             return Some(None);
         }
+        if modifiers.logo
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && matches!(key, Key::Text('k' | 'K'))
+        {
+            self.close_panels();
+            self.keyboard.toggle();
+            return Some(None);
+        }
         if self.center_key(key) {
             return Some(None);
         }
@@ -1256,6 +1283,7 @@ impl Shell {
         }
         self.launcher
             .fit(self.results().len(), Self::visible_rows(size));
+        self.draw_keyboard(size);
         self.draw_center(size);
         let mut panels = Vec::new();
         if let Some(dock) = self.dock_bounds(size) {
@@ -1323,6 +1351,7 @@ impl Shell {
                 });
             }
         }
+        panels.extend(self.keyboard.panel(size));
         panels.extend(self.center.panel(size));
         panels.extend(Self::hud_panel(&self.hud, size));
         panels

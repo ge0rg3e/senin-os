@@ -1,5 +1,7 @@
 # Debian VM preview
 
+Press **Super+K** to show the on-screen US keyboard. Click a key to type into the focused native app. Shift applies to the next key. Click Hide to dismiss it.
+
 Right-click an RGB JPEG in Files or on the desktop and choose **Set as Wallpaper**. Senin keeps a private copy up to 32 MiB. Right-click empty desktop space and choose **Reset Wallpaper** to restore the original.
 
 Choose a blue, purple, pink, orange or green accent in Appearance. Settings, Quick Settings, Notification Center and the window and desktop indicators share your selection.

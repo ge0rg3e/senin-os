@@ -134,6 +134,7 @@ impl Center {
 
 impl Shell {
     pub(super) fn toggle_center(&mut self) {
+        self.keyboard = Default::default();
         let open = !self.center.open;
         self.close_panels();
         self.center.open = open;

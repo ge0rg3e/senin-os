@@ -10,7 +10,7 @@ pub(super) struct Hud {
 
 impl Shell {
     pub(crate) fn showing_hud(&self) -> bool {
-        self.hud.is_some()
+        self.hud.is_some() || self.keyboard.bounds(self.size).is_some()
     }
 
     pub(super) fn expire_hud(&mut self) -> bool {

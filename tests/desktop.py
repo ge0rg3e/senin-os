@@ -154,6 +154,27 @@ def test_wallpaper(runtime):
     print("PASS custom JPEG wallpaper and reset")
 
 
+def test_keyboard(runtime):
+    from nested import mouse
+    with server(runtime, home=runtime, desktop=True) as (_, address, window), Client(address) as client:
+        client.send(1, struct.pack("<I", 1))
+        client.send(2, b"Keyboard")
+        client.frame(bytes([222, 110, 70, 255]))
+        until(lambda: bounds(window, 0xDE6E46), "focused window")
+        w, h, _ = capture(window)
+        x, y = w//2-352, h-275
+        run("xdotool", "key", "super+k")
+        until(lambda: capture(window)[2][y*w+x] != 0xDE6E46, "keyboard")
+        mouse(window, x,y+126,"click","1")
+        mouse(window, x,y+84,"click","1")
+        assert struct.unpack("<IB", client.event(21)) == (ord("A"), 1)
+        mouse(window, x,y+84,"click","1")
+        assert struct.unpack("<IB", client.event(21)) == (ord("a"), 0)
+        mouse(window, x+704,y+168,"click","1")
+        until(lambda: capture(window)[2][y*w+x] == 0xDE6E46, "keyboard dismissed")
+    print("PASS on-screen keyboard, Shift, preserved focus and Hide")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         test_spaces(pathlib.Path(name))
@@ -169,3 +190,5 @@ if __name__ == "__main__":
         test_dock(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_wallpaper(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_keyboard(pathlib.Path(name))

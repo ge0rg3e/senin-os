@@ -718,7 +718,14 @@ impl Desktop {
                     shell.request_power(action);
                 }
             }
-            Action::ToggleApps | Action::ToggleQuick | Action::Quick(_) => {}
+            Action::Type(key, shift) => self.key(
+                key,
+                Modifiers {
+                    shift,
+                    ..Default::default()
+                },
+            ),
+            Action::Keyboard(_) | Action::ToggleApps | Action::ToggleQuick | Action::Quick(_) => {}
         }
         self.redraw = true;
     }
