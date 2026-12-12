@@ -563,8 +563,13 @@ impl Desktop {
                     self.close(id);
                 }
             }
-            Action::LogOut => self.running = false,
-            Action::ToggleApps => {}
+            Action::Power(crate::shell::Power::Logout) => self.running = false,
+            Action::Power(action) => {
+                if let Some(shell) = &mut self.shell {
+                    shell.request_power(action);
+                }
+            }
+            Action::ToggleApps | Action::ToggleQuick | Action::Quick(_) => {}
         }
         self.redraw = true;
     }

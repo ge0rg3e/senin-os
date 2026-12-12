@@ -15,9 +15,13 @@ mod desktop_actions;
 mod desktop_files;
 mod dock_menu;
 mod launcher;
+mod locker;
 mod motion;
 mod palette;
+mod power;
 mod preferences;
+mod quick;
+pub(crate) use power::Power;
 
 pub(crate) use desktop::Clock;
 pub(crate) use desktop_actions::launch as launch_desktop_action;
@@ -154,13 +158,15 @@ impl App {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Action {
     ToggleApps,
+    ToggleQuick,
+    Quick(quick::Change),
     App(App),
     DockApp(App),
     Window(WindowId),
     ToggleWindow(WindowId),
     CycleWindows { backwards: bool },
     CloseFocused,
-    LogOut,
+    Power(Power),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -224,26 +230,33 @@ pub struct Shell {
     hover: Option<Action>,
     pressed: Option<Action>,
     captures_button: bool,
-    confirm_logout: bool,
+    locker: Option<locker::Locker>,
+    quick: quick::Quick,
+    quick_image: Option<Image>,
+    power: power::PowerMenu,
+}
+
+pub(crate) fn load_wallpaper(wallpaper: &Path) -> Result<Image, crate::Error> {
+    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(std::fs::read(wallpaper)?));
+    decoder.set_max_decoding_buffer_size(32 * 1024 * 1024);
+    decoder.scale(MAX_WIDTH as u16, MAX_HEIGHT as u16)?;
+    let rgb = decoder.decode()?;
+    let image = decoder.info().ok_or("wallpaper dimensions are missing")?;
+    if image.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
+        return Err("wallpaper must be an RGB JPEG".into());
+    }
+    let dimensions = (i32::from(image.width), i32::from(image.height));
+    let bgra: Vec<u8> = rgb
+        .chunks_exact(3)
+        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 255])
+        .collect();
+    Ok(Image::new(dimensions.into(), bgra))
 }
 
 impl Shell {
-    pub fn new(wallpaper: &Path) -> Result<Self, crate::Error> {
+    pub fn new(wallpaper: &Path, session: bool) -> Result<Self, crate::Error> {
         let font = Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?;
-        let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(std::fs::read(wallpaper)?));
-        decoder.set_max_decoding_buffer_size(32 * 1024 * 1024);
-        decoder.scale(MAX_WIDTH as u16, MAX_HEIGHT as u16)?;
-        let rgb = decoder.decode()?;
-        let image = decoder.info().ok_or("wallpaper dimensions are missing")?;
-        if image.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
-            return Err("wallpaper must be an RGB JPEG".into());
-        }
-        let dimensions = (i32::from(image.width), i32::from(image.height));
-        let bgra: Vec<u8> = rgb
-            .chunks_exact(3)
-            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 255])
-            .collect();
-        let wallpaper = Image::new(dimensions.into(), bgra);
+        let wallpaper = load_wallpaper(wallpaper)?;
         let brave_available =
             std::env::var_os("SENIN_X11_APPS").is_some() && Path::new(App::BRAVE).is_file();
         let preferences = Store::open();
@@ -281,11 +294,15 @@ impl Shell {
             hover: None,
             pressed: None,
             captures_button: false,
-            confirm_logout: false,
+            locker: None,
+            quick: quick::Quick::new(session),
+            quick_image: None,
+            power: power::PowerMenu::new(session),
         })
     }
 
     fn invalidate(&mut self) {
+        self.quick_image = None;
         self.dock = None;
         self.menu = None;
     }
@@ -419,7 +436,10 @@ impl Shell {
         );
         self.edge_reveal =
             !dragging && (edge.contains(pointer) || (self.edge_reveal && zone.contains(pointer)));
-        let holding = self.captures_button || self.dock_menu.is_some() || self.launcher.open;
+        let holding = self.captures_button
+            || self.dock_menu.is_some()
+            || self.launcher.open
+            || self.quick.open;
         let visible = !blocked || self.edge_reveal || holding;
         if self.dock_slide.showing() == visible {
             return false;
@@ -592,16 +612,81 @@ impl Shell {
         }
     }
 
+    pub fn enable_lock(&mut self, wallpaper: &Path) {
+        match locker::Locker::start(self, wallpaper) {
+            Ok(locker) => {
+                self.locker = Some(locker);
+                let current = self.preferences.current;
+                self.quick.timers = Some((current.lock_minutes, current.sleep_minutes));
+            }
+            Err(error) => tracing::warn!(%error,"screen locking is unavailable"),
+        }
+    }
+
+    fn poll_lock(&mut self) -> bool {
+        let (Some(locker), Some((lock, sleep))) = (&mut self.locker, self.quick.timers) else {
+            return false;
+        };
+        if !locker.active() {
+            self.locker = None;
+            self.quick.timers = None;
+            self.desktop_files
+                .notify("Screen locking is unavailable".into());
+            self.invalidate();
+            return true;
+        }
+        let current = &mut self.preferences.current;
+        if (lock, sleep) != (current.lock_minutes, current.sleep_minutes) {
+            current.lock_minutes = lock;
+            current.sleep_minutes = sleep;
+            self.preferences.enqueue_save();
+        }
+        match locker.poll(std::mem::take(&mut self.quick.lock_requested), lock, sleep) {
+            Ok((manual, suspend)) => {
+                if manual || suspend {
+                    self.close_panels();
+                }
+                if suspend && self.power.options.contains(&Power::Suspend) {
+                    self.request_power(Power::Suspend);
+                }
+                manual || suspend
+            }
+            Err(error) => {
+                tracing::warn!(%error,"could not update screen lock");
+                self.desktop_files
+                    .notify("Could not update screen lock".into());
+                true
+            }
+        }
+    }
+
     pub fn poll_preferences(&mut self) -> bool {
-        let mut changed = self.desktop_files.poll();
+        let lock_changed = self.poll_lock();
+        let (power_changed, error) = self.power.poll();
+        if power_changed {
+            self.invalidate();
+        }
+        if let Some(message) = error {
+            self.desktop_files.notify(message);
+        }
+        let mut changed = self.desktop_files.poll() || power_changed || lock_changed;
+        if self.quick.poll() {
+            self.invalidate();
+            changed = true;
+        }
         let now = Instant::now();
         if now >= self.clock_check {
             self.clock_check = now + std::time::Duration::from_secs(2);
+            if self.quick.refresh_battery() {
+                self.quick_image = None;
+                changed = true;
+            }
             let clock = Clock::now();
             let connected = desktop::network_connected();
             if self.clock != clock || self.network_connected != connected {
                 self.clock = clock;
                 self.network_connected = connected;
+                self.quick_image = None;
                 self.dock = None;
                 changed = true;
             }
@@ -646,25 +731,58 @@ impl Shell {
                     (tile, ROW_HEIGHT - 8).into(),
                 ),
                 label,
-                active: !self.launcher.power_selected && self.launcher.selected == index,
+                active: self.power.focus.is_none() && self.launcher.selected == index,
             })
-            .chain(std::iter::once(Control {
-                action: Action::LogOut,
-                bounds: Rectangle::new((panel.w - 166, panel.h - 46).into(), (150, 36).into()),
-                label: if self.confirm_logout {
-                    "Confirm log out"
+            .chain(self.power_controls(panel))
+            .collect()
+    }
+
+    pub fn request_power(&mut self, action: Power) {
+        self.power.run(action);
+    }
+
+    fn power_controls(&self, panel: Size) -> Vec<Control> {
+        let options = self.power.confirmation.as_slice();
+        let options = if options.is_empty() {
+            &self.power.options[..]
+        } else {
+            options
+        };
+        let width =
+            ((panel.w - 32) / options.len() as i32).min(if self.power.confirmation.is_some() {
+                212
+            } else {
+                150
+            });
+        let start = panel.w - 16 - width * options.len() as i32;
+        options
+            .iter()
+            .enumerate()
+            .map(|(i, &action)| Control {
+                action: Action::Power(action),
+                bounds: Rectangle::new(
+                    (start + i as i32 * width, panel.h - 46).into(),
+                    (width, 36).into(),
+                ),
+                label: if self.power.confirmation.is_some() {
+                    match action {
+                        Power::Suspend if self.locker.is_none() => {
+                            "Suspend without locking?".into()
+                        }
+                        _ => format!("Confirm {}", action.label().to_lowercase()),
+                    }
                 } else {
-                    "Log out"
-                }
-                .into(),
-                active: self.launcher.power_selected || self.confirm_logout,
-            }))
+                    action.label().into()
+                },
+                active: self.power.focus == Some(action),
+            })
             .collect()
     }
 
     pub fn pointer_over(&self, size: Size<i32>, point: Point<f64>) -> bool {
         [
             self.dock_bounds(size),
+            self.quick_bounds(size),
             self.launcher
                 .open
                 .then(|| self.panel_bounds(size))
@@ -676,13 +794,23 @@ impl Shell {
     }
 
     pub fn panels_intersect(&self, size: Size, area: Rectangle) -> bool {
-        [self.dock_bounds(size), self.visible_launcher(size)]
-            .into_iter()
-            .flatten()
-            .any(|panel| panel.intersection(area).is_some())
+        [
+            self.dock_bounds(size),
+            self.visible_launcher(size),
+            self.quick_bounds(size),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|panel| panel.intersection(area).is_some())
     }
 
     fn action_at(&self, size: Size<i32>, point: Point<f64>) -> Option<Action> {
+        if let Some(bounds) = self
+            .quick_bounds(size)
+            .filter(|b| b.to_f64().contains(point))
+        {
+            return self.quick_at(bounds, point);
+        }
         if let Some(bounds) = self
             .launcher
             .open
@@ -700,6 +828,9 @@ impl Shell {
         if !dock.to_f64().contains(point) {
             return None;
         }
+        if point.x >= f64::from(dock.loc.x + dock.size.w - INSET - TRAY_WIDTH) {
+            return Some(Action::ToggleQuick);
+        }
         self.dock_controls(size)
             .into_iter()
             .find(|item| item.bounds.to_f64().contains(point - dock.loc.to_f64()))
@@ -707,6 +838,10 @@ impl Shell {
     }
 
     pub fn motion(&mut self, size: Size<i32>, point: Point<f64>) -> bool {
+        if self.dragging_volume() {
+            self.drag_volume(size, point.x);
+            return true;
+        }
         if let Some(drag) = &mut self.dock_drag {
             let delta = point - drag.start;
             if drag.image.is_none() && delta.x.abs().max(delta.y.abs()) < 6.0 {
@@ -757,8 +892,9 @@ impl Shell {
     }
 
     fn close_panels(&mut self) {
+        self.quick.close();
         self.launcher.open = false;
-        self.confirm_logout = false;
+        self.power.reset();
         self.retarget_panel();
     }
 
@@ -768,11 +904,28 @@ impl Shell {
 
     fn activate(&mut self, action: Action) -> Option<Action> {
         match action {
+            Action::ToggleQuick => {
+                if self.launcher.open {
+                    self.close_panels();
+                }
+                self.quick.toggle();
+                if self.quick_bounds(self.size).is_none() {
+                    self.quick.close();
+                }
+                self.invalidate();
+                None
+            }
+            Action::Quick(change) => {
+                self.quick.apply(change);
+                self.invalidate();
+                None
+            }
             Action::ToggleApps => {
+                self.quick.close();
                 if self.launcher.open {
                     self.close_panels();
                 } else {
-                    self.confirm_logout = false;
+                    self.power.reset();
                     if !self.launcher_slide.active() {
                         self.launcher.close();
                     }
@@ -781,10 +934,12 @@ impl Shell {
                 }
                 None
             }
-            Action::LogOut if !self.confirm_logout => {
-                self.launcher.power_selected = true;
-                self.confirm_logout = true;
-                None
+            Action::Power(action) => {
+                if !self.power.select(action) {
+                    return None;
+                }
+                self.close_panels();
+                Some(Action::Power(action))
             }
             action => {
                 self.close_panels();
@@ -835,6 +990,9 @@ impl Shell {
                 }
             }
             self.pressed = action;
+            if self.dragging_volume() {
+                self.drag_volume(size, point.x);
+            }
             self.captures_button = over;
             if !over {
                 self.close_panels();
@@ -844,6 +1002,12 @@ impl Shell {
         }
         let consumed = self.captures_button;
         self.captures_button = false;
+        if self.dragging_volume() {
+            self.drag_volume(size, point.x);
+            self.pressed = None;
+            self.invalidate();
+            return (true, None);
+        }
         let original = self.pressed.take();
         if let Some(drag) = self.dock_drag.take().filter(|drag| drag.image.is_some()) {
             if let Some(Action::DockApp(target)) = action {
@@ -862,6 +1026,21 @@ impl Shell {
     }
 
     pub fn scroll(&mut self, size: Size<i32>, point: Point<f64>, amount: f64) -> bool {
+        if self
+            .quick_bounds(size)
+            .is_some_and(|b| b.to_f64().contains(point))
+        {
+            if matches!(
+                self.action_at(size, point),
+                Some(Action::Quick(quick::Change::Volume(_)))
+            ) {
+                self.quick.adjust_volume(amount < 0.);
+                self.invalidate();
+            } else {
+                self.quick_scroll(amount);
+            }
+            return true;
+        }
         if !self.launcher.open
             || !self
                 .panel_bounds(size)
@@ -908,6 +1087,20 @@ impl Shell {
         if !shell_visible {
             return None;
         }
+        if modifiers.logo
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && matches!(key, Key::Text('a' | 'A'))
+        {
+            return Some(self.activate(Action::ToggleQuick));
+        }
+        if self.quick.open {
+            self.invalidate();
+            if !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+                self.quick.key(key, modifiers.shift);
+            }
+            return Some(None);
+        }
         let shortcut = modifiers.ctrl
             && modifiers.shift
             && key == Key::Text(' ')
@@ -925,17 +1118,26 @@ impl Shell {
         self.invalidate();
         let allow_input = !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
         if key == Key::Named(NamedKey::Tab) && allow_input {
-            self.launcher.power_selected = !self.launcher.power_selected;
-            self.confirm_logout = false;
+            let enter = self.power.focus.is_none();
+            self.power.reset();
+            if enter {
+                self.power.focus = Some(Power::Logout);
+            }
             return Some(None);
         }
-        if self.launcher.power_selected
-            && allow_input
-            && matches!(key, Key::Named(NamedKey::Enter) | Key::Text(' '))
-        {
-            return Some(self.activate(Action::LogOut));
+        if let Some(action) = self.power.focus.filter(|_| allow_input) {
+            match key {
+                Key::Named(NamedKey::Enter) | Key::Text(' ') => {
+                    return Some(self.activate(Action::Power(action)));
+                }
+                Key::Named(NamedKey::Left | NamedKey::Right) => {
+                    self.power.step(key == Key::Named(NamedKey::Right));
+                    return Some(None);
+                }
+                _ => {}
+            }
         }
-        self.launcher.power_selected = false;
+        self.power.reset();
         let matches: Vec<_> = self
             .results()
             .into_iter()
@@ -947,9 +1149,6 @@ impl Shell {
             Self::visible_rows(self.size),
             !modifiers.ctrl && !modifiers.alt && !modifiers.logo,
         );
-        if key != Key::Named(NamedKey::Enter) {
-            self.confirm_logout = false;
-        }
         self.launcher
             .fit(self.results().len(), Self::visible_rows(self.size));
         Some(action.and_then(|action| self.activate(action)))
@@ -962,6 +1161,9 @@ impl Shell {
     pub fn panels(&mut self, size: Size<i32>) -> Vec<Panel<'_>> {
         if self.size != size {
             self.size = size;
+            if self.quick_bounds(size).is_none() {
+                self.quick.close();
+            }
             self.invalidate();
         }
         self.launcher
@@ -986,6 +1188,16 @@ impl Shell {
                 bounds,
                 image: self.menu.as_ref().unwrap(),
                 opacity: self.launcher_slide.opacity(),
+            });
+        }
+        if let Some(bounds) = self.quick_bounds(size) {
+            if self.quick_image.is_none() {
+                self.quick_image = Some(self.paint_quick(bounds.size));
+            }
+            panels.push(Panel {
+                bounds,
+                image: self.quick_image.as_ref().unwrap(),
+                opacity: 255,
             });
         }
         if (self.desktop_files.has_menu() || self.dock_menu_open()) && self.menu_fonts.is_none() {
@@ -1120,6 +1332,15 @@ impl Shell {
                 0,
                 self.panel_border(),
             );
+            if self.quick.open || self.hover == Some(Action::ToggleQuick) {
+                rounded(
+                    &mut pixels,
+                    width,
+                    Rectangle::new((status_x - 2, 7).into(), (TRAY_WIDTH, 40).into()),
+                    10,
+                    self.dock_material([56, 74, 93, 255]),
+                );
+            }
             if let Some(clock) = self.clock {
                 let line_height = 16;
                 let x = status_x + TRAY_ICON_WIDTH;
@@ -1190,20 +1411,26 @@ impl Shell {
                 rounded(&mut pixels, width, bounds, 10, color);
             }
             let artwork = assets::tile(&item.action, self.brave_icon.as_deref());
-            if item.action == Action::LogOut {
-                icon(
-                    &mut pixels,
-                    width,
-                    (x + 12, y + (h - 18) / 2),
-                    Icon::Power,
-                    self.dock_ink(AMBER),
-                );
+            if let Action::Power(action) = item.action {
+                let show_icon = action != Power::Suspend
+                    && w >= 140
+                    && (action == Power::Logout || self.power.confirmation.is_some());
+                if show_icon {
+                    icon(
+                        &mut pixels,
+                        width,
+                        (x + 12, y + (h - 18) / 2),
+                        Icon::Power,
+                        self.dock_ink(AMBER),
+                    );
+                }
+                let inset = if show_icon { 34 } else { 0 };
                 self.draw_label(
                     &mut pixels,
                     width,
-                    Rectangle::new((x + 42, y).into(), (w - 48, h).into()),
+                    Rectangle::new((x + inset, y).into(), (w - inset, h).into()),
                     &item.label,
-                    false,
+                    true,
                 );
             } else if menu {
                 let badge = (x + (w - 44) / 2, y + 10);

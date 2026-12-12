@@ -235,30 +235,47 @@ impl Host {
         canvas: &Canvas,
         destination: Point,
     ) -> Result<(), Error> {
-        let width = canvas.size.w as usize;
-        let available = self
-            .connection
-            .maximum_request_bytes()
-            .min(256 * 1024)
-            .saturating_sub(64);
-        let rows = available / (width * 4);
-        if rows == 0 {
-            return Err("X11 request limit is smaller than one output scanline".into());
-        }
-        for (index, stripe) in canvas.pixels.chunks(rows * width).enumerate() {
-            self.connection.put_image(
-                ImageFormat::Z_PIXMAP,
-                target,
-                self.gc,
-                width as u16,
-                (stripe.len() / width) as u16,
-                destination.x as i16,
-                (destination.y + (index * rows) as i32) as i16,
-                0,
-                self.depth,
-                bytemuck::cast_slice(stripe),
-            )?;
-        }
-        Ok(())
+        upload(
+            &self.connection,
+            self.gc,
+            self.depth,
+            target,
+            canvas,
+            destination,
+        )
     }
+}
+
+pub(crate) fn upload(
+    connection: &x11rb::rust_connection::RustConnection,
+    gc: u32,
+    depth: u8,
+    target: u32,
+    canvas: &Canvas,
+    destination: Point,
+) -> Result<(), Error> {
+    let width = canvas.size.w as usize;
+    let available = connection
+        .maximum_request_bytes()
+        .min(256 * 1024)
+        .saturating_sub(64);
+    let rows = available / (width * 4);
+    if rows == 0 {
+        return Err("X11 request limit is smaller than one output scanline".into());
+    }
+    for (index, stripe) in canvas.pixels.chunks(rows * width).enumerate() {
+        connection.put_image(
+            ImageFormat::Z_PIXMAP,
+            target,
+            gc,
+            width as u16,
+            (stripe.len() / width) as u16,
+            destination.x as i16,
+            (destination.y + (index * rows) as i32) as i16,
+            0,
+            depth,
+            bytemuck::cast_slice(stripe),
+        )?;
+    }
+    Ok(())
 }

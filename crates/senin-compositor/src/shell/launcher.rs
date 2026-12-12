@@ -7,7 +7,6 @@ pub(super) struct Launcher {
     pub query: String,
     pub selected: usize,
     pub offset: usize,
-    pub power_selected: bool,
 }
 
 impl Launcher {

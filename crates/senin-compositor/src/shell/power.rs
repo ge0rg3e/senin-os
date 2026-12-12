@@ -1,0 +1,176 @@
+use std::{
+    process::Command,
+    thread::{self, JoinHandle},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Power {
+    Logout,
+    Suspend,
+    Restart,
+    Shutdown,
+}
+
+impl Power {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Logout => "Log out",
+            Self::Suspend => "Suspend",
+            Self::Restart => "Restart",
+            Self::Shutdown => "Shut down",
+        }
+    }
+
+    fn method(self) -> &'static str {
+        match self {
+            Self::Logout => unreachable!("logout is local"),
+            Self::Suspend => "Suspend",
+            Self::Restart => "Reboot",
+            Self::Shutdown => "PowerOff",
+        }
+    }
+}
+
+fn login_manager() -> Command {
+    let mut command = Command::new("/usr/bin/busctl");
+    command.args([
+        "--system",
+        "--timeout=5s",
+        "--allow-interactive-authorization=no",
+        "call",
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+    ]);
+    command
+}
+
+fn available(mut allowed: impl FnMut(&str) -> bool) -> Vec<Power> {
+    let mut options = vec![Power::Logout];
+    for action in [Power::Suspend, Power::Restart, Power::Shutdown] {
+        if allowed(&format!("Can{}", action.method())) {
+            options.push(action);
+        }
+    }
+    options
+}
+
+pub(super) struct PowerMenu {
+    pub options: Vec<Power>,
+    pub focus: Option<Power>,
+    pub confirmation: Option<Power>,
+    probe: Option<JoinHandle<Vec<Power>>>,
+    request: Option<JoinHandle<Option<String>>>,
+}
+
+impl PowerMenu {
+    pub fn new(session: bool) -> Self {
+        Self {
+            options: vec![Power::Logout],
+            focus: None,
+            confirmation: None,
+            probe: session.then(|| {
+                thread::spawn(|| {
+                    available(|method| {
+                        login_manager().arg(method).output().is_ok_and(|out| {
+                            out.status.success() && out.stdout.trim_ascii() == br#"s "yes""#
+                        })
+                    })
+                })
+            }),
+            request: None,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.focus = None;
+        self.confirmation = None;
+    }
+
+    pub fn select(&mut self, action: Power) -> bool {
+        if !self.options.contains(&action) || self.request.is_some() {
+            return false;
+        }
+        self.focus = Some(action);
+        if self.confirmation == Some(action) {
+            self.reset();
+            return true;
+        }
+        self.confirmation = Some(action);
+        false
+    }
+
+    pub fn step(&mut self, forward: bool) {
+        let index = self
+            .options
+            .iter()
+            .position(|&a| Some(a) == self.focus)
+            .unwrap_or(0);
+        let len = self.options.len();
+        self.focus = Some(self.options[(index + if forward { 1 } else { len - 1 }) % len]);
+        self.confirmation = None;
+    }
+
+    pub fn run(&mut self, action: Power) {
+        self.request = Some(thread::spawn(move || {
+            // Let logind enforce permissions and inhibitors. Never prompt for privileges.
+            let result = login_manager()
+                .args([action.method(), "b", "false"])
+                .status();
+            (!result.is_ok_and(|status| status.success()))
+                .then(|| format!("{} request failed", action.label()))
+        }));
+    }
+
+    pub fn poll(&mut self) -> (bool, Option<String>) {
+        if self.probe.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Ok(options) = self.probe.take().unwrap().join() {
+                self.options = options;
+            }
+            return (true, None);
+        }
+        if self.request.as_ref().is_some_and(JoinHandle::is_finished) {
+            let error = self
+                .request
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Some("Power request failed".into()));
+            return (true, error);
+        }
+        (false, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_only_allows_logout() {
+        let mut menu = PowerMenu::new(false);
+        assert_eq!(menu.options, [Power::Logout]);
+        assert!(!menu.select(Power::Shutdown));
+        assert!(!menu.select(Power::Logout));
+        assert!(menu.select(Power::Logout));
+    }
+
+    #[test]
+    fn navigation_and_cancel_disarm_confirmation() {
+        let mut menu = PowerMenu::new(false);
+        menu.options = available(|name| matches!(name, "CanReboot" | "CanPowerOff"));
+        assert_eq!(
+            menu.options,
+            [Power::Logout, Power::Restart, Power::Shutdown]
+        );
+        assert!(!menu.select(Power::Logout));
+        menu.step(false);
+        assert_eq!(menu.focus, Some(Power::Shutdown));
+        assert_eq!(menu.confirmation, None);
+        assert!(!menu.select(Power::Shutdown));
+        menu.reset();
+        assert!(!menu.select(Power::Shutdown));
+        assert!(!menu.select(Power::Restart));
+        assert!(menu.select(Power::Restart));
+    }
+}

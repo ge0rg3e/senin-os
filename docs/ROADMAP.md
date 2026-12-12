@@ -19,4 +19,15 @@ The QEMU preview offers a basic `virtio_gpu` device and a VirGL mode. Testing ve
 3. Install onto a disposable virtual disk, detach the ISO and reboot into the installed session. Verify user files survive logout and reboot.
 4. Apply an OS update, reboot and repeat session and application checks before physical hardware trials.
 
-Later stages cover motion, productivity, accessibility, system integration and distribution.
+## Desktop feature plan
+
+The current Settings protocol covers light mode, reduced motion, opaque panels, high contrast, desktop item visibility, clock format and frame limit. Expand the native Rust shell and Settings app in these steps, using existing Linux services for device management and permissions.
+
+1. **Session controls** (implemented, QEMU resume issues under investigation). Offer logout and supported suspend, restart and shutdown actions in Start.
+2. **Quick Settings** (ALSA controls verified in QEMU, PipeWire and Wi-Fi pending). Click the network indicator or clock, or press Super+A. The panel controls volume, speaker and microphone mute, default PipeWire output, Wi-Fi radio and network selection. The ISO includes PipeWire and NetworkManager. The minimal VM uses ALSA and systemd-networkd.
+3. **Lock and power management**. Installed X11 sessions use xss-lock and XSecureLock with the Senin login form for password authentication and locking on sleep. Super+L, the Quick Settings lock action, wrong-password rejection and idle locking passed QEMU checks. Verify resume and physical battery and brightness controls. The direct backend still needs a locker.
+4. **Displays and input**. Add resolution, refresh rate, scaling, monitor arrangement and hotplug. Extend the single-output direct backend. Add keyboard layouts, shortcuts, pointer speed and touchpad preferences.
+5. **Window management**. Add edge snapping, keyboard tiling, workspaces and a visual window switcher. Test focus restoration with minimized and external windows.
+6. **Notifications and capture**. Support application notifications, history, Do Not Disturb, tray items, screenshots and screen recording.
+7. **Personalization and accessibility**. Add wallpaper selection, accent colors, dock preferences, text scaling, magnification, on-screen keyboard and screen reader support.
+8. **System integration**. Add Bluetooth pairing, removable drives and safe eject, printing, default apps, regional settings, user management and update controls.

@@ -2,6 +2,11 @@
 set -euo pipefail
 root=$(realpath "${1:?pass the Debian image root}")
 root=${root%/}
+helpers=$root/usr/libexec/xsecurelock
+install -d "$helpers"
+for name in auth_senin saver_senin; do
+    ln -sfn /usr/local/bin/senin-compositor "$helpers/$name"
+done
 
 install -d "$root/etc/xdg/senin" "$root/etc/xdg/gtk-3.0" "$root/etc/xdg/gtk-4.0"
 # Leave native shortcuts available to Senin and use Super+Tab for X11 windows.

@@ -24,7 +24,7 @@ mod compat;
 mod egl;
 mod gpu;
 mod overlay;
-mod present;
+pub(crate) mod present;
 use present::Presentation;
 
 const DEFAULT_HZ: f64 = 60.0;

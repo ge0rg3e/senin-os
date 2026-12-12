@@ -6,6 +6,8 @@ ffmpeg
 firefox-esr
 fonts-dejavu-core
 greetd
+xsecurelock
+xss-lock
 iproute2
 libegl1
 libegl-mesa0
@@ -18,6 +20,7 @@ network-manager
 openbox
 pipewire-audio
 plymouth
+polkitd
 sudo
 wpasupplicant
 x11-xkb-utils

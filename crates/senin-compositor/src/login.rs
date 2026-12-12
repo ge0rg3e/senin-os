@@ -1,4 +1,5 @@
 mod auth;
+pub(crate) mod unlock;
 
 use std::{
     fs,
@@ -26,7 +27,7 @@ struct Account {
     label: String,
 }
 
-fn accounts() -> Vec<Account> {
+fn accounts(only_uid: Option<u32>) -> Vec<Account> {
     let uid_min = fs::read_to_string("/etc/login.defs")
         .ok()
         .and_then(|text| {
@@ -45,7 +46,8 @@ fn accounts() -> Vec<Account> {
                 return None;
             };
             let uid = uid.parse::<u32>().ok()?;
-            if !(uid_min..65534).contains(&uid)
+            if only_uid.is_some_and(|id| id != uid)
+                || !(uid_min..65534).contains(&uid)
                 || shell.ends_with("/nologin")
                 || shell.ends_with("/false")
             {
@@ -122,27 +124,32 @@ pub(crate) struct Greeter {
     pressed: Option<Target>,
     clock: Option<Clock>,
     auth: Auth,
-    socket: PathBuf,
+    socket: Option<PathBuf>,
 }
 
 impl Greeter {
     pub fn new() -> Result<Self, Error> {
         let socket =
             PathBuf::from(std::env::var_os("GREETD_SOCK").ok_or("GREETD_SOCK is required")?);
-        let mut greeter = Self {
-            accounts: accounts(),
+        let mut greeter =
+            Self::with_auth(accounts(None), Auth::spawn(socket.clone()), Some(socket));
+        greeter.select();
+        Ok(greeter)
+    }
+
+    fn with_auth(accounts: Vec<Account>, auth: Auth, socket: Option<PathBuf>) -> Self {
+        Self {
+            accounts,
             selected: 0,
-            answer: Zeroizing::default(),
+            answer: Zeroizing::new(String::with_capacity(1028)),
             status: None,
             denied: false,
             focus: Target::Answer,
             pressed: None,
             clock: Clock::now(),
-            auth: Auth::spawn(socket.clone()),
+            auth,
             socket,
-        };
-        greeter.select();
-        Ok(greeter)
+        }
     }
 
     pub fn poll(&mut self) -> (bool, bool) {
@@ -189,7 +196,9 @@ impl Greeter {
                 self.focus = Target::Answer
             }
             Key::Named(NamedKey::Enter) => self.submit(),
-            Key::Named(NamedKey::Escape) => self.answer = Zeroizing::default(),
+            Key::Named(NamedKey::Escape) => {
+                self.answer = Zeroizing::new(String::with_capacity(1028))
+            }
             Key::Named(NamedKey::Backspace) if self.focus == Target::Answer => {
                 self.answer.pop();
             }
@@ -262,10 +271,13 @@ impl Greeter {
         };
         let command = Command::Select(account.username.clone());
         if let Err(failed) = self.auth.commands.send(command) {
-            self.auth = Auth::spawn(self.socket.clone());
+            self.auth = match &self.socket {
+                Some(path) => Auth::spawn(path.clone()),
+                None => unlock::auth(),
+            };
             let _ = self.auth.commands.send(failed.0);
         }
-        self.answer = Zeroizing::default();
+        self.answer = Zeroizing::new(String::with_capacity(1028));
         self.status = None;
     }
 
@@ -348,7 +360,7 @@ impl Reveal {
     pub fn new() -> Self {
         let username = std::env::var("USER").unwrap_or_default();
         Self {
-            account: accounts()
+            account: accounts(None)
                 .into_iter()
                 .find(|account| account.username == username),
             frame: None,

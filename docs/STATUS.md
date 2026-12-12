@@ -1,5 +1,27 @@
 # Engineering status
 
+## Shared login and lock screen
+
+Run `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-unlock` from the repository root. The X11 locker uses XSecureLock with Senin's login renderer and password field for the signed-in account. This preview supports password authentication only.
+
+In QEMU, the login and lock screens matched apart from the clock. Masked typing, wrong-password feedback, retry, arrow submission and Enter all passed. The open terminal remained available after unlocking. All 18 compositor tests passed in the guest.
+
+## Volume slider, lock screen and idle timers
+
+The preview in `dist/senin-vm-lock` passed an offline ext4 check, a QCOW2 check and a disk comparison. Launch it with `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-lock`. The updated compositor runs on the previous preview's Debian base with xss-lock and i3lock installed.
+
+In QEMU the connection label remained pixel-identical during and after a volume drag, four consecutive arrow key changes and reopening Quick Settings. The final level remained at 32%. The mute button and volume slider have separate hit areas.
+
+Super+L covered both the native desktop and a focused Brave window. The Quick Settings lock action and one-minute idle lock also worked. An incorrect password was rejected and the correct password restored the desktop. Both timer values persisted across logout. The one-minute sleep timer suspended the guest while locked. QEMU reported running after wake but the display stayed inactive. Automatic sleep defaults to Never. Locking defaults to ten minutes on installed X11 sessions. Physical battery and backlight controls still need hardware testing.
+
+## Quick Settings and session controls
+
+The Windows QEMU 10.2.0 test used a fresh overlay of the fast-login image with the updated Linux compositor and polkitd. The guest binary matched the host SHA-256. The standalone preview in `dist/senin-vm-quick-settings` passed an offline ext4 check before export, a QCOW2 check and a disk comparison after export. Launch it from this workspace with `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-quick-settings`.
+
+Super+A and the taskbar opened Quick Settings. With a virtual duplex HDA device, ALSA reported the volume changing from 73% to 78%, both playback and capture switching off, and both returning to their original states. The stock launcher uses an output-only device. Audible playback, physical microphone input, PipeWire output switching and Wi-Fi remain unverified.
+
+Cancelling a restart left the session running. Logout returned to the greeter. With software emulation, restart returned to the greeter and shutdown exited QEMU. WHPX exited with an unexpected VP exit code 4 during restart and wake. Software emulation entered suspend and QEMU reported running after wake, but the display stayed inactive. In a separate software login test the screen stayed black until a key was pressed. Suspend does not lock the session.
+
 ## Installation ISO
 
 The first `dist/iso/senin-amd64.iso` passed SHA-256 verification. QEMU booted the live desktop with UEFI Secure Boot firmware and displayed the Senin-branded graphical installer. A separate offline installation used guided partitioning on a blank virtual disk, installed BIOS GRUB, and created the requested user. The installed system booted without the ISO and the new account opened the graphical desktop.

@@ -1,5 +1,25 @@
 # Validation
 
+## Start session controls
+
+In a disposable logged-in VM, compare the Start footer with the actions allowed by logind for the signed-in user. Only actions that return `yes` at session startup should appear alongside Log out. Use Tab to focus Log out and Left or Right to cycle. Activate once, then press Escape and reopen Start to check cancellation. Confirm each supported action separately with Enter or a second click. In an installed X11 session, verify the lock on suspend and resume. The live ISO and direct backend lack an authenticated locker. Verify that failed requests leave the session running and show a notice.
+
+In a nested preview without `--session`, only Log out should appear. The nested power test exits the preview without issuing a machine power request.
+
+## Quick Settings
+
+The nested test opens the read-only preview from the taskbar and with **Super+A**. Escape and a click outside the panel should dismiss it without changing host devices.
+
+In a logged-in Linux session, use Tab or Up and Down to move focus and Enter to activate a control. Drag the slider or click the track. Left, Right and the mouse wheel adjust volume in five percent steps. Verify that consecutive changes settle at the requested level and the connection label stays visible. Check the separate speaker and microphone mute buttons against the actual audio devices. With two PipeWire outputs, select one and start a new audio stream. Repeat the volume check on an ALSA-only system with a Master mixer.
+
+On a test Wi-Fi adapter managed by NetworkManager, try the radio toggle and Refresh devices. Select a personal Wi-Fi network and enter the password, or leave it blank to try a saved connection. Escape should discard the password. Verify a failed connection leaves the panel usable. Check the connected network name after joining. Enterprise sign-in and hidden networks are outside this panel's scope.
+
+## Locking and power management
+
+In an installed X11 session, press **Super+L** or select **Lock screen** in Quick Settings. Check that the lock covers native and external applications. Compare the lock screen with login for the signed-in account, allowing for the clock and account selection. Verify the field accepts typing immediately and masks each character. Press Escape to clear it. Submit a wrong password with the arrow, check the error and retry with Enter. Lock again and unlock with the arrow. Verify the same windows remain open. Click either timer in Quick Settings to cycle through the durations and Never. Verify both timers survive a logout. Test idle lock and sleep separately on a disposable disk. Check for the lock screen after waking. On a laptop, verify the battery percentage, charging state and brightness controls against the physical device.
+
+## Workspace checks
+
 Run in the Senin workspace on Linux.
 
 ```sh

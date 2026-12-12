@@ -550,6 +550,34 @@ def test_dock_menu(runtime):
     print("PASS: dock custom action, unpin, running indicator, repin, close and reordered icons after restart")
 
 
+def test_quick_settings(runtime):
+    home = runtime / "quick-settings-home"
+    home.mkdir()
+    with server(runtime, home=home, desktop=True) as (process, _, window):
+        width, height, _ = capture(window)
+        center = width // 2
+        tray = (center + 115, height - 37)
+        mouse(window, *tray)
+        until(lambda: bounds(window, 0x384A5D), "status area hover")
+
+        def panel_strip():
+            pixels = capture(window)[2]
+            start = (height - 110) * width + center - 70
+            return pixels[start:start + 140].tobytes()
+
+        desktop = panel_strip()
+        mouse(window, *tray, "click", "1")
+        until(lambda: panel_strip() != desktop, "Quick Settings above the dock")
+        run("xdotool", "key", "Escape")
+        until(lambda: panel_strip() == desktop, "Escape dismisses Quick Settings")
+        run("xdotool", "key", "Super_L+a")
+        until(lambda: panel_strip() != desktop, "Quick Settings keyboard shortcut")
+        mouse(window, center, height // 2, "click", "1")
+        until(lambda: panel_strip() == desktop, "outside click dismisses Quick Settings")
+        assert process.poll() is None
+    print("PASS: Quick Settings opens by mouse and keyboard in a read-only preview")
+
+
 def test_start_power(runtime):
     home = runtime / "start-power-home"
     home.mkdir()
@@ -998,6 +1026,7 @@ if __name__ == "__main__":
         test_desktop_selection(runtime)
         test_desktop_inline(runtime)
         test_dock_menu(runtime)
+        test_quick_settings(runtime)
         test_start_power(runtime)
         test_x11_window_move(runtime)
         test_terminal(runtime)

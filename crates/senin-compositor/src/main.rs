@@ -82,6 +82,17 @@ pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a
 }
 
 fn main() -> Result<(), Error> {
+    // XSecureLock invokes these two installed helper names without desktop arguments.
+    let executable = std::env::args_os().next().map(PathBuf::from);
+    match executable
+        .as_deref()
+        .and_then(|path| path.file_name())
+        .and_then(OsStr::to_str)
+    {
+        Some("auth_senin") => return login::unlock::run(true),
+        Some("saver_senin") => return login::unlock::run(false),
+        _ => {}
+    }
     if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
         tracing_subscriber::fmt()
             .with_env_filter(env_filter)
@@ -121,9 +132,21 @@ fn main() -> Result<(), Error> {
     if direct {
         std::env::remove_var("SENIN_X11_APPS");
     }
-    let shell = wallpaper.as_deref().map(Shell::new).transpose()?;
+    let mut shell = wallpaper
+        .as_deref()
+        .map(|path| Shell::new(path, session && !greeter))
+        .transpose()?;
     let socket = DisplaySocket::open()?;
     let mut host = backend::open(direct, session)?;
+    if !direct
+        && session
+        && !greeter
+        && std::env::var("USER").is_ok_and(|user| user != "senin-live")
+    {
+        if let (Some(shell), Some(path)) = (&mut shell, wallpaper.as_deref()) {
+            shell.enable_lock(path);
+        }
+    }
     socket.report_renderer(host.renderer_name());
     let mut desktop = Desktop::new(socket.path.clone(), shell, host.size())?;
     if greeter {

@@ -13,6 +13,8 @@ use senin_display::{Setting as SessionSetting, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Preferences {
+    pub lock_minutes: u8,
+    pub sleep_minutes: u8,
     pub reduce_motion: bool,
     pub opaque_panels: bool,
     pub high_contrast: bool,
@@ -27,6 +29,8 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            lock_minutes: 10,
+            sleep_minutes: 0,
             reduce_motion: false,
             opaque_panels: false,
             high_contrast: false,
@@ -90,6 +94,16 @@ impl Preferences {
                 }
                 continue;
             }
+            if matches!(key, "lock_minutes" | "sleep_minutes") {
+                if let Ok(minutes @ (0 | 1 | 5 | 10 | 15 | 30 | 60)) = value.trim().parse::<u8>() {
+                    if key == "lock_minutes" {
+                        settings.lock_minutes = minutes;
+                    } else {
+                        settings.sleep_minutes = minutes;
+                    }
+                }
+                continue;
+            }
             if key == "frame_limit" {
                 if let Ok(value) = value.trim().parse::<u8>() {
                     if SessionSetting::FrameLimit.accepts(value) {
@@ -123,6 +137,11 @@ impl Preferences {
     }
 
     fn write(self, file: &mut File) -> io::Result<()> {
+        writeln!(
+            file,
+            "lock_minutes={}\nsleep_minutes={}",
+            self.lock_minutes, self.sleep_minutes
+        )?;
         writeln!(
             file,
             "reduce_motion={}\nopaque_panels={}\nhigh_contrast={}\nlight_theme={}\nhide_desktop_items={}\nclock_24_hour={}\nframe_limit={}\nunpinned_apps={}\ndock_order={}",
@@ -261,7 +280,7 @@ impl Store {
         self.enqueue_save();
     }
 
-    fn enqueue_save(&mut self) {
+    pub(super) fn enqueue_save(&mut self) {
         if self
             .sender
             .as_ref()
