@@ -29,6 +29,7 @@ pub(crate) struct Surface {
 }
 
 pub(crate) trait Scene {
+    fn magnify(&mut self, source: Rectangle, target: Rectangle);
     fn fill(&mut self, bounds: Rectangle, color: u32);
     fn fill_translucent(&mut self, bounds: Rectangle, color: u32, alpha: u8);
     fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8);
@@ -46,6 +47,12 @@ pub(crate) struct Canvas {
 }
 
 impl Scene for Canvas {
+    fn magnify(&mut self, source: Rectangle, target: Rectangle) {
+        let mut patch = Canvas::new(Size::default());
+        patch.copy_region_from(self, source);
+        self.resample(target, target, source.size, &patch.pixels);
+    }
+
     fn fill(&mut self, bounds: Rectangle, color: u32) {
         self.fill(bounds, color);
     }

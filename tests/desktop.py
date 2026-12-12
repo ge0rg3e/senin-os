@@ -175,6 +175,24 @@ def test_keyboard(runtime):
     print("PASS on-screen keyboard, Shift, preserved focus and Hide")
 
 
+def test_zoom(runtime):
+    from nested import mouse
+    with server(runtime, home=runtime, desktop=True) as (_, address, window), Client(address) as client:
+        client.send(1, struct.pack("<I", 1))
+        client.send(2, b"Zoom")
+        client.frame(bytes([222, 110, 70, 255]))
+        left, top, *_ = until(lambda: bounds(window, 0xDE6E46), "focused window")
+        w, h, _ = capture(window)
+        mouse(window, left+100, top+100)
+        run("xdotool", "key", "super+alt+z")
+        until(lambda: capture(window)[2][(h-50)*w+w-65] == 0xDE6E46, "magnified pixels")
+        mouse(window, w-1, h-1)
+        until(lambda: capture(window)[2][18*w+100] == 0xDCE9FE, "lens follows pointer")
+        run("xdotool", "key", "super+alt+z")
+        until(lambda: capture(window)[2][18*w+100] != 0xDCE9FE, "lens dismissed")
+    print("PASS magnification, pointer tracking and dismissal")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         test_spaces(pathlib.Path(name))
@@ -192,3 +210,5 @@ if __name__ == "__main__":
         test_wallpaper(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_keyboard(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_zoom(pathlib.Path(name))

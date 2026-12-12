@@ -1,5 +1,7 @@
 # Debian VM preview
 
+Press **Super+Alt+Z** to toggle a 2x magnifier. The lens follows the pointer and stays in the opposite corner of the native desktop.
+
 Press **Super+K** to show the on-screen US keyboard. Click a key to type into the focused native app. Shift applies to the next key. Click Hide to dismiss it.
 
 Right-click an RGB JPEG in Files or on the desktop and choose **Set as Wallpaper**. Senin keeps a private copy up to 32 MiB. Right-click empty desktop space and choose **Reset Wallpaper** to restore the original.

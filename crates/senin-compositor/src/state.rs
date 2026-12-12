@@ -56,6 +56,7 @@ pub(crate) struct Desktop {
     shell: Option<Shell>,
     wallpaper: Option<Vec<u32>>,
     windows: Vec<Window>,
+    magnifier: bool,
     space: u8,
     capture: capture::Capture,
     next_id: WindowId,
@@ -93,6 +94,7 @@ impl Desktop {
             shell,
             wallpaper: None,
             windows: Vec::new(),
+            magnifier: false,
             space: 0,
             capture: Default::default(),
             next_id: 1,
@@ -152,6 +154,7 @@ impl Desktop {
         matches!(self.grab, Some(Grab::Resize(..)))
     }
     pub fn advance_shell(&mut self, now: Instant) -> Option<Rectangle> {
+        self.redraw |= self.magnifier;
         let immediate = self.reduced_motion();
         let held = self.held_window();
         let cached = self.drag_window().map(|(id, _, _)| id);
@@ -188,6 +191,9 @@ impl Desktop {
     }
 
     pub fn drag_window(&self) -> Option<(WindowId, Rectangle, i32)> {
+        if self.magnifier {
+            return None;
+        }
         let Some(Grab::Move(
             id,
             MoveDrag {
@@ -870,6 +876,17 @@ impl Desktop {
         if self.shell.is_some()
             && self.grab.is_none()
             && modifiers.logo
+            && modifiers.alt
+            && !modifiers.ctrl
+            && matches!(key, Key::Text('z' | 'Z'))
+        {
+            self.magnifier = !self.magnifier;
+            self.redraw = true;
+            return;
+        }
+        if self.shell.is_some()
+            && self.grab.is_none()
+            && modifiers.logo
             && modifiers.shift
             && !modifiers.ctrl
             && !modifiers.alt
@@ -1188,6 +1205,7 @@ impl Desktop {
         if point == self.pointer {
             return;
         }
+        self.redraw |= self.magnifier;
         let old = self.pointer;
         self.pointer = point;
         if let Some(greeter) = &self.greeter {
@@ -1631,6 +1649,38 @@ impl Desktop {
                 self.output,
                 shell.reduce_motion(),
             );
+        }
+        if self.magnifier
+            && self.output.w >= 400
+            && self.output.h >= 240
+            && Rectangle::from_size(self.output).contains(self.pointer)
+        {
+            let x = (self.pointer.x - 80).clamp(0, self.output.w - 160);
+            let y = (self.pointer.y - 40).clamp(0, self.output.h - 80);
+            let left = if self.pointer.x < self.output.w / 2 {
+                self.output.w - 340
+            } else {
+                20
+            };
+            let top = if self.pointer.y < self.output.h / 2 {
+                self.output.h - 180
+            } else {
+                20
+            };
+            let source = Rectangle::new((x, y).into(), (160, 80).into());
+            let target = Rectangle::new((left, top).into(), (320, 160).into());
+            scene.magnify(source, target);
+            for (dx, dy, w, h) in [
+                (-2, -2, 324, 2),
+                (-2, 160, 324, 2),
+                (-2, 0, 2, 160),
+                (320, 0, 2, 160),
+            ] {
+                scene.fill(
+                    Rectangle::new((left + dx, top + dy).into(), (w, h).into()),
+                    0xdce9fe,
+                );
+            }
         }
         if self.recording() {
             scene.fill(Rectangle::new((12, 12).into(), (16, 16).into()), 0xffffff);

@@ -26,9 +26,11 @@ const FRAGMENT: &str = "
     uniform sampler2D pixels;
     uniform vec4 modulation;
     uniform float opaque;
+    uniform bool screenCopy;
     varying highp vec2 uv;
     void main() {
-        vec4 color = texture2D(pixels, uv).bgra;
+        vec4 color = texture2D(pixels, uv);
+        if (!screenCopy) color = color.bgra;
         color.a = max(color.a, opaque);
         gl_FragColor = color * modulation;
     }";
@@ -56,6 +58,9 @@ pub(super) struct Renderer {
     source: NativeUniformLocation,
     modulation: NativeUniformLocation,
     opaque: NativeUniformLocation,
+    screen_copy: NativeUniformLocation,
+    lens: NativeTexture,
+    viewport: Size,
     white: NativeTexture,
     textures: HashMap<Key, Texture>,
     frame: u64,
@@ -136,6 +141,8 @@ impl Renderer {
             gl.enable_vertex_attrib_array(0);
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            let screen_copy = uniform("screenCopy")?;
+            let lens = create_texture(&gl, true)?;
             let white = create_texture(&gl, false)?;
             upload(&gl, (1, 1).into(), &[255; 4], false);
             if gl.get_error() != glow::NO_ERROR {
@@ -153,6 +160,9 @@ impl Renderer {
                 source,
                 modulation,
                 opaque,
+                screen_copy,
+                lens,
+                viewport: Size::default(),
                 white,
                 textures: HashMap::new(),
                 frame: 0,
@@ -168,6 +178,7 @@ impl Renderer {
         self.output = desktop.output;
         self.frame += 1;
         let surface = self.egl.size()?;
+        self.viewport = surface;
         if surface.w == 0 || surface.h == 0 {
             return Ok(());
         }
@@ -292,6 +303,28 @@ impl Renderer {
 }
 
 impl Scene for Renderer {
+    fn magnify(&mut self, source: Rectangle, target: Rectangle) {
+        // EGL uses physical pixels and a bottom-left origin. The copied
+        // framebuffer already has RGB channel order, unlike client buffers.
+        let x = |n: i32| n * self.viewport.w / self.output.w;
+        let y = |n: i32| n * self.viewport.h / self.output.h;
+        let left = x(source.loc.x);
+        let bottom = y(self.output.h - source.loc.y - source.size.h);
+        let w = x(source.loc.x + source.size.w) - left;
+        let h = y(self.output.h - source.loc.y) - bottom;
+        if w < 1 || h < 1 {
+            return;
+        }
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.lens));
+            self.gl
+                .copy_tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB, left, bottom, w, h, 0);
+            self.gl.uniform_1_i32(Some(&self.screen_copy), 1);
+            self.quad(self.lens, target, [0., 1., 1., -1.], [1.; 4], true);
+            self.gl.uniform_1_i32(Some(&self.screen_copy), 0);
+        }
+    }
+
     fn fill(&mut self, bounds: Rectangle, color: u32) {
         let [_, r, g, b] = color.to_be_bytes();
         self.quad(
