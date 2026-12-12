@@ -233,10 +233,10 @@ fn applications(services: &Services) -> Vec<Item> {
 fn summary(app: &App, empty: bool) -> (&'static str, &'static str, &'static str) {
     if app.services.busy() {
         let title = match app.page {
-            Page::Bluetooth => "Checking Bluetoothâ€¦",
-            Page::Printers => "Checking print queuesâ€¦",
-            Page::Defaults => "Checking applicationsâ€¦",
-            _ => "Checking drivesâ€¦",
+            Page::Bluetooth => "Checking Bluetooth…",
+            Page::Printers => "Checking print queues…",
+            Page::Defaults => "Checking applications…",
+            _ => "Checking drives…",
         };
         return (title, "", "");
     }

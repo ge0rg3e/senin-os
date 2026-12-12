@@ -824,7 +824,7 @@ fn pane(
             let resolution = if app.settings.width == 0 {
                 "Unavailable".to_owned()
             } else {
-                format!("{} Ã— {}", app.settings.width, app.settings.height)
+                format!("{} × {}", app.settings.width, app.settings.height)
             };
             let refresh = if app.settings.refresh_hz == 0 {
                 "Unavailable".to_owned()
