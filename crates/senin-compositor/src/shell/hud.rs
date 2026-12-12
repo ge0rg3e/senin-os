@@ -1,10 +1,11 @@
-use super::{rounded, Image, Panel, Rectangle, Shell, Size, PANEL};
+use super::{assets, rounded, Action, Image, Panel, Rectangle, Shell, Size, WindowId, PANEL};
 use std::time::{Duration, Instant};
 
 pub(crate) const SPACES: u8 = 4;
 pub(super) struct Hud {
     image: Image,
-    until: Instant,
+    until: Option<Instant>,
+    selection: Option<WindowId>,
 }
 
 impl Shell {
@@ -14,7 +15,7 @@ impl Shell {
 
     pub(super) fn expire_hud(&mut self) -> bool {
         self.hud
-            .take_if(|hud| Instant::now() >= hud.until)
+            .take_if(|hud| hud.until.is_some_and(|deadline| Instant::now() >= deadline))
             .is_some()
     }
 
@@ -52,6 +53,88 @@ impl Shell {
         pixels
     }
 
+    pub(crate) fn selection(&self) -> Option<WindowId> {
+        self.hud.as_ref()?.selection
+    }
+
+    pub(crate) fn take_selection(&mut self) -> Option<WindowId> {
+        let id = self.selection()?;
+        self.hud = None;
+        Some(id)
+    }
+
+    pub(crate) fn cycle(&mut self, focused: Option<WindowId>, backwards: bool, output: Size) {
+        let Some(next) = self.next_window(self.selection().or(focused), backwards) else {
+            return;
+        };
+        let index = self
+            .tasks
+            .iter()
+            .position(|task| task.window == next)
+            .unwrap();
+        let count = self.tasks.len().min(((output.w - 40) / 72).max(1) as usize);
+        let start = index
+            .saturating_sub(count / 2)
+            .min(self.tasks.len() - count);
+        let w = 24 + count as i32 * 72;
+        let size = (w, 114).into();
+        let mut pixels = self.glass(size);
+        for (i, task) in self.tasks.iter().skip(start).take(count).enumerate() {
+            let x = 12 + i as i32 * 72;
+            if task.window == next {
+                rounded(
+                    &mut pixels,
+                    w,
+                    Rectangle::new((x + 3, 11).into(), (66, 66).into()),
+                    15,
+                    [53, 139, 255, 255],
+                );
+            }
+            if let Some(tile) = task
+                .app
+                .and_then(|app| assets::tile(&Action::App(app), self.brave_icon.as_deref()))
+            {
+                assets::draw(&mut pixels, w, x + 16, 24, assets::TILE_SIZE, tile);
+            } else {
+                assets::draw(
+                    &mut pixels,
+                    w,
+                    x + 26,
+                    34,
+                    assets::STATUS_SIZE,
+                    assets::LOGO,
+                );
+            }
+            if task.minimized {
+                rounded(
+                    &mut pixels,
+                    w,
+                    Rectangle::new((x + 29, 69).into(), (14, 3).into()),
+                    1,
+                    self.dock_ink([245; 4]),
+                );
+            }
+        }
+        let task = &self.tasks[index];
+        let title = if task.title.is_empty() {
+            task.app.map_or("Window", super::App::name)
+        } else {
+            &task.title
+        };
+        self.draw_label(
+            &mut pixels,
+            w,
+            Rectangle::new((10, 80).into(), (w - 20, 24).into()),
+            title,
+            true,
+        );
+        self.hud = Some(Hud {
+            image: Image::new(size, pixels),
+            until: None,
+            selection: Some(next),
+        });
+    }
+
     pub(crate) fn show_space(&mut self, current: u8) {
         let w = 18 + i32::from(SPACES) * 38;
         let size = (w, 76).into();
@@ -74,7 +157,8 @@ impl Shell {
         }
         self.hud = Some(Hud {
             image: Image::new(size, pixels),
-            until: Instant::now() + Duration::from_millis(850),
+            until: Some(Instant::now() + Duration::from_millis(850)),
+            selection: None,
         });
     }
 }

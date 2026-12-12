@@ -23,6 +23,26 @@ def test_spaces(runtime):
     print("PASS spaces, moving a window and preserving focus")
 
 
+def test_switcher(runtime):
+    with server(runtime, home=runtime, desktop=True) as (_, address, window), Client(address) as a, Client(address) as b:
+        for index, client in enumerate((a, b)):
+            client.send(1, struct.pack("<I", 1))
+            client.send(2, f"Window {index}".encode())
+            client.frame(bytes([222, 110, 70 + index, 255]))
+            until(lambda: bounds(window, 0xDE6E46 + index), "mapped window")
+        w, h, _ = capture(window)
+        sample = (h//2-13)*w+w//2-58
+        run("xdotool", "keydown", "alt", "key", "Tab")
+        until(lambda: capture(window)[2][sample] == 0x358BFF, "selected icon")
+        run("xdotool", "key", "Escape", "keyup", "alt", "key", "x")
+        assert struct.unpack("<IB", b.event(21)) == (ord("x"), 0)
+        run("xdotool", "key", "alt+Tab", "key", "y")
+        assert struct.unpack("<IB", a.event(21)) == (ord("y"), 0)
+    print("PASS switcher preview, cancel and selection")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         test_spaces(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_switcher(pathlib.Path(name))

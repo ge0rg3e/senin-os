@@ -121,7 +121,8 @@ impl Host {
                             | EventMask::POINTER_MOTION
                             | EventMask::BUTTON_PRESS
                             | EventMask::BUTTON_RELEASE
-                            | EventMask::KEY_PRESS,
+                            | EventMask::KEY_PRESS
+                            | EventMask::KEY_RELEASE,
                     ),
             )?
             .check()?;
@@ -471,6 +472,14 @@ impl Host {
                         event.root_y,
                     ));
                     desktop.button(false);
+                }
+                Event::KeyRelease(event) => {
+                    if let Some(code) = event.detail.checked_sub(self.min_keycode) {
+                        let offset = usize::from(code) * self.keysyms_per_code;
+                        if matches!(self.keysyms.get(offset), Some(0xffe9 | 0xffea)) {
+                            desktop.finish_switch(true);
+                        }
+                    }
                 }
                 Event::KeyPress(event) => {
                     if let Some((key, modifiers)) = self.key(event) {

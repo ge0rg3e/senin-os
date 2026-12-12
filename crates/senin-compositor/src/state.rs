@@ -691,12 +691,8 @@ impl Desktop {
             }
             Action::ToggleWindow(id) => self.focus(Some(id)),
             Action::CycleWindows { backwards } => {
-                let next = self
-                    .shell
-                    .as_ref()
-                    .and_then(|shell| shell.next_window(self.focused, backwards));
-                if next.is_some() {
-                    self.focus(next);
+                if let Some(shell) = &mut self.shell {
+                    shell.cycle(self.focused, backwards, self.output);
                 }
             }
             Action::CloseFocused => {
@@ -783,6 +779,15 @@ impl Desktop {
         true
     }
 
+    pub fn finish_switch(&mut self, accept: bool) {
+        if let Some(id) = self.shell.as_mut().and_then(Shell::take_selection) {
+            if accept {
+                self.focus(Some(id));
+            }
+            self.redraw = true;
+        }
+    }
+
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
         if matches!(self.grab, Some(Grab::Move(..))) {
             if key == Key::Named(NamedKey::Escape) {
@@ -828,6 +833,18 @@ impl Desktop {
                     shell.desktop_files.select(None);
                 }
                 self.redraw = true;
+            }
+            return;
+        }
+        if self.shell.as_ref().and_then(Shell::selection).is_some() {
+            match key {
+                Key::Named(NamedKey::Enter) => self.finish_switch(true),
+                Key::Named(NamedKey::Tab | NamedKey::Right | NamedKey::Left) => {
+                    self.apply(Action::CycleWindows {
+                        backwards: modifiers.shift || key == Key::Named(NamedKey::Left),
+                    });
+                }
+                _ => self.finish_switch(false),
             }
             return;
         }
@@ -1093,6 +1110,7 @@ impl Desktop {
     }
 
     pub fn leave(&mut self) {
+        self.finish_switch(false);
         self.cancel_move();
         if let Some(greeter) = &mut self.greeter {
             greeter.leave();
@@ -1207,6 +1225,7 @@ impl Desktop {
     }
 
     pub fn button(&mut self, pressed: bool) {
+        self.finish_switch(false);
         if let Some(greeter) = &mut self.greeter {
             greeter.button(self.output, self.pointer, pressed);
             self.redraw = true;

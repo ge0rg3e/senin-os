@@ -154,6 +154,9 @@ impl Direct {
                 Event::Keyboard(KeyboardEvent::Key(event)) => {
                     let pressed = event.key_state() == KeyState::Pressed;
                     if event.seat_key_count() == u32::from(pressed) {
+                        if !pressed && matches!(event.key(), 56 | 100) {
+                            desktop.finish_switch(true);
+                        }
                         match active.keyboard.key(event.key(), pressed) {
                             Some(Action::Key(key, mods)) => desktop.key(key, mods),
                             Some(Action::SwitchVt(vt)) => self.switch_vt(vt),
