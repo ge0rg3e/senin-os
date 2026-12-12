@@ -17,6 +17,7 @@ pub const CONTEXT_MENU_VERSION: u32 = 3;
 pub const FILE_DROP_VERSION: u32 = 4;
 pub const CLIPBOARD_VERSION: u32 = 5;
 pub const REGION_VERSION: u32 = 7;
+pub const ACCESSIBILITY_VERSION: u32 = 12;
 pub const MAX_DROP_BYTES: usize = 64 * 1024;
 pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 pub const MAX_WIDTH: u32 = 2560;
@@ -147,6 +148,7 @@ impl Region {
 #[derive(Debug)]
 pub enum Request<'a> {
     Hello(u32),
+    FocusLabel(&'a str),
     Title(&'a str),
     Present {
         serial: u32,
@@ -353,6 +355,7 @@ impl RequestReader {
                     5 => (1..=MAX_CLIPBOARD_BYTES).contains(&length),
                     6 => length == 0,
                     7 => length == 2,
+                    10 => length <= MAX_TITLE,
                     8 => {
                         (REGION_HEADER + 4..=MAX_PAYLOAD + REGION_HEADER - 4).contains(&length)
                             && length.is_multiple_of(4)
@@ -392,6 +395,9 @@ impl RequestReader {
         let bytes = &self.bytes[HEADER..self.filled];
         match self.bytes[0] {
             1 => Ok(Request::Hello(number(bytes)?)),
+            10 => Ok(Request::FocusLabel(
+                std::str::from_utf8(bytes).map_err(|_| invalid())?,
+            )),
             2 => Ok(Request::Title(
                 std::str::from_utf8(bytes).map_err(|_| invalid())?,
             )),
@@ -461,6 +467,51 @@ pub fn hello_clipboard(stream: &mut impl Write) -> io::Result<()> {
 pub fn hello_with_regions(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
     stream.write_all(&REGION_VERSION.to_le_bytes())
+}
+
+pub fn hello_accessible(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&ACCESSIBILITY_VERSION.to_le_bytes())
+}
+
+/// Send a short semantic description only while spoken feedback is enabled.
+/// Clients must never include secrets or password fields.
+#[derive(Default)]
+pub struct FocusLabel {
+    enabled: bool,
+    focused: bool,
+    last: String,
+}
+
+impl FocusLabel {
+    pub fn event(&mut self, event: &Event) {
+        match event {
+            Event::Focus(active) => self.focused = *active,
+            Event::Settings(s) => self.enabled = s.get(Setting::ScreenReader) != 0,
+            _ => {}
+        }
+        if !self.enabled || !self.focused {
+            self.last.clear();
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        stream: &mut impl Write,
+        describe: impl FnOnce() -> String,
+    ) -> io::Result<()> {
+        if !self.enabled || !self.focused {
+            return Ok(());
+        }
+        let mut label = describe();
+        label.truncate(label.floor_char_boundary(MAX_TITLE));
+        if label != self.last {
+            stream.write_all(&header(10, label.len()))?;
+            stream.write_all(label.as_bytes())?;
+            self.last = label;
+        }
+        Ok(())
+    }
 }
 
 pub fn copy_text(stream: &mut impl Write, text: &str) -> io::Result<()> {
@@ -547,6 +598,26 @@ fn invalid() -> io::Error {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn focus_labels_are_opt_in_bounded_and_deduplicated() {
+        let mut label = FocusLabel::default();
+        let mut bytes = vec![];
+        label.event(&Event::Focus(true));
+        label.update(&mut bytes, || panic!("disabled")).unwrap();
+        let mut settings = Settings::default();
+        settings.set(Setting::ScreenReader, 1);
+        label.event(&Event::Settings(settings));
+        for _ in 0..2 {
+            label.update(&mut bytes, || "€".repeat(100)).unwrap();
+        }
+        assert_eq!(bytes.len(), HEADER + 255);
+        label.event(&Event::Focus(false));
+        label.update(&mut bytes, || panic!("unfocused")).unwrap();
+        let mut reader = RequestReader::default();
+        assert!(reader.receive(&mut bytes.as_slice(), &mut 1024).unwrap());
+        assert!(matches!(reader.request(), Ok(Request::FocusLabel(text)) if text.len()==255));
+    }
 
     #[test]
     fn accepts_fragmented_frames_and_rejects_oversized_headers() {

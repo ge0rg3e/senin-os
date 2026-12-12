@@ -4,7 +4,7 @@
 
 | Client request | Opcode | Payload |
 | --- | ---: | --- |
-| Hello | 1 | `u32` protocol version. Send first. Version 1 uses server decorations, version 2 adds client decorations, version 3 adds context menu input, version 4 adds desktop file drops, version 5 adds the text clipboard, version 6 adds session settings, version 7 adds regional presentation, version 8 adds display modes, version 9 adds scaling, version 10 adds input settings and version 11 adds desktop preferences. |
+| Hello | 1 | `u32` protocol version. Send first. Version 1 uses server decorations, version 2 adds client decorations, version 3 adds context menu input, version 4 adds desktop file drops, version 5 adds the text clipboard, version 6 adds session settings, version 7 adds regional presentation, version 8 adds display modes, version 9 adds scaling, version 10 adds input settings and version 11 adds desktop preferences. Version 12 adds spoken feedback. |
 | Title | 2 | 1 to 256 bytes of UTF-8 |
 | Present | 3 | `u32` configure serial followed by exactly `width × height × 4` bytes of row-major RGBA8 pixels. The server treats client content as opaque. |
 | Window | 4 | Version 2 and later. One byte for Move (1), Minimize (2), Toggle maximize (3) or Close (4). |
@@ -13,6 +13,7 @@
 | Change setting | 7 | Version 6 and later. `u8` setting identifier and `u8` value. The server applies changes from the focused client. |
 | Present region | 8 | Version 7 and later. `u32` configure serial, then `u16` x, y, width and height, followed by packed RGBA8 rows for the region. |
 | Display action | 9 | Version 8 and later. One byte selects smaller resolution (0), larger resolution (1), lower rate (2), higher rate (3), Keep (4) or Revert (5). Version 9 adds scale down (6) and scale up (7). Only the focused client may request changes. |
+| Focus label | 10 | Version 12. Up to 256 bytes of UTF-8 describing the focused control. Empty clears the label. Send only when focused with Screen Reader enabled. Never include secret input. |
 
 | Server event | Opcode | Payload |
 | --- | ---: | --- |
@@ -38,7 +39,7 @@ Files uses `hello_file_drop` to receive paths when the user ends a drag from the
 
 A client using `hello_clipboard` can copy and request text while focused. Text copied from a native client remains available for the session after the window closes. In the packaged desktop, the server exchanges text with the X11 `CLIPBOARD` selection. Paste events are sent only to the client that requested them while it still has focus.
 
-Settings receives the current snapshot and subsequent updates in protocol version 6 and later. The setting identifiers 1 through 6 correspond to the light theme, reduced motion, opaque panels, high contrast, hidden desktop items, and the 24-hour clock. They accept 0 or 1 and map to preference bits 0 through 5. Identifier 7 is retired. The compositor follows output timing automatically. Status bit 0 indicates that the shell is available. Bit 1 indicates a persistence error. From version 8, status bits 2 and 3 announce resolution and refresh rate choices. Bits 4 through 7 give the remaining preview time in seconds. Preference bit 6 reports a display change error. Version 9 uses 25 percentage point scale steps from 100 through 200. Reported mode dimensions are physical pixels, while window and pointer coordinates use logical pixels.
+Settings receives the current snapshot and subsequent updates in protocol version 6 and later. The setting identifiers 1 through 6 correspond to the light theme, reduced motion, opaque panels, high contrast, hidden desktop items, and the 24-hour clock. They accept 0 or 1 and map to preference bits 0 through 5. Version 12 uses setting 21 and preference bit 7 for Screen Reader. The server masks this bit for older clients. Identifier 7 is retired. The compositor follows output timing automatically. Status bit 0 indicates that the shell is available. Bit 1 indicates a persistence error. From version 8, status bits 2 and 3 announce resolution and refresh rate choices. Bits 4 through 7 give the remaining preview time in seconds. Preference bit 6 reports a display change error. Version 9 uses 25 percentage point scale steps from 100 through 200. Reported mode dimensions are physical pixels, while window and pointer coordinates use logical pixels.
 
 In version 10, setting identifiers 8 through 12 control keyboard layout, key repeat, pointer speed, natural scrolling and tap-to-click. The settings event appends those five values in order and a status byte. The layout index follows `senin_display::LAYOUTS`. Speed ranges from 0 to 10 with 5 as the neutral value. The other three values are booleans. Status bits 0 through 4 indicate available controls in the same order and bit 5 indicates an input change failed. The compositor sends the original nine-byte payload to older clients.
 

@@ -4,6 +4,7 @@ passwd
 ca-certificates
 cryptsetup-initramfs
 dbus-user-session
+espeak-ng
 ffmpeg
 firefox-esr
 fonts-dejavu-core

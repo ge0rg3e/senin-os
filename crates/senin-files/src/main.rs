@@ -125,6 +125,42 @@ struct Files {
 }
 
 impl Files {
+    fn spoken_focus(&self) -> String {
+        if self.input.is_some() {
+            return "Text field".into();
+        }
+        if let Some(preview) = &self.preview {
+            return format!(
+                "Preview. {}. {}",
+                preview.name,
+                preview
+                    .content
+                    .lines()
+                    .nth(self.preview_scroll)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            );
+        }
+        if let Some((index, entry)) = self
+            .selected
+            .and_then(|i| self.entries.get(i).map(|entry| (i, entry)))
+        {
+            let kind = if entry.folder { "Folder" } else { "File" };
+            return format!(
+                "{kind}. {}. {} of {}",
+                entry.name,
+                index + 1,
+                self.entries.len()
+            );
+        }
+        match self.entries.len() {
+            1 => "1 item".into(),
+            count => format!("{count} items"),
+        }
+    }
+
     fn new(home: PathBuf, socket: PathBuf, updates: Sender<Message>, fonts: Fonts) -> Self {
         let (requests, receiver) = mpsc::channel::<Request>();
         let mount_updates = updates.clone();
@@ -1415,7 +1451,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into());
     }
     let mut stream = UnixStream::connect(&address)?;
-    senin_display::hello_file_drop(&mut stream)?;
+    senin_display::hello_accessible(&mut stream)?;
+    let mut speech = senin_display::FocusLabel::default();
     senin_display::title(&mut stream, "Senin Files")?;
     let mut reader = stream.try_clone()?;
     let (updates, receiver) = mpsc::channel();
@@ -1454,6 +1491,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Ok(message) = receiver.recv() {
         let mut redraw = false;
         for message in std::iter::once(message).chain(receiver.try_iter().take(127)) {
+            if let Message::Display(Ok(event)) = &message {
+                speech.event(event);
+            }
             if matches!(message, Message::Display(Ok(Event::Close))) {
                 return Ok(());
             }
@@ -1463,6 +1503,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(error) => return Err(error.into()),
             }
         }
+        speech.update(&mut stream, || files.spoken_focus())?;
         if redraw {
             if let Err(error) = files.frame(&mut stream) {
                 if disconnected(&error) {

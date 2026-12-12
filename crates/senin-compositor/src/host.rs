@@ -423,9 +423,13 @@ impl Host {
                 Event::DestroyNotify(event) if event.window == self.window => {
                     desktop.running = false
                 }
-                Event::FocusIn(event) if event.event == self.window => self.keyboard_focus = true,
+                Event::FocusIn(event) if event.event == self.window => {
+                    self.keyboard_focus = true;
+                    desktop.speech_active(true);
+                }
                 Event::FocusOut(event) if event.event == self.window => {
                     self.keyboard_focus = false;
+                    desktop.speech_active(false);
                     desktop.stop_recording();
                     desktop.leave();
                 }

@@ -431,7 +431,20 @@ impl Desktop {
             window.peer.update_settings(settings);
         }
         self.update_dock();
+        if let Some(shell) = &mut self.shell {
+            let window = self.windows.iter().find(|w| Some(w.id) == self.focused);
+            shell.read_focus(
+                self.space,
+                window.map(|w| (&*w.peer.title, &*w.peer.focus_label)),
+            );
+        }
         Ok(clipboard)
+    }
+
+    pub fn speech_active(&mut self, active: bool) {
+        if let Some(shell) = &mut self.shell {
+            shell.speech_active(active);
+        }
     }
 
     pub fn paste_text(&mut self, id: WindowId, text: String) {

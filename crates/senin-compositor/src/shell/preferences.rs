@@ -18,6 +18,7 @@ pub(super) struct Preferences {
     pub sleep_minutes: u8,
     desktop: [u8; 8],
     pub quiet: bool,
+    pub screen_reader: bool,
     pub reduce_motion: bool,
     pub opaque_panels: bool,
     pub high_contrast: bool,
@@ -36,6 +37,7 @@ impl Default for Preferences {
             sleep_minutes: 0,
             desktop: [0; 8],
             quiet: false,
+            screen_reader: false,
             reduce_motion: false,
             opaque_panels: false,
             high_contrast: false,
@@ -78,6 +80,7 @@ impl Preferences {
             SessionSetting::HighContrast => &mut self.high_contrast,
             SessionSetting::HideDesktopItems => &mut self.hide_desktop_items,
             SessionSetting::Clock24Hour => &mut self.clock_24_hour,
+            SessionSetting::ScreenReader => &mut self.screen_reader,
             _ => return None,
         })
     }
@@ -150,6 +153,7 @@ impl Preferences {
             };
             match key.trim() {
                 "quiet" => settings.quiet = enabled,
+                "screen_reader" => settings.screen_reader = enabled,
                 "reduce_motion" => settings.reduce_motion = enabled,
                 "opaque_panels" => settings.opaque_panels = enabled,
                 "high_contrast" => settings.high_contrast = enabled,
@@ -173,6 +177,7 @@ impl Preferences {
             writeln!(file, "{name}={value}")?;
         }
         writeln!(file, "quiet={}", self.quiet)?;
+        writeln!(file, "screen_reader={}", self.screen_reader)?;
         for (name, key) in INPUT_KEYS.into_iter().zip(SessionSetting::INPUT) {
             if self.input.supports(key) {
                 writeln!(file, "{name}={}", self.input.get(key))?;
@@ -227,6 +232,7 @@ impl Store {
             (SessionSetting::HighContrast, current.high_contrast),
             (SessionSetting::HideDesktopItems, current.hide_desktop_items),
             (SessionSetting::Clock24Hour, current.clock_24_hour),
+            (SessionSetting::ScreenReader, current.screen_reader),
         ] {
             settings.set(setting, enabled.into());
         }

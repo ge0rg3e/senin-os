@@ -17,6 +17,16 @@ pub(crate) struct Quick {
 }
 
 impl Quick {
+    pub(crate) fn spoken_control(&self) -> String {
+        if self.prompt.is_some() {
+            return "Wi-Fi password field".into();
+        }
+        self.rows().get(self.selected).map_or_else(
+            || "Quick Settings".into(),
+            |(_, label)| format!("Quick Settings. {label}"),
+        )
+    }
+
     pub fn new(session: bool) -> Self {
         Self {
             open: false,

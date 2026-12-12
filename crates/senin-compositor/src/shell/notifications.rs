@@ -30,6 +30,15 @@ const HEADER: i32 = 97;
 const ROW: i32 = 66;
 
 impl Center {
+    pub(super) fn spoken_control(&self) -> Option<String> {
+        self.open.then(|| {
+            self.history.get(self.offset).map_or_else(
+                || "Notification Center. No notifications".into(),
+                |notice| format!("Notification Center. {}", notice.title),
+            )
+        })
+    }
+
     pub(super) fn new(session: bool) -> Self {
         let (tx, inbox) = mpsc::sync_channel(32);
         if session || std::env::var_os("SENIN_TEST_NOTIFICATIONS").is_some() {

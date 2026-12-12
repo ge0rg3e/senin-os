@@ -450,7 +450,8 @@ fn main() -> Result<(), Error> {
     let address =
         env::var_os(DISPLAY_ENV).ok_or("start Senin Editor in a Senin desktop session")?;
     let mut stream = UnixStream::connect(address)?;
-    senin_display::hello_clipboard(&mut stream)?;
+    senin_display::hello_accessible(&mut stream)?;
+    let mut speech = senin_display::FocusLabel::default();
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or(env::current_dir()?);
@@ -473,6 +474,7 @@ fn main() -> Result<(), Error> {
         for event in std::iter::once(event).chain(receiver.try_iter().take(63)) {
             match event {
                 Ok(event) => {
+                    speech.event(&event);
                     let width = editor.config.map_or(900.0, |config| config.width as f32);
                     let title = editor.layout().title;
                     if editor
@@ -492,6 +494,14 @@ fn main() -> Result<(), Error> {
         }
         let next_title = editor.title();
         let draw = (|| {
+            speech.update(&mut stream, || {
+                if editor.dialog.is_some() {
+                    return "File dialog".into();
+                }
+                let (row, column) = editor.buffer.cursor();
+                let line: String = editor.buffer.line(row).chars().take(180).collect();
+                format!("Line {}, column {}. {line}", row + 1, column + 1)
+            })?;
             if title != next_title {
                 senin_display::title(&mut stream, &next_title)?;
                 title = next_title;

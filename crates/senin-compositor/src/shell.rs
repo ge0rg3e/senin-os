@@ -25,6 +25,7 @@ mod palette;
 mod power;
 mod preferences;
 mod quick;
+mod speech;
 pub(crate) use power::Power;
 
 pub(crate) use desktop::Clock;
@@ -213,6 +214,7 @@ pub(crate) struct Panel<'a> {
 }
 
 pub struct Shell {
+    speech: speech::Reader,
     font: Font,
     wallpaper: Image,
     custom: Option<Image>,
@@ -294,6 +296,7 @@ impl Shell {
                 == 0,
         );
         Ok(Self {
+            speech: Default::default(),
             font,
             wallpaper,
             backgrounds,
@@ -760,6 +763,11 @@ impl Shell {
     }
 
     pub fn change_setting(&mut self, setting: senin_display::Setting, value: u8) {
+        if setting == senin_display::Setting::ScreenReader && value != 0 && !speech::available() {
+            self.desktop_files
+                .notify("Install espeak-ng to use Screen Reader".into());
+            return;
+        }
         if self.preferences.change_setting(setting, value) {
             if setting == senin_display::Setting::HideDesktopItems {
                 self.desktop_files.set_visible(value == 0);
@@ -1152,6 +1160,30 @@ impl Shell {
         modifiers: Modifiers,
         shell_visible: bool,
     ) -> Option<Option<Action>> {
+        if modifiers.logo && modifiers.alt && !modifiers.ctrl && !modifiers.shift {
+            match key {
+                Key::Text('s' | 'S') => {
+                    let enable = !self.preferences.current.screen_reader;
+                    self.change_setting(senin_display::Setting::ScreenReader, u8::from(enable));
+                    if self.preferences.current.screen_reader == enable {
+                        self.desktop_files.notify(
+                            if enable {
+                                "Screen Reader on"
+                            } else {
+                                "Screen Reader off"
+                            }
+                            .into(),
+                        );
+                    }
+                    return Some(None);
+                }
+                Key::Text('r' | 'R') if self.preferences.current.screen_reader => {
+                    self.speech.repeat();
+                    return Some(None);
+                }
+                _ => {}
+            }
+        }
         if key == Key::Named(NamedKey::Escape) && self.dock_drag.is_some() {
             self.reset_pointer();
             return Some(None);

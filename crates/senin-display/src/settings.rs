@@ -144,6 +144,7 @@ pub enum Setting {
     KeyboardShortcut,
     ZoomShortcut,
     DateFormat,
+    ScreenReader,
 }
 
 impl Setting {
@@ -179,7 +180,9 @@ impl Setting {
         Self::DateFormat,
     ];
     pub fn desktop_index(self) -> Option<usize> {
-        (self as usize).checked_sub(Self::KeepDock as usize)
+        (self as usize)
+            .checked_sub(Self::KeepDock as usize)
+            .filter(|i| *i < Self::DESKTOP.len())
     }
     pub fn input_index(self) -> Option<usize> {
         (self as usize)
@@ -187,6 +190,9 @@ impl Setting {
             .filter(|i| *i < Self::INPUT.len())
     }
     pub(crate) fn decode(value: u8) -> Option<Self> {
+        if value == Self::ScreenReader as u8 {
+            return Some(Self::ScreenReader);
+        }
         if value >= Self::KeepDock as u8 {
             return Self::DESKTOP
                 .get((value - Self::KeepDock as u8) as usize)
@@ -222,6 +228,9 @@ impl Setting {
     }
 
     fn bit(self) -> u8 {
+        if self == Self::ScreenReader {
+            return 0x80;
+        }
         1 << (self as u8 - 1)
     }
 }
@@ -274,6 +283,9 @@ impl Settings {
         if !setting.accepts(value) {
             return;
         }
+        if setting == Setting::ScreenReader && value != 0 {
+            self.desktop.get_or_insert_with(Default::default);
+        }
         if let Some(i) = setting.desktop_index() {
             self.desktop.get_or_insert_with(Default::default)[i] = value;
             return;
@@ -315,11 +327,12 @@ impl Settings {
         let flags = bytes[0];
         let scale = bytes[1];
         let status = bytes[2];
-        if flags > 0x7f || !matches!(scale, 0 | 100 | 125 | 150 | 175 | 200) {
+        if (flags > 0x7f && bytes.len() != 23) || !matches!(scale, 0 | 100 | 125 | 150 | 175 | 200)
+        {
             return Err(invalid());
         }
         Ok(Self {
-            flags: flags & 0x3f,
+            flags: flags & !64,
             desktop: if bytes.len() == 23 {
                 let values: [u8; 8] = bytes[15..].try_into().map_err(|_| invalid())?;
                 for (key, value) in Setting::DESKTOP.into_iter().zip(values) {
@@ -400,6 +413,22 @@ mod tests {
         bytes[14] = 255;
         assert!(Event::read_from(&mut bytes.as_slice()).is_err());
     }
+    #[test]
+    fn speech_has_a_separate_bit_from_the_display_error() {
+        let mut settings = Settings::default();
+        settings.display.failed = true;
+        settings.set(Setting::ScreenReader, 1);
+        let bytes = Event::Settings(settings).encode();
+        let Event::Settings(mut snapshot) = Event::read_from(&mut bytes.as_slice()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(snapshot.get(Setting::ScreenReader), 1);
+        snapshot.set(Setting::ScreenReader, 0);
+        assert!(snapshot.display.failed);
+        assert_eq!(snapshot.get(Setting::ScreenReader), 0);
+        assert_eq!(Setting::decode(21), Some(Setting::ScreenReader));
+    }
+
     #[test]
     fn date_format_uses_last_desktop_byte() {
         let mut settings = Settings::default();

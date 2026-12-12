@@ -315,11 +315,13 @@ impl Backend for Direct {
                     let active = Active::open(&self.seat)?;
                     self.size = active.display.size();
                     desktop.resize(self.size);
+                    desktop.speech_active(true);
                     desktop.redraw = true;
                     self.position(desktop, self.pointer.x, self.pointer.y);
                     self.active = Some(active);
                 }
                 SeatEvent::Disable => {
+                    desktop.speech_active(false);
                     self.active.take();
                     desktop.stop_recording();
                     desktop.leave();

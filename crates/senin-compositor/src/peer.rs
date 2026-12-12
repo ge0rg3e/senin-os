@@ -37,6 +37,8 @@ pub(crate) struct Peer {
     sent: usize,
     dropped: bool,
     pub title: String,
+    pub focus_label: String,
+    accessible: bool,
     pub app: Option<App>,
     pub decorated: bool,
     pub context_input: bool,
@@ -81,6 +83,8 @@ impl Peer {
             sent: 0,
             dropped: false,
             title: "Application".into(),
+            focus_label: String::new(),
+            accessible: false,
             app,
             decorated: false,
             context_input: false,
@@ -101,6 +105,9 @@ impl Peer {
     }
 
     pub fn send(&mut self, event: Event) {
+        if matches!(event, Event::Focus(false)) {
+            self.focus_label.clear();
+        }
         let bytes = event.encode();
         if self.events.len() + bytes.len() > MAX_PENDING_EVENTS {
             self.dropped = true;
@@ -130,6 +137,12 @@ impl Peer {
     }
 
     pub fn update_settings(&mut self, mut settings: Settings) {
+        if !self.accessible {
+            settings.set(Setting::ScreenReader, 0);
+        }
+        if settings.get(Setting::ScreenReader) == 0 {
+            self.focus_label.clear();
+        }
         if !self.desktop_settings {
             settings.desktop = None;
         }
@@ -176,10 +189,12 @@ impl Peer {
                         | MODES_VERSION
                         | SCALE_VERSION
                         | senin_display::INPUT_VERSION
-                        | senin_display::DESKTOP_VERSION),
+                        | senin_display::DESKTOP_VERSION
+                        | senin_display::ACCESSIBILITY_VERSION),
                     ),
                 ) => {
                     self.decorated = true;
+                    self.accessible = version >= senin_display::ACCESSIBILITY_VERSION;
                     self.context_input = version >= CONTEXT_MENU_VERSION;
                     self.file_drop = version >= FILE_DROP_VERSION;
                     self.clipboard = version >= CLIPBOARD_VERSION;
@@ -190,6 +205,9 @@ impl Peer {
                     self.modes = version >= MODES_VERSION;
                     self.regions = version >= REGION_VERSION;
                     self.configure(client_size);
+                }
+                (Some(_), Request::FocusLabel(text)) if self.accessible => {
+                    self.focus_label = text.chars().filter(|ch| !ch.is_control()).collect();
                 }
                 (Some(_), Request::Title(title)) => {
                     self.title = title.chars().filter(|ch| !ch.is_control()).collect();
@@ -266,6 +284,7 @@ impl Peer {
                 }
                 (Some(_), Request::ChangeSetting(setting, value))
                     if self.settings_client
+                        && (self.accessible || setting != Setting::ScreenReader)
                         && (self.desktop_settings || setting.desktop_index().is_none())
                         && (self.input || setting.input_index().is_none()) =>
                 {

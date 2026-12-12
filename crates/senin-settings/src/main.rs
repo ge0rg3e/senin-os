@@ -87,6 +87,111 @@ struct App {
 }
 
 impl App {
+    fn spoken_focus(&self) -> String {
+        match self.focus {
+            Some(Target::Search) => format!("Search. {} results", self.pages().len()),
+            Some(Target::Clear) => "Clear search".into(),
+            Some(Target::Page(page)) => format!("{} page", page.title()),
+            Some(Target::Service(None)) => "Refresh".into(),
+            Some(Target::Service(Some(i))) => self.services.rows.get(i).map_or_else(
+                || "Working".into(),
+                |row| {
+                    format!(
+                        "{}. {}. {}",
+                        row.title,
+                        row.detail,
+                        if self.services.confirm == Some(i) {
+                            "Confirm"
+                        } else {
+                            row.button
+                        }
+                    )
+                },
+            ),
+            Some(Target::Choose(i)) => format!("Choose application for {}", services::TYPES[i].0),
+            Some(Target::Next(next)) => if next { "Next" } else { "Previous" }.into(),
+            Some(Target::Value(setting, value)) => {
+                let current = self.settings.get(setting);
+                let name = match setting {
+                    Setting::HideDesktopItems => "Show desktop items",
+                    Setting::Clock24Hour => "24 hour clock",
+                    Setting::KeepDock => "Keep dock visible",
+                    Setting::LargeText => "Larger text",
+                    Setting::ScreenReader => "Screen reader",
+                    Setting::HighContrast => "High contrast",
+                    Setting::OpaquePanels => "Opaque panels",
+                    Setting::ReducedMotion => "Reduced motion",
+                    Setting::NaturalScroll => "Natural scrolling",
+                    Setting::KeyRepeat => "Key repeat",
+                    Setting::TapToClick => "Tap to click",
+                    Setting::DateFormat => {
+                        ["United States", "Romania", "United Kingdom", "ISO date"]
+                            [value.unwrap_or(0) as usize]
+                    }
+                    Setting::Accent => {
+                        ["Blue", "Purple", "Pink", "Orange", "Green"][value.unwrap_or(0) as usize]
+                    }
+                    Setting::LightTheme => {
+                        if value == Some(1) {
+                            "Light theme"
+                        } else {
+                            "Dark theme"
+                        }
+                    }
+                    _ => self.page.title(),
+                };
+                let state = match value {
+                    Some(v) if current == v => "Selected",
+                    Some(_) => "Not selected",
+                    None if (current != 0) != (setting == Setting::HideDesktopItems) => "On",
+                    None => "Off",
+                };
+                format!("{name}. {state}")
+            }
+            Some(Target::Step(setting, up)) => {
+                let value = self.settings.get(setting);
+                let control = match setting {
+                    Setting::Layout => format!(
+                        "Keyboard layout. {}",
+                        senin_display::LAYOUTS[value as usize].0
+                    ),
+                    Setting::PointerSpeed => format!("Pointer speed. {value} of 10"),
+                    _ => {
+                        let (_, name, key) = Setting::SHORTCUTS
+                            .iter()
+                            .find(|(s, _, _)| *s == setting)
+                            .unwrap();
+                        let (shift, alt) = setting.shortcut_modifiers(value);
+                        let modifier = if shift {
+                            "Shift"
+                        } else if alt {
+                            "Alt"
+                        } else {
+                            ""
+                        };
+                        format!("{name}. Super {modifier} {key}")
+                    }
+                };
+                format!("{control}. {}", if up { "Next" } else { "Previous" })
+            }
+            Some(Target::Display(mode)) => {
+                use senin_display::DisplayAction::*;
+                match mode {
+                    Smaller => "Lower resolution",
+                    Larger => "Higher resolution",
+                    Slower => "Lower refresh rate",
+                    Faster => "Higher refresh rate",
+                    Keep => "Keep changes",
+                    Revert => "Revert changes",
+                    ScaleDown => "Decrease scale",
+                    ScaleUp => "Increase scale",
+                }
+                .into()
+            }
+            None => self.page.title().into(),
+        }
+    }
+
     fn new() -> Self {
         Self {
             services: Default::default(),
@@ -447,7 +552,8 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
-    senin_display::hello_desktop(&mut stream)?;
+    senin_display::hello_accessible(&mut stream)?;
+    let mut speech = senin_display::FocusLabel::default();
     senin_display::title(&mut stream, "Settings")?;
     let mut reader = stream.try_clone()?;
     let (sender, events) = mpsc::sync_channel(64);
@@ -487,7 +593,10 @@ fn main() -> Result<(), Error> {
         for event in first.into_iter().chain(events.try_iter()).take(32) {
             match event {
                 Ok(Event::Close) => break 'display,
-                Ok(event) => dirty |= app.input(&mut stream, event)?,
+                Ok(event) => {
+                    speech.event(&event);
+                    dirty |= app.input(&mut stream, event)?;
+                }
                 Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break 'display,
                 Err(error) => return Err(error.into()),
             }
@@ -497,6 +606,7 @@ fn main() -> Result<(), Error> {
         };
         let now = Instant::now();
         if dirty {
+            speech.update(&mut stream, || app.spoken_focus())?;
             let change = std::mem::take(&mut app.change);
             frames.update(&mut stream, &app, &fonts, config, change, now)?;
         }

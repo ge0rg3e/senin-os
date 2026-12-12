@@ -69,7 +69,7 @@ impl Page {
     pub fn keywords(self) -> &'static str {
         match self {
             Self::Account => "profile user username local account home",
-            Self::General => "contrast opaque transparency accessibility large text font size",
+            Self::General => "contrast opaque transparency accessibility large text font size screen reader speech voice",
             Self::Appearance => "theme dark light reduced motion animations accent color",
             Self::Desktop => "desktop icons dock clock time",
             Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
@@ -167,7 +167,7 @@ impl Layout {
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
             Page::Displays => 156.0,
             Page::Desktop => 171.,
-            Page::General => 171.0,
+            Page::General => 228.0,
         };
         let card = Area::new(x, 63.0, w, h);
         let mut controls = Vec::new();
@@ -256,6 +256,7 @@ impl Layout {
                     toggle(Setting::OpaquePanels, 63.0, 57.0);
                     toggle(Setting::HighContrast, 120.0, 57.0);
                     toggle(Setting::LargeText, 177., 57.);
+                    toggle(Setting::ScreenReader, 234., 57.);
                 }
                 Page::Desktop => {
                     toggle(Setting::HideDesktopItems, 63.0, 57.0);
@@ -704,6 +705,15 @@ fn pane(
                 55.,
                 "Larger Text",
                 "Enlarge labels in Settings and desktop panels.",
+            );
+            divider(canvas, palette, row(171., 0.));
+            label(
+                canvas,
+                palette,
+                row(171., 57.),
+                55.,
+                "Screen Reader",
+                "Super+Alt+S toggles speech. Super+Alt+R repeats.",
             );
         }
         Page::Desktop => {
