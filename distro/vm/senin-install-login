@@ -3,7 +3,7 @@ set -euo pipefail
 root=$(realpath "${1:?pass the Debian image root}")
 test "$root" != /
 files=$(realpath "$(dirname "$0")")
-password=${SENIN_PREVIEW_PASSWORD:-senin-preview}
+password=${SENIN_PREVIEW_PASSWORD:-admin}
 if [[ $password == *$'\n'* || $password == *$'\r'* ]]; then
     echo 'SENIN_PREVIEW_PASSWORD must fit on one line.' >&2
     exit 1
