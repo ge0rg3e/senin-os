@@ -1,5 +1,7 @@
 # Debian VM preview
 
+Use **Larger Text** under General in Settings for larger labels in Settings and shell panels. Application content keeps its own text size.
+
 Press **Super+Alt+Z** to toggle a 2x magnifier. The lens follows the pointer and stays in the opposite corner of the native desktop.
 
 Press **Super+K** to show the on-screen US keyboard. Click a key to type into the focused native app. Shift applies to the next key. Click Hide to dismiss it.

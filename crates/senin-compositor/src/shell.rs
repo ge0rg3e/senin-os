@@ -1689,6 +1689,16 @@ impl Shell {
             color,
             centered,
         } = style;
+        let size = if self
+            .preferences
+            .current
+            .value(senin_display::Setting::LargeText)
+            != 0
+        {
+            (size * 1.2).min(bounds.size.h as f32)
+        } else {
+            size
+        };
         let available = bounds.size.w as f32 - 6.0;
         let advance = |ch| self.font.metrics(ch, size).advance_width;
         let label_width: f32 = label.chars().map(advance).sum();

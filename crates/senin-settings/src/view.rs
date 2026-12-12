@@ -40,7 +40,7 @@ impl Page {
     pub fn keywords(self) -> &'static str {
         match self {
             Self::Account => "profile user username local account home",
-            Self::General => "contrast opaque transparency accessibility",
+            Self::General => "contrast opaque transparency accessibility large text font size",
             Self::Appearance => "theme dark light reduced motion animations accent color",
             Self::Desktop => "desktop icons dock clock time",
             Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
@@ -116,7 +116,7 @@ impl Layout {
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
             Page::Displays => 156.0,
             Page::Desktop => 171.,
-            Page::General => 114.0,
+            Page::General => 171.0,
         };
         let card = Area::new(x, 63.0, w, h);
         let mut controls = Vec::new();
@@ -177,6 +177,7 @@ impl Layout {
                 Page::General => {
                     toggle(Setting::OpaquePanels, 63.0, 57.0);
                     toggle(Setting::HighContrast, 120.0, 57.0);
+                    toggle(Setting::LargeText, 177., 57.);
                 }
                 Page::Desktop => {
                     toggle(Setting::HideDesktopItems, 63.0, 57.0);
@@ -424,6 +425,7 @@ pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -
     let palette = Palette::new(app.settings);
     let (width, height) = (pixels.width(), pixels.height());
     let mut canvas = Canvas::new(pixels, 1.0, fonts);
+    canvas.set_large_text(app.settings.get(Setting::LargeText) != 0);
     canvas.fill(
         Area::new(0.0, 0.0, layout.width, layout.height),
         0.0,
@@ -607,6 +609,15 @@ fn pane(
                 55.0,
                 "Increase Contrast",
                 "Strengthen panel borders and text.",
+            );
+            divider(canvas, palette, row(114., 0.));
+            label(
+                canvas,
+                palette,
+                row(114., 57.),
+                55.,
+                "Larger Text",
+                "Enlarge labels in Settings and desktop panels.",
             );
         }
         Page::Desktop => {

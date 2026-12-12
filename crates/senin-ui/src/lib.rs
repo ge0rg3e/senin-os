@@ -84,6 +84,7 @@ impl Fonts {
 pub struct Canvas<'a> {
     pub pixels: Pixmap,
     scale: f32,
+    large_text: bool,
     fonts: &'a Fonts,
 }
 
@@ -92,8 +93,13 @@ impl<'a> Canvas<'a> {
         Self {
             pixels,
             scale,
+            large_text: false,
             fonts,
         }
+    }
+
+    pub fn set_large_text(&mut self, enabled: bool) {
+        self.large_text = enabled;
     }
 
     pub fn set_fonts(&mut self, fonts: &'a Fonts) {
@@ -180,6 +186,11 @@ impl<'a> Canvas<'a> {
             &self.fonts.bold
         } else {
             &self.fonts.regular
+        };
+        let size = if self.large_text {
+            (size * 1.2).min(area.h)
+        } else {
+            size
         };
         let size = size * self.scale;
         let width = area.w * self.scale;

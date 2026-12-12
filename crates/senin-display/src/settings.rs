@@ -138,6 +138,7 @@ pub enum Setting {
     TapToClick,
     KeepDock,
     Accent,
+    LargeText,
 }
 
 impl Setting {
@@ -148,7 +149,7 @@ impl Setting {
         Self::NaturalScroll,
         Self::TapToClick,
     ];
-    pub const DESKTOP: [Self; 2] = [Self::KeepDock, Self::Accent];
+    pub const DESKTOP: [Self; 3] = [Self::KeepDock, Self::Accent, Self::LargeText];
     pub fn desktop_index(self) -> Option<usize> {
         (self as usize).checked_sub(Self::KeepDock as usize)
     }
