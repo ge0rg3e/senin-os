@@ -5,12 +5,14 @@ use std::{
     thread,
 };
 mod bluetooth;
+mod printers;
 mod storage;
 
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Action {
+    DefaultPrinter(String),
     Bluetooth(&'static str, String),
     Storage {
         operation: &'static str,
@@ -51,6 +53,7 @@ fn run(program: &str, args: &[&str]) -> Result<String> {
 fn list(page: Page) -> Result<Vec<Row>> {
     match page {
         Page::Bluetooth => bluetooth::list(),
+        Page::Printers => printers::list(),
         Page::Storage => storage::list(),
         _ => Ok(Vec::new()),
     }
@@ -64,6 +67,10 @@ fn perform(page: Page, action: Action) -> Result<String> {
         return Err("Devices changed. Refresh and try again.".into());
     }
     match action {
+        Action::DefaultPrinter(name) => {
+            run("/usr/bin/lpoptions", &["-d", &name])?;
+            Ok("Default printer saved".into())
+        }
         Action::Bluetooth(operation, id) => bluetooth::apply(operation, &id),
         Action::Storage {
             operation, device, ..

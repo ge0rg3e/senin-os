@@ -479,6 +479,7 @@ impl Files {
         }
         let directory = self.directory().clone();
         match (command, target) {
+            (FileCommand::Print, Some(path)) => self.perform(Operation::Print(path), false, None),
             (FileCommand::Wallpaper, Some(path)) => {
                 self.perform(Operation::Wallpaper(Some(path)), false, None)
             }

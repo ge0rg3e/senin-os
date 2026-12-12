@@ -23,6 +23,8 @@ plymouth
 polkitd
 sudo
 udisks2
+cups
+cups-client
 bluez
 wpasupplicant
 x11-xkb-utils

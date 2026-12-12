@@ -28,6 +28,7 @@ pub enum Command {
     Terminal,
     Wallpaper,
     ResetWallpaper,
+    Print,
 }
 
 pub fn context_menu(
@@ -58,6 +59,21 @@ pub fn context_menu(
         items.push(Command::Wallpaper);
     } else if desktop && !target && wallpaper::location().is_some_and(|p| p.is_file()) {
         items.push(Command::ResetWallpaper);
+    }
+    if !trash
+        && !desktop
+        && env::var_os("SENIN_SESSION").is_some()
+        && path
+            .and_then(Path::extension)
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "pdf" | "txt" | "jpeg" | "jpg" | "png"
+                )
+            })
+    {
+        items.push(Command::Print);
     }
     file_menu(anchor, &items, paste, target)
 }
@@ -137,6 +153,7 @@ impl Command {
             Self::Terminal => "Open in Terminal",
             Self::Wallpaper => "Set as Wallpaper",
             Self::ResetWallpaper => "Reset Wallpaper",
+            Self::Print => "Print to Default Printer",
         }
     }
 
@@ -155,6 +172,7 @@ impl Command {
 }
 
 pub enum Operation {
+    Print(PathBuf),
     Wallpaper(Option<PathBuf>),
     Create {
         parent: PathBuf,
@@ -182,6 +200,26 @@ pub enum Operation {
 impl Operation {
     pub fn run(self, socket: &Path) -> io::Result<&'static str> {
         match self {
+            Self::Print(path) => {
+                use std::os::unix::fs::OpenOptionsExt;
+                let file = fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                    .open(path)?;
+                if !file.metadata()?.is_file() {
+                    return Err(io::Error::other("Choose a regular file"));
+                }
+                let result = std::process::Command::new("/usr/bin/timeout")
+                    .args(["30", "/usr/bin/lp", "-t", "Senin Files", "-"])
+                    .stdin(file)
+                    .output()?;
+                if !result.status.success() {
+                    return Err(io::Error::other(
+                        "Printing failed. Check the default printer in Settings.",
+                    ));
+                }
+                Ok("Sent to the default printer")
+            }
             Self::Wallpaper(source) => wallpaper::set(source),
             Self::Create {
                 parent,
