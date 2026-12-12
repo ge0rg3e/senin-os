@@ -48,7 +48,7 @@ impl Default for Preferences {
     }
 }
 
-const DESKTOP_KEYS: [&str; SessionSetting::DESKTOP.len()] = ["keep_dock"];
+const DESKTOP_KEYS: [&str; SessionSetting::DESKTOP.len()] = ["keep_dock", "accent"];
 const INPUT_KEYS: [&str; 5] = [
     "keyboard_layout",
     "key_repeat",

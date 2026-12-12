@@ -137,6 +137,7 @@ pub enum Setting {
     NaturalScroll,
     TapToClick,
     KeepDock,
+    Accent,
 }
 
 impl Setting {
@@ -147,7 +148,7 @@ impl Setting {
         Self::NaturalScroll,
         Self::TapToClick,
     ];
-    pub const DESKTOP: [Self; 1] = [Self::KeepDock];
+    pub const DESKTOP: [Self; 2] = [Self::KeepDock, Self::Accent];
     pub fn desktop_index(self) -> Option<usize> {
         (self as usize).checked_sub(Self::KeepDock as usize)
     }
@@ -181,6 +182,7 @@ impl Setting {
         match self {
             Self::Layout => usize::from(value) < LAYOUTS.len(),
             Self::PointerSpeed => value <= 10,
+            Self::Accent => value < 5,
             _ => value <= 1,
         }
     }

@@ -1,5 +1,7 @@
 # Debian VM preview
 
+Choose a blue, purple, pink, orange or green accent in Appearance. Settings, Quick Settings, Notification Center and the window and desktop indicators share your selection.
+
 Enable **Keep Dock Visible** in Settings under Desktop & Dock to keep the dock above overlapping windows.
 
 Open Notification Center with **Super+N** or click an application banner. Scroll or use the arrow keys to review the last 50 messages in this session. Press **D** to toggle Do Not Disturb, Delete to clear history and Escape to close. Do Not Disturb suppresses application banners while keeping history.

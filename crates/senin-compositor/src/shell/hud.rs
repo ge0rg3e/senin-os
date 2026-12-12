@@ -87,7 +87,7 @@ impl Shell {
                     w,
                     Rectangle::new((x + 3, 11).into(), (66, 66).into()),
                     15,
-                    [53, 139, 255, 255],
+                    self.accent(),
                 );
             }
             if let Some(tile) = task
@@ -149,7 +149,7 @@ impl Shell {
         for i in 0..SPACES {
             let slot = Rectangle::new((13 + 38 * i32::from(i), 41).into(), (30, 20).into());
             let color = if i == current {
-                [53, 139, 255, 255]
+                self.accent()
             } else {
                 self.dock_ink([132, 145, 162, 165])
             };

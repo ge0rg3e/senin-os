@@ -323,7 +323,7 @@ impl App {
                 .filter(|&setting| settings.get(setting) != self.settings.get(setting))
             {
                 self.animated_setting = None;
-                if setting != Setting::LightTheme {
+                if !matches!(setting, Setting::LightTheme | Setting::Accent) {
                     self.change = Change::Setting(setting);
                 }
             }

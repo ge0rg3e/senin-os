@@ -124,13 +124,17 @@ def test_dock(runtime):
         w, h, _ = capture(window)
         x, y = (w-900)*3//5, (h-74-710)//3
         until(lambda: capture(window)[2][(y+250)*w+x+480] == 0x171717, "Settings")
+        mouse(window, x+846, y+220, "click", "1")
+        path = runtime / ".config/senin/appearance.conf"
+        until(lambda: path.exists() and "accent=4" in path.read_text(), "accent preference")
+        run("xdotool", "key", "super+ctrl+Left")
+        until(lambda: capture(window)[2][(h//2+12)*w+w//2-57] == 0x27BC9C, "green desktop indicator")
         mouse(window, x+90, y+214, "click", "1")
         mouse(window, x+840, y+205, "click", "1")
-        path = runtime / ".config/senin/appearance.conf"
         until(lambda: path.exists() and "keep_dock=1" in path.read_text(), "dock visibility")
         mouse(window, x+880, y+22, "click", "1")
         until(lambda: capture(window)[2][(y+250)*w+x+480] != 0x171717, "Settings closed")
-    print("PASS Settings dock preference")
+    print("PASS Settings dock and accent preferences")
 
 
 if __name__ == "__main__":

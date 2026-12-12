@@ -161,20 +161,18 @@ impl Shell {
                     w,
                     Rectangle::new((b.loc.x + 5, b.loc.y + 10).into(), (3, 18).into()),
                     1,
-                    self.dock_ink([144, 203, 251, 255]),
+                    self.accent(),
                 );
             }
             if let Action::Quick(Change::Volume(volume)) = item.action {
                 let (left, length) = slider(b);
                 let center = b.loc.y + b.size.h / 2;
                 let filled = length * i32::from(volume.min(100)) / 100;
-                let accent = self.dock_ink(
-                    if self.quick.devices.speaker.as_ref().is_some_and(|s| s.muted) {
-                        [158, 165, 175, 255]
-                    } else {
-                        [144, 203, 251, 255]
-                    },
-                );
+                let accent = if self.quick.devices.speaker.as_ref().is_some_and(|s| s.muted) {
+                    [158, 165, 175, 255]
+                } else {
+                    self.accent()
+                };
                 for (width, color) in [
                     (length, self.dock_material([85, 98, 112, 255])),
                     (filled, accent),

@@ -303,3 +303,12 @@ fn rounded_path(area: Area, radius: f32) -> Option<Path> {
     path.close();
     path.finish()
 }
+
+/// RGB swatches shared by Settings and the shell, ordered by preference ID.
+pub fn accents(light: bool) -> [u32; 5] {
+    if light {
+        [0x1261c9, 0x7d42cc, 0xc03068, 0xb55314, 0x087d65]
+    } else {
+        [0x358bff, 0xa579ff, 0xf55893, 0xf68b3d, 0x27bc9c]
+    }
+}

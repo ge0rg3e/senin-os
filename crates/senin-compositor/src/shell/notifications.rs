@@ -231,7 +231,7 @@ impl Shell {
                 Rectangle::new((w - 61, 54).into(), (42, 24).into()),
                 12,
                 if on {
-                    [53, 139, 255, 255]
+                    self.accent()
                 } else {
                     [124, 129, 140, 255]
                 },

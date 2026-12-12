@@ -739,6 +739,7 @@ impl Shell {
             if setting == senin_display::Setting::HideDesktopItems {
                 self.desktop_files.set_visible(value == 0);
             }
+            self.quick_image = None;
             self.retarget_panel();
         }
     }
@@ -1602,6 +1603,14 @@ impl Shell {
                 centered,
             },
         );
+    }
+
+    fn accent(&self) -> [u8; 4] {
+        let prefs = self.preferences.current;
+        let rgb = senin_ui::accents(prefs.light_theme)
+            [prefs.value(senin_display::Setting::Accent) as usize];
+        let [_, r, g, b] = rgb.to_be_bytes();
+        [r, g, b, 255]
     }
 
     fn dock_ink(&self, color: [u8; 4]) -> [u8; 4] {

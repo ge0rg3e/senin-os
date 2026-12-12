@@ -41,7 +41,7 @@ impl Page {
         match self {
             Self::Account => "profile user username local account home",
             Self::General => "contrast opaque transparency accessibility",
-            Self::Appearance => "theme dark light reduced motion animations",
+            Self::Appearance => "theme dark light reduced motion animations accent color",
             Self::Desktop => "desktop icons dock clock time",
             Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
         }
@@ -111,7 +111,7 @@ impl Layout {
         let row_height = ((height - 94.0) / count as f32).clamp(38.0, 56.0);
         let h = match app.page {
             Page::Input => count as f32 * row_height,
-            Page::Appearance => 135.0,
+            Page::Appearance => 181.0,
             Page::Account => 165.0,
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
             Page::Displays => 156.0,
@@ -156,6 +156,14 @@ impl Layout {
                 }
                 Page::Appearance => {
                     toggle(Setting::ReducedMotion, 141.0, 57.0);
+                    let spacing = (w / 8.).clamp(20., 32.);
+                    for value in 0..5 {
+                        let left = x + w - 12. - spacing * f32::from(5 - value);
+                        controls.push((
+                            Target::Value(Setting::Accent, Some(value)),
+                            Area::new(left, 205., spacing, 32.),
+                        ));
+                    }
                     let chip = theme_chip_width(w);
                     let dark = x + w - 15.0 - chip;
                     let light = dark - chip - 10.0;
@@ -270,7 +278,7 @@ impl Layout {
             .controls
             .iter()
             .find(|&(target, _)| *target == Target::Value(setting, None))?;
-        let palette = Palette::new(app.settings.get(Setting::LightTheme) != 0);
+        let palette = Palette::new(app.settings);
         let mut track = switch_track(*row);
         track.x -= f32::from(region.x);
         track.y -= f32::from(region.y);
@@ -377,7 +385,9 @@ fn paint_switch(canvas: &mut Canvas<'_>, track: Area, off: u32, on: u32, positio
 }
 
 impl Palette {
-    fn new(light: bool) -> Self {
+    fn new(settings: senin_display::Settings) -> Self {
+        let light = settings.get(Setting::LightTheme) != 0;
+        let blue = senin_ui::accents(light)[settings.get(Setting::Accent) as usize];
         if light {
             Self {
                 main: 0xf6f6f7,
@@ -389,7 +399,7 @@ impl Palette {
                 line: 0xe4e4e6,
                 text: 0x232326,
                 muted: 0x5c5c64,
-                blue: 0x1261c9,
+                blue,
                 off: 0xb7b7bf,
             }
         } else {
@@ -403,7 +413,7 @@ impl Palette {
                 line: 0x292929,
                 text: 0xeaeaea,
                 muted: 0xa6a6a6,
-                blue: 0x3287ff,
+                blue,
                 off: 0x37373b,
             }
         }
@@ -411,7 +421,7 @@ impl Palette {
 }
 
 pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -> Pixmap {
-    let palette = Palette::new(app.settings.get(Setting::LightTheme) != 0);
+    let palette = Palette::new(app.settings);
     let (width, height) = (pixels.width(), pixels.height());
     let mut canvas = Canvas::new(pixels, 1.0, fonts);
     canvas.fill(
@@ -569,6 +579,15 @@ fn pane(
                 55.0,
                 "Reduced Motion",
                 "Minimize animations across the desktop.",
+            );
+            divider(canvas, palette, row(135., 0.));
+            label(
+                canvas,
+                palette,
+                row(135., 46.),
+                (card.w / 8.).clamp(20., 32.) * 5.,
+                "Accent Color",
+                "",
             );
         }
         Page::General => {
@@ -797,6 +816,30 @@ fn pane(
         let focused = app.focus == Some(target) && hover != Some(target);
         let pressed = app.pressed == Some(target) && hover == Some(target);
         match (setting, value) {
+            (Setting::Accent, Some(value)) => {
+                let d = (bounds.w - 7.).min(21.);
+                let circle = Area::new(
+                    bounds.x + (bounds.w - d) * 0.5,
+                    bounds.y + (bounds.h - d) * 0.5,
+                    d,
+                    d,
+                );
+                let color =
+                    senin_ui::accents(app.settings.get(Setting::LightTheme) != 0)[value as usize];
+                canvas.fill(circle, d / 2., color);
+                if current == value || focused || pressed {
+                    canvas.outline_alpha(
+                        Area::new(circle.x - 2., circle.y - 2., d + 4., d + 4.),
+                        d / 2. + 2.,
+                        if current == value {
+                            color
+                        } else {
+                            palette.text
+                        },
+                        255,
+                    );
+                }
+            }
             (Setting::LightTheme, Some(value)) => {
                 let preview = Area::new(bounds.x, bounds.y, bounds.w, 36.0);
                 canvas.fill(preview, 9.0, if value == 1 { 0xeeeeef } else { 0x1a1b1d });
