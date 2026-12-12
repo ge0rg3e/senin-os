@@ -161,6 +161,7 @@ impl App {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Action {
+    Magnify,
     Keyboard(usize),
     Type(Key, bool),
     ToggleApps,
@@ -1155,23 +1156,31 @@ impl Shell {
             self.reset_pointer();
             return Some(None);
         }
-        if shell_visible
-            && modifiers.logo
-            && !modifiers.ctrl
-            && !modifiers.alt
-            && matches!(key, Key::Text('n' | 'N'))
-        {
-            self.toggle_center();
-            return Some(None);
-        }
-        if modifiers.logo
-            && !modifiers.ctrl
-            && !modifiers.alt
-            && matches!(key, Key::Text('k' | 'K'))
-        {
-            self.close_panels();
-            self.keyboard.toggle();
-            return Some(None);
+        if let Key::Text(letter) = key {
+            if modifiers.logo && !modifiers.ctrl {
+                use senin_display::Setting;
+                for (setting, _, symbol) in Setting::SHORTCUTS {
+                    if letter.to_ascii_uppercase() != symbol
+                        || setting.shortcut_modifiers(self.preferences.current.value(setting))
+                            != (modifiers.shift, modifiers.alt)
+                    {
+                        continue;
+                    }
+                    match setting {
+                        Setting::NoticeShortcut if shell_visible => self.toggle_center(),
+                        Setting::KeyboardShortcut => {
+                            self.close_panels();
+                            self.keyboard.toggle();
+                        }
+                        Setting::QuickShortcut if shell_visible => {
+                            return Some(self.activate(Action::ToggleQuick))
+                        }
+                        Setting::ZoomShortcut => return Some(Some(Action::Magnify)),
+                        _ => continue,
+                    }
+                    return Some(None);
+                }
+            }
         }
         if self.center_key(key) {
             return Some(None);
@@ -1193,13 +1202,6 @@ impl Shell {
         }
         if !shell_visible {
             return None;
-        }
-        if modifiers.logo
-            && !modifiers.ctrl
-            && !modifiers.alt
-            && matches!(key, Key::Text('a' | 'A'))
-        {
-            return Some(self.activate(Action::ToggleQuick));
         }
         if self.quick.open {
             self.invalidate();

@@ -724,6 +724,7 @@ impl Desktop {
                     shell.request_power(action);
                 }
             }
+            Action::Magnify => self.magnifier = !self.magnifier,
             Action::Type(key, shift) => self.key(
                 key,
                 Modifiers {
@@ -871,17 +872,6 @@ impl Desktop {
                 }
                 _ => self.finish_switch(false),
             }
-            return;
-        }
-        if self.shell.is_some()
-            && self.grab.is_none()
-            && modifiers.logo
-            && modifiers.alt
-            && !modifiers.ctrl
-            && matches!(key, Key::Text('z' | 'Z'))
-        {
-            self.magnifier = !self.magnifier;
-            self.redraw = true;
             return;
         }
         if self.shell.is_some()

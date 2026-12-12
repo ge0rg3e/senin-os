@@ -139,6 +139,10 @@ pub enum Setting {
     KeepDock,
     Accent,
     LargeText,
+    QuickShortcut,
+    NoticeShortcut,
+    KeyboardShortcut,
+    ZoomShortcut,
 }
 
 impl Setting {
@@ -149,7 +153,29 @@ impl Setting {
         Self::NaturalScroll,
         Self::TapToClick,
     ];
-    pub const DESKTOP: [Self; 3] = [Self::KeepDock, Self::Accent, Self::LargeText];
+    pub const SHORTCUTS: [(Self, &'static str, char); 4] = [
+        (Self::QuickShortcut, "Quick Settings", 'A'),
+        (Self::NoticeShortcut, "Notification Center", 'N'),
+        (Self::KeyboardShortcut, "On-Screen Keyboard", 'K'),
+        (Self::ZoomShortcut, "Magnifier", 'Z'),
+    ];
+    pub fn shortcut_modifiers(self, value: u8) -> (bool, bool) {
+        let index = if self == Self::ZoomShortcut {
+            (value + 2) % 3
+        } else {
+            value
+        };
+        (index == 1, index == 2)
+    }
+    pub const DESKTOP: [Self; 7] = [
+        Self::KeepDock,
+        Self::Accent,
+        Self::LargeText,
+        Self::QuickShortcut,
+        Self::NoticeShortcut,
+        Self::KeyboardShortcut,
+        Self::ZoomShortcut,
+    ];
     pub fn desktop_index(self) -> Option<usize> {
         (self as usize).checked_sub(Self::KeepDock as usize)
     }
@@ -184,6 +210,10 @@ impl Setting {
             Self::Layout => usize::from(value) < LAYOUTS.len(),
             Self::PointerSpeed => value <= 10,
             Self::Accent => value < 5,
+            Self::QuickShortcut
+            | Self::NoticeShortcut
+            | Self::KeyboardShortcut
+            | Self::ZoomShortcut => value < 3,
             _ => value <= 1,
         }
     }

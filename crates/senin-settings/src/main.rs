@@ -153,7 +153,9 @@ impl App {
             }
             Target::Step(key, up) if self.settings.available => {
                 let current = self.settings.get(key);
-                let value = if key == Setting::Layout {
+                let value = if Setting::SHORTCUTS.iter().any(|(s, _, _)| *s == key) {
+                    (current + if up { 1 } else { 2 }) % 3
+                } else if key == Setting::Layout {
                     let n = senin_display::LAYOUTS.len() as u8;
                     (current + if up { 1 } else { n - 1 }) % n
                 } else if up {

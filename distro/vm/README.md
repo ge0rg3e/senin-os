@@ -1,5 +1,7 @@
 # Debian VM preview
 
+In **Keyboard Shortcuts**, use the arrows to choose Super, Super+Shift or Super+Alt for the panel shortcuts and magnifier. The shortcuts below show the defaults.
+
 Use **Larger Text** under General in Settings for larger labels in Settings and shell panels. Application content keeps its own text size.
 
 Press **Super+Alt+Z** to toggle a 2x magnifier. The lens follows the pointer and stays in the opposite corner of the native desktop.

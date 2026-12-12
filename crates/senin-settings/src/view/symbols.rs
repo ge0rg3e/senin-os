@@ -11,7 +11,7 @@ pub(super) fn search(canvas: &mut Canvas<'_>, x: f32, y: f32, color: u32) {
 
 pub(super) fn badge(canvas: &mut Canvas<'_>, page: Page, x: f32, y: f32) {
     let color = match page {
-        Page::Input => 0x7554cb,
+        Page::Input | Page::Shortcuts => 0x7554cb,
         Page::General | Page::Desktop => 0x8c8d92,
         Page::Appearance => 0x171719,
         Page::Displays | Page::Account => 0x1183f5,
@@ -26,7 +26,7 @@ pub(super) fn badge(canvas: &mut Canvas<'_>, page: Page, x: f32, y: f32) {
         canvas.stroke(&points, WHITE);
     };
     match page {
-        Page::Input => {
+        Page::Input | Page::Shortcuts => {
             canvas.outline_alpha(area(3.0, 5.5, 15.0, 10.0), 2.0, WHITE, 255);
             for row in [8.0, 10.3] {
                 for col in 0..5 {

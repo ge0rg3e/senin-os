@@ -14,16 +14,18 @@ pub(super) enum Page {
     Desktop,
     Displays,
     Input,
+    Shortcuts,
 }
 
 impl Page {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Account,
         Self::General,
         Self::Appearance,
         Self::Desktop,
         Self::Displays,
         Self::Input,
+        Self::Shortcuts,
     ];
 
     pub fn title(self) -> &'static str {
@@ -34,6 +36,7 @@ impl Page {
             Self::Desktop => "Desktop & Dock",
             Self::Displays => "Displays",
             Self::Input => "Keyboard & Mouse",
+            Self::Shortcuts => "Keyboard Shortcuts",
         }
     }
 
@@ -43,6 +46,7 @@ impl Page {
             Self::General => "contrast opaque transparency accessibility large text font size",
             Self::Appearance => "theme dark light reduced motion animations accent color",
             Self::Desktop => "desktop icons dock clock time",
+            Self::Shortcuts=>"hotkey shortcuts keyboard center notification zoom magnifier quick",
             Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
         }
     }
@@ -110,6 +114,7 @@ impl Layout {
         };
         let row_height = ((height - 94.0) / count as f32).clamp(38.0, 56.0);
         let h = match app.page {
+            Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
             Page::Appearance => 181.0,
             Page::Account => 165.0,
@@ -125,6 +130,21 @@ impl Layout {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
             };
             match app.page {
+                Page::Shortcuts => {
+                    for (i, (key, _, _)) in Setting::SHORTCUTS.into_iter().enumerate() {
+                        for (idx, up) in [false, true].into_iter().enumerate() {
+                            controls.push((
+                                Target::Step(key, up),
+                                Area::new(
+                                    x + w - 85. + idx as f32 * 38.,
+                                    63. + i as f32 * row_height + (row_height - 28.) * 0.5,
+                                    32.,
+                                    28.,
+                                ),
+                            ));
+                        }
+                    }
+                }
                 Page::Input => {
                     for (i, key) in Setting::INPUT.into_iter().enumerate() {
                         if !input.supports(key) {
@@ -647,6 +667,31 @@ fn pane(
                 "Keep Dock Visible",
                 "Keep the dock above overlapping windows.",
             );
+        }
+        Page::Shortcuts => {
+            let h = card.h / 4.;
+            for (i, (setting, title, symbol)) in Setting::SHORTCUTS.into_iter().enumerate() {
+                let top = i as f32 * h;
+                if i > 0 {
+                    divider(canvas, palette, row(top, 0.));
+                }
+                let (shift, alt) = setting.shortcut_modifiers(app.settings.get(setting));
+                let prefix = if alt {
+                    "Super + Alt"
+                } else if shift {
+                    "Super + Shift"
+                } else {
+                    "Super"
+                };
+                label(
+                    canvas,
+                    palette,
+                    row(top, h),
+                    80.,
+                    title,
+                    &format!("{prefix} + {symbol}"),
+                );
+            }
         }
         Page::Input => {
             let input = app.settings.input.unwrap_or_default();
