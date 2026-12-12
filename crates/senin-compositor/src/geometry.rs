@@ -58,6 +58,22 @@ impl<T: Default> Rectangle<T> {
     }
 }
 
+impl Rectangle {
+    pub fn map_output(self, from: Size, to: Size) -> Self {
+        let x = |n: i32| (n * to.w).div_euclid(from.w);
+        let y = |n: i32| (n * to.h).div_euclid(from.h);
+        let (left, top) = (x(self.loc.x), y(self.loc.y));
+        Self::new(
+            (left, top).into(),
+            (
+                x(self.loc.x + self.size.w) - left,
+                y(self.loc.y + self.size.h) - top,
+            )
+                .into(),
+        )
+    }
+}
+
 impl<T> Rectangle<T> {
     pub fn new(loc: Point<T>, size: Size<T>) -> Self {
         Self { loc, size }

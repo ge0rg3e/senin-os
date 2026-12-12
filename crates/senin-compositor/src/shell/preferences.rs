@@ -21,7 +21,6 @@ pub(super) struct Preferences {
     pub light_theme: bool,
     pub clock_24_hour: bool,
     hide_desktop_items: bool,
-    frame_limit: u8,
     unpinned_apps: u8,
     dock_order: [u8; App::ALL.len()],
 }
@@ -37,7 +36,6 @@ impl Default for Preferences {
             light_theme: false,
             clock_24_hour: false,
             hide_desktop_items: false,
-            frame_limit: 0,
             unpinned_apps: 1 << App::Settings as u8,
             dock_order: App::ALL.map(|app| app as u8),
         }
@@ -45,16 +43,15 @@ impl Default for Preferences {
 }
 
 impl Preferences {
-    fn setting_mut(&mut self, setting: SessionSetting) -> Option<&mut bool> {
-        Some(match setting {
+    fn setting_mut(&mut self, setting: SessionSetting) -> &mut bool {
+        match setting {
             SessionSetting::LightTheme => &mut self.light_theme,
             SessionSetting::ReducedMotion => &mut self.reduce_motion,
             SessionSetting::OpaquePanels => &mut self.opaque_panels,
             SessionSetting::HighContrast => &mut self.high_contrast,
             SessionSetting::HideDesktopItems => &mut self.hide_desktop_items,
             SessionSetting::Clock24Hour => &mut self.clock_24_hour,
-            SessionSetting::FrameLimit => return None,
-        })
+        }
     }
 
     fn parse(text: &str) -> Self {
@@ -104,14 +101,6 @@ impl Preferences {
                 }
                 continue;
             }
-            if key == "frame_limit" {
-                if let Ok(value) = value.trim().parse::<u8>() {
-                    if SessionSetting::FrameLimit.accepts(value) {
-                        settings.frame_limit = value;
-                    }
-                }
-                continue;
-            }
             let enabled = match value.trim() {
                 "true" => true,
                 "false" => false,
@@ -144,14 +133,13 @@ impl Preferences {
         )?;
         writeln!(
             file,
-            "reduce_motion={}\nopaque_panels={}\nhigh_contrast={}\nlight_theme={}\nhide_desktop_items={}\nclock_24_hour={}\nframe_limit={}\nunpinned_apps={}\ndock_order={}",
+            "reduce_motion={}\nopaque_panels={}\nhigh_contrast={}\nlight_theme={}\nhide_desktop_items={}\nclock_24_hour={}\nunpinned_apps={}\ndock_order={}",
             self.reduce_motion,
             self.opaque_panels,
             self.high_contrast,
             self.light_theme,
             self.hide_desktop_items,
             self.clock_24_hour,
-            self.frame_limit,
             self.unpinned_apps,
             self.dock_order.map(|index| index.to_string()).join(",")
         )
@@ -190,7 +178,6 @@ impl Store {
         ] {
             settings.set(setting, enabled.into());
         }
-        settings.frame_limit = current.frame_limit;
         settings.available = true;
         settings.save_error = self.save_error;
         settings
@@ -200,11 +187,7 @@ impl Store {
         if !setting.accepts(value) || self.settings().get(setting) == value {
             return false;
         }
-        if let Some(field) = self.current.setting_mut(setting) {
-            *field = value != 0;
-        } else {
-            self.current.frame_limit = value;
-        }
+        *self.current.setting_mut(setting) = value != 0;
         self.enqueue_save();
         true
     }

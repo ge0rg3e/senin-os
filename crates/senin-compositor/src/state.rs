@@ -43,6 +43,9 @@ pub(crate) struct Desktop {
     pub greeter: Option<Greeter>,
     pub reveal: Option<Reveal>,
     pub refresh_hz: u16,
+    pub physical_size: Option<(u16, u16)>,
+    pub display_status: senin_display::DisplayStatus,
+    pub display_request: Option<senin_display::DisplayAction>,
     client_damage: Option<Rectangle>,
     socket: PathBuf,
     font: Font,
@@ -73,6 +76,9 @@ impl Desktop {
             greeter: None,
             reveal: None,
             refresh_hz: 0,
+            physical_size: None,
+            display_status: Default::default(),
+            display_request: None,
             client_damage: None,
             socket,
             font: Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?,
@@ -108,19 +114,6 @@ impl Desktop {
             || self.client_damage.is_some()
             || self.reveal.is_some()
             || self.shell.as_ref().is_some_and(Shell::motion_active)
-    }
-
-    pub fn frame_interval(&self, output_interval: Duration) -> Duration {
-        match self
-            .shell
-            .as_ref()
-            .map(|shell| shell.settings().frame_limit)
-        {
-            Some(limit) if limit != 0 => {
-                output_interval.max(Duration::from_secs_f64(1.0 / f64::from(limit)))
-            }
-            _ => output_interval,
-        }
     }
 
     pub fn advance_shell(&mut self, now: Instant) -> Option<Rectangle> {
@@ -209,6 +202,10 @@ impl Desktop {
             .as_ref()
             .and_then(|shell| shell.dock_clearance(self.output))
             .is_some_and(|zone| {
+                let physical = self
+                    .physical_size
+                    .map_or(self.output, |(w, h)| (i32::from(w), i32::from(h)).into());
+                let zone = zone.map_output(self.output, physical);
                 self.external_windows
                     .iter()
                     .any(|bounds| bounds.intersection(zone).is_some())
@@ -316,6 +313,9 @@ impl Desktop {
                 PeerAction::PasteText if self.focused == Some(id) => {
                     clipboard.push(ClipboardRequest::Paste(id));
                 }
+                PeerAction::Display(action) if self.focused == Some(id) && self.shell.is_some() => {
+                    self.display_request = Some(action);
+                }
                 PeerAction::ChangeSetting(setting, value) if self.focused == Some(id) => {
                     if let Some(shell) = &mut self.shell {
                         shell.change_setting(setting, value);
@@ -328,7 +328,11 @@ impl Desktop {
         let mut settings = self.shell.as_ref().map(Shell::settings).unwrap_or_default();
         settings.width = self.output.w as u16;
         settings.height = self.output.h as u16;
+        if let Some(size) = self.physical_size {
+            (settings.width, settings.height) = size;
+        }
         settings.refresh_hz = self.refresh_hz;
+        settings.display = self.display_status;
         for window in &mut self.windows {
             window.peer.update_settings(settings);
         }
@@ -387,7 +391,7 @@ impl Desktop {
         }
         let usable = self.usable();
         for window in &mut self.windows {
-            window.arrange(size, usable);
+            window.fit_output(size, usable);
         }
         self.redraw = true;
     }
@@ -439,7 +443,7 @@ impl Desktop {
                 (Mode::Maximized, Mode::Maximized) => Mode::Floating,
                 (_, mode) => mode,
             };
-            window.arrange(output, usable);
+            window.fit_output(output, usable);
             self.redraw = true;
         }
     }

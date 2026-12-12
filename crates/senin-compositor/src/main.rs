@@ -194,7 +194,7 @@ fn main() -> Result<(), Error> {
             if used_egl && !host.uses_egl() {
                 socket.report_renderer(host.renderer_name());
             }
-            let interval = desktop.frame_interval(host.frame_interval());
+            let interval = host.frame_interval();
             // Keep the frame phase through small wake-up delays. After a stall,
             // start a new interval and avoid a burst of closely spaced frames.
             let phase = if frame_start.duration_since(next_frame) < interval / 2 {

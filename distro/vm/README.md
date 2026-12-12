@@ -16,6 +16,8 @@ Pass `-Gpu` to expose an accelerated VirGL device when the host QEMU build suppo
 
 The floating taskbar groups the Senin logo, applications, network status, and local date and time. The clock shows `h:mm AM/PM` above `M/D/YYYY`. The taskbar width follows the displayed applications. A dot indicates an open window. The dock slides away when a window approaches it. Move the pointer to the bottom edge to reveal the dock over the window and move away to dismiss it. Click an icon to open or restore its app, or click the focused native app's icon to minimize it. Click the **Senin logo** or press **Ctrl+Shift+Space** to search apps, settings and open windows. The Start footer offers logout and available system power actions. Use **Tab** to focus the footer and **Left** or **Right** to select an action. Activate twice to confirm.
 
+For display controls, pass `-ImageDirectory .\senin\dist\senin-vm-scaling` from the LinuxDistro directory. In Settings, open Displays and use the minus and plus buttons to preview available modes and native desktop scale. Keep the senin-vm-unlock base disk alongside this preview. The compositor follows the active refresh rate automatically. Choose Keep for the current session, or press Escape to revert. Unconfirmed changes expire after 15 seconds. The refresh rate buttons appear only when the current resolution offers multiple rates.
+
 For the shared login and lock screen preview, pass `-ImageDirectory .\senin\dist\senin-vm-unlock` from the LinuxDistro directory. In the preview, use **Super+A** or the clock to open Quick Settings. Drag the volume slider, scroll over it or use the arrow keys. The mute button is separate. Use **Super+L** to lock the X11 session and enter the signed-in user's password to unlock. Click each inactivity timer to cycle its duration. Automatic locking defaults to ten minutes and automatic sleep defaults to Never. Avoid suspend in QEMU until wake is reliable.
 
 Files and folders in `~/Desktop` appear on the desktop. Double-click an item or select it and press **Enter** to open it.
@@ -32,7 +34,7 @@ Open **Brave Origin** from the dock or launcher. Senin reads the browser's icon 
 
 Click **Terminal** to open a Linux shell in the desktop. Drag across terminal text and press **Ctrl+Shift+C** to copy it. Use **Ctrl+Shift+V** to paste, the mouse wheel to browse output, **Ctrl+C** to interrupt a command, and `exit` to close the terminal. **Editor** uses **Ctrl+X**, **Ctrl+C** and **Ctrl+V**. Both share the text clipboard with X11 apps such as Brave Origin.
 
-Search for **Media** to view photos or play clips from a guest path. Clips also open from Files. The VM provides a virtual audio device for Media and the Windows launcher routes it through SDL. Open the **Editor** for text. Open **Settings** from the launcher to change the desktop theme, motion, dock preferences, and the compositor's frame rate limit, or to view your local account.
+Search for **Media** to view photos or play clips from a guest path. Clips also open from Files. The VM provides a virtual audio device for Media and the Windows launcher routes it through SDL. Open the **Editor** for text. Open **Settings** from the launcher to change the desktop theme, motion, dock preferences and display settings, or to view your local account.
 
 For files on older preview disks, pass the matching image directory with `-ImageDirectory`. The Dawn image is in `dist/senin-vm-dawn` and uses the previous display stack.
 

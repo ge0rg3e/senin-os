@@ -1,5 +1,11 @@
 # Validation
 
+## Display modes
+
+Open Settings and select Displays in a single-output X11 session. Controls appear only when the output reports alternatives. Verify a larger and a smaller resolution, including 1024 x 768 or below. Check that the desktop, dock and window controls fit the new output. Confirm that Revert and Escape restore the original mode. Close Settings during a preview and wait 15 seconds to verify automatic rollback. Choose Keep and wait another 15 seconds to verify the session retains the new mode.
+
+On hardware offering several rates at the same resolution, change the refresh rate and check the monitor's reported frequency. Preview 125% scale and check that the physical mode stays unchanged, text grows and pointer clicks align. Test Keep and Revert and check that shrinking the resolution preserves a usable desktop. Seed an old frame_limit=30 preference and check that the next save drops it. In a nested session check that host display modes cannot be changed.
+
 ## Start session controls
 
 In a disposable logged-in VM, compare the Start footer with the actions allowed by logind for the signed-in user. Only actions that return `yes` at session startup should appear alongside Log out. Use Tab to focus Log out and Left or Right to cycle. Activate once, then press Escape and reopen Start to check cancellation. Confirm each supported action separately with Enter or a second click. In an installed X11 session, verify the lock on suspend and resume. The live ISO and direct backend lack an authenticated locker. Verify that failed requests leave the session running and show a notice.

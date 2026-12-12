@@ -29,7 +29,7 @@ pub(super) struct Overlay {
 
 impl Host {
     pub(super) fn present_overlays(&mut self, desktop: &mut Desktop) -> Result<(), Error> {
-        let output = Rectangle::from_size(self.size);
+        let output = Rectangle::from_size(self.logical);
         let mut overlays = std::mem::take(&mut self.shell_overlays);
         let result = (|| {
             let mut used = 0;
@@ -89,7 +89,7 @@ impl Host {
     }
 
     fn place_overlay(&self, overlay: &mut Overlay, panel: Panel<'_>) -> Result<(), Error> {
-        let bounds = panel.bounds;
+        let bounds = panel.bounds.map_output(self.logical, self.size);
         let size = bounds.size;
         let resize = overlay.bounds.is_none_or(|old| old.size != size);
         let appearance = (panel.image.id, panel.opacity);
@@ -119,10 +119,15 @@ impl Host {
             )?;
         }
         if resize || overlay.appearance != appearance {
-            let drawing = Rectangle::from_size(size);
-            let mut canvas = Canvas::new(size);
+            let drawing = Rectangle::from_size(panel.bounds.size);
+            let mut canvas = Canvas::new(panel.bounds.size);
             canvas.fill(drawing, 0x121825);
             canvas.overlay(drawing, panel.image, panel.opacity);
+            if size != canvas.size {
+                let mut scaled = Canvas::new(size);
+                scaled.scale_from(&canvas);
+                canvas = scaled;
+            }
             let pixmap = overlay
                 .backing
                 .ok_or("shell overlay has no backing pixmap")?;
@@ -162,11 +167,19 @@ impl Host {
             .filter_map(|(y, row)| {
                 let first = row.chunks_exact(4).position(|pixel| pixel[3] >= 96)?;
                 let last = row.chunks_exact(4).rposition(|pixel| pixel[3] >= 96)?;
+                let row = Rectangle::new(
+                    (first as i32, y as i32).into(),
+                    ((last - first + 1) as i32, 1).into(),
+                )
+                .map_output(
+                    panel.image.size,
+                    panel.bounds.map_output(self.logical, self.size).size,
+                );
                 Some(XRect {
-                    x: first as i16,
-                    y: y as i16,
-                    width: (last - first + 1) as u16,
-                    height: 1,
+                    x: row.loc.x as i16,
+                    y: row.loc.y as i16,
+                    width: row.size.w as u16,
+                    height: row.size.h as u16,
                 })
             })
             .collect();

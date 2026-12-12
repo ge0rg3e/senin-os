@@ -1,5 +1,13 @@
 # Engineering status
 
+## Display mode and scale previews
+
+Launch with `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-scaling`. Keep `dist/senin-vm-unlock/senin.qcow2` in place as the backing disk.
+
+Native Settings uses protocol version 9 to request mode and scale changes. Senin scales the native desktop and apps in 25 percentage point steps, with a minimum logical desktop of 640 x 480. External X11 apps use their own scale. The compositor follows the active output refresh rate and ignores legacy frame limits. The compositor queries RandR for a single active, unrotated output and handles the rollback timer independently of the client. Keep applies to the current session. Older clients receive the original settings snapshot. The direct and nested backends still report read-only output information.
+
+QEMU verified scaling at 125% and 150% on a 1280 x 800 output, pointer targeting in Settings and the dock, resolution previews, Keep, Escape, Revert and automatic rollback after closing Settings. The virtual monitor offered a single rate at each tested resolution. Test independent rate selection on a monitor that supports it.
+
 ## Shared login and lock screen
 
 Run `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-unlock` from the repository root. The X11 locker uses XSecureLock with Senin's login renderer and password field for the signed-in account. This preview supports password authentication only.

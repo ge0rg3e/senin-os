@@ -124,6 +124,16 @@ pub(crate) struct Window {
     pub minimized: bool,
 }
 
+fn fit_position(bounds: Rectangle, work: Rectangle) -> Point {
+    let max_x = work.loc.x + (work.size.w - bounds.size.w).max(0);
+    let max_y = work.loc.y + (work.size.h - bounds.size.h).max(0);
+    (
+        bounds.loc.x.clamp(work.loc.x, max_x),
+        bounds.loc.y.clamp(work.loc.y, max_y),
+    )
+        .into()
+}
+
 impl Window {
     pub fn new(id: WindowId, peer: Peer, work: Rectangle) -> Self {
         let usable = work.size;
@@ -175,6 +185,14 @@ impl Window {
         }
         let inset = corner_inset(radius, row);
         local.x >= inset && local.x < self.bounds.size.w - inset
+    }
+
+    pub fn fit_output(&mut self, output: Size, work: Rectangle) {
+        self.arrange(output, work);
+        // Keep the requested floating position so reverting a preview restores it.
+        if self.mode == Mode::Floating {
+            self.bounds.loc = fit_position(self.bounds, work);
+        }
     }
 
     pub fn arrange(&mut self, output: Size, work: Rectangle) {
@@ -349,6 +367,15 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smaller_output_keeps_confirmation_buttons_visible() {
+        let bounds = Rectangle::new((252, 24).into(), (900, 694).into());
+        let work = Rectangle::from_size((1024, 694).into());
+        assert_eq!(fit_position(bounds, work), (124, 0).into());
+        let original = Rectangle::from_size((1280, 800).into());
+        assert_eq!(fit_position(bounds, original), bounds.loc);
+    }
 
     #[test]
     fn resizing_from_top_keeps_bottom_anchored_when_clamped() {

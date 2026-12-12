@@ -61,6 +61,21 @@ impl Host {
         }
         let target = self.back_buffer()?;
         let output = Rectangle::from_size(self.size);
+        if desktop.output != self.size {
+            self.clear_drag()?;
+            if scene.size != desktop.output {
+                *scene = Canvas::new(desktop.output);
+            }
+            desktop.render(scene, None);
+            desktop.drag_moved = false;
+            if self.presentation.patch.size != self.size {
+                self.presentation.patch = Canvas::new(self.size);
+            }
+            self.presentation.patch.scale_from(scene);
+            self.upload(target, &self.presentation.patch, output.loc)?;
+            self.copy(target, self.window, output, output.loc)?;
+            return self.present_overlays(desktop);
+        }
         let partial = !desktop.redraw && !desktop.drag_moved && scene.size == self.size;
         if scene.size != self.size {
             *scene = Canvas::new(self.size);

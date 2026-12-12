@@ -1,6 +1,6 @@
 mod symbols;
 
-use senin_display::{Configure, Region, Setting};
+use senin_display::{Configure, DisplayAction as Mode, Region, Setting};
 use senin_ui::{Area, Canvas, Fonts};
 use tiny_skia::Pixmap;
 
@@ -40,7 +40,7 @@ impl Page {
             Self::General => "contrast opaque transparency accessibility",
             Self::Appearance => "theme dark light reduced motion animations",
             Self::Desktop => "desktop icons dock clock time",
-            Self::Displays => "resolution refresh rate frame rate monitor screen",
+            Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
         }
     }
 }
@@ -51,6 +51,7 @@ pub(super) enum Target {
     Clear,
     Page(Page),
     Value(Setting, Option<u8>),
+    Display(Mode),
 }
 
 pub(super) struct Layout {
@@ -99,7 +100,9 @@ impl Layout {
         let w = width - x - inset;
         let h = match app.page {
             Page::Appearance => 135.0,
-            Page::Account | Page::Displays => 165.0,
+            Page::Account => 165.0,
+            Page::Displays if app.settings.display.seconds > 0 => 217.0,
+            Page::Displays => 156.0,
             Page::Desktop | Page::General => 114.0,
         };
         let card = Area::new(x, 63.0, w, h);
@@ -130,13 +133,38 @@ impl Layout {
                     toggle(Setting::Clock24Hour, 120.0, 57.0);
                 }
                 Page::Displays => {
-                    let button = (w * 0.22).clamp(38.0, 52.0);
-                    let left = x + w - 15.0 - 3.0 * button;
-                    for (index, value) in [0, 30, 60].into_iter().enumerate() {
-                        controls.push((
-                            Target::Value(Setting::FrameLimit, Some(value)),
-                            Area::new(left + index as f32 * button, 190.0, button, 24.0),
-                        ));
+                    let display = app.settings.display;
+                    if display.seconds > 0 {
+                        for (idx, action) in [Mode::Revert, Mode::Keep].into_iter().enumerate() {
+                            let bw = ((w - 36.0) / 2.0).min(88.0);
+                            controls.push((
+                                Target::Display(action),
+                                Area::new(
+                                    x + w - 15.0 - 2.0 * bw - 6.0 + idx as f32 * (bw + 6.0),
+                                    243.0,
+                                    bw,
+                                    28.0,
+                                ),
+                            ));
+                        }
+                    } else {
+                        for (enabled, y, actions) in [
+                            (display.resolution, 75.0, [Mode::Smaller, Mode::Larger]),
+                            (display.refresh, 127.0, [Mode::Slower, Mode::Faster]),
+                            (display.scale > 0, 179.0, [Mode::ScaleDown, Mode::ScaleUp]),
+                        ] {
+                            if enabled {
+                                for (i, action) in actions.into_iter().enumerate() {
+                                    if !app.settings.can_scale(action) {
+                                        continue;
+                                    }
+                                    controls.push((
+                                        Target::Display(action),
+                                        Area::new(x + w - 85.0 + i as f32 * 38.0, y, 32.0, 28.0),
+                                    ));
+                                }
+                            }
+                        }
                     }
                 }
                 Page::Account => {}
@@ -184,7 +212,6 @@ impl Layout {
                 41.0,
                 25.0,
             ),
-            Target::Value(Setting::FrameLimit, _) => (row.x, row.y, 3.0 * row.w, row.h),
             _ => return None,
         };
         Some(Region {
@@ -215,7 +242,7 @@ impl Layout {
 
     pub fn hover(&self, app: &App, point: (f32, f32)) -> Option<Target> {
         self.hit(point).filter(|target| {
-            matches!(target, Target::Page(_))
+            matches!(target, Target::Page(_) | Target::Display(_))
                 || Some(*target) == app.pressed
                 || Some(*target) == app.focus
         })
@@ -538,6 +565,7 @@ fn pane(
             );
         }
         Page::Displays => {
+            let display = app.settings.display;
             let resolution = if app.settings.width == 0 {
                 "Unavailable".to_owned()
             } else {
@@ -552,7 +580,11 @@ fn pane(
                 canvas,
                 palette,
                 row(0.0, 52.0),
-                0.0,
+                if display.resolution && display.seconds == 0 {
+                    80.0
+                } else {
+                    0.0
+                },
                 "Desktop Resolution",
                 &resolution,
             );
@@ -561,19 +593,39 @@ fn pane(
                 canvas,
                 palette,
                 row(52.0, 52.0),
-                0.0,
+                if display.refresh && display.seconds == 0 {
+                    80.0
+                } else {
+                    0.0
+                },
                 "Display Refresh Rate",
                 &refresh,
             );
             divider(canvas, palette, row(104.0, 0.0));
+            let scale = if display.scale == 0 {
+                "Unavailable".to_owned()
+            } else {
+                format!("{}%", display.scale)
+            };
             label(
                 canvas,
                 palette,
-                row(100.0, 33.0),
-                0.0,
-                "Frame Rate Limit",
-                "",
+                row(104.0, 52.0),
+                if display.seconds == 0 { 80.0 } else { 0.0 },
+                "Display Scale",
+                &scale,
             );
+            if display.seconds > 0 {
+                divider(canvas, palette, row(156.0, 0.0));
+                label(
+                    canvas,
+                    palette,
+                    row(152.0, 33.0),
+                    0.0,
+                    &format!("Reverting in {} s", display.seconds),
+                    "",
+                );
+            }
         }
         Page::Account => {
             label(
@@ -605,6 +657,38 @@ fn pane(
         }
     }
     for &(target, bounds) in &layout.controls {
+        if let Target::Display(action) = target {
+            let primary = action == Mode::Keep;
+            let name = match action {
+                Mode::Keep => "Keep",
+                Mode::Revert => "Revert",
+                Mode::ScaleDown | Mode::Smaller | Mode::Slower => "-",
+                Mode::ScaleUp | Mode::Larger | Mode::Faster => "+",
+            };
+            canvas.fill(
+                bounds,
+                7.0,
+                if primary {
+                    palette.blue
+                } else if hover == Some(target) {
+                    palette.hover
+                } else {
+                    palette.field
+                },
+            );
+            if app.focus == Some(target) || app.pressed == Some(target) {
+                canvas.outline_alpha(bounds, 7.0, palette.text, 210);
+            }
+            canvas.text(
+                bounds,
+                name,
+                if name.len() == 1 { 17.0 } else { 12.0 },
+                if primary { 0xffffff } else { palette.text },
+                true,
+                true,
+            );
+            continue;
+        }
         let Target::Value(setting, value) = target else {
             continue;
         };
@@ -641,35 +725,6 @@ fn pane(
                     true,
                 );
             }
-            (Setting::FrameLimit, Some(value)) => {
-                let selected = current == value;
-                let button = Area::new(bounds.x + 1.0, bounds.y, bounds.w - 2.0, bounds.h);
-                canvas.fill(
-                    button,
-                    6.0,
-                    if selected {
-                        palette.blue
-                    } else {
-                        palette.field
-                    },
-                );
-                if focused || pressed {
-                    canvas.outline_alpha(button, 6.0, palette.text, 220);
-                }
-                let label = match value {
-                    0 => "Auto",
-                    30 => "30 fps",
-                    _ => "60 fps",
-                };
-                canvas.text(
-                    button,
-                    label,
-                    10.5,
-                    if selected { 0xffffff } else { palette.text },
-                    true,
-                    true,
-                );
-            }
             (_, None) => {
                 let track = switch_track(bounds);
                 paint_switch(
@@ -688,6 +743,8 @@ fn pane(
     }
     let status = if !app.settings.available {
         Some("Session settings are unavailable.")
+    } else if app.page == Page::Displays && app.settings.display.failed {
+        Some("Could not change the display mode.")
     } else if app.settings.save_error {
         Some("Settings could not be saved.")
     } else {

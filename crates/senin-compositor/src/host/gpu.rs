@@ -403,7 +403,7 @@ unsafe fn create_texture(gl: &glow::Context, linear: bool) -> Result<NativeTextu
     let filter = if linear { glow::LINEAR } else { glow::NEAREST } as i32;
     for (parameter, value) in [
         (glow::TEXTURE_MIN_FILTER, filter),
-        (glow::TEXTURE_MAG_FILTER, filter),
+        (glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32),
         (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32),
         (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32),
     ] {

@@ -101,6 +101,38 @@ impl Canvas {
         }
     }
 
+    /// Resample opaque XRGB pixels at pixel centers for software output.
+    pub fn scale_from(&mut self, source: &Self) {
+        let sample = |i: i32, src: i32, dst: i32| {
+            let p = (((2 * i + 1) * src * 128 / dst) - 128).clamp(0, (src - 1) * 256);
+            (
+                (p / 256) as usize,
+                (p / 256 + 1).min(src - 1) as usize,
+                (p % 256) as u32,
+            )
+        };
+        let blend = |a: u32, b: u32, t: u32| {
+            let channel = |mask| (((a & mask) * (256 - t) + (b & mask) * t) >> 8) & mask;
+            channel(0xff00ff) | channel(0xff00)
+        };
+        let sw = source.size.w as usize;
+        let xs: Vec<_> = (0..self.size.w)
+            .map(|x| sample(x, source.size.w, self.size.w))
+            .collect();
+        for (y, row) in self
+            .pixels
+            .chunks_exact_mut(self.size.w as usize)
+            .enumerate()
+        {
+            let (top, bottom, v) = sample(y as i32, source.size.h, self.size.h);
+            let a = &source.pixels[top * sw..][..sw];
+            let b = &source.pixels[bottom * sw..][..sw];
+            for (dst, &(l, r, u)) in row.iter_mut().zip(&xs) {
+                *dst = blend(blend(a[l], a[r], u), blend(b[l], b[r], u), v);
+            }
+        }
+    }
+
     pub fn fill(&mut self, bounds: Rectangle, color: u32) {
         let (left, top, right, bottom) = self.clip(bounds);
         for y in top..bottom {

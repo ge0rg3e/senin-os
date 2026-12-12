@@ -6,9 +6,10 @@ use std::{
 
 use rustix::event::{PollFd, PollFlags};
 use senin_display::{
-    Configure, Event, Request, RequestReader, Setting, Settings, WindowAction,
+    Configure, DisplayAction, Event, Request, RequestReader, Setting, Settings, WindowAction,
     CLIENT_DECORATIONS_VERSION, CLIPBOARD_VERSION, CONTEXT_MENU_VERSION, FILE_DROP_VERSION,
-    MAX_CLIPBOARD_BYTES, MAX_DROP_BYTES, REGION_VERSION, SETTINGS_VERSION, VERSION,
+    MAX_CLIPBOARD_BYTES, MAX_DROP_BYTES, MODES_VERSION, REGION_VERSION, SCALE_VERSION,
+    SETTINGS_VERSION, VERSION,
 };
 
 use crate::{
@@ -25,6 +26,7 @@ pub(crate) enum Action {
     CopyText(String),
     PasteText,
     ChangeSetting(Setting, u8),
+    Display(DisplayAction),
 }
 
 pub(crate) struct Peer {
@@ -41,6 +43,8 @@ pub(crate) struct Peer {
     pub file_drop: bool,
     clipboard: bool,
     settings_client: bool,
+    modes: bool,
+    scaling: bool,
     regions: bool,
     last_settings: Option<Settings>,
     presented_serial: Option<u32>,
@@ -81,6 +85,8 @@ impl Peer {
             file_drop: false,
             clipboard: false,
             settings_client: false,
+            modes: false,
+            scaling: false,
             regions: false,
             last_settings: None,
             presented_serial: None,
@@ -119,7 +125,13 @@ impl Peer {
         self.send(Event::Configure(config));
     }
 
-    pub fn update_settings(&mut self, settings: Settings) {
+    pub fn update_settings(&mut self, mut settings: Settings) {
+        if !self.scaling {
+            settings.display.scale = 0;
+        }
+        if !self.modes {
+            settings.display = Default::default();
+        }
         if self.settings_client && self.last_settings != Some(settings) {
             self.last_settings = Some(settings);
             self.send(Event::Settings(settings));
@@ -150,7 +162,9 @@ impl Peer {
                         | FILE_DROP_VERSION
                         | CLIPBOARD_VERSION
                         | SETTINGS_VERSION
-                        | REGION_VERSION),
+                        | REGION_VERSION
+                        | MODES_VERSION
+                        | SCALE_VERSION),
                     ),
                 ) => {
                     self.decorated = true;
@@ -158,6 +172,8 @@ impl Peer {
                     self.file_drop = version >= FILE_DROP_VERSION;
                     self.clipboard = version >= CLIPBOARD_VERSION;
                     self.settings_client = version >= SETTINGS_VERSION;
+                    self.scaling = version >= SCALE_VERSION;
+                    self.modes = version >= MODES_VERSION;
                     self.regions = version >= REGION_VERSION;
                     self.configure(client_size);
                 }
@@ -224,6 +240,16 @@ impl Peer {
                     action = Some(Action::CopyText(text.to_owned()));
                 }
                 (Some(_), Request::PasteText) if self.clipboard => action = Some(Action::PasteText),
+                (Some(_), Request::Display(request))
+                    if self.modes
+                        && (self.scaling
+                            || !matches!(
+                                request,
+                                DisplayAction::ScaleUp | DisplayAction::ScaleDown
+                            )) =>
+                {
+                    action = Some(Action::Display(request));
+                }
                 (Some(_), Request::ChangeSetting(setting, value)) if self.settings_client => {
                     action = Some(Action::ChangeSetting(setting, value));
                 }

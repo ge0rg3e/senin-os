@@ -23,6 +23,7 @@ mod clipboard;
 mod compat;
 mod egl;
 mod gpu;
+mod modes;
 mod overlay;
 pub(crate) mod present;
 use present::Presentation;
@@ -42,6 +43,7 @@ pub(crate) struct Host {
     keysyms_per_code: usize,
     keysyms: Vec<u32>,
     randr: bool,
+    modes: Option<modes::Modes>,
     gpu: Option<gpu::Renderer>,
     brave_updates: Option<Receiver<compat::Windows>>,
     clipboard: clipboard::Clipboard,
@@ -52,6 +54,7 @@ pub(crate) struct Host {
     pub refresh_hz: u16,
     presentation: Presentation,
     pub size: Size,
+    logical: Size,
 }
 
 impl Host {
@@ -198,6 +201,7 @@ impl Host {
             keysyms_per_code: 0,
             keysyms: Vec::new(),
             randr: false,
+            modes: session.then(modes::Modes::default),
             gpu,
             brave_updates: None,
             clipboard: clipboard::Clipboard::default(),
@@ -207,6 +211,7 @@ impl Host {
             frame_interval: Duration::from_secs_f64(1.0 / DEFAULT_HZ),
             refresh_hz: 0,
             presentation: Presentation::default(),
+            logical: size,
             size,
         };
         host.refresh_keys()?;
@@ -362,7 +367,7 @@ impl Host {
             desktop.set_external_pointer(
                 position
                     .same_screen
-                    .then(|| (i32::from(position.root_x), i32::from(position.root_y)).into()),
+                    .then(|| self.logical_point(position.root_x, position.root_y)),
             );
         }
         let mut motion: Option<Point> = None;
@@ -377,7 +382,7 @@ impl Host {
                 if event.event == self.window
                     && (desktop.drag_window().is_some() || desktop.dragging_desktop_items())
                 {
-                    motion = Some((i32::from(event.event_x), i32::from(event.event_y)).into());
+                    motion = Some(self.logical_point(event.event_x, event.event_y));
                     continue;
                 }
             }
@@ -393,7 +398,7 @@ impl Host {
                 Event::Expose(_) => desktop.redraw = true,
                 Event::ConfigureNotify(event) if event.window == self.window => {
                     self.size = output_size(event.width, event.height);
-                    desktop.resize(self.size);
+
                     output_changed = true;
                 }
                 Event::RandrNotify(_) | Event::RandrScreenChangeNotify(_) => output_changed = true,
@@ -472,7 +477,32 @@ impl Host {
         if let Some(point) = motion {
             desktop.motion(point);
         }
+        if self.randr && desktop.running {
+            if let Some(modes) = &mut self.modes {
+                if modes.poll(&self.connection, self.root, desktop, output_changed) {
+                    let screen = self.connection.get_geometry(self.root)?.reply()?;
+                    let size = output_size(screen.width, screen.height);
+                    if size != self.size {
+                        self.connection
+                            .configure_window(
+                                self.window,
+                                &ConfigureWindowAux::new()
+                                    .width(size.w as u32)
+                                    .height(size.h as u32),
+                            )?
+                            .check()?;
+                    }
+                    output_changed = true;
+                }
+            }
+        }
         if output_changed && desktop.running {
+            let (w, h) = modes::logical(
+                (self.size.w as u16, self.size.h as u16),
+                desktop.display_status.scale.max(100),
+            );
+            self.logical = (i32::from(w), i32::from(h)).into();
+            desktop.resize(self.logical);
             self.refresh_output();
         }
         if desktop.take_desktop_activation() {
@@ -493,11 +523,18 @@ impl Host {
         Ok(drained && !output_changed)
     }
 
+    fn logical_point(&self, x: i16, y: i16) -> Point {
+        (
+            (i32::from(x) * self.logical.w).div_euclid(self.size.w),
+            (i32::from(y) * self.logical.h).div_euclid(self.size.h),
+        )
+            .into()
+    }
     fn point(&self, source: u32, x: i16, y: i16, root_x: i16, root_y: i16) -> Point {
         if source == self.window {
-            (i32::from(x), i32::from(y)).into()
+            self.logical_point(x, y)
         } else {
-            (i32::from(root_x), i32::from(root_y)).into()
+            self.logical_point(root_x, root_y)
         }
     }
 

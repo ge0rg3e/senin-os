@@ -151,6 +151,10 @@ impl App {
                 }
                 self.show(page);
             }
+            Target::Display(action) if self.settings.available => {
+                action.send(stream)?;
+                self.focus = Some(target);
+            }
             Target::Value(setting, value) if self.settings.available => {
                 let value = value.unwrap_or_else(|| 1 - self.settings.get(setting));
                 if self.settings.get(setting) != value {
@@ -177,6 +181,10 @@ impl App {
             return Ok(true);
         }
         if key == Key::Named(NamedKey::Escape) {
+            if self.settings.display.seconds > 0 {
+                senin_display::DisplayAction::Revert.send(stream)?;
+                return Ok(true);
+            }
             self.query.clear();
             self.replace_query = false;
             self.focus = None;
@@ -302,6 +310,13 @@ impl App {
                     self.change = Change::Setting(setting);
                 }
             }
+            if (settings.display.seconds > 0) != (self.settings.display.seconds > 0) {
+                self.pressed = None;
+                if self.page == Page::Displays {
+                    self.focus = (settings.display.seconds > 0)
+                        .then_some(Target::Display(senin_display::DisplayAction::Revert));
+                }
+            }
             self.settings = settings;
             self.settings_loaded = true;
             return Ok(true);
@@ -365,7 +380,7 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
-    senin_display::hello_with_regions(&mut stream)?;
+    senin_display::hello_with_modes(&mut stream)?;
     senin_display::title(&mut stream, "Settings")?;
     let mut reader = stream.try_clone()?;
     let (sender, events) = mpsc::sync_channel(64);

@@ -4,7 +4,10 @@ use std::io::{self, Read, Write};
 
 mod settings;
 
-pub use settings::{change_setting, hello_settings, Setting, Settings, SETTINGS_VERSION};
+pub use settings::{
+    change_setting, hello_settings, hello_with_modes, scale_fits, DisplayAction, DisplayStatus,
+    Setting, Settings, MODES_VERSION, SCALE_VERSION, SETTINGS_VERSION,
+};
 
 pub const DISPLAY_ENV: &str = "SENIN_DISPLAY";
 pub const VERSION: u32 = 1;
@@ -152,6 +155,7 @@ pub enum Request<'a> {
     CopyText(&'a str),
     PasteText,
     ChangeSetting(Setting, u8),
+    Display(DisplayAction),
     PresentRegion {
         serial: u32,
         region: Region,
@@ -344,7 +348,7 @@ impl RequestReader {
                     1 => length == 4,
                     2 => (1..=MAX_TITLE).contains(&length),
                     3 => (8..=MAX_PAYLOAD).contains(&length) && length.is_multiple_of(4),
-                    4 => length == 1,
+                    4 | 9 => length == 1,
                     5 => (1..=MAX_CLIPBOARD_BYTES).contains(&length),
                     6 => length == 0,
                     7 => length == 2,
@@ -408,6 +412,7 @@ impl RequestReader {
                 std::str::from_utf8(bytes).map_err(|_| invalid())?,
             )),
             6 => Ok(Request::PasteText),
+            9 => DisplayAction::decode(bytes[0]).map(Request::Display),
             7 => Setting::decode(bytes[0])
                 .filter(|setting| setting.accepts(bytes[1]))
                 .map(|setting| Request::ChangeSetting(setting, bytes[1]))

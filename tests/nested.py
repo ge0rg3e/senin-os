@@ -866,7 +866,7 @@ def test_settings(runtime):
     home.mkdir()
     preferences = home / ".config/senin/appearance.conf"
     preferences.parent.mkdir(parents=True)
-    preferences.write_text("unpinned_apps=2\ndock_order=3,1,0,2,4\n")
+    preferences.write_text("frame_limit=30\nunpinned_apps=2\ndock_order=3,1,0,2,4\n")
 
     def open_settings(window, query):
         run("xdotool", "key", "ctrl+shift+space")
@@ -908,7 +908,7 @@ def test_settings(runtime):
         run("xdotool", "type", "refresh rate")
         run("xdotool", "key", "Return")
         mouse(window, left + 780, top + 200, "click", "1")
-        until(lambda: saved("frame_limit=30"), "saved display frame rate limit")
+        assert "frame_limit=" not in preferences.read_text(), "obsolete frame cap removed"
         mouse(window, left + 40, top + 94, "click", "1")
         until(lambda: capture(window)[2][(top + 94) * width + left + 13] == 0xD7D8DC,
               "local Account selected from the sidebar")
