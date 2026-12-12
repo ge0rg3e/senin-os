@@ -6,7 +6,7 @@ Use **Printers** to choose a default from the configured CUPS queues. Right-clic
 
 Under **Bluetooth**, turn on the adapter and choose Scan. Confirm the device address before pairing. The native panel handles devices that pair without an interactive PIN. Select Connect or Disconnect to manage a known device.
 
-Open **Removable Drives** in Settings and press Refresh after plugging in a USB drive. Confirm Mount or Unmount for individual volumes. Eject becomes available when the entire drive is unmounted. Wait for confirmation before unplugging. Actions use UDisks and require a desktop session.
+Open **Removable Drives** in Settings and press Refresh after plugging in a USB drive. Confirm Mount or Unmount for individual volumes. Mounted volumes under `/media`, `/run/media` and `/mnt` appear automatically in the **Volumes** section of Files. Click a volume to browse it. Unmounting the current volume returns Files to Home. Eject becomes available when the entire drive is unmounted. Wait for confirmation before unplugging. Actions use UDisks and require a desktop session.
 
 In **Keyboard Shortcuts**, use the arrows to choose Super, Super+Shift or Super+Alt for the panel shortcuts and magnifier. The shortcuts below show the defaults.
 

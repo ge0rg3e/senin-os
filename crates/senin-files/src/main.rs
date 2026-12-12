@@ -1,4 +1,5 @@
 mod disk;
+mod volumes;
 
 use std::{
     env, io,
@@ -34,6 +35,7 @@ struct Request {
 }
 
 enum Message {
+    Volumes(Vec<PathBuf>),
     Directory(Request, Result<Vec<Entry>, std::io::Error>),
     Preview(u64, PathBuf, String, io::Result<String>),
     Display(io::Result<Event>),
@@ -90,6 +92,8 @@ impl Input {
 
 struct Files {
     home: PathBuf,
+    volumes: Vec<PathBuf>,
+    sidebar_scroll: usize,
     history: Vec<PathBuf>,
     history_index: usize,
     entries: Vec<Entry>,
@@ -123,6 +127,12 @@ struct Files {
 impl Files {
     fn new(home: PathBuf, socket: PathBuf, updates: Sender<Message>, fonts: Fonts) -> Self {
         let (requests, receiver) = mpsc::channel::<Request>();
+        let mount_updates = updates.clone();
+        thread::spawn(move || {
+            if let Err(error) = volumes::watch(mount_updates) {
+                eprintln!("Could not watch mounted volumes: {error}");
+            }
+        });
         let directory_updates = updates.clone();
         thread::spawn(move || {
             while let Ok(mut request) = receiver.recv() {
@@ -141,6 +151,8 @@ impl Files {
         Self {
             history: vec![home.clone()],
             home,
+            volumes: Vec::new(),
+            sidebar_scroll: 0,
             history_index: 0,
             entries: Vec::new(),
             selected: None,
@@ -661,6 +673,7 @@ impl Files {
             pointer: self.pointer,
         };
         self.paint(&mut view, width, height);
+        self.sidebar_scroll = self.paint_sidebar(&mut view, sidebar(width), height);
         let content_top = 111.0;
         let side = sidebar(width);
         let content = width - side - 40.0;
@@ -945,56 +958,6 @@ impl Files {
         );
 
         view.canvas.text(
-            Area::new(18.0, 52.0, side - 30.0, 23.0),
-            "Places",
-            12.0,
-            MUTED,
-            true,
-            false,
-        );
-        let places = [
-            ("Home", self.home.clone()),
-            ("Documents", self.home.join("Documents")),
-            ("Downloads", self.home.join("Downloads")),
-            ("Pictures", self.home.join("Pictures")),
-            ("Music", self.home.join("Music")),
-            ("Videos", self.home.join("Videos")),
-            ("Wallpapers", PathBuf::from("/usr/local/share/senin")),
-            ("File System", PathBuf::from("/")),
-            ("Desktop", self.home.join("Desktop")),
-        ];
-        for (i, (name, path)) in places.into_iter().enumerate() {
-            let area = Area::new(9.0, 81.0 + i as f32 * 32.0, side - 18.0, 29.0);
-            let active = self.directory() == &path;
-            if active || area.contains(self.pointer) {
-                view.canvas
-                    .fill(area, 8.0, if active { SELECT } else { HOVER });
-            }
-            if active {
-                view.canvas
-                    .fill(Area::new(area.x + 2.0, area.y + 8.0, 2.0, 17.0), 1.0, TEAL);
-            }
-            view.canvas.folder(area.x + 12.0, area.y + 8.0, 18.0);
-            view.canvas.text(
-                Area::new(area.x + 36.0, area.y, area.w - 42.0, area.h),
-                name,
-                13.0,
-                if active { TEXT } else { MUTED },
-                active,
-                false,
-            );
-            view.targets.push((area, Action::Open(path)));
-        }
-        if senin_files::trash_root().is_some() {
-            view.button(
-                Area::new(9.0, 369.0, side - 18.0, 29.0),
-                "Trash",
-                Action::OpenTrash,
-                self.showing_trash(),
-                true,
-            );
-        }
-        view.canvas.text(
             Area::new(side + 23.0, 61.0, w - side - 44.0, 37.0),
             title,
             25.0,
@@ -1025,6 +988,104 @@ impl Files {
             false,
             false,
         );
+    }
+
+    fn paint_sidebar(&self, view: &mut View<'_, '_>, side: f32, h: f32) -> usize {
+        let places = [
+            ("Home", self.home.clone()),
+            ("Documents", self.home.join("Documents")),
+            ("Downloads", self.home.join("Downloads")),
+            ("Pictures", self.home.join("Pictures")),
+            ("Music", self.home.join("Music")),
+            ("Videos", self.home.join("Videos")),
+            ("Wallpapers", PathBuf::from("/usr/local/share/senin")),
+            ("File System", PathBuf::from("/")),
+            ("Desktop", self.home.join("Desktop")),
+        ];
+        let volume_rows = self.volumes.len() + usize::from(!self.volumes.is_empty());
+        let trash = senin_files::trash_root().is_some();
+        let total = volume_rows + 1 + places.len() + usize::from(trash);
+        let visible = ((h - 49.0) / 32.0).floor() as usize;
+        let offset = self.sidebar_scroll.min(total.saturating_sub(visible));
+        if total > visible {
+            let unit = (h - 49.0) / total as f32;
+            view.canvas.fill(
+                Area::new(
+                    side - 5.0,
+                    49.0 + offset as f32 * unit,
+                    3.0,
+                    visible as f32 * unit,
+                ),
+                1.5,
+                LINE,
+            );
+        }
+        for (row, i) in (offset..total).take(visible).enumerate() {
+            let area = Area::new(9.0, 49.0 + row as f32 * 32.0, side - 18.0, 29.0);
+            if i == 0 || i == volume_rows {
+                let heading = if i == volume_rows {
+                    "Places"
+                } else {
+                    "Volumes"
+                };
+                view.canvas.text(
+                    Area::new(18.0, area.y, side - 30.0, area.h),
+                    heading,
+                    12.0,
+                    MUTED,
+                    true,
+                    false,
+                );
+                continue;
+            }
+            if trash && i == total - 1 {
+                view.button(area, "Trash", Action::OpenTrash, self.showing_trash(), true);
+                continue;
+            }
+            let volume = i < volume_rows;
+            let (name, path, active) = if volume {
+                let path = &self.volumes[i - 1];
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                (name, path, self.directory().starts_with(path))
+            } else {
+                let (name, path) = &places[i - volume_rows - 1];
+                ((*name).into(), path, self.directory() == path)
+            };
+            if active || area.contains(self.pointer) {
+                view.canvas
+                    .fill(area, 8.0, if active { SELECT } else { HOVER });
+            }
+            if active {
+                view.canvas
+                    .fill(Area::new(area.x + 2.0, area.y + 8.0, 2.0, 17.0), 1.0, TEAL);
+            }
+            if volume {
+                view.canvas.fill(
+                    Area::new(area.x + 12.0, area.y + 7.0, 18.0, 15.0),
+                    3.0,
+                    MUTED,
+                );
+                view.canvas.fill(
+                    Area::new(area.x + 14.0, area.y + 15.0, 14.0, 5.0),
+                    2.0,
+                    SIDE,
+                );
+                view.canvas
+                    .fill(Area::new(area.x + 23.0, area.y + 16.0, 3.0, 3.0), 1.5, TEAL);
+            } else {
+                view.canvas.folder(area.x + 12.0, area.y + 8.0, 18.0);
+            }
+            view.canvas.text(
+                Area::new(area.x + 36.0, area.y, area.w - 42.0, area.h),
+                &name,
+                13.0,
+                if active { TEXT } else { MUTED },
+                active,
+                false,
+            );
+            view.targets.push((area, Action::Open(path.clone())));
+        }
+        offset
     }
 }
 
@@ -1091,6 +1152,21 @@ impl Files {
             }
         }
         match message {
+            Message::Volumes(paths) => {
+                let removed = self
+                    .volumes
+                    .iter()
+                    .any(|path| self.directory().starts_with(path) && !paths.contains(path));
+                self.volumes = paths;
+                self.sidebar_scroll = 0;
+                if removed {
+                    self.input = None;
+                    self.preview = None;
+                    self.entries.clear();
+                    self.selected = None;
+                    self.request(self.home.clone(), Visit::New);
+                }
+            }
             Message::Directory(request, result) if request.id == self.request_id => match result {
                 Ok(entries) => {
                     let selected_path = if matches!(request.visit, Visit::Refresh) {
@@ -1280,7 +1356,19 @@ impl Files {
                 }
             }
             Message::Display(Ok(Event::Key { key, modifiers })) => self.key(key, modifiers),
-            Message::Display(Ok(Event::Scroll { lines })) => self.scroll(lines.saturating_neg()),
+            Message::Display(Ok(Event::Scroll { lines })) => {
+                let step = lines.saturating_neg();
+                if self.preview.is_none()
+                    && self.pointer.0 >= 0.0
+                    && self
+                        .config
+                        .is_some_and(|c| self.pointer.0 < sidebar(c.width as f32))
+                {
+                    self.sidebar_scroll = self.sidebar_scroll.saturating_add_signed(step as isize);
+                } else {
+                    self.scroll(step);
+                }
+            }
             Message::Display(Ok(Event::Focus(false))) => {
                 self.pointer = (-1.0, -1.0);
                 self.menu = None;
