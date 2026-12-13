@@ -734,6 +734,7 @@ impl Shell {
             self.invalidate();
             changed = true;
         }
+        changed |= self.poll_tray_menu();
         if self.quick.poll() {
             self.invalidate();
             changed = true;
@@ -1003,9 +1004,10 @@ impl Shell {
                         .iter()
                         .find(|c| c.action == action)
                         .map_or(dock.size.w / 2, |c| c.bounds.loc.x + c.bounds.size.w / 2);
-                    self.tray.click(id, false, dock.loc.x + x, dock.loc.y);
+                    self.tray_click(id, false, (dock.loc.x + x, dock.loc.y).into());
+                } else {
+                    self.close_panels();
                 }
-                self.close_panels();
                 None
             }
             Action::Keyboard(index) => self.keyboard.activate(index),

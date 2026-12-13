@@ -1,6 +1,7 @@
 //! GDBus callbacks and item discovery run on a private GLib context. The
 //! compositor only exchanges owned snapshots and clicks with this worker.
-use super::{Click, Item, LIMIT};
+mod menu;
+use super::{Item, Layout, Request, LIMIT};
 use libloading::Library;
 use std::{
     ffi::{c_char, c_void, CStr, CString},
@@ -53,6 +54,9 @@ bindings! {
     g_variant_new: unsafe extern "C" fn(Str,...)->Ptr,
     g_variant_new_strv: unsafe extern "C" fn(*const Str,isize)->Ptr,
     g_variant_get_child_value: unsafe extern "C" fn(Ptr,usize)->Ptr,
+    g_variant_is_of_type: unsafe extern "C" fn(Ptr,Str)->i32,
+    g_variant_get_int32: unsafe extern "C" fn(Ptr)->i32,
+    g_variant_get_boolean: unsafe extern "C" fn(Ptr)->i32,
     g_variant_lookup_value: unsafe extern "C" fn(Ptr,Str,Str)->Ptr,
     g_variant_get_fixed_array: unsafe extern "C" fn(Ptr,*mut usize,usize)->*const u8,
     g_variant_n_children: unsafe extern "C" fn(Ptr)->usize,
@@ -61,6 +65,7 @@ bindings! {
 
 const PATH: &CStr = c"/StatusNotifierWatcher";
 const DAEMON: &CStr = c"org.freedesktop.DBus";
+const MENU: &CStr = c"com.canonical.dbusmenu";
 const WATCHERS: [&CStr; 2] = [
     c"org.kde.StatusNotifierWatcher",
     c"org.freedesktop.StatusNotifierWatcher",
@@ -88,7 +93,7 @@ struct Entry {
     key: CString,
     item: Item,
     passive: bool,
-    menu: bool,
+    menu: Option<CString>,
     dirty: bool,
     retry: Option<Instant>,
 }
@@ -271,9 +276,11 @@ impl Watcher {
                 title: String::new(),
                 pixels: None,
                 attention: false,
+                menu_only: false,
+                menu_version: None,
             },
             passive: true,
-            menu: false,
+            menu: None,
             dirty: true,
             retry: None,
         });
@@ -322,33 +329,60 @@ impl Watcher {
         }
         .or_else(|| data.pixels(c"IconPixmap"))
         .or_else(|| super::assets::status_icon(&data.text(c"IconName")));
-        let mut menu = 0i32;
-        if let Some(value) = data.lookup(c"ItemIsMenu", c"b") {
-            (api.g_variant_get)(value.1, c"b".as_ptr(), &mut menu);
+        entry.item.menu_only = data.flag(c"ItemIsMenu", false);
+        let menu = data.menu_path();
+        if entry.menu != menu {
+            entry.menu = menu;
+            self.next += 1;
+            entry.item.menu_version = entry.menu.as_ref().map(|_| self.next);
         }
-        entry.menu = menu != 0;
         self.changed = true;
     }
 
-    unsafe fn click(&self, click: Click) {
-        if let Some(e) = self
-            .entries
-            .iter()
-            .find(|e| e.item.id == click.id && !e.passive)
-        {
-            let method = if click.menu || e.menu {
-                c"ContextMenu"
-            } else {
-                c"Activate"
-            };
-            let _ = self.api.request(
-                self.conn,
-                (&e.owner, &e.path),
-                e.interface,
-                method,
-                (self.api.g_variant_new)(c"(ii)".as_ptr(), click.x, click.y),
-                c"()",
-            );
+    unsafe fn handle(&self, request: Request) {
+        let id = match &request {
+            Request::Click { id, .. } | Request::Layout { id, .. } | Request::Invoke { id, .. } => {
+                *id
+            }
+        };
+        let Some(e) = self.entries.iter().find(|e| e.item.id == id && !e.passive) else {
+            return;
+        };
+        match request {
+            Request::Layout {
+                parent,
+                opening,
+                reply,
+                ..
+            } => {
+                if let Some(version) = e.item.menu_version {
+                    if let Some(rows) = self.layout(e, parent, opening) {
+                        let _ = reply.try_send(Layout { version, rows });
+                    }
+                }
+            }
+            Request::Invoke {
+                version, action, ..
+            } => {
+                if e.item.menu_version == Some(version) {
+                    self.invoke(e, action);
+                }
+            }
+            Request::Click { menu, x, y, .. } => {
+                let method = if menu || e.item.menu_only {
+                    c"ContextMenu"
+                } else {
+                    c"Activate"
+                };
+                let _ = self.api.request(
+                    self.conn,
+                    (&e.owner, &e.path),
+                    e.interface,
+                    method,
+                    (self.api.g_variant_new)(c"(ii)".as_ptr(), x, y),
+                    c"()",
+                );
+            }
         }
     }
 }
@@ -427,9 +461,16 @@ unsafe extern "C" fn signal(
         });
     } else {
         for e in &mut w.entries {
-            if e.owner.as_c_str() == CStr::from_ptr(sender)
-                && e.path.as_c_str() == CStr::from_ptr(path)
-            {
+            if e.owner.as_c_str() != CStr::from_ptr(sender) {
+                continue;
+            }
+            if CStr::from_ptr(interface) == MENU {
+                if e.menu.as_deref() == Some(CStr::from_ptr(path)) {
+                    w.next += 1;
+                    e.item.menu_version = Some(w.next);
+                    w.changed = true;
+                }
+            } else if e.path.as_c_str() == CStr::from_ptr(path) {
                 e.dirty = true;
             }
         }
@@ -438,7 +479,7 @@ unsafe extern "C" fn signal(
 
 pub(super) fn watch(
     tx: SyncSender<Vec<Item>>,
-    rx: Receiver<Click>,
+    rx: Receiver<Request>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // All callback data and the GLib context live for the desktop process.
     // This context is iterated only on this thread. No callback enters it
@@ -499,6 +540,8 @@ pub(super) fn watch(
             (DAEMON.as_ptr(), DAEMON, c"NameOwnerChanged".as_ptr()),
             (null(), ITEMS[0], null()),
             (null(), ITEMS[1], null()),
+            (null(), MENU, c"LayoutUpdated".as_ptr()),
+            (null(), MENU, c"ItemsPropertiesUpdated".as_ptr()),
             (
                 null(),
                 c"org.freedesktop.DBus.Properties",
@@ -524,8 +567,8 @@ pub(super) fn watch(
                     break;
                 }
             }
-            if let Ok(click) = rx.try_recv() {
-                watcher.click(click);
+            if let Ok(request) = rx.try_recv() {
+                watcher.handle(request);
             }
             watcher.refresh();
             if watcher.changed {

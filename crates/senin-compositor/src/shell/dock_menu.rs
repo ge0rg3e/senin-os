@@ -1,9 +1,9 @@
 use std::{borrow::Cow, ffi::CString};
 
-use senin_display::Key;
+use senin_display::{Key, NamedKey};
 use senin_ui::{Area, ContextMenu, MenuInput, MenuItem};
 
-use super::{desktop_actions, desktop_files::context_panel, Action, App, Panel, Shell};
+use super::{desktop_actions, desktop_files::context_panel, tray, Action, App, Panel, Shell};
 use crate::{
     geometry::{Point, Rectangle, Size},
     render::Image,
@@ -22,8 +22,12 @@ pub(crate) enum DockCommand {
 pub(super) struct DockMenu {
     view: ContextMenu<usize>,
     commands: Vec<DockCommand>,
+    tray: Option<TrayMenu>,
     image: Option<(Rectangle, Image)>,
 }
+
+mod tray_menu;
+use tray_menu::TrayMenu;
 
 impl DockMenu {
     pub(super) fn panel(&mut self, viewport: Area, fonts: &senin_ui::Fonts) -> Option<Panel<'_>> {
@@ -57,7 +61,7 @@ impl Shell {
         };
         match self.action_at(size, point.to_f64()) {
             Some(Action::Tray(id)) => {
-                self.tray.click(id, true, point.x, point.y);
+                self.tray_click(id, true, point);
                 return true;
             }
             Some(Action::DockApp(app) | Action::App(app)) => {
@@ -123,6 +127,7 @@ impl Shell {
         self.dock_menu = Some(DockMenu {
             view,
             commands,
+            tray: None,
             image: None,
         });
         true
@@ -181,6 +186,21 @@ impl Shell {
     pub(crate) fn dock_menu_key(&mut self, size: Size, key: Key) -> Option<DockCommand> {
         let viewport = self.dock_menu_viewport(size);
         let menu = self.dock_menu.as_mut()?;
+        if let Some(tray) = &menu.tray {
+            match key {
+                Key::Named(NamedKey::Left) if !tray.parents.is_empty() => {
+                    return self.dock_menu_input(MenuInput::Activate(0));
+                }
+                Key::Named(NamedKey::Right) => {
+                    let input = menu.view.key(Key::Named(NamedKey::Enter));
+                    if matches!(input, MenuInput::Activate(i) if tray.is_submenu(i)) {
+                        return self.dock_menu_input(input);
+                    }
+                    return None;
+                }
+                _ => {}
+            }
+        }
         let input = menu.view.key(key);
         if matches!(input, MenuInput::Updated) {
             menu.view.reveal_selected(menu.view.bounds(viewport));
@@ -190,10 +210,15 @@ impl Shell {
 
     fn dock_menu_input(&mut self, input: MenuInput<usize>) -> Option<DockCommand> {
         match input {
-            MenuInput::Activate(index) => self
-                .dock_menu
-                .take()
-                .and_then(|menu| menu.commands.into_iter().nth(index)),
+            MenuInput::Activate(index) => {
+                let menu = self.dock_menu.take()?;
+                if let Some(tray) = menu.tray {
+                    self.select_tray_row(tray, index);
+                    None
+                } else {
+                    menu.commands.into_iter().nth(index)
+                }
+            }
             MenuInput::Dismiss => {
                 self.dock_menu = None;
                 None

@@ -1,6 +1,8 @@
 # Debian VM preview
 
-The dock shows up to six active **StatusNotifierItem** indicators next to the clock when space permits. Click one to activate the application or right-click to request its context menu. Search **tray** in Start for all active indicators. Apps that only export a DBusMenu tree still need a native menu renderer.
+The dock shows up to six active **StatusNotifierItem** indicators next to the clock when space permits. Search **tray** in Start for all active indicators. Click an indicator to activate the application or right-click to open its menu. Menu-only indicators also open on a normal click.
+
+Senin displays exported DBusMenu actions in the dock's native menu. Click a submenu or press **Right** to open it. Choose **Back** or press **Left** to return. Use **Up** and **Down** to select an enabled action, **Enter** to run it and **Escape** to dismiss the menu. The menu updates when the app changes its actions and closes when the indicator disappears.
 
 Turn on **Screen Reader** in General or press **Super+Alt+S**. Press **Super+Alt+R** to repeat the focused item. Senin uses local eSpeak NG speech for native window titles, Start, the switcher, Quick Settings, notification headings, Settings controls, Files selections and previews, and the current Editor line. Terminal content, passwords, external X11 apps and the login screen are outside this first version. Speech stops when the desktop loses keyboard focus.
 

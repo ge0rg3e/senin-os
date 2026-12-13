@@ -15,25 +15,54 @@ pub(super) struct Item {
     pub title: String,
     pub pixels: Option<Vec<u8>>,
     pub attention: bool,
+    pub menu_only: bool,
+    pub menu_version: Option<u64>,
 }
 
-struct Click {
-    id: u64,
-    menu: bool,
-    x: i32,
-    y: i32,
+#[derive(PartialEq, Eq)]
+pub(super) struct Row {
+    pub id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub submenu: bool,
+    pub starts_group: bool,
+}
+
+pub(super) struct Layout {
+    pub version: u64,
+    pub rows: Vec<Row>,
+}
+
+enum Request {
+    Click {
+        id: u64,
+        menu: bool,
+        x: i32,
+        y: i32,
+    },
+    Layout {
+        id: u64,
+        parent: i32,
+        opening: bool,
+        reply: SyncSender<Layout>,
+    },
+    Invoke {
+        id: u64,
+        version: u64,
+        action: i32,
+    },
 }
 
 pub(super) struct Tray {
     pub items: Vec<Item>,
     updates: Receiver<Vec<Item>>,
-    clicks: SyncSender<Click>,
+    requests: SyncSender<Request>,
 }
 
 impl Tray {
     pub fn new(session: bool) -> Self {
         let (sender, updates) = mpsc::sync_channel(2);
-        let (clicks, receiver) = mpsc::sync_channel(8);
+        let (requests, receiver) = mpsc::sync_channel(8);
         if session || std::env::var_os("SENIN_TEST_TRAY").is_some() {
             std::thread::spawn(move || {
                 if let Err(error) = bus::watch(sender, receiver) {
@@ -44,7 +73,7 @@ impl Tray {
         Self {
             items: Vec::new(),
             updates,
-            clicks,
+            requests,
         }
     }
 
@@ -62,7 +91,26 @@ impl Tray {
     }
 
     pub fn click(&self, id: u64, menu: bool, x: i32, y: i32) {
-        let _ = self.clicks.try_send(Click { id, menu, x, y });
+        let _ = self.requests.try_send(Request::Click { id, menu, x, y });
+    }
+
+    pub fn layout(&self, id: u64, parent: i32, opening: bool) -> Receiver<Layout> {
+        let (reply, rows) = mpsc::sync_channel(1);
+        let _ = self.requests.try_send(Request::Layout {
+            id,
+            parent,
+            opening,
+            reply,
+        });
+        rows
+    }
+
+    pub fn invoke(&self, id: u64, version: u64, action: i32) {
+        let _ = self.requests.try_send(Request::Invoke {
+            id,
+            version,
+            action,
+        });
     }
 }
 

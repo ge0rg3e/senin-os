@@ -14,7 +14,7 @@ Keep desktop features in Rust and reuse existing Linux services for hardware acc
 
 ### Desktop and Settings
 
-- [ ] **Tray menus.** Render DBusMenu trees for apps that only export a menu. Handle nested items, disabled actions and live updates. Extend [the tray test](../tests/tray.py) to verify action dispatch and menu dismissal when the app exits. The dock already supports StatusNotifierItem icons, activation and context menu requests.
+- [x] **Tray menus.** The dock renders DBusMenu actions and submenus. The [tray test](../tests/tray.py) passed under Xvfb with Openbox and a private session bus, covering mouse and keyboard navigation, disabled items, live updates, action dispatch and dismissal on disconnect.
 - [ ] **Bluetooth.** Add interactive PIN entry and passkey confirmation to the existing BlueZ pairing flow. Handle rejection, cancellation and timeout without leaving a pending prompt.
 - [ ] **Region and time.** Add time zone and language selection. The existing per-user preferences control the dock date format and 12/24-hour clock.
 - [ ] **Single display.** Save confirmed X11 mode and scale choices across logins. Fall back to a supported mode when a saved mode is unavailable. Extend mode selection and preview rollback to the direct backend.
