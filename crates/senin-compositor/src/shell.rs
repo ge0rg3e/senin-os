@@ -48,8 +48,9 @@ const START_WIDTH: i32 = APP_SLOT + GAP;
 const TASK_GAP: i32 = 14;
 const GAP: i32 = 6;
 const CLOCK_WIDTH: i32 = 76;
-const TRAY_ICON_WIDTH: i32 = 22;
-const TRAY_WIDTH: i32 = GAP + TRAY_ICON_WIDTH + CLOCK_WIDTH;
+const NETWORK_WIDTH: i32 = 22;
+const QUICK_WIDTH: i32 = NETWORK_WIDTH + CLOCK_WIDTH;
+const TRAY_WIDTH: i32 = GAP + QUICK_WIDTH;
 const MENU_HEADER: i32 = 68;
 const MENU_FOOTER: i32 = 56;
 const ROW_HEIGHT: i32 = 106;
@@ -920,7 +921,7 @@ impl Shell {
         if !dock.to_f64().contains(point) {
             return None;
         }
-        if point.x >= f64::from(dock.loc.x + dock.size.w - INSET - TRAY_WIDTH) {
+        if point.x >= f64::from(dock.loc.x + dock.size.w - INSET - QUICK_WIDTH) {
             return Some(Action::ToggleQuick);
         }
         self.dock_controls(size)
@@ -1508,11 +1509,12 @@ impl Shell {
                 self.panel_border(),
             );
         } else {
-            let status_x = width - INSET - TRAY_ICON_WIDTH - CLOCK_WIDTH;
+            let status_x = width - INSET - QUICK_WIDTH;
+            let divider_x = status_x - self.tray.width(self.size) - GAP / 2;
             rounded(
                 &mut pixels,
                 width,
-                Rectangle::new((status_x - 4, 13).into(), (1, size.h - 26).into()),
+                Rectangle::new((divider_x, 13).into(), (1, size.h - 26).into()),
                 0,
                 self.panel_border(),
             );
@@ -1520,14 +1522,14 @@ impl Shell {
                 rounded(
                     &mut pixels,
                     width,
-                    Rectangle::new((status_x - 2, 7).into(), (TRAY_WIDTH, 40).into()),
+                    Rectangle::new((status_x, 7).into(), (QUICK_WIDTH, BUTTON_HEIGHT).into()),
                     10,
                     self.dock_material([56, 74, 93, 255]),
                 );
             }
             if let Some(clock) = self.clock {
                 let line_height = 16;
-                let x = status_x + TRAY_ICON_WIDTH;
+                let x = status_x + NETWORK_WIDTH;
                 let top = size.h / 2 - line_height;
                 for (line, label) in clock
                     .taskbar(

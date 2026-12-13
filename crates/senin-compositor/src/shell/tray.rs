@@ -2,7 +2,7 @@
 mod bus;
 
 use super::{
-    assets, Action, Control, Rectangle, Shell, Size, BUTTON_HEIGHT, HEIGHT, INSET, TRAY_WIDTH,
+    assets, Action, Control, Rectangle, Shell, Size, BUTTON_HEIGHT, HEIGHT, INSET, QUICK_WIDTH,
 };
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
@@ -120,7 +120,7 @@ impl Shell {
             return;
         };
         let width = self.tray.width(size);
-        let left = dock.size.w - INSET - TRAY_WIDTH - width;
+        let left = dock.size.w - INSET - QUICK_WIDTH - width;
         for (i, item) in self
             .tray
             .items

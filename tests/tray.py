@@ -133,7 +133,34 @@ def test_tray(runtime):
         assert len(proxy.Get(WATCHER, "RegisteredStatusNotifierItems",
                              dbus_interface=dbus.PROPERTIES_IFACE)) == 1
         assert (right - x, bottom - y) == (19, 19)
-        mouse(window, x+8, y+8, "click", "1")
+
+        def check_status_group(left, right):
+            width, _, pixels = capture(window)
+            row = pixels[(y+9)*width:(y+10)*width]
+            # The divider precedes the whole group. The network glyph follows
+            # the last indicator with no second divider between them.
+            assert row[left-8] != row[left-7]
+            assert row[right+12] == 0xA6C6E2
+
+        check_status_group(x, right)
+        second = Probe(bus, "/SecondIndicator")
+        watcher.RegisterStatusNotifierItem("/SecondIndicator")
+        pair = until(lambda: (b if (b := icon()) and b[2]-b[0] == 49 else None),
+                     "two adjacent tray icons")
+        check_status_group(pair[0], pair[2])
+        second.NewStatus("Passive")
+        until(lambda: icon() == (x, y, right, bottom), "single tray icon restored")
+
+        def panel_pixel():
+            width, height, pixels = capture(window)
+            return pixels[(height-110)*width + x-80]
+
+        desktop = panel_pixel()
+        mouse(window, right+12, y+9, "click", "1")
+        until(lambda: panel_pixel() != desktop, "network opens Quick Settings")
+        run("xdotool", "key", "Escape")
+        until(lambda: panel_pixel() == desktop, "Quick Settings dismissed")
+        mouse(window, right, y+9, "click", "1")
         until(lambda: pump() and probe.clicked, "primary activation")
         mouse(window, x+8, y+8, "click", "3")
         until(lambda: pump() and probe.menu, "application context menu")
