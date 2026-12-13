@@ -166,11 +166,17 @@ def test_tray(runtime):
         until(lambda: pump() and probe.menu, "application context menu")
         probe.clicked = False
         run("xdotool", "key", "ctrl+shift+space")
+        until(lambda: panel_pixel() != desktop, "Start opened")
+        assert icon() == (x, y, right, bottom), "tray icon duplicated in Start"
         run("xdotool", "type", "tray probe")
         run("xdotool", "key", "Return")
-        until(lambda: pump() and probe.clicked, "activation from Start")
+        # A match would activate the indicator and close Start. With no
+        # results the panel stays open until the user dismisses it.
+        run("xdotool", "key", "Escape")
+        until(lambda: panel_pixel() == desktop, "Start dismissed")
         probe.NewStatus("Passive")
         until(lambda: not icon(), "hidden passive icon")
+        assert not probe.clicked, "Start search activated a tray indicator"
         menu = Menu(bus)
         probe.export_menu = True
         probe.NewStatus("Active")

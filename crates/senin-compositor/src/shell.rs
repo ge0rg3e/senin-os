@@ -590,12 +590,6 @@ impl Shell {
                 results.push((Action::App(app), app.name().into()));
             }
         }
-        for item in &self.tray.items {
-            let label = format!("{} · Tray", item.title);
-            if label.to_lowercase().contains(&query) {
-                results.push((Action::Tray(item.id), label));
-            }
-        }
         results
     }
 
@@ -1625,25 +1619,7 @@ impl Shell {
                 );
             } else if menu {
                 let badge = (x + (w - 44) / 2, y + 10);
-                let tray_icon = if let Action::Tray(id) = item.action {
-                    self.tray
-                        .items
-                        .iter()
-                        .find(|e| e.id == id)
-                        .and_then(|e| e.pixels.as_deref())
-                } else {
-                    None
-                };
-                if let Some(image) = tray_icon {
-                    assets::draw(
-                        &mut pixels,
-                        width,
-                        badge.0 + 12,
-                        badge.1 + 12,
-                        assets::STATUS_SIZE,
-                        image,
-                    );
-                } else if let Some(image) = artwork {
+                if let Some(image) = artwork {
                     assets::draw(
                         &mut pixels,
                         width,
