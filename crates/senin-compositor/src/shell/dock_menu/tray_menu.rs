@@ -27,6 +27,7 @@ impl TrayMenu {
             items.push(MenuItem {
                 action: 0,
                 label: "‹  Back".into(),
+                icon: "",
                 shortcut: "",
                 enabled: true,
                 starts_group: false,
@@ -36,6 +37,7 @@ impl TrayMenu {
             items.push(MenuItem {
                 action: i + 1,
                 label: row.label.clone().into(),
+                icon: "",
                 shortcut: if row.submenu { "▶" } else { "" },
                 enabled: row.enabled
                     && (!row.submenu
@@ -52,6 +54,7 @@ impl TrayMenu {
                     "No actions"
                 }
                 .into(),
+                icon: "",
                 shortcut: "",
                 enabled: false,
                 starts_group: false,

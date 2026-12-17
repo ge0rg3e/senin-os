@@ -1,19 +1,20 @@
 use std::io::{self, Write};
 
 use senin_display::{Event, WindowAction};
-use tiny_skia::{Color, Paint, PathBuilder, PixmapMut, Stroke, Transform};
+use tiny_skia::{Paint, PathBuilder, PixmapMut, Stroke, Transform};
 
 use crate::Area;
 
-pub const HEADER_HEIGHT: f32 = 44.0;
-pub const WINDOW_GUTTER: f32 = 96.0;
+pub const HEADER_HEIGHT: f32 = 56.0;
+pub const WINDOW_GUTTER: f32 = BUTTON_STEP * 3.0 + 10.0;
 const ACTIONS: [WindowAction; 3] = [
     WindowAction::Close,
     WindowAction::Maximize,
     WindowAction::Minimize,
 ];
-const RIGHT_INSET: f32 = 20.0;
-const BUTTON_STEP: f32 = 25.0;
+const RIGHT_INSET: f32 = 27.5;
+const BUTTON_STEP: f32 = 35.0;
+const BUTTON_HEIGHT: f32 = HEADER_HEIGHT;
 
 #[derive(Default)]
 pub struct WindowControls {
@@ -44,7 +45,7 @@ impl WindowControls {
         let hit = |x: i32, y: i32| {
             ACTIONS.into_iter().enumerate().find_map(|(index, action)| {
                 let cx = Self::center(width, index);
-                Area::new(cx - BUTTON_STEP * 0.5, 7.0, BUTTON_STEP, 30.0)
+                Area::new(cx - BUTTON_STEP * 0.5, 0.0, BUTTON_STEP, BUTTON_HEIGHT)
                     .contains((x as f32, y as f32))
                     .then_some(action)
             })
@@ -110,64 +111,81 @@ impl WindowControls {
         })
     }
 
-    pub fn paint(&self, bytes: &mut [u8], width: u32, height: u32) {
+    pub fn paint(&self, bytes: &mut [u8], width: u32, height: u32, mark: crate::Mark) {
         let Some(mut target) = PixmapMut::from_bytes(bytes, width, height) else {
             return;
         };
-        let colors = [(230, 131, 118), (128, 198, 171), (227, 183, 109)];
-        for (index, ((r, g, b), action)) in colors.into_iter().zip(ACTIONS).enumerate() {
+        mark.draw(&mut target, 18., 18., 20.);
+        let mut paint = Paint::default();
+        let stroke = Stroke {
+            width: 1.05,
+            ..Stroke::default()
+        };
+        for (index, action) in ACTIONS.into_iter().enumerate() {
             let x = Self::center(width as f32, index);
-            let y = HEADER_HEIGHT * 0.5;
+            let y = BUTTON_HEIGHT / 2.0;
             let hovered = self.hovered == Some(action);
-            let pressed = self.pressed == Some(action) && hovered;
-            let radius = if pressed { 6.0 } else { 6.8 };
-            let mut paint = Paint::default();
-            let rgb = if self.focused || hovered {
-                (r, g, b)
+            let pressed = self.pressed == Some(action);
+            if hovered {
+                let color = match (action, pressed) {
+                    (WindowAction::Close, false) => 0xb64056,
+                    (WindowAction::Close, true) => 0x91364c,
+                    (_, true) => 0x253246,
+                    _ => crate::HOVER,
+                };
+                let area = Area::new(x - 16.5, y - 16., 33., 32.);
+                if let Some(path) = crate::rounded_path(area, 9.) {
+                    target.fill_path(
+                        &path,
+                        &crate::paint(color),
+                        tiny_skia::FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+            let ink = if hovered {
+                245
+            } else if self.focused {
+                181
             } else {
-                (104, 112, 124)
+                144
             };
-            paint.set_color_rgba8(rgb.0, rgb.1, rgb.2, 255);
-            let dot = PathBuilder::from_circle(x, y, radius).expect("positive radius");
-            target.fill_path(
-                &dot,
+            paint.set_color_rgba8(ink, ink, ink, 255);
+            let mut glyph = PathBuilder::new();
+            match action {
+                WindowAction::Close => {
+                    glyph.move_to(x - 4.5, y - 4.5);
+                    glyph.line_to(x + 4.5, y + 4.5);
+                    glyph.move_to(x - 4.5, y + 4.5);
+                    glyph.line_to(x + 4.5, y - 4.5);
+                }
+                WindowAction::Minimize => {
+                    glyph.move_to(x - 5.0, y + 0.5);
+                    glyph.line_to(x + 5.0, y + 0.5);
+                }
+                WindowAction::Maximize => {
+                    glyph.push_rect(tiny_skia::Rect::from_xywh(x - 4.5, y - 4.5, 9.0, 9.0).unwrap())
+                }
+                WindowAction::Move => unreachable!(),
+            }
+            target.stroke_path(
+                &glyph.finish().unwrap(),
                 &paint,
-                tiny_skia::FillRule::Winding,
+                &stroke,
                 Transform::identity(),
                 None,
             );
-            if hovered || pressed {
-                paint.set_color(Color::from_rgba8(32, 39, 45, 255));
-                let mut glyph = PathBuilder::new();
-                let mut line = |x1, y1, x2, y2| {
-                    glyph.move_to(x + x1, y + y1);
-                    glyph.line_to(x + x2, y + y2);
-                };
-                match action {
-                    WindowAction::Close => {
-                        line(-2.2, -2.2, 2.2, 2.2);
-                        line(-2.2, 2.2, 2.2, -2.2);
-                    }
-                    WindowAction::Minimize => line(-2.8, 0.0, 2.8, 0.0),
-                    WindowAction::Maximize => {
-                        line(-2.5, 0.0, 2.5, 0.0);
-                        line(0.0, -2.5, 0.0, 2.5);
-                    }
-                    WindowAction::Move => unreachable!(),
-                }
-                let stroke = Stroke {
-                    width: 1.25,
-                    line_cap: tiny_skia::LineCap::Round,
-                    ..Stroke::default()
-                };
-                target.stroke_path(
-                    &glyph.finish().expect("control glyph"),
-                    &paint,
-                    &stroke,
-                    Transform::identity(),
-                    None,
-                );
-            }
+        }
+        let frame = Area::new(0.5, 0.5, width as f32 - 1.0, height as f32 - 1.0);
+        if let Some(path) = crate::rounded_path(frame, 18.0) {
+            target.stroke_path(
+                &path,
+                &crate::paint(if self.focused { 0x404143 } else { 0x3c3d3f }),
+                &Stroke::default(),
+                Transform::identity(),
+                None,
+            );
         }
     }
 }

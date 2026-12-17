@@ -4,9 +4,10 @@ use fontdue::Font;
 
 use crate::geometry::{Rectangle, Size};
 
+#[derive(Clone)]
 pub(crate) struct Image {
     pub size: Size,
-    pub bgra: Vec<u8>,
+    pub bgra: std::sync::Arc<Vec<u8>>,
     pub id: u64,
 }
 
@@ -15,7 +16,7 @@ impl Image {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             size,
-            bgra,
+            bgra: std::sync::Arc::new(bgra),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -169,22 +170,34 @@ impl Canvas {
             .max(f64::from(self.size.h) / f64::from(image.size.h));
         let left = (f64::from(image.size.w) - f64::from(self.size.w) / scale) / 2.0;
         let top = (f64::from(image.size.h) - f64::from(self.size.h) / scale) / 2.0;
-        let columns: Vec<_> = (0..self.size.w)
-            .map(|x| (left + f64::from(x) / scale) as usize * 4)
-            .collect();
-        for (y, row) in self
-            .pixels
-            .chunks_exact_mut(self.size.w as usize)
-            .enumerate()
+        if let Some(source) =
+            tiny_skia::PixmapRef::from_bytes(&image.bgra, image.size.w as u32, image.size.h as u32)
         {
-            let source = (top + y as f64 / scale) as usize * image.size.w as usize * 4;
-            for (out, x) in row.iter_mut().zip(&columns) {
-                let i = source + x;
-                *out = rgb(image.bgra[i + 2], image.bgra[i + 1], image.bgra[i]);
+            let transform = tiny_skia::Transform::from_translate(-left as f32, -top as f32)
+                .post_scale(scale as f32, scale as f32);
+            let mut target = tiny_skia::PixmapMut::from_bytes(
+                bytemuck::cast_slice_mut(&mut self.pixels),
+                self.size.w as u32,
+                self.size.h as u32,
+            )
+            .unwrap();
+            target.draw_pixmap(
+                0,
+                0,
+                source,
+                &tiny_skia::PixmapPaint {
+                    quality: tiny_skia::FilterQuality::Bilinear,
+                    blend_mode: tiny_skia::BlendMode::Source,
+                    ..Default::default()
+                },
+                transform,
+                None,
+            );
+            for p in &mut self.pixels {
+                *p &= 0xffffff;
             }
         }
     }
-
     pub fn copy_region_from(&mut self, source: &Self, region: Rectangle) {
         self.size = region.size;
         let width = region.size.w as usize;

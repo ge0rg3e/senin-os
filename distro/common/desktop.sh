@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+umask 022
+source_dir=$1
+root=$2
+version=${SENIN_VERSION:-0.0.0}
+[[ $version =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]] || {
+    echo "Expected a numeric desktop version X.Y.Z" >&2
+    exit 1
+}
+base=$root/usr/local/lib/senin
+install -d "$base/$version" "$root/usr/local/bin"
+for app in senin-{compositor,files,terminal,editor,media,settings,update}; do
+    source_file=$source_dir/$app
+    if [[ $app == senin-compositor ]]; then
+        source_file=${SENIN_COMPOSITOR:-$source_file}
+    fi
+    install -m 755 "${@:3}" "$source_file" "$base/$version/$app"
+    ln -s "../lib/senin/current/$app" "$root/usr/local/bin/$app"
+done
+ln -s "$version" "$base/current"
+if [[ -n ${SENIN_UPDATE_PUBLIC_KEY:-} ]]; then
+    printf '%s\n' "$SENIN_UPDATE_PUBLIC_KEY" > "$base/public.pem"
+    openssl pkey -pubin -in "$base/public.pem" -noout
+fi

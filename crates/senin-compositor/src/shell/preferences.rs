@@ -11,12 +11,14 @@ use std::{
 use super::App;
 use senin_display::{Setting as SessionSetting, Settings};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Preferences {
+    pub display: Option<(u16, u16, u16, u8)>,
     pub input: senin_display::InputSettings,
     pub lock_minutes: u8,
     pub sleep_minutes: u8,
     desktop: [u8; 8],
+    pub appearance: [u8; 2],
     pub quiet: bool,
     pub screen_reader: bool,
     pub reduce_motion: bool,
@@ -25,6 +27,7 @@ pub(super) struct Preferences {
     pub light_theme: bool,
     pub clock_24_hour: bool,
     hide_desktop_items: bool,
+    pub external_pins: Vec<String>,
     unpinned_apps: u8,
     dock_order: [u8; App::ALL.len()],
 }
@@ -32,20 +35,23 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            display: None,
             input: Default::default(),
             lock_minutes: 10,
             sleep_minutes: 0,
-            desktop: [0; 8],
+            desktop: [0, 0, 0, 0, 0, 0, 0, 4],
+            appearance: [0; 2],
             quiet: false,
             screen_reader: false,
             reduce_motion: false,
             opaque_panels: false,
             high_contrast: false,
             light_theme: false,
-            clock_24_hour: false,
+            clock_24_hour: true,
             hide_desktop_items: false,
-            unpinned_apps: 1 << App::Settings as u8,
-            dock_order: App::ALL.map(|app| app as u8),
+            external_pins: Vec::new(),
+            unpinned_apps: 1 << App::Browser as u8,
+            dock_order: [1, 0, 2, 3, 5, 4],
         }
     }
 }
@@ -68,7 +74,7 @@ const INPUT_KEYS: [&str; 5] = [
     "tap_to_click",
 ];
 impl Preferences {
-    pub fn value(self, key: SessionSetting) -> u8 {
+    pub fn value(&self, key: SessionSetting) -> u8 {
         self.desktop[key.desktop_index().expect("desktop setting")]
     }
 
@@ -93,6 +99,13 @@ impl Preferences {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
+            if let Some(i) = ["compact", "disable_shadows"]
+                .iter()
+                .position(|&k| k == key)
+            {
+                settings.appearance[i] = u8::from(value.trim() == "1");
+                continue;
+            }
             if let Some(i) = DESKTOP_KEYS.iter().position(|&name| key == name) {
                 if let Ok(value) = value.trim().parse() {
                     if SessionSetting::DESKTOP[i].accepts(value) {
@@ -104,6 +117,24 @@ impl Preferences {
             if let Some(i) = INPUT_KEYS.iter().position(|&name| key == name) {
                 if let Ok(value) = value.trim().parse() {
                     settings.input.set(SessionSetting::INPUT[i], value);
+                }
+                continue;
+            }
+            if key == "external_pin" {
+                settings.pin_external(value);
+                continue;
+            }
+            if key == "display" {
+                if let Ok([width, height, rate, scale]) =
+                    <[&str; 4]>::try_from(value.split(',').collect::<Vec<_>>())
+                {
+                    if let (Ok(w), Ok(h), Ok(hz), Ok(scale)) =
+                        (width.parse(), height.parse(), rate.parse(), scale.parse())
+                    {
+                        if hz > 0 && senin_display::scale_fits((w, h), scale) {
+                            settings.display = Some((w, h, hz, scale));
+                        }
+                    }
                 }
                 continue;
             }
@@ -172,7 +203,32 @@ impl Preferences {
         settings
     }
 
+    pub fn pin_external(&mut self, id: &str) -> bool {
+        if id.is_empty()
+            || id.len() > 255
+            || id.contains(['/', '\n', '\r'])
+            || self.external_pins.len() >= 64
+            || self.external_pins.iter().any(|entry| entry == id)
+        {
+            return false;
+        }
+        self.external_pins.push(id.to_owned());
+        true
+    }
+
     fn write(self, file: &mut File) -> io::Result<()> {
+        for id in &self.external_pins {
+            writeln!(file, "external_pin={id}")?;
+        }
+        if let Some((w, h, rate, scale)) = self.display {
+            writeln!(file, "display={w},{h},{rate},{scale}")?;
+        }
+        for (name, value) in ["compact", "disable_shadows"]
+            .into_iter()
+            .zip(self.appearance)
+        {
+            writeln!(file, "{name}={value}")?;
+        }
         for (name, value) in DESKTOP_KEYS.into_iter().zip(self.desktop) {
             writeln!(file, "{name}={value}")?;
         }
@@ -202,11 +258,11 @@ impl Preferences {
         )
     }
 
-    pub fn pinned(self, app: App) -> bool {
+    pub fn pinned(&self, app: App) -> bool {
         self.unpinned_apps & (1 << app as u8) == 0
     }
 
-    pub fn dock_order(self) -> impl Iterator<Item = App> {
+    pub fn dock_order(&self) -> impl Iterator<Item = App> {
         self.dock_order
             .into_iter()
             .map(|index| App::ALL[usize::from(index)])
@@ -223,7 +279,7 @@ pub(super) struct Store {
 
 impl Store {
     pub fn settings(&self) -> Settings {
-        let current = self.current;
+        let current = &self.current;
         let mut settings = Settings::default();
         for (setting, enabled) in [
             (SessionSetting::LightTheme, current.light_theme),
@@ -237,6 +293,7 @@ impl Store {
             settings.set(setting, enabled.into());
         }
         settings.desktop = Some(current.desktop);
+        settings.appearance = Some(current.appearance);
         settings.available = true;
         settings.save_error = self.save_error;
         settings
@@ -245,6 +302,11 @@ impl Store {
     pub fn change_setting(&mut self, setting: SessionSetting, value: u8) -> bool {
         if !setting.accepts(value) || self.settings().get(setting) == value {
             return false;
+        }
+        if let Some(i) = setting.appearance_index() {
+            self.current.appearance[i] = value;
+            self.enqueue_save();
+            return true;
         }
         if let Some(i) = setting.desktop_index() {
             self.current.desktop[i] = value;
@@ -261,10 +323,11 @@ impl Store {
 
     pub fn open() -> Self {
         let (reports, results) = mpsc::channel();
-        let Some(path) = config_path() else {
+        let safe = env::var_os("SENIN_SAFE_MODE").is_some();
+        let Some(path) = config_path().filter(|_| !safe) else {
             return Self {
                 current: Preferences::default(),
-                save_error: true,
+                save_error: !safe,
                 sender: None,
                 results,
                 worker: None,
@@ -334,7 +397,7 @@ impl Store {
         if self
             .sender
             .as_ref()
-            .is_none_or(|sender| sender.send(self.current).is_err())
+            .is_none_or(|sender| sender.send(self.current.clone()).is_err())
         {
             self.save_error = true;
         }
@@ -369,15 +432,27 @@ fn config_path() -> Option<PathBuf> {
 
 fn load(path: &Path) -> io::Result<Preferences> {
     let metadata = path.metadata()?;
-    if !metadata.is_file() || metadata.len() > 4096 {
+    if !metadata.is_file() || metadata.len() > 32768 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid appearance settings file",
         ));
     }
     let mut text = String::new();
-    File::open(path)?.take(4096).read_to_string(&mut text)?;
+    File::open(path)?.take(32768).read_to_string(&mut text)?;
     Ok(Preferences::parse(&text))
+}
+
+#[cfg(test)]
+#[test]
+fn display_preferences_reject_unusable_scales() {
+    let valid = Preferences::parse("display=1920,1080,144,150\n");
+    assert_eq!(valid.display, Some((1920, 1080, 144, 150)));
+    for bad in ["800,600,60,200", "1280,720,60,110", "1920,1080,0,100", "x"] {
+        let prefs = Preferences::parse(&format!("display={bad}\nlight_theme=true"));
+        assert_eq!(prefs.display, None);
+        assert!(prefs.light_theme);
+    }
 }
 
 fn save(path: &Path, settings: Preferences, sequence: u64) -> io::Result<()> {

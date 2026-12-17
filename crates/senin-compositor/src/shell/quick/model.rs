@@ -5,6 +5,7 @@ use zeroize::Zeroizing;
 
 pub(crate) struct Quick {
     pub open: bool,
+    pub keyboard: bool,
     pub timers: Option<(u8, u8)>,
     pub lock_requested: bool,
     session: bool,
@@ -17,19 +18,27 @@ pub(crate) struct Quick {
 }
 
 impl Quick {
+    pub(crate) fn muted(&self) -> bool {
+        self.devices
+            .speaker
+            .as_ref()
+            .is_some_and(|s| s.muted || s.volume == 0)
+    }
+
     pub(crate) fn spoken_control(&self) -> String {
         if self.prompt.is_some() {
             return "Wi-Fi password field".into();
         }
         self.rows().get(self.selected).map_or_else(
-            || "Quick Settings".into(),
-            |(_, label)| format!("Quick Settings. {label}"),
+            || "Sound & network".into(),
+            |(_, label)| format!("Sound & network. {label}"),
         )
     }
 
     pub fn new(session: bool) -> Self {
         Self {
             open: false,
+            keyboard: false,
             timers: None,
             lock_requested: false,
             session,
@@ -44,6 +53,7 @@ impl Quick {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.keyboard = false;
         self.prompt = None;
         self.selected = 0;
     }
@@ -311,6 +321,7 @@ impl Quick {
     }
 
     pub fn key(&mut self, key: Key, shift: bool) {
+        self.keyboard = true;
         if key == Key::Named(NamedKey::Escape) {
             if self.prompt.take().is_none() {
                 self.close()
@@ -356,7 +367,7 @@ impl Quick {
         self.prompt
             .as_ref()
             .and_then(|(id, _)| self.devices.networks.iter().find(|n| n.bssid == *id))
-            .map_or("Quick Settings", |n| &n.name)
+            .map_or("Sound & network", |n| &n.name)
     }
 
     pub(super) fn status(&self, connected: bool) -> String {
@@ -376,7 +387,7 @@ impl Quick {
         let network = if let Some(n) = self.devices.networks.iter().find(|n| n.active) {
             &n.name
         } else if connected {
-            "Connected"
+            self.devices.address.as_deref().unwrap_or("Connected")
         } else if self.devices.wifi.is_none() {
             "No Wi-Fi adapter"
         } else {
@@ -432,7 +443,7 @@ mod tests {
         assert!(panel.job.is_none());
         panel.key(Key::Named(NamedKey::Escape), false);
         assert!(panel.open && panel.prompt.is_none());
-        assert_eq!(panel.title(), "Quick Settings");
+        assert_eq!(panel.title(), "Sound & network");
     }
 
     #[test]

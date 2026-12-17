@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{BufReader, Error, ErrorKind, Read},
+    io::{self, BufReader, Error, ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
@@ -10,10 +10,44 @@ pub(crate) struct Entry {
     pub path: PathBuf,
     pub name: String,
     pub folder: bool,
+    pub bytes: Option<u64>,
     pub thumbnail: Option<Pixmap>,
 }
 
-pub(crate) fn preview(path: &Path) -> Result<String, Error> {
+pub(crate) fn open_document(path: &Path) -> io::Result<Option<String>> {
+    let Some(display) = std::env::var_os("SENIN_X11_DISPLAY") else {
+        return preview(path).map(Some);
+    };
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    if !matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "pdf" | "html" | "htm"
+    ) {
+        match preview(path) {
+            Ok(text) => return Ok(Some(text)),
+            Err(error) if error.kind() == ErrorKind::InvalidData => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let status = std::process::Command::new("/usr/bin/gio")
+        .args(["open", "--"])
+        .arg(path)
+        .env("DISPLAY", display)
+        .env_remove(senin_display::DISPLAY_ENV)
+        .env_remove("SENIN_X11_DISPLAY")
+        .status()?;
+    if !status.success() {
+        return Err(Error::other(
+            "Could not open this file with its default application",
+        ));
+    }
+    Ok(None)
+}
+
+fn preview(path: &Path) -> Result<String, Error> {
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() {
         return Err(Error::new(ErrorKind::InvalidInput, "Select a regular file"));
@@ -45,16 +79,45 @@ pub(crate) fn list(path: &Path, show_hidden: bool) -> Result<Vec<Entry>, Error> 
         let path = dir_entry.path();
         let kind = dir_entry.file_type()?;
         let folder = kind.is_dir() || (kind.is_symlink() && path.is_dir());
+        let bytes = if !folder && kind.is_file() {
+            dir_entry.metadata().ok().map(|m| m.len())
+        } else {
+            None
+        };
         entries.push(Entry {
+            bytes,
             path,
             name,
             folder,
             thumbnail: None,
         });
     }
+    let home = std::env::var_os("HOME").is_some_and(|p| path == Path::new(&p));
+    let rank = |e: &Entry| {
+        if !home {
+            0
+        } else if e.folder {
+            [
+                "Desktop",
+                "Documents",
+                "Downloads",
+                "Pictures",
+                "Music",
+                "Videos",
+                "Public",
+                "Templates",
+            ]
+            .iter()
+            .position(|&n| e.name == n)
+            .unwrap_or(8)
+        } else {
+            usize::from(!is_jpeg(&e.path))
+        }
+    };
     entries.sort_by(|a, b| {
         b.folder
             .cmp(&a.folder)
+            .then_with(|| rank(a).cmp(&rank(b)))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.path.cmp(&b.path))
     });

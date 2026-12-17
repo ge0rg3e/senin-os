@@ -116,7 +116,7 @@ impl Tray {
 
 impl Shell {
     pub(super) fn tray_controls(&self, size: Size, controls: &mut Vec<Control>) {
-        let Some(dock) = self.dock_home(size) else {
+        let Some(dock) = self.dock_bounds(size) else {
             return;
         };
         let width = self.tray.width(size);
@@ -143,34 +143,8 @@ impl Shell {
 
 // SNI pixmaps carry network-order ARGB. Dock artwork uses premultiplied BGRA.
 fn icon(width: i32, height: i32, data: &[u8]) -> Option<Vec<u8>> {
-    if !(1..=512).contains(&width)
-        || !(1..=512).contains(&height)
-        || data.len() != (width * height * 4) as usize
-    {
-        return None;
-    }
-    let size = assets::STATUS_SIZE;
-    let mut pixels = vec![0; (size * size * 4) as usize];
-    let extent = width.max(height);
-    for y in 0..size {
-        for x in 0..size {
-            let sx = (2 * x + 1) * extent / (2 * size) - (extent - width) / 2;
-            let sy = (2 * y + 1) * extent / (2 * size) - (extent - height) / 2;
-            if !(0..width).contains(&sx) || !(0..height).contains(&sy) {
-                continue;
-            }
-            let src = ((sy * width + sx) * 4) as usize;
-            let dst = ((y * size + x) * 4) as usize;
-            let alpha = data[src];
-            pixels[dst + 3] = alpha;
-            for c in 0..3 {
-                pixels[dst + c] = (u16::from(data[src + 3 - c]) * u16::from(alpha) / 255) as u8;
-            }
-        }
-    }
-    Some(pixels)
+    super::assets::argb_icon(width, height, data, assets::STATUS_SIZE)
 }
-
 #[cfg(test)]
 mod tests {
     #[test]

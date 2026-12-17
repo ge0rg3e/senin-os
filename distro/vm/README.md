@@ -1,16 +1,20 @@
 # Debian VM preview
 
-The dock shows up to six active **StatusNotifierItem** indicators next to the network icon when space permits. Indicators appear only in the dock. Click an indicator to activate the application or right-click to open its menu. Menu-only indicators also open on a normal click.
+In the X11 session, press **Ctrl+Shift+Space** to search installed applications by name or desktop ID. Start refreshes the list on opening, including visible entries under `~/.local/share/applications`. Press **Enter** to launch the selected application. Right-click a result to pin it to the taskbar.
 
-Senin displays exported DBusMenu actions in the dock's native menu. Click a submenu or press **Right** to open it. Choose **Back** or press **Left** to return. Use **Up** and **Down** to select an enabled action, **Enter** to run it and **Escape** to dismiss the menu. The menu updates when the app changes its actions and closes when the indicator disappears.
+Use **Alt+Tab** and **Alt+Shift+Tab** to cycle through native and external windows. Release Alt to activate the selection or press Escape to cancel. Click an external task to focus, minimize or restore its window. Right-click to close it. Senin associates an X11 window with its launcher by matching its window class against `StartupWMClass` or the desktop ID. A window without a match has a separate task button. Openbox manages external window placement.
+
+The taskbar shows up to six active **StatusNotifierItem** indicators next to the network icon when space permits. Indicators appear only in the taskbar. Click an indicator to activate the application or right-click to open its menu. Menu-only indicators also open on a normal click.
+
+Senin displays exported DBusMenu actions in the taskbar's native menu. Click a submenu or press **Right** to open it. Choose **Back** or press **Left** to return. Use **Up** and **Down** to select an enabled action, **Enter** to run it and **Escape** to dismiss the menu. The menu updates when the app changes its actions and closes when the indicator disappears.
 
 Turn on **Screen Reader** in General or press **Super+Alt+S**. Press **Super+Alt+R** to repeat the focused item. Senin uses local eSpeak NG speech for native window titles, Start, the switcher, Quick Settings, notification headings, Settings controls, Files selections and previews, and the current Editor line. Terminal content, passwords, external X11 apps and the login screen are outside this first version. Speech stops when the desktop loses keyboard focus.
 
 Open **Users** to see local login accounts. Choose **Change** to change your password, **Add User** to create a standard account or **Reset** to reset another user's password. Confirm the action, follow the prompts in Senin Terminal and refresh the list. Adding users and resetting other passwords require sudo authorization. The preview account keeps its existing permissions.
 
-In **Region & Time**, choose the dock date format and switch between 12-hour and 24-hour time. Senin saves each user's choices. The system time zone and application languages stay unchanged.
+In **Region & Time**, choose the taskbar date format and switch between 12-hour and 24-hour time. Senin saves each user's choices. The system time zone and application languages stay unchanged.
 
-In **Default Apps**, select **Choose** next to Web Browser, Email or PDF Documents to see alternatives. Select **Use**, then **Confirm** to change the per-user GIO association. Files keeps its built-in text preview and media viewer.
+In **Default Apps**, select **Choose** next to Web Browser, Email or PDF Documents to see alternatives. Select **Use**, then **Confirm** to change the per-user GIO association. In X11 sessions, Files uses the default application for PDF, HTML and files that exceed the text preview limit or contain binary data. Files keeps its built-in text preview and media viewer.
 
 Use **Printers** to choose a default from the configured CUPS queues. Right-click a PDF, TXT, JPEG or PNG in Files and select **Print to Default Printer** to submit one copy immediately.
 
@@ -30,8 +34,6 @@ Right-click an RGB JPEG in Files or on the desktop and choose **Set as Wallpaper
 
 Choose a blue, purple, pink, orange or green accent in Appearance. Settings, Quick Settings, Notification Center and the window and desktop indicators share your selection.
 
-Enable **Keep Dock Visible** in Settings under Desktop & Dock to keep the dock above overlapping windows.
-
 Open Notification Center with **Super+N** or click an application banner. Scroll or use the arrow keys to review the last 50 messages in this session. Press **D** to toggle Do Not Disturb, Delete to clear history and Escape to close. Do Not Disturb suppresses application banners while keeping history.
 
 Press **Super+Shift+5** to start or stop recording the native desktop without sound. The red indicator at the top left is included in the video. Switching X11 focus, changing desktop size or leaving the active seat stops recording. Wait for the confirmation before logging out. Videos are saved as Matroska files in `~/Videos`.
@@ -40,7 +42,7 @@ Press **Super+Shift+3** to save the native desktop or **Super+Shift+4** for the 
 
 Hold **Alt** and press **Tab** to preview native windows on the current desktop. Use the arrow keys or Shift+Tab to change the selection. Release Alt to switch, or press Escape to cancel.
 
-Use **Super+Ctrl+Left/Right** to move between four native desktops. Hold Shift too to bring the focused window. Each desktop has its own native window stack, minimized windows and dock tasks. External X11 windows remain under Openbox.
+Use **Super+Ctrl+Left/Right** to move between four native desktops. Hold Shift too to bring the focused window. Each desktop has its own native window stack, minimized windows and taskbar tasks. External X11 windows remain under Openbox.
 
 The preview boots a Debian 13 amd64 kernel and root filesystem. Plymouth displays the Senin logo. The graphical login lets you choose a local account and sign in. New VM images use the account `senin` with the default password `admin`. This public password is for local testing only. Existing images keep their current passwords. Xorg supplies output and input. Files, Terminal, Editor and Media are native display clients.
 
@@ -52,11 +54,13 @@ From the LinuxDistro directory, run the launcher below.
 powershell -NoProfile -File .\senin\preview.ps1
 ```
 
-The launcher opens the QEMU window maximized and defaults to `dist/senin-vm-fast-login`. It expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
+The launcher starts QEMU in a 1600 × 900 window. Press **Ctrl+Alt+F** to toggle full screen. The USB tablet maps the guest pointer to the display area.
 
-Pass `-Gpu` to expose an accelerated VirGL device when the host QEMU build supports SDL OpenGL and VirGL. The standard preview uses basic virtio graphics. CPU virtualization is independent and can be changed to software emulation with `-Software`. Run `cat "${SENIN_DISPLAY%.sock}.renderer"` in Senin Terminal to see the active renderer.
+The launcher prefers `dist/senin-vm-select` when its preview disk exists and falls back to older images. The launcher expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
 
-The floating taskbar groups the Senin logo, applications, network status, and local date and time. The clock shows `h:mm AM/PM` above `M/D/YYYY`. The taskbar width follows the displayed applications. A dot indicates an open window. The dock slides away when a window approaches it. Move the pointer to the bottom edge to reveal the dock over the window and move away to dismiss it. Click an icon to open or restore its app, or click the focused native app's icon to minimize it. Click the **Senin logo** or press **Ctrl+Shift+Space** to search apps and settings. Use **Alt+Tab** to switch between native windows. The Start footer offers logout and available system power actions. Use **Tab** to focus the footer and **Left** or **Right** to select an action. Activate twice to confirm.
+The Windows preview defaults to windowed SDL OpenGL with VirGL and tries WHPX for CPU virtualization. Run `cat "${SENIN_DISPLAY%.sock}.renderer"` in Senin Terminal to see the active renderer. Use `-Gpu:$false` for standard VGA if VirGL is unavailable or the screen stays stale after suspend. Use `-Software` to force CPU emulation independently. The launcher prefers the local senin-vm-load image when present and falls back to senin-vm-fast-login.
+
+The 48-pixel taskbar spans the screen. The Senin button and application icons form a centered group. The launcher opens above the center of the taskbar. Tray icons, network, volume and the clock sit on the right. The clock shows `h:mm AM/PM` above `M/D/YYYY`. An underline marks each running app. Desktop images and videos get background previews with a play badge on video thumbnails. The taskbar stays visible when moving or maximizing a window. Fullscreen applications can use the entire display. Click an icon to open or restore its app, or click the focused native app's icon to minimize it. Click the **Senin logo** or press **Ctrl+Shift+Space** to search apps and settings. The Start footer offers logout and available system power actions. Use **Tab** to focus the footer and **Left** or **Right** to select an action. Activate twice to confirm.
 
 For window snapping and animations, pass `-ImageDirectory .\senin\dist\senin-vm-motion` from the LinuxDistro directory. Keep the senin-vm-unlock disk alongside it. Drag a native title bar to either side for half the desktop, to a corner for a quarter or to the top center to maximize. Release to place the window or press Escape to cancel. Drag the title bar away to return to a floating window.
 
@@ -69,13 +73,13 @@ For window snapping and animations, pass `-ImageDirectory .\senin\dist\senin-vm-
 
 For keyboard and mouse controls, pass `-ImageDirectory .\senin\dist\senin-vm-input` from the LinuxDistro directory. Keep the senin-vm-unlock base disk alongside this preview. In Settings, select Keyboard & Mouse. Pointer speed affects relative mice. The QEMU tablet uses absolute positioning. Tap-to-click appears only for compatible touchpads.
 
-For display controls, pass `-ImageDirectory .\senin\dist\senin-vm-scaling` from the LinuxDistro directory. In Settings, open Displays and use the minus and plus buttons to preview available modes and native desktop scale. Keep the senin-vm-unlock base disk alongside this preview. The compositor follows the active refresh rate automatically. Choose Keep for the current session, or press Escape to revert. Unconfirmed changes expire after 15 seconds. The refresh rate buttons appear only when the current resolution offers multiple rates.
+For display controls, pass `-ImageDirectory .\senin\dist\senin-vm-scaling` from the LinuxDistro directory. In Settings, open Displays and choose a resolution, refresh rate or scale from its selection menu. Keep the senin-vm-unlock base disk alongside this preview. The compositor follows the active refresh rate automatically. Choose Keep to save the mode and scale across logins with the current compositor, or press Escape to revert. Unconfirmed changes expire after 15 seconds. The refresh rate menu appears only when the current resolution offers multiple rates.
 
-For the shared login and lock screen preview, pass `-ImageDirectory .\senin\dist\senin-vm-unlock` from the LinuxDistro directory. In the preview, use **Super+A** or the clock to open Quick Settings. Drag the volume slider, scroll over it or use the arrow keys. The mute button is separate. Use **Super+L** to lock the X11 session and enter the signed-in user's password to unlock. Click each inactivity timer to cycle its duration. Automatic locking defaults to ten minutes and automatic sleep defaults to Never. Avoid suspend in QEMU until wake is reliable.
+For the shared login and lock screen preview, pass `-ImageDirectory .\senin\dist\senin-vm-unlock` from the LinuxDistro directory. In the preview, use **Super+A** or the speaker and network area to open Sound & network. Drag the volume slider, scroll over it or use the arrow keys. The mute button is separate. Use **Super+L** to lock the X11 session and enter the signed-in user's password to unlock. Click each inactivity timer to cycle its duration. Automatic locking defaults to ten minutes and automatic sleep defaults to Never. In the standard preview, press Shift to wake from suspend. VirtIO graphics can show a stale display after wake on WHPX.
 
 Files and folders in `~/Desktop` appear on the desktop. Double-click an item or select it and press **Enter** to open it.
 
-Right-click an app in the taskbar or Start menu to show its standard actions and any additional actions listed in its installed `.desktop` entry. **Pin to taskbar** keeps an app visible when closed. Drag application icons over one another to change their order. Pins and order persist across sessions. Window controls in the native apps sit on the right, with Close at the edge.
+Right-click a built-in app or the bundled browser in the taskbar or Start menu to show its standard actions and any additional actions listed in its installed `.desktop` entry. **Pin to taskbar** keeps an app visible when closed. Drag application icons over one another to change their order. Pins and order persist across sessions. Window controls in the native apps sit on the right, with Close at the edge.
 
 Right-click a blank area on the desktop or in Files to create a file or folder, refresh the listing, or open a terminal in that directory. Right-click an item to open, rename, copy, cut, or move it to Trash. Use **Ctrl+X**, **Ctrl+C** and **Ctrl+V** to transfer items between the desktop and Files, or drag an item onto a destination folder in the same view. To recover an item, open **Trash** in the Files sidebar, right-click the item and choose **Restore**.
 
@@ -83,11 +87,11 @@ Drag from an empty part of the desktop to select items with a rectangle. Release
 
 New desktop items start with **New File** or **New Folder** and focus their name under the icon. **F2** edits an existing name in the same centered field. Press **Enter** to save or **Escape** to keep the current name. The icon follows the pointer during a drag and snaps to an invisible alignment grid that spans the desktop work area. Drop an icon onto a folder or into an open Files window to move it on disk. File operations report errors when they need attention.
 
-Open **Brave Origin** from the dock or launcher. Senin reads the browser's icon from its installed desktop entry. The preview installs the release package from Brave's signed APT repository and registers it for HTTP, HTTPS and HTML. Senin rounds floating X11 windows like Brave's and removes the mask when they maximize or go fullscreen. Use **Super+Tab** to switch between Brave and the Senin desktop. The browser may offer **Proceed with Origin for free** on its first launch.
+Open **Brave Origin** from the taskbar or launcher. Senin reads the browser's icon from its installed desktop entry. The preview installs the release package from Brave's signed APT repository and registers it for HTTP, HTTPS and HTML. Senin rounds floating X11 windows like Brave's and removes the mask when they maximize or go fullscreen. Use **Super+Tab** to switch between Brave and the Senin desktop. The browser may offer **Proceed with Origin for free** on its first launch.
 
 Click **Terminal** to open a Linux shell in the desktop. Drag across terminal text and press **Ctrl+Shift+C** to copy it. Use **Ctrl+Shift+V** to paste, the mouse wheel to browse output, **Ctrl+C** to interrupt a command, and `exit` to close the terminal. **Editor** uses **Ctrl+X**, **Ctrl+C** and **Ctrl+V**. Both share the text clipboard with X11 apps such as Brave Origin.
 
-Search for **Media** to view photos or play clips from a guest path. Clips also open from Files. The VM provides a virtual audio device for Media and the Windows launcher routes it through SDL. Open the **Editor** for text. Open **Settings** from the launcher to change the desktop theme, motion, dock preferences and display settings, or to view your local account.
+Search for **Media** to view photos or play clips from a guest path. Clips also open from Files. The VM provides a virtual audio device for Media and the Windows launcher routes it through SDL. Open the **Editor** for text. Open **Settings** from the launcher to change the desktop theme, motion, taskbar preferences and display settings, or to view your local account.
 
 For files on older preview disks, pass the matching image directory with `-ImageDirectory`. The Dawn image is in `dist/senin-vm-dawn` and uses the previous display stack.
 

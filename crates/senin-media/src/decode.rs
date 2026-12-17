@@ -182,6 +182,9 @@ impl Decode {
             size.width(),
             size.height()
         );
+        if source.still {
+            scale = format!("scale={}:{}:flags=lanczos", size.width(), size.height());
+        }
         if !source.still {
             scale.push_str(",format=rgb24");
         }

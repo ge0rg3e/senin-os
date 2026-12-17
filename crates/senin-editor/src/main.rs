@@ -20,11 +20,12 @@ type Error = Box<dyn std::error::Error>;
 
 #[derive(Clone, Copy)]
 enum Next {
-    Open,
+    CloseTab,
     Close,
 }
 
 enum Dialog {
+    Find(String),
     Path {
         save: bool,
         value: String,
@@ -35,6 +36,10 @@ enum Dialog {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Tab(usize),
+    CloseTab(usize),
+    NewTab,
+    Find,
     Open,
     Save,
     SaveAndContinue,
@@ -50,7 +55,17 @@ struct Button {
     primary: bool,
 }
 
+struct Document {
+    buffer: Buffer,
+    file: Option<OpenFile>,
+    saved: String,
+    top: usize,
+    left: usize,
+}
 struct Editor {
+    settings: senin_display::Settings,
+    tabs: Vec<Option<Document>>,
+    active: usize,
     home: PathBuf,
     buffer: Buffer,
     file: Option<OpenFile>,
@@ -78,6 +93,9 @@ impl Editor {
         let cell = mono.advance('M', view::TEXT_SIZE);
         Ok(Self {
             home,
+            settings: Default::default(),
+            tabs: vec![None],
+            active: 0,
             buffer: Buffer::new(String::new()),
             file: None,
             saved: String::new(),
@@ -99,6 +117,33 @@ impl Editor {
         })
     }
 
+    fn activate(&mut self, i: usize) {
+        if i == self.active {
+            return;
+        }
+        let doc = self.tabs[i].take().unwrap();
+        self.tabs[self.active] = Some(Document {
+            buffer: std::mem::replace(&mut self.buffer, doc.buffer),
+            file: std::mem::replace(&mut self.file, doc.file),
+            saved: std::mem::replace(&mut self.saved, doc.saved),
+            top: self.top,
+            left: self.left,
+        });
+        self.active = i;
+        self.top = doc.top;
+        self.left = doc.left;
+        self.status = None;
+        self.dialog = None;
+        self.reveal_cursor();
+    }
+    fn remove_tab(&mut self) {
+        let i = self.active;
+        self.activate(if i == 0 { 1 } else { i - 1 });
+        self.tabs.remove(i);
+        if self.active > i {
+            self.active -= 1;
+        }
+    }
     fn dirty(&self) -> bool {
         self.buffer.text() != self.saved
     }
@@ -118,6 +163,10 @@ impl Editor {
     fn load(&mut self, path: &Path) {
         match OpenFile::load(path) {
             Ok((file, text)) => {
+                if self.file.is_some() || self.dirty() {
+                    self.action(Action::NewTab);
+                }
+                senin_ui::remember(path);
                 self.saved = text.clone();
                 self.buffer = Buffer::new(text);
                 self.file = Some(file);
@@ -155,6 +204,9 @@ impl Editor {
     }
 
     fn saved(&mut self, after: Option<Next>) {
+        if let Some(file) = &self.file {
+            senin_ui::remember(&file.path);
+        }
         self.saved = self.buffer.text().into();
         self.dialog = None;
         self.status = Some(("Saved".into(), false));
@@ -164,6 +216,25 @@ impl Editor {
     }
 
     fn submit(&mut self) {
+        if let Some(Dialog::Find(q)) = &self.dialog {
+            if q.is_empty() {
+                return;
+            }
+            for line in 0..self.buffer.lines() {
+                let s = self.buffer.line(line);
+                if let Some(index) = s.find(q) {
+                    let pos = s[..index].chars().count();
+                    self.buffer.place(line, pos, false);
+                    self.buffer.place(line, pos + q.chars().count(), true);
+                    self.reveal_cursor();
+                    self.dialog = None;
+                    self.status = None;
+                    return;
+                }
+            }
+            self.status = Some(("No matches".into(), true));
+            return;
+        }
         let Some(Dialog::Path { save, value, after }) = &self.dialog else {
             return;
         };
@@ -206,14 +277,45 @@ impl Editor {
 
     fn complete(&mut self, next: Next) {
         match next {
-            Next::Open => self.enter_path(false, None),
-            Next::Close => self.running = false,
+            Next::CloseTab if self.tabs.len() > 1 => self.remove_tab(),
+            Next::CloseTab => self.running = false,
+            Next::Close => {
+                self.dialog = None;
+                if let Some(i) = self.tabs.iter().position(|tab| {
+                    tab.as_ref()
+                        .is_some_and(|doc| doc.buffer.text() != doc.saved)
+                }) {
+                    let old = self.active;
+                    self.remove_tab();
+                    self.activate(if i > old { i - 1 } else { i });
+                    self.request(Next::Close);
+                } else {
+                    self.running = false
+                }
+            }
         }
     }
 
     fn action(&mut self, action: Action) {
         match action {
-            Action::Open => self.request(Next::Open),
+            Action::Tab(i) | Action::CloseTab(i) if i >= self.tabs.len() => (),
+            Action::Tab(i) => self.activate(i),
+            Action::NewTab => {
+                self.tabs.push(Some(Document {
+                    buffer: Buffer::new(String::new()),
+                    file: None,
+                    saved: String::new(),
+                    top: 0,
+                    left: 0,
+                }));
+                self.activate(self.tabs.len() - 1);
+            }
+            Action::CloseTab(i) => {
+                self.activate(i);
+                self.request(Next::CloseTab);
+            }
+            Action::Find => self.dialog = Some(Dialog::Find(String::new())),
+            Action::Open => self.enter_path(false, None),
             Action::Save => self.save(None),
             Action::SaveAndContinue => {
                 if let Some(Dialog::Confirm(next)) = self.dialog {
@@ -237,19 +339,26 @@ impl Editor {
         if let Some(dialog) = &mut self.dialog {
             match (key, dialog) {
                 (Key::Named(NamedKey::Escape), _) => self.action(Action::Cancel),
-                (Key::Named(NamedKey::Enter), Dialog::Path { .. }) => self.submit(),
+                (Key::Named(NamedKey::Enter), Dialog::Path { .. } | Dialog::Find(_)) => {
+                    self.submit()
+                }
                 (Key::Named(NamedKey::Enter), Dialog::Confirm(_)) => {
                     self.action(Action::SaveAndContinue)
                 }
-                (Key::Named(NamedKey::Backspace), Dialog::Path { value, .. }) => {
+                (
+                    Key::Named(NamedKey::Backspace),
+                    Dialog::Path { value, .. } | Dialog::Find(value),
+                ) => {
                     value.pop();
                     self.status = None;
                 }
-                (Key::Text('a' | 'A'), Dialog::Path { value, .. }) if mods.ctrl => {
+                (Key::Text('a' | 'A'), Dialog::Path { value, .. } | Dialog::Find(value))
+                    if mods.ctrl =>
+                {
                     value.clear();
                     self.status = None;
                 }
-                (Key::Text(ch), Dialog::Path { value, .. })
+                (Key::Text(ch), Dialog::Path { value, .. } | Dialog::Find(value))
                     if !mods.ctrl && !mods.alt && !mods.logo && value.len() < 4096 =>
                 {
                     value.push(ch);
@@ -261,9 +370,13 @@ impl Editor {
         }
         if mods.ctrl && !mods.alt && !mods.logo {
             match key {
+                Key::Named(NamedKey::Tab) => self.activate((self.active + 1) % self.tabs.len()),
+                Key::Text('t' | 'T' | 'n' | 'N') => self.action(Action::NewTab),
+                Key::Text('w' | 'W') => self.request(Next::CloseTab),
+                Key::Text('f' | 'F') => self.action(Action::Find),
                 Key::Text('s' | 'S') if mods.shift => self.enter_path(true, None),
                 Key::Text('s' | 'S') => self.save(None),
-                Key::Text('o' | 'O') => self.request(Next::Open),
+                Key::Text('o' | 'O') => self.enter_path(false, None),
                 Key::Text('a' | 'A') => self.buffer.select_all(),
                 Key::Text('z' | 'Z' | 'y' | 'Y') => {
                     if mods.shift || matches!(key, Key::Text('y' | 'Y')) {
@@ -373,6 +486,19 @@ impl Editor {
 
     fn event(&mut self, event: Event, stream: &mut UnixStream) -> io::Result<()> {
         match event {
+            Event::Settings(s) => {
+                self.settings = s;
+                self.cell = self.mono.advance(
+                    'M',
+                    view::TEXT_SIZE
+                        * match s.get(senin_display::Setting::LargeText) {
+                            1 => 1.1,
+                            2 => 0.9,
+                            _ => 1.,
+                        },
+                );
+                self.reveal_cursor();
+            }
             Event::Configure(config) => {
                 self.config = Some(config);
                 self.reveal_cursor();
@@ -425,7 +551,7 @@ impl Editor {
             }
             Event::ClipboardText(text) if self.focused && !text.is_empty() => {
                 match &mut self.dialog {
-                    Some(Dialog::Path { value, .. }) => {
+                    Some(Dialog::Path { value, .. } | Dialog::Find(value)) => {
                         let line = text.lines().next().unwrap_or_default();
                         let available = 4096usize.saturating_sub(value.len());
                         let length = line.floor_char_boundary(line.len().min(available));
@@ -450,7 +576,7 @@ fn main() -> Result<(), Error> {
     let address =
         env::var_os(DISPLAY_ENV).ok_or("start Senin Editor in a Senin desktop session")?;
     let mut stream = UnixStream::connect(address)?;
-    senin_display::hello_accessible(&mut stream)?;
+    senin_display::hello_appearance(&mut stream)?;
     let mut speech = senin_display::FocusLabel::default();
     let home = env::var_os("HOME")
         .map(PathBuf::from)
@@ -476,7 +602,17 @@ fn main() -> Result<(), Error> {
                 Ok(event) => {
                     speech.event(&event);
                     let width = editor.config.map_or(900.0, |config| config.width as f32);
-                    let title = editor.layout().title;
+                    let layout = editor.layout();
+                    let mut title = layout.title;
+                    if let Event::Button { x, y, .. } = &event {
+                        if editor
+                            .buttons(layout)
+                            .iter()
+                            .any(|b| b.area.contains((*x as f32, *y as f32)))
+                        {
+                            title.w = 0.;
+                        }
+                    }
                     if editor
                         .chrome
                         .input(&mut stream, &event, title, width)?
@@ -523,4 +659,25 @@ fn disconnected(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
     )
+}
+
+#[test]
+fn closing_checks_each_dirty_document_and_cancel_keeps_text() {
+    let mut editor = Editor::new(std::env::temp_dir()).unwrap();
+    editor.insert("first");
+    editor.action(Action::NewTab);
+    editor.insert("second");
+    editor.action(Action::CloseTab(10));
+    assert!(editor.dialog.is_none());
+    editor.request(Next::Close);
+    assert!(matches!(editor.dialog, Some(Dialog::Confirm(Next::Close))));
+    editor.action(Action::Cancel);
+    assert_eq!(editor.buffer.text(), "second");
+    editor.request(Next::Close);
+    editor.action(Action::Discard);
+    assert!(editor.running);
+    assert_eq!(editor.buffer.text(), "first");
+    assert!(matches!(editor.dialog, Some(Dialog::Confirm(Next::Close))));
+    editor.action(Action::Cancel);
+    assert!(editor.dirty());
 }

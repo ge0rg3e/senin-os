@@ -1,4 +1,6 @@
 mod auth;
+mod selection;
+use selection::{hit, prefix, visible, Selection};
 pub(crate) mod unlock;
 
 use std::{
@@ -70,6 +72,8 @@ fn accounts(only_uid: Option<u32>) -> Vec<Account> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Account,
+    Name,
+    Reveal,
     Answer,
     Submit,
 }
@@ -81,6 +85,7 @@ struct Layout {
     next: Rectangle,
     field: Rectangle,
     answer: Rectangle,
+    reveal: Rectangle,
     submit: Rectangle,
     message: Rectangle,
 }
@@ -102,7 +107,8 @@ impl Layout {
             previous: rect(center - diameter / 2 - 60, y + diameter / 2 - 19, 38, 38),
             next: rect(center + diameter / 2 + 22, y + diameter / 2 - 19, 38, 38),
             field: rect(field_x, field_y, width, 46),
-            answer: rect(field_x, field_y, width - button_size - 10, 46),
+            answer: rect(field_x, field_y, (width - button_size - 42).max(1), 46),
+            reveal: rect(field_x + width - button_size - 42, field_y + 6, 34, 34),
             submit: rect(
                 field_x + width - button_size - 6,
                 field_y + 6,
@@ -118,6 +124,9 @@ pub(crate) struct Greeter {
     accounts: Vec<Account>,
     selected: usize,
     answer: Zeroizing<String>,
+    selection: Selection,
+    name_selection: Selection,
+    reveal_key: bool,
     status: Option<Status>,
     denied: bool,
     focus: Target,
@@ -142,6 +151,9 @@ impl Greeter {
             accounts,
             selected: 0,
             answer: Zeroizing::new(String::with_capacity(1028)),
+            selection: Selection::default(),
+            name_selection: Selection::default(),
+            reveal_key: false,
             status: None,
             denied: false,
             focus: Target::Answer,
@@ -176,9 +188,40 @@ impl Greeter {
         self.status.is_none() && !self.accounts.is_empty()
     }
 
+    fn masked(&self) -> bool {
+        matches!(self.status, Some(Status::Prompt { masked: true, .. }))
+    }
+
+    fn displayed(&self) -> Zeroizing<String> {
+        if self.masked() && !self.reveal_key && self.pressed != Some(Target::Reveal) {
+            Zeroizing::new("•".repeat(self.answer.chars().count()))
+        } else {
+            self.answer.clone()
+        }
+    }
+
+    pub fn reveal(&mut self, held: bool) -> bool {
+        let show = held && self.masked() && self.focus == Target::Answer;
+        let changed = self.reveal_key != show;
+        self.reveal_key = show;
+        changed
+    }
+
+    fn reset_input(&mut self) {
+        self.answer = Zeroizing::new(String::with_capacity(1024));
+        self.selection = Selection::default();
+        self.name_selection = Selection::default();
+        self.leave();
+    }
+
     pub fn key(&mut self, key: Key, mods: Modifiers) {
         match key {
+            Key::Named(NamedKey::F2) => {
+                self.reveal(true);
+            }
             Key::Named(NamedKey::Tab) => {
+                self.leave();
+                self.name_selection = Selection::default();
                 self.focus = match (self.focus, mods.shift, self.accounts.len() > 1) {
                     (Target::Answer, false, _) | (Target::Account, true, _) => Target::Submit,
                     (Target::Submit, false, true) | (Target::Answer, true, true) => Target::Account,
@@ -196,32 +239,70 @@ impl Greeter {
                 self.focus = Target::Answer
             }
             Key::Named(NamedKey::Enter) => self.submit(),
-            Key::Named(NamedKey::Escape) => {
-                self.answer = Zeroizing::new(String::with_capacity(1028))
+            Key::Named(NamedKey::Escape) => self.reset_input(),
+            Key::Text('a' | 'A') if mods.ctrl && self.focus == Target::Name => {
+                if let Some(account) = self.accounts.get(self.selected) {
+                    self.name_selection = Selection {
+                        anchor: 0,
+                        cursor: account.label.chars().count(),
+                    };
+                }
             }
-            Key::Named(NamedKey::Backspace) if self.focus == Target::Answer => {
-                self.answer.pop();
-            }
-            Key::Text(ch)
-                if self.focus == Target::Answer
-                    && matches!(self.status, Some(Status::Prompt { .. }))
-                    && !mods.ctrl
-                    && !mods.logo
-                    && !ch.is_control()
-                    && self.answer.len() < 1024 =>
+            _ if matches!(self.focus, Target::Answer | Target::Name)
+                && matches!(self.status, Some(Status::Prompt { .. })) =>
             {
-                self.answer.push(ch);
-                self.denied = false;
+                self.focus = Target::Answer;
+                self.name_selection = Selection::default();
+                self.selection.edit(&mut self.answer, key, mods);
+                if matches!(key, Key::Text(_)) {
+                    self.denied = false;
+                }
             }
             _ => {}
         }
     }
 
-    pub fn button(&mut self, size: Size, point: Point, pressed: bool) {
+    fn select_at(&mut self, font: &Font, layout: &Layout, point: Point, extend: bool) {
+        match self.pressed {
+            Some(Target::Answer) => {
+                let text = self.displayed();
+                let (start, slice) = visible(
+                    font,
+                    &text,
+                    self.selection.cursor,
+                    (layout.answer.size.w - 21).max(1),
+                );
+                let x = point.x - layout.answer.loc.x - 17;
+                let index = if x < 0 {
+                    start.saturating_sub(1)
+                } else {
+                    start + hit(font, slice, 16.0, x)
+                };
+                self.selection.place(index, extend);
+            }
+            Some(Target::Name) => {
+                if let Some(account) = self.accounts.get(self.selected) {
+                    let left = layout.name.loc.x
+                        + ((layout.name.size.w - text_width(font, &account.label, 25.0)) / 2)
+                            .max(0);
+                    self.name_selection
+                        .place(hit(font, &account.label, 25.0, point.x - left), extend);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn button(&mut self, font: &Font, size: Size, point: Point, pressed: bool) {
         let layout = Layout::new(size);
         if pressed {
+            self.name_selection = Selection::default();
             self.pressed = if layout.submit.contains(point) {
                 Some(Target::Submit)
+            } else if layout.reveal.contains(point) && self.masked() {
+                Some(Target::Reveal)
+            } else if layout.name.contains(point) {
+                Some(Target::Name)
             } else if layout.answer.contains(point) {
                 Some(Target::Answer)
             } else if self.accounts.len() > 1
@@ -232,7 +313,15 @@ impl Greeter {
                 None
             };
             if let Some(target) = self.pressed {
-                self.focus = target;
+                self.focus = if target == Target::Reveal {
+                    Target::Answer
+                } else {
+                    target
+                };
+                if self.focus != Target::Answer {
+                    self.reveal_key = false;
+                }
+                self.select_at(font, &layout, point, false);
             }
         } else {
             match self.pressed.take() {
@@ -246,12 +335,22 @@ impl Greeter {
 
     pub fn leave(&mut self) {
         self.pressed = None;
+        self.reveal_key = false;
     }
 
-    pub fn hover_changed(&self, size: Size, previous: Point, next: Point) -> bool {
+    pub fn hover_changed(&mut self, font: &Font, size: Size, previous: Point, next: Point) -> bool {
         let layout = Layout::new(size);
+        if matches!(self.pressed, Some(Target::Answer | Target::Name)) {
+            self.select_at(font, &layout, next, true);
+            return true;
+        }
+        if self.pressed == Some(Target::Reveal) && !layout.reveal.contains(next) {
+            self.pressed = None;
+            return true;
+        }
         let changed = |bounds: Rectangle| bounds.contains(previous) != bounds.contains(next);
-        (self.status.is_some() && changed(layout.submit))
+        (self.masked() && changed(layout.reveal))
+            || (self.status.is_some() && changed(layout.submit))
             || (self.accounts.len() > 1 && (changed(layout.previous) || changed(layout.next)))
     }
 
@@ -277,7 +376,7 @@ impl Greeter {
             };
             let _ = self.auth.commands.send(failed.0);
         }
-        self.answer = Zeroizing::new(String::with_capacity(1028));
+        self.reset_input();
         self.status = None;
     }
 
@@ -288,6 +387,7 @@ impl Greeter {
         }
         if matches!(self.status, Some(Status::Prompt { .. } | Status::Ready)) {
             let command = Command::Submit(std::mem::take(&mut self.answer));
+            self.reset_input();
             self.status = self
                 .auth
                 .commands
@@ -311,21 +411,7 @@ impl Greeter {
             _ if self.accounts.is_empty() => "No local accounts available",
             _ => "Signing in…",
         };
-        let input = match self.status {
-            Some(Status::Prompt { masked: true, .. }) => {
-                "•".repeat(self.answer.chars().count().min(24))
-            }
-            Some(Status::Prompt { masked: false, .. }) => self
-                .answer
-                .chars()
-                .rev()
-                .take(24)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect(),
-            _ => String::new(),
-        };
+        let input = self.displayed();
         draw(
             scene,
             font,
@@ -334,6 +420,7 @@ impl Greeter {
                 account: self.accounts.get(self.selected),
                 multiple: self.accounts.len() > 1,
                 input: &input,
+                editor: Some(self),
                 prompt,
                 error: self.denied,
                 enabled: self.status.is_some() && !self.accounts.is_empty(),
@@ -401,6 +488,7 @@ impl Reveal {
                     account: self.account.as_ref(),
                     multiple: false,
                     input: "",
+                    editor: None,
                     prompt: "Signing in…",
                     error: false,
                     enabled: false,
@@ -445,6 +533,7 @@ struct View<'a> {
     account: Option<&'a Account>,
     multiple: bool,
     input: &'a str,
+    editor: Option<&'a Greeter>,
     prompt: &'a str,
     error: bool,
     enabled: bool,
@@ -504,6 +593,20 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
             36,
         );
         centered(scene, font, name_shadow, &account.label, 0x0b1021, 25.0);
+        if let Some(editor) = view.editor {
+            let mut bounds = layout.name;
+            let offset = ((bounds.size.w - text_width(font, &account.label, 25.0)) / 2).max(0);
+            bounds.loc.x += offset;
+            bounds.size.w -= offset;
+            selection::highlight(
+                scene,
+                font,
+                &account.label,
+                bounds,
+                25.0,
+                editor.name_selection,
+            );
+        }
         centered(scene, font, layout.name, &account.label, 0xf6f7ff, 25.0);
         if view.multiple {
             for (bounds, label) in [(layout.previous, "‹"), (layout.next, "›")] {
@@ -533,6 +636,12 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
         (area.size.w - 21).max(1),
         area.size.h,
     );
+    let selection = view.editor.map(|e| e.selection).unwrap_or_default();
+    let (start, input) = visible(font, view.input, selection.cursor, input_bounds.size.w);
+    let shown = Selection {
+        cursor: selection.cursor - start,
+        anchor: selection.anchor.saturating_sub(start),
+    };
     if view.input.is_empty() {
         let hint = rect(
             input_bounds.loc.x + 5,
@@ -542,16 +651,44 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
         );
         scene.label(font, hint, view.prompt, 0xd3ddf8, 15.0);
     } else {
-        scene.label(font, input_bounds, view.input, 0xf6f7ff, 16.0);
+        selection::highlight(scene, font, input, input_bounds, 16.0, shown);
+        scene.label(font, input_bounds, input, 0xf6f7ff, 16.0);
     }
     if view.focus == Some(Target::Answer) && view.editing {
-        let width = text_width(font, view.input, 16.0).clamp(0, input_bounds.size.w - 1);
+        let width =
+            text_width(font, prefix(input, shown.cursor), 16.0).clamp(0, input_bounds.size.w - 1);
         scene.fill(
             rect(input_bounds.loc.x + width, area.loc.y + 15, 1, 17),
             0xb5d2ff,
         );
     }
 
+    if let Some(editor) = view.editor.filter(|editor| editor.masked()) {
+        let active = editor.reveal_key || editor.pressed == Some(Target::Reveal);
+        let eye = layout.reveal;
+        if active || eye.contains(view.pointer) {
+            rounded_fill(scene, eye, 17, [100, 145, 210, 110]);
+        }
+        let x = eye.loc.x + 17;
+        let y = eye.loc.y + 17;
+        let color = if active { 0xffffff } else { 0xb5c9ec };
+        for dx in -9i32..=9 {
+            let dy = (5.0 * (1.0 - (dx as f32 / 9.0).powi(2))).round() as i32;
+            scene.fill(rect(x + dx, y - dy, 1, 2), color);
+            scene.fill(rect(x + dx, y + dy, 1, 2), color);
+        }
+        rounded_fill(scene, rect(x - 2, y - 2, 5, 5), 2, [193, 214, 247, 255]);
+        if eye.contains(view.pointer) && !view.error {
+            centered(
+                scene,
+                font,
+                layout.message,
+                "Hold here or press and hold F2",
+                0xe7eeff,
+                14.0,
+            );
+        }
+    }
     let action_color = if !view.enabled {
         [66, 83, 128, 255]
     } else if view.pressed {

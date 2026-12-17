@@ -8,6 +8,7 @@ members = [
     "crates/senin-editor",
     "crates/senin-media",
     "crates/senin-settings",
+    "crates/senin-update",
 ]
 resolver = "2"
 

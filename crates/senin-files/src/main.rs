@@ -37,7 +37,7 @@ struct Request {
 enum Message {
     Volumes(Vec<PathBuf>),
     Directory(Request, Result<Vec<Entry>, std::io::Error>),
-    Preview(u64, PathBuf, String, io::Result<String>),
+    Preview(u64, PathBuf, String, io::Result<Option<String>>),
     Display(io::Result<Event>),
     Operation {
         origin: PathBuf,
@@ -54,7 +54,10 @@ enum Action {
     Forward,
     Up,
     Location,
-    NewFolder,
+    NewTab,
+    Tab(usize),
+    CloseTab(usize),
+    Search,
     SubmitInput,
     CancelInput,
     ToggleView,
@@ -72,6 +75,7 @@ struct PreviewPane {
 
 #[derive(Clone)]
 enum Input {
+    Search(String),
     Path(String),
     Name {
         parent: PathBuf,
@@ -85,15 +89,19 @@ enum Input {
 impl Input {
     fn value(&mut self) -> &mut String {
         match self {
-            Self::Path(value) | Self::Name { value, .. } => value,
+            Self::Search(value) | Self::Path(value) | Self::Name { value, .. } => value,
         }
     }
 }
 
 struct Files {
+    finished: bool,
+    settings: senin_display::Settings,
     home: PathBuf,
     volumes: Vec<PathBuf>,
     sidebar_scroll: usize,
+    tabs: Vec<(Vec<PathBuf>, usize)>,
+    active: usize,
     history: Vec<PathBuf>,
     history_index: usize,
     entries: Vec<Entry>,
@@ -118,6 +126,7 @@ struct Files {
     preview_request: u64,
     preview_scroll: usize,
     chrome: WindowControls,
+    menu_started: Option<Instant>,
     menu: Option<(ContextMenu<FileCommand>, Option<PathBuf>)>,
     socket: PathBuf,
     busy: bool,
@@ -185,6 +194,10 @@ impl Files {
             }
         });
         Self {
+            finished: false,
+            settings: Default::default(),
+            tabs: vec![(vec![], 0)],
+            active: 0,
             history: vec![home.clone()],
             home,
             volumes: Vec::new(),
@@ -213,6 +226,7 @@ impl Files {
             preview_scroll: 0,
             chrome: WindowControls::default(),
             menu: None,
+            menu_started: None,
             socket,
             busy: false,
             drag: None,
@@ -271,7 +285,7 @@ impl Files {
             let id = self.preview_request;
             let updates = self.updates.clone();
             thread::spawn(move || {
-                let result = disk::preview(&path);
+                let result = disk::open_document(&path);
                 let _ = updates.send(Message::Preview(id, path, name, result));
             });
         }
@@ -279,6 +293,36 @@ impl Files {
 
     fn step(&mut self, action: Action) {
         match action {
+            Action::Tab(i) | Action::CloseTab(i) if i >= self.tabs.len() => (),
+            Action::NewTab => {
+                self.tabs.push((vec![self.home.clone()], 0));
+                self.step(Action::Tab(self.tabs.len() - 1));
+            }
+            Action::CloseTab(i) if self.tabs.len() > 1 => {
+                if i == self.active {
+                    self.step(Action::Tab(if i == 0 { 1 } else { i - 1 }));
+                }
+                self.tabs.remove(i);
+                if self.active > i {
+                    self.active -= 1;
+                }
+            }
+            Action::CloseTab(_) => self.finished = true,
+            Action::Tab(i) => {
+                if i != self.active {
+                    self.tabs[self.active] =
+                        (std::mem::take(&mut self.history), self.history_index);
+                    (self.history, self.history_index) = std::mem::take(&mut self.tabs[i]);
+                    self.active = i;
+                    self.entries.clear();
+                    self.selected = None;
+                    self.input = None;
+                    self.request(self.directory().clone(), Visit::Refresh);
+                }
+            }
+            Action::Search => {
+                self.input = Some(Input::Search(String::new()));
+            }
             Action::Open(path) => self.show(path),
             Action::Back if self.history_index > 0 => {
                 let index = self.history_index - 1;
@@ -297,7 +341,7 @@ impl Files {
             Action::Location => {
                 self.input = Some(Input::Path(self.directory().to_string_lossy().into()))
             }
-            Action::NewFolder => self.file_command(FileCommand::NewFolder, None),
+
             Action::OpenTrash => {
                 if let Some(root) = senin_files::trash_root() {
                     match senin_files::trash_directory(&root) {
@@ -352,6 +396,20 @@ impl Files {
 
     fn submit_input(&mut self) {
         match self.input.take() {
+            Some(Input::Search(query)) => {
+                let q = query.to_lowercase();
+                if let Some(i) = self
+                    .entries
+                    .iter()
+                    .position(|e| e.name.to_lowercase().contains(&q))
+                {
+                    self.selected = Some(i);
+                    self.status = None;
+                    self.scroll = i / self.columns.max(1);
+                } else {
+                    self.status = Some("No matching files".into());
+                }
+            }
             Some(Input::Path(path)) => {
                 let path = PathBuf::from(path.trim());
                 let path = if path.is_absolute() {
@@ -406,6 +464,17 @@ impl Files {
                 _ => {}
             }
             return;
+        }
+        if mods.ctrl && self.input.is_none() {
+            match key {
+                Key::Named(NamedKey::Tab) => {
+                    return self.step(Action::Tab((self.active + 1) % self.tabs.len()))
+                }
+                Key::Text('t' | 'T') => return self.step(Action::NewTab),
+                Key::Text('w' | 'W') => return self.step(Action::CloseTab(self.active)),
+                Key::Text('f' | 'F') => return self.step(Action::Search),
+                _ => {}
+            }
         }
         if let Some(mut input) = self.input.take() {
             match key {
@@ -667,6 +736,8 @@ impl Files {
         self.last_click = None;
         self.drag = None;
         self.pointer = point;
+        self.menu_started =
+            (self.settings.get(senin_display::Setting::ReducedMotion) == 0).then(Instant::now);
         self.menu = Some((
             senin_files::context_menu(
                 point,
@@ -703,6 +774,7 @@ impl Files {
             .or_else(|| Pixmap::new(config.width, config.height))
             .ok_or_else(|| io::Error::other("could not allocate file manager frame"))?;
         let mut canvas = Canvas::new(pixmap, 1.0, &self.fonts);
+        canvas.appearance(self.settings);
         let mut view = View {
             canvas: &mut canvas,
             targets: Vec::new(),
@@ -710,16 +782,29 @@ impl Files {
         };
         self.paint(&mut view, width, height);
         self.sidebar_scroll = self.paint_sidebar(&mut view, sidebar(width), height);
-        let content_top = 111.0;
+        let compact = self.settings.get(senin_display::Setting::Compact) != 0;
+        let content_top = if compact { 102. } else { 116. };
         let side = sidebar(width);
-        let content = width - side - 40.0;
+        let content = width - side - 59.0;
         self.columns = if self.list_view {
             1
         } else {
-            (content / 122.0).floor().max(1.0) as usize
+            (content / if compact { 100. } else { 119. })
+                .floor()
+                .max(1.0) as usize
         };
         let tile_width = content / self.columns as f32;
-        let tile_height = if self.list_view { 40.0 } else { 114.0 };
+        let tile_height = if self.list_view {
+            if compact {
+                34.
+            } else {
+                40.
+            }
+        } else if compact {
+            98.
+        } else {
+            109.
+        };
         self.visible_rows = ((height - content_top - 37.0) / tile_height)
             .floor()
             .max(1.0) as usize;
@@ -744,15 +829,18 @@ impl Files {
             .take(visible)
             .enumerate()
         {
-            let x = side + 20.0 + (cell % self.columns) as f32 * tile_width;
+            let x = side + 18.0 + (cell % self.columns) as f32 * tile_width;
             let y = content_top + (cell / self.columns) as f32 * tile_height;
-            let tile = Area::new(x, y, tile_width - 8.0, tile_height - 6.0);
+            let tile = Area::new(x, y, tile_width - 15.0, tile_height - 10.0);
             let selected = self.selected == Some(index);
             if selected || tile.contains(self.pointer) {
                 view.canvas
-                    .fill(tile, 12.0, if selected { TEAL } else { LINE });
-                view.canvas
-                    .fill(tile.inset(1.0), 11.0, if selected { SELECT } else { WELL });
+                    .fill(tile, 12.0, if selected { 0x906c39 } else { LINE });
+                view.canvas.fill(
+                    tile.inset(1.0),
+                    11.0,
+                    if selected { 0x363027 } else { WELL },
+                );
             }
             if self.list_view {
                 if entry.folder {
@@ -770,18 +858,28 @@ impl Files {
                 );
             } else {
                 if let Some(photo) = &entry.thumbnail {
-                    view.canvas.photo(
-                        Area::new(tile.x + 12.0, tile.y + 10.0, tile.w - 24.0, 59.0),
-                        photo,
-                    );
+                    let area = Area::new(tile.x + (tile.w - 68.) / 2., tile.y + 15., 68., 45.);
+                    view.canvas.fill(area, 6., 0xe9eff5);
+                    view.canvas.photo_rounded(area.inset(1.5), photo, 4.5);
                 } else if entry.folder {
+                    view.canvas.folder(x + (tile.w - 61.) / 2., y + 9., 61.);
+                    let symbol = match entry.name.as_str() {
+                        "Desktop" => "desk",
+                        "Documents" | "Templates" => "doc",
+                        "Downloads" => "down",
+                        "Pictures" => "photo",
+                        "Music" => "music",
+                        "Videos" => "film",
+                        "Public" => "user",
+                        _ => "",
+                    };
                     view.canvas
-                        .folder(x + (tile.w - 54.0) / 2.0, y + 17.0, 54.0);
+                        .icon(x + tile.w / 2., y + 44., 21., symbol, 0x366493);
                 } else {
-                    view.canvas.file(x + (tile.w - 54.0) / 2.0, y + 17.0, 54.0);
+                    view.canvas.file(x + (tile.w - 41.) / 2., y + 18., 41.);
                 }
                 view.canvas.text(
-                    Area::new(x + 7.0, y + 73.0, tile.w - 14.0, 22.0),
+                    Area::new(x + 7.0, y + 70.0, tile.w - 14.0, 22.0),
                     &entry.name,
                     13.0,
                     TEXT,
@@ -883,11 +981,23 @@ impl Files {
                 width - 8.0,
                 height - HEADER_HEIGHT - 4.0,
             ));
-            menu.paint(view.canvas, bounds);
+            let mut shown = bounds;
+            if let Some(start) = self.menu_started {
+                let t = (start.elapsed().as_secs_f32() / 0.14).min(1.);
+                if t >= 1. {
+                    self.menu_started = None;
+                }
+                shown.y += 7. * (1. - t).powi(3);
+            }
+            menu.paint(view.canvas, shown);
         }
         self.targets = view.targets;
-        self.chrome
-            .paint(canvas.pixels.data_mut(), config.width, config.height);
+        self.chrome.paint(
+            canvas.pixels.data_mut(),
+            config.width,
+            config.height,
+            senin_ui::Mark::Files,
+        );
         senin_display::present(stream, config, canvas.pixels.data())?;
         self.frame = Some(canvas.pixels);
         Ok(())
@@ -907,225 +1017,277 @@ impl Files {
         } else {
             &folder_name
         };
-        view.canvas.fill(Area::new(0.0, 0.0, w, h), 0.0, BG);
-        view.canvas
-            .fill(Area::new(side, 0.0, w - side, 49.0), 0.0, BAR);
-        view.canvas
-            .fill(Area::new(side, 48.0, w - side, 1.0), 0.0, LINE);
-        view.canvas.fill(Area::new(0.0, 0.0, side, h), 0.0, SIDE);
-        view.canvas
-            .fill(Area::new(side - 1.0, 0.0, 1.0, h), 0.0, LINE);
-        let toolbar_start = if w < 520.0 { 0.0 } else { side };
-        for (x, label, action, enabled) in [
-            (10.0, "‹", Action::Back, self.history_index > 0),
+
+        let c = &mut view.canvas;
+        c.fill(Area::new(0., 0., w, h), 0., BG);
+        c.fill(Area::new(0., 0., side, h), 0., SIDE);
+        c.fill(Area::new(side, 0., 1., h), 0., 0x343537);
+        c.text(
+            Area::new(49., 0., side - 52., HEADER_HEIGHT),
+            "Files",
+            14.,
+            TEXT,
+            true,
+            false,
+        );
+        let mut plus = side + 18.;
+        for (i, a) in senin_ui::tabs(plus, w - WINDOW_GUTTER, self.tabs.len(), self.active, 139.) {
+            let path = if i == self.active {
+                self.directory()
+            } else {
+                &self.tabs[i].0[self.tabs[i].1]
+            };
+            let name = if path == &self.home {
+                "Home"
+            } else {
+                path.file_name().and_then(|x| x.to_str()).unwrap_or("/")
+            };
+            c.tab(
+                a,
+                if name == "Home" {
+                    "home"
+                } else if name == "Documents" {
+                    "doc"
+                } else {
+                    "folder"
+                },
+                name,
+                i == self.active,
+                a.contains(self.pointer),
+            );
+            view.targets.push((a, Action::Tab(i)));
+            view.targets.push((
+                Area::new(a.x + a.w - 26., a.y, 26., a.h),
+                Action::CloseTab(i),
+            ));
+            plus = a.x + a.w + 5.;
+        }
+        let a = Area::new(plus, 13., 30., 32.);
+        if plus + 30. < w - WINDOW_GUTTER {
+            c.icon(plus + 15., 29., 16., "plus", MUTED);
+            view.targets.push((a, Action::NewTab));
+        }
+        let end = w - 18.;
+        for (x, name, action, on, enabled) in [
             (
-                40.0,
-                "›",
+                side + 18.,
+                "left",
+                Action::Back,
+                false,
+                self.history_index > 0,
+            ),
+            (
+                side + 50.,
+                "right",
                 Action::Forward,
+                false,
                 self.history_index + 1 < self.history.len(),
             ),
-            (70.0, "↑", Action::Up, self.directory().parent().is_some()),
-        ] {
-            view.button(
-                Area::new(toolbar_start + x, 9.0, 26.0, 30.0),
-                label,
-                action,
+            (
+                side + 82.,
+                "up",
+                Action::Up,
                 false,
-                enabled,
-            );
-        }
-        let compact = w < 645.0;
-        let folder_width = if compact { 32.0 } else { 77.0 };
-        let view_width = if compact { 41.0 } else { 56.0 };
-        let toolbar_end = w - WINDOW_GUTTER;
-        let right = toolbar_end - view_width - folder_width - 25.0;
-        let path_field = Area::new(
-            toolbar_start + 104.0,
-            9.0,
-            right - toolbar_start - 112.0,
-            30.0,
-        );
-        view.canvas.fill(path_field, 9.0, WELL);
-        let path = self.directory().strip_prefix(&self.home).map_or_else(
-            |_| self.directory().display().to_string(),
-            |relative| {
-                if relative.as_os_str().is_empty() {
-                    "Home".into()
-                } else {
-                    format!("Home  ›  {}", relative.display())
-                }
-            },
-        );
-        let value = match &self.input {
-            Some(Input::Path(value)) => value,
-            _ => &path,
-        };
-        if matches!(self.input, Some(Input::Path(_))) {
-            view.canvas.fill(path_field, 9.0, TEAL);
-            view.canvas.fill(path_field.inset(1.0), 8.0, BG);
-        }
-        view.canvas.text(
-            Area::new(
-                path_field.x + 10.0,
-                path_field.y,
-                path_field.w - 18.0,
-                path_field.h,
+                self.directory().parent().is_some(),
             ),
-            value,
-            14.0,
-            TEXT,
-            false,
-            false,
-        );
-        view.targets.push((path_field, Action::Location));
-        view.button(
-            Area::new(right, 9.0, folder_width, 30.0),
-            if compact { "+" } else { "+ Folder" },
-            Action::NewFolder,
-            false,
-            true,
-        );
-        view.button(
-            Area::new(toolbar_end - view_width - 12.0, 9.0, view_width, 30.0),
-            if self.list_view { "Grid" } else { "List" },
-            Action::ToggleView,
-            false,
-            true,
-        );
-
-        view.canvas.text(
-            Area::new(side + 23.0, 61.0, w - side - 44.0, 37.0),
-            title,
-            25.0,
-            TEXT,
-            true,
-            false,
-        );
-        view.canvas
-            .fill(Area::new(side, h - 34.0, w - side, 1.0), 0.0, LINE);
-        let count = format!(
-            "{} {}",
-            self.entries.len(),
-            if self.entries.len() == 1 {
-                "item"
-            } else {
-                "items"
+            (
+                end - 62.,
+                "apps",
+                Action::ToggleView,
+                !self.list_view,
+                self.list_view,
+            ),
+            (
+                end - 30.,
+                "list",
+                Action::ToggleView,
+                self.list_view,
+                !self.list_view,
+            ),
+        ] {
+            let a = Area::new(x, 63., 30., 30.);
+            if on || enabled && a.contains(self.pointer) {
+                c.fill(a, 9., HOVER);
             }
-        );
-        let status = match &self.input {
-            Some(Input::Name { value, .. }) => value.clone(),
-            _ => self.status.clone().unwrap_or(count),
-        };
-        view.canvas.text(
-            Area::new(side + 22.0, h - 33.0, w - side - 44.0, 33.0),
+            c.icon(
+                x + 15.,
+                78.,
+                16.,
+                name,
+                if on {
+                    TEXT
+                } else if enabled {
+                    MUTED
+                } else {
+                    0x595a5c
+                },
+            );
+            if enabled {
+                view.targets.push((a, action));
+            }
+        }
+        let sw = (w - side - 360.).clamp(31., 148.);
+        let search = Area::new(end - 70. - sw, 62., sw, 31.);
+        let path = Area::new(side + 120., 62., search.x - side - 128., 31.);
+        for (a, action, symbol) in [
+            (
+                path,
+                Action::Location,
+                if title == "Home" { "home" } else { "folder" },
+            ),
+            (search, Action::Search, "search"),
+        ] {
+            if a.w <= 0. {
+                continue;
+            }
+            let value = match (&action, &self.input) {
+                (Action::Search, Some(Input::Search(s)))
+                | (Action::Location, Some(Input::Path(s))) => Some(format!("{s}|")),
+                _ => None,
+            };
+            c.fill(a, 10., WELL);
+            c.outline_alpha(
+                a,
+                10.,
+                if value.is_some() { TEAL } else { 0xffffff },
+                if value.is_some() { 200 } else { 20 },
+            );
+            c.icon(a.x + 18., 78., 16., symbol, MUTED);
+            let label = if matches!(action, Action::Search) {
+                format!("Search {title}")
+            } else {
+                if value.is_none() {
+                    let end = a.x + 35. + c.label_width(title, 12.5);
+                    if end + 24. < a.x + a.w {
+                        c.icon(end + 14., 78., 13., "right", MUTED);
+                    }
+                }
+                title.to_string()
+            };
+            if a.w > 50. {
+                c.text(
+                    Area::new(a.x + 35., a.y, a.w - 42., a.h),
+                    value.as_ref().unwrap_or(&label),
+                    12.5,
+                    TEXT,
+                    false,
+                    false,
+                );
+            }
+            view.targets.push((a, action));
+        }
+        c.fill(Area::new(side, h - 33., w - side, 1.), 0., LINE);
+        let count = self.entries.len();
+        let mut status = self
+            .status
+            .clone()
+            .unwrap_or_else(|| format!("{count} item{}", if count == 1 { "" } else { "s" }));
+        if self.status.is_none() {
+            if let Some(e) = self.selected.and_then(|i| self.entries.get(i)) {
+                status.push_str(&format!("   │   {}", e.name));
+                if let Some(bytes) = e.bytes {
+                    status.push_str(&if bytes >= 1000000 {
+                        format!(" · {:.1} MB", bytes as f64 / 1000000.)
+                    } else {
+                        format!(" · {} B", bytes)
+                    });
+                }
+            }
+        }
+        c.text(
+            Area::new(side + 21., h - 32., w - side - 40., 32.),
             &status,
-            12.0,
-            if self.input.is_some() { TEAL } else { MUTED },
+            12.,
+            MUTED,
             false,
             false,
         );
     }
 
     fn paint_sidebar(&self, view: &mut View<'_, '_>, side: f32, h: f32) -> usize {
-        let places = [
-            ("Home", self.home.clone()),
-            ("Documents", self.home.join("Documents")),
-            ("Downloads", self.home.join("Downloads")),
-            ("Pictures", self.home.join("Pictures")),
-            ("Music", self.home.join("Music")),
-            ("Videos", self.home.join("Videos")),
-            ("Wallpapers", PathBuf::from("/usr/local/share/senin")),
-            ("File System", PathBuf::from("/")),
-            ("Desktop", self.home.join("Desktop")),
-        ];
-        let volume_rows = self.volumes.len() + usize::from(!self.volumes.is_empty());
-        let trash = senin_files::trash_root().is_some();
-        let total = volume_rows + 1 + places.len() + usize::from(trash);
-        let visible = ((h - 49.0) / 32.0).floor() as usize;
-        let offset = self.sidebar_scroll.min(total.saturating_sub(visible));
-        if total > visible {
-            let unit = (h - 49.0) / total as f32;
-            view.canvas.fill(
-                Area::new(
-                    side - 5.0,
-                    49.0 + offset as f32 * unit,
-                    3.0,
-                    visible as f32 * unit,
-                ),
-                1.5,
-                LINE,
-            );
+        let mut rows = vec![("Places".to_string(), "", None, false)];
+        for (name, icon) in [
+            ("Home", "home"),
+            ("Desktop", "desk"),
+            ("Documents", "doc"),
+            ("Downloads", "down"),
+            ("Pictures", "photo"),
+            ("Music", "music"),
+            ("Videos", "film"),
+        ] {
+            let path = if name == "Home" {
+                self.home.clone()
+            } else {
+                self.home.join(name)
+            };
+            let active = &path == self.directory();
+            rows.push((name.into(), icon, Some(Action::Open(path)), active));
         }
-        for (row, i) in (offset..total).take(visible).enumerate() {
-            let area = Area::new(9.0, 49.0 + row as f32 * 32.0, side - 18.0, 29.0);
-            if i == 0 || i == volume_rows {
-                let heading = if i == volume_rows {
-                    "Places"
-                } else {
-                    "Volumes"
-                };
-                view.canvas.text(
-                    Area::new(18.0, area.y, side - 30.0, area.h),
-                    heading,
-                    12.0,
-                    MUTED,
-                    true,
+        rows.push(("Devices".into(), "", None, false));
+        rows.push((
+            "File System".into(),
+            "disk",
+            Some(Action::Open("/".into())),
+            self.directory() == Path::new("/"),
+        ));
+        for path in &self.volumes {
+            rows.push((
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into(),
+                "disk",
+                Some(Action::Open(path.clone())),
+                self.directory().starts_with(path),
+            ));
+        }
+        if senin_files::trash_root().is_some() {
+            rows.push((
+                "Trash".into(),
+                "trash",
+                Some(Action::OpenTrash),
+                self.showing_trash(),
+            ));
+        }
+        let limit = ((h - 70.) / 34.).max(1.) as usize;
+        let offset = self.sidebar_scroll.min(rows.len().saturating_sub(limit));
+        let c = &mut view.canvas;
+        let mut y = 54.;
+        for (name, icon, action, active) in rows.into_iter().skip(offset).take(limit) {
+            if name == "Devices" {
+                c.fill(Area::new(19., y + 10., side - 38., 1.), 0., 0x343537);
+                y += 15.;
+            }
+            let a = Area::new(11., y, side - 21., 32.);
+            if let Some(action) = action {
+                if active || a.contains(self.pointer) {
+                    c.fill(a, 9., if active { SELECT } else { HOVER });
+                }
+                c.icon(30., y + 16., 16., icon, if active { TEAL } else { MUTED });
+                c.text(
+                    Area::new(49., y, side - 60., 32.),
+                    &name,
+                    12.5,
+                    if active { TEAL } else { TEXT },
+                    active,
                     false,
                 );
-                continue;
-            }
-            if trash && i == total - 1 {
-                view.button(area, "Trash", Action::OpenTrash, self.showing_trash(), true);
-                continue;
-            }
-            let volume = i < volume_rows;
-            let (name, path, active) = if volume {
-                let path = &self.volumes[i - 1];
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                (name, path, self.directory().starts_with(path))
+                view.targets.push((a, action));
             } else {
-                let (name, path) = &places[i - volume_rows - 1];
-                ((*name).into(), path, self.directory() == path)
-            };
-            if active || area.contains(self.pointer) {
-                view.canvas
-                    .fill(area, 8.0, if active { SELECT } else { HOVER });
-            }
-            if active {
-                view.canvas
-                    .fill(Area::new(area.x + 2.0, area.y + 8.0, 2.0, 17.0), 1.0, TEAL);
-            }
-            if volume {
-                view.canvas.fill(
-                    Area::new(area.x + 12.0, area.y + 7.0, 18.0, 15.0),
-                    3.0,
+                c.text(
+                    Area::new(23., y, side - 35., 32.),
+                    &name,
+                    12.,
                     MUTED,
+                    false,
+                    false,
                 );
-                view.canvas.fill(
-                    Area::new(area.x + 14.0, area.y + 15.0, 14.0, 5.0),
-                    2.0,
-                    SIDE,
-                );
-                view.canvas
-                    .fill(Area::new(area.x + 23.0, area.y + 16.0, 3.0, 3.0), 1.5, TEAL);
-            } else {
-                view.canvas.folder(area.x + 12.0, area.y + 8.0, 18.0);
             }
-            view.canvas.text(
-                Area::new(area.x + 36.0, area.y, area.w - 42.0, area.h),
-                &name,
-                13.0,
-                if active { TEXT } else { MUTED },
-                active,
-                false,
-            );
-            view.targets.push((area, Action::Open(path.clone())));
+            y += 34.;
         }
         offset
     }
-}
 
-impl Files {
     fn paint_preview(&self, view: &mut View<'_, '_>, w: f32, h: f32) {
         let Some(PreviewPane { name, content, .. }) = &self.preview else {
             return;
@@ -1178,11 +1340,13 @@ impl Files {
     fn update(&mut self, message: Message, stream: &mut UnixStream) -> io::Result<bool> {
         if let Message::Display(Ok(event)) = &message {
             let width = self.config.map_or(900.0, |c| c.width as f32);
-            let title = if width < 520.0 {
-                Area::new(0.0, 0.0, width - WINDOW_GUTTER, 8.0)
-            } else {
-                Area::new(0.0, 0.0, sidebar(width), HEADER_HEIGHT)
-            };
+            let hit = matches!(event,Event::Button{x,y,..}if self.target_at((*x as f32,*y as f32)).is_some());
+            let title = Area::new(
+                0.,
+                0.,
+                if hit { 0. } else { width - WINDOW_GUTTER },
+                HEADER_HEIGHT,
+            );
             if let Some(redraw) = self.chrome.input(stream, event, title, width)? {
                 return Ok(redraw);
             }
@@ -1237,7 +1401,8 @@ impl Files {
             },
             Message::Preview(id, path, name, result) if id == self.preview_request => {
                 match result {
-                    Ok(preview) => {
+                    Ok(None) => self.status = None,
+                    Ok(Some(preview)) => {
                         self.preview = Some(PreviewPane {
                             path,
                             name,
@@ -1276,6 +1441,7 @@ impl Files {
                     }
                 }
             }
+            Message::Display(Ok(Event::Settings(s))) => self.settings = s,
             Message::Display(Ok(Event::Configure(config))) => self.config = Some(config),
             Message::Display(Ok(Event::Motion { x, y })) => {
                 self.pointer = (x as f32, y as f32);
@@ -1451,7 +1617,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into());
     }
     let mut stream = UnixStream::connect(&address)?;
-    senin_display::hello_accessible(&mut stream)?;
+    senin_display::hello_appearance(&mut stream)?;
     let mut speech = senin_display::FocusLabel::default();
     senin_display::title(&mut stream, "Senin Files")?;
     let mut reader = stream.try_clone()?;
@@ -1488,9 +1654,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if let Some(path) = initial_file {
         files.open_file(path.to_path_buf());
     }
-    while let Ok(message) = receiver.recv() {
-        let mut redraw = false;
-        for message in std::iter::once(message).chain(receiver.try_iter().take(127)) {
+    loop {
+        let animating = files.menu.is_some() && files.menu_started.is_some();
+        let first = if animating {
+            match receiver.recv_timeout(Duration::from_millis(16)) {
+                Ok(message) => Some(message),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+            }
+        } else {
+            receiver.recv().ok()
+        };
+        if !animating && first.is_none() {
+            break;
+        }
+        let mut redraw = animating;
+        for message in first.into_iter().chain(receiver.try_iter().take(127)) {
             if let Message::Display(Ok(event)) = &message {
                 speech.event(event);
             }
@@ -1502,6 +1681,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(error) if disconnected(&error) => return Ok(()),
                 Err(error) => return Err(error.into()),
             }
+        }
+        if files.finished {
+            return Ok(());
         }
         speech.update(&mut stream, || files.spoken_focus())?;
         if redraw {
@@ -1532,41 +1714,14 @@ fn disconnected(error: &io::Error) -> bool {
 }
 
 fn media_file(path: &Path) -> bool {
-    let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
-        return false;
-    };
-    matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "jpg"
-            | "jpeg"
-            | "png"
-            | "webp"
-            | "gif"
-            | "bmp"
-            | "tif"
-            | "tiff"
-            | "avif"
-            | "mp4"
-            | "m4v"
-            | "mkv"
-            | "webm"
-            | "mov"
-            | "avi"
-            | "mpeg"
-            | "mpg"
-            | "ogv"
-            | "wmv"
-            | "ts"
-            | "m2ts"
-            | "3gp"
-    )
+    senin_files::media_kind(path).is_some()
 }
 
 fn sidebar(width: f32) -> f32 {
     if width < 580.0 {
         126.0
     } else {
-        180.0
+        184.0
     }
 }
 

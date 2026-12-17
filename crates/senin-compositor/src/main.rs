@@ -69,11 +69,18 @@ impl Drop for DisplaySocket {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(self.path.with_extension("renderer"));
+        let _ = std::fs::remove_file(self.path.with_extension("modes"));
         senin_files::clear_clipboard(&self.path);
     }
 }
 
 pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a mut Command {
+    command.env_remove("SENIN_X11_DISPLAY");
+    if std::env::var_os("SENIN_X11_APPS").is_some() {
+        if let Some(display) = std::env::var_os("DISPLAY") {
+            command.env("SENIN_X11_DISPLAY", display);
+        }
+    }
     command
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
@@ -137,6 +144,19 @@ fn main() -> Result<(), Error> {
     if direct {
         std::env::remove_var("SENIN_X11_APPS");
     }
+    let mut startup = (session && !direct).then(|| {
+        let (ready, receiver) = std::sync::mpsc::channel::<()>();
+        thread::spawn(move || {
+            if matches!(
+                receiver.recv_timeout(Duration::from_secs(90)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                eprintln!("Senin timed out before presenting its first frame.");
+                std::process::exit(124);
+            }
+        });
+        ready
+    });
     let mut shell = wallpaper
         .as_deref()
         .map(|path| Shell::new(path, session && !greeter))
@@ -196,6 +216,14 @@ fn main() -> Result<(), Error> {
             let damage = desktop.advance_shell(frame_start);
             let used_egl = host.uses_egl();
             host.paint(&mut desktop, &mut scene, damage)?;
+            if let Some(ready) = startup.take() {
+                let _ = ready.send(());
+                tracing::info!(
+                    greeter,
+                    renderer = host.renderer_name(),
+                    "first frame presented"
+                );
+            }
             if used_egl && !host.uses_egl() {
                 socket.report_renderer(host.renderer_name());
             }

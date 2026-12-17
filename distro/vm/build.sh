@@ -6,7 +6,7 @@ out=$(realpath -m "${2:?pass a new output directory}")
 test -x "$binary"
 binary_dir=$(dirname "$binary")
 assets=$(realpath "$(dirname "$0")/../..")
-applications=(senin-files senin-terminal senin-editor senin-media senin-settings)
+applications=(senin-files senin-terminal senin-editor senin-media senin-settings senin-update)
 for app in "${applications[@]}"; do test -x "$binary_dir/$app"; done
 mkdir "$out"
 work=$(mktemp -d /var/tmp/senin-vm.XXXXXXXX)
@@ -25,6 +25,7 @@ truncate -s 6G "$disk"
 mkfs.ext4 -q -L senin-root "$disk"
 mount -o loop "$disk" "$root"
 packages=linux-image-amd64,initramfs-tools,systemd-sysv,libpam-systemd,polkitd,sudo,adduser,passwd,udisks2,bluez,cups,cups-client,libglib2.0-bin,desktop-file-utils,xss-lock,xsecurelock,dbus-user-session,espeak-ng,xserver-xorg-core,xserver-xorg-input-libinput,xdotool,xinit,xauth,x11-xkb-utils,xkb-data,xdg-user-dirs,fonts-dejavu-core,iproute2,systemd-resolved,ca-certificates,ffmpeg,alsa-utils,libegl1,libegl-mesa0,libgles2,libgl1-mesa-dri,libglib2.0-0t64,greetd,plymouth,plymouth-themes
+packages+=,curl,openssl
 debootstrap --variant=minbase --include=ca-certificates trixie "$root" https://deb.debian.org/debian
 mount -t proc proc "$root/proc"
 mount -t sysfs -o ro sysfs "$root/sys"
@@ -37,9 +38,8 @@ rm "$root/usr/sbin/policy-rc.d"
 chroot "$root" apt-get clean
 chroot "$root" useradd -m -c Senin -s /bin/bash -G audio senin
 chroot "$root" runuser -u senin -- env HOME=/home/senin LANG=C.UTF-8 xdg-user-dirs-update
-install -m 755 "$binary" "$root/usr/local/bin/senin-compositor"
-for app in "${applications[@]}"; do install -m 755 "$binary_dir/$app" "$root/usr/local/bin/$app"; done
-install -Dm 644 "$assets/wallpaper.jpg" "$root/usr/local/share/senin/wallpaper.jpg"
+SENIN_COMPOSITOR="$binary" bash "$assets/distro/common/desktop.sh" "$binary_dir" "$root"
+install -Dm 644 "$assets/wallpaper.png" "$root/usr/local/share/senin/wallpaper.png"
 install -Dm 644 "$assets/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 bash "$(dirname "$0")/senin-install-login" "$root"
 sh "$assets/distro/common/senin-system-identity" "$root"
@@ -62,7 +62,7 @@ umount "$root"
 udevadm settle
 mount -o loop,ro "$disk" "$root"
 cmp "$(dirname "$0")/senin-xclient" "$root/usr/local/bin/senin-xclient"
-cmp "$assets/wallpaper.jpg" "$root/usr/local/share/senin/wallpaper.jpg"
+cmp "$assets/wallpaper.png" "$root/usr/local/share/senin/wallpaper.png"
 cmp "$assets/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 cmp "$binary" "$root/usr/local/bin/senin-compositor"
 for app in "${applications[@]}"; do cmp "$binary_dir/$app" "$root/usr/local/bin/$app"; done

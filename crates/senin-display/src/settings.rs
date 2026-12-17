@@ -91,6 +91,12 @@ pub enum DisplayAction {
     Revert,
     ScaleDown,
     ScaleUp,
+    Select {
+        width: u16,
+        height: u16,
+        rate: u16,
+        scale: u8,
+    },
 }
 
 impl DisplayAction {
@@ -110,8 +116,30 @@ impl DisplayAction {
         .ok_or_else(invalid)
     }
     pub fn send(self, stream: &mut impl Write) -> io::Result<()> {
+        let code = match self {
+            Self::Select {
+                width,
+                height,
+                rate,
+                scale,
+            } => {
+                stream.write_all(&header(9, 7))?;
+                for value in [width, height, rate] {
+                    stream.write_all(&value.to_le_bytes())?;
+                }
+                return stream.write_all(&[scale]);
+            }
+            Self::Smaller => 0,
+            Self::Larger => 1,
+            Self::Slower => 2,
+            Self::Faster => 3,
+            Self::Keep => 4,
+            Self::Revert => 5,
+            Self::ScaleDown => 6,
+            Self::ScaleUp => 7,
+        };
         stream.write_all(&header(9, 1))?;
-        stream.write_all(&[self as u8])
+        stream.write_all(&[code])
     }
 }
 
@@ -145,6 +173,8 @@ pub enum Setting {
     ZoomShortcut,
     DateFormat,
     ScreenReader,
+    Compact,
+    DisableShadows,
 }
 
 impl Setting {
@@ -179,6 +209,13 @@ impl Setting {
         Self::ZoomShortcut,
         Self::DateFormat,
     ];
+    pub fn appearance_index(self) -> Option<usize> {
+        match self {
+            Self::Compact => Some(0),
+            Self::DisableShadows => Some(1),
+            _ => None,
+        }
+    }
     pub fn desktop_index(self) -> Option<usize> {
         (self as usize)
             .checked_sub(Self::KeepDock as usize)
@@ -190,6 +227,12 @@ impl Setting {
             .filter(|i| *i < Self::INPUT.len())
     }
     pub(crate) fn decode(value: u8) -> Option<Self> {
+        if value == Self::Compact as u8 {
+            return Some(Self::Compact);
+        }
+        if value == Self::DisableShadows as u8 {
+            return Some(Self::DisableShadows);
+        }
         if value == Self::ScreenReader as u8 {
             return Some(Self::ScreenReader);
         }
@@ -217,8 +260,9 @@ impl Setting {
         match self {
             Self::Layout => usize::from(value) < LAYOUTS.len(),
             Self::PointerSpeed => value <= 10,
-            Self::Accent => value < 5,
-            Self::DateFormat => value < 4,
+            Self::Accent => value < 6,
+            Self::LargeText => value <= 2,
+            Self::DateFormat => value < 5,
             Self::QuickShortcut
             | Self::NoticeShortcut
             | Self::KeyboardShortcut
@@ -244,6 +288,7 @@ pub struct Settings {
     pub display: DisplayStatus,
     pub input: Option<InputSettings>,
     pub desktop: Option<[u8; 8]>,
+    pub appearance: Option<[u8; 2]>,
     pub available: bool,
     pub save_error: bool,
 }
@@ -270,6 +315,9 @@ impl Settings {
     }
 
     pub fn get(self, setting: Setting) -> u8 {
+        if let Some(i) = setting.appearance_index() {
+            return self.appearance.unwrap_or_default()[i];
+        }
         if let Some(i) = setting.desktop_index() {
             return self.desktop.unwrap_or_default()[i];
         }
@@ -281,6 +329,11 @@ impl Settings {
 
     pub fn set(&mut self, setting: Setting, value: u8) {
         if !setting.accepts(value) {
+            return;
+        }
+        if let Some(i) = setting.appearance_index() {
+            self.desktop.get_or_insert_with(Default::default);
+            self.appearance.get_or_insert_with(Default::default)[i] = value;
             return;
         }
         if setting == Setting::ScreenReader && value != 0 {
@@ -319,6 +372,9 @@ impl Settings {
             bytes.push(input.mask | (u8::from(input.failed) << 5));
             if let Some(values) = self.desktop {
                 bytes.extend(values);
+                if let Some(extra) = self.appearance {
+                    bytes.extend(extra);
+                }
             }
         }
     }
@@ -327,14 +383,21 @@ impl Settings {
         let flags = bytes[0];
         let scale = bytes[1];
         let status = bytes[2];
-        if (flags > 0x7f && bytes.len() != 23) || !matches!(scale, 0 | 100 | 125 | 150 | 175 | 200)
-        {
+        if (flags > 0x7f && bytes.len() < 23) || !matches!(scale, 0 | 100 | 125 | 150 | 175 | 200) {
             return Err(invalid());
         }
         Ok(Self {
             flags: flags & !64,
-            desktop: if bytes.len() == 23 {
-                let values: [u8; 8] = bytes[15..].try_into().map_err(|_| invalid())?;
+            appearance: if bytes.len() == 25 {
+                if bytes[23] > 1 || bytes[24] > 1 {
+                    return Err(invalid());
+                }
+                Some([bytes[23], bytes[24]])
+            } else {
+                None
+            },
+            desktop: if bytes.len() >= 23 {
+                let values: [u8; 8] = bytes[15..23].try_into().map_err(|_| invalid())?;
                 for (key, value) in Setting::DESKTOP.into_iter().zip(values) {
                     if !key.accepts(value) {
                         return Err(invalid());
@@ -430,22 +493,61 @@ mod tests {
     }
 
     #[test]
+    fn appearance_extension_is_optional_and_validated() {
+        let mut settings = Settings::default();
+        settings.set(Setting::DateFormat, 4);
+        settings.set(Setting::Accent, 5);
+        settings.set(Setting::Compact, 1);
+        settings.set(Setting::DisableShadows, 1);
+        let mut payload = Vec::new();
+        settings.encode(&mut payload);
+        assert_eq!(payload.len(), 25);
+        let legacy = Settings::decode(&payload[..23]).unwrap();
+        assert_eq!(legacy.appearance, None);
+        assert_eq!(legacy.get(Setting::Compact), 0);
+        let mut event = Event::Settings(settings).encode();
+        let Event::Settings(received) = Event::read_from(&mut event.as_slice()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(received.appearance, Some([1, 1]));
+        assert_eq!(received.get(Setting::DateFormat), 4);
+        assert_eq!(received.get(Setting::Accent), 5);
+        *event.last_mut().unwrap() = 2;
+        assert!(Event::read_from(&mut event.as_slice()).is_err());
+    }
+
+    #[test]
     fn date_format_uses_last_desktop_byte() {
         let mut settings = Settings::default();
         settings.set(Setting::DateFormat, 3);
-        settings.set(Setting::DateFormat, 4);
+        settings.set(Setting::DateFormat, 5);
         let mut bytes = Event::Settings(settings).encode();
         let decoded = Event::read_from(&mut bytes.as_slice()).unwrap();
         assert!(matches!(decoded, Event::Settings(s) if s.get(Setting::DateFormat) == 3));
-        *bytes.last_mut().unwrap() = 4;
+        *bytes.last_mut().unwrap() = 5;
         assert!(Event::read_from(&mut bytes.as_slice()).is_err());
     }
 
     #[test]
+    fn round_trips_selected_display_mode() {
+        let mode = DisplayAction::Select {
+            width: 1920,
+            height: 1080,
+            rate: 144,
+            scale: 125,
+        };
+        let mut bytes = Vec::new();
+        mode.send(&mut bytes).unwrap();
+        let mut reader = RequestReader::default();
+        let mut budget = bytes.len();
+        assert!(reader.receive(&mut bytes.as_slice(), &mut budget).unwrap());
+        assert!(matches!(reader.request(),Ok(Request::Display(action)) if action==mode));
+    }
+    #[test]
     fn validates_display_actions() {
         let mut bytes = Vec::new();
         DisplayAction::Revert.send(&mut bytes).unwrap();
-        for action in [DisplayAction::Revert as u8, 255] {
+        for action in [5, 255] {
             bytes[5] = action;
             let mut reader = RequestReader::default();
             let mut budget = bytes.len();

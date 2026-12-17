@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Senin microphone check</title>
+<button autofocus>Request microphone access</button>
+<p>Local test. No recording or upload. Any granted stream is stopped immediately.</p>
+<output></output>
+<script>
+const report = message => {
+    document.title = message
+    document.querySelector("output").textContent = message
+}
+document.querySelector("button").onclick = async () => {
+    try {
+        report("Waiting for microphone permission")
+        const stream = await navigator.mediaDevices.getUserMedia({audio: true})
+        stream.getTracks().forEach(track => track.stop())
+        report("Microphone opened and stopped")
+    } catch (error) {
+        report(error.name + " " + error.message)
+    }
+}
+</script>

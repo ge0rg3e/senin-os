@@ -185,10 +185,40 @@ impl Modes {
         }
         let refresh = changed || !self.initialized || request.is_some();
         if refresh {
-            self.initialized = true;
             match Screen::read(conn, root) {
-                Ok(screen) => {
+                Ok(mut screen) => {
+                    if !self.initialized && request.is_none() {
+                        if let Some((w, h, rate, scale)) = desktop
+                            .input_shell()
+                            .and_then(|shell| shell.saved_display())
+                        {
+                            let saved = Mode { size: (w, h), rate };
+                            if screen.modes.contains(&saved) {
+                                match screen.set(conn, saved) {
+                                    Ok(()) => {
+                                        screen.current = saved;
+                                        self.status.scale = scale;
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(%error, "could not restore saved display mode")
+                                    }
+                                }
+                            }
+                        }
+                    }
                     desktop.physical_size = Some(screen.current.size);
+                    // Publish the available physical modes alongside the session socket.
+                    // Always validate a selection against RandR again before applying it.
+                    let path = desktop.socket.with_extension("modes");
+                    let tmp = path.with_extension("modes.tmp");
+                    let list: String = screen
+                        .modes
+                        .iter()
+                        .map(|m| format!("{} {} {}\n", m.size.0, m.size.1, m.rate))
+                        .collect();
+                    if std::fs::write(&tmp, list).is_ok() {
+                        let _ = std::fs::rename(tmp, path);
+                    }
                     let scale = self.status.scale.max(100);
                     self.status.scale = if senin_display::scale_fits(screen.current.size, scale) {
                         scale
@@ -203,6 +233,13 @@ impl Modes {
                         self.status.failed = false;
                         let target = match (self.pending, action) {
                             (Some(_), Action::Keep) => {
+                                if let Some(shell) = desktop.input_shell() {
+                                    shell.save_display(
+                                        screen.current.size,
+                                        screen.current.rate,
+                                        self.status.scale,
+                                    );
+                                }
                                 self.pending = None;
                                 None
                             }
@@ -215,6 +252,24 @@ impl Modes {
                                 };
                                 senin_display::scale_fits(screen.current.size, scale)
                                     .then_some((screen.current, scale))
+                            }
+                            (
+                                None,
+                                Action::Select {
+                                    width,
+                                    height,
+                                    rate,
+                                    scale,
+                                },
+                            ) => {
+                                let mode = Mode {
+                                    size: (width, height),
+                                    rate,
+                                };
+                                (screen.modes.contains(&mode)
+                                    && senin_display::scale_fits(mode.size, scale)
+                                    && (mode, scale) != (screen.current, self.status.scale))
+                                    .then_some((mode, scale))
                             }
                             (None, action) => {
                                 next(&screen.modes, screen.current, action).map(|mode| {
@@ -261,6 +316,7 @@ impl Modes {
                 }
             }
         }
+        self.initialized = true;
         self.status.seconds = self.pending.map_or(0, |(_, until)| {
             until.saturating_duration_since(now).as_secs_f32().ceil() as u8
         });

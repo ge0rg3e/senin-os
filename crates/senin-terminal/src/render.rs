@@ -1,21 +1,23 @@
-use std::{collections::HashMap, fs, num::NonZeroU16, ops::Range};
+use std::{collections::HashMap, fs, num::NonZeroU16};
 
+use crate::{Terminal, Tool};
 use fontdue::{Font, Metrics};
 use portable_pty::PtySize;
 use senin_display::Configure;
-use senin_ui::{WindowControls, HEADER_HEIGHT};
-use vt100::{Color, CursorStyle, Screen};
+use senin_ui::{Area, Canvas, Fonts, BG, HEADER_HEIGHT, MUTED, TEAL, TEXT};
+use vt100::{Color, CursorStyle};
 
 use crate::Error;
 
 type Rgb = [u8; 3];
-const BACKGROUND: Rgb = [17, 23, 25];
-const FOREGROUND: Rgb = [226, 235, 232];
-const CURSOR: Rgb = [155, 216, 192];
-const SELECTION: Rgb = [42, 87, 92];
-const CELL_WIDTH: usize = 10;
-const CELL_HEIGHT: usize = 21;
-const INSET: usize = 14;
+const BACKGROUND: Rgb = [28, 29, 31];
+const FOREGROUND: Rgb = [241, 240, 235];
+
+const SELECTION: Rgb = [90, 70, 44];
+const CELL_WIDTH: usize = 9;
+const CELL_HEIGHT: usize = 23;
+const INSET: usize = 24;
+const TOP: usize = 6;
 const FONT_SIZE: f32 = 15.0;
 const HEADER: usize = HEADER_HEIGHT as usize;
 
@@ -48,13 +50,14 @@ impl Grid {
     pub fn text_position(&self, x: i32, y: i32) -> (u16, u16) {
         let column = ((x - INSET as i32 + CELL_WIDTH as i32 / 2) / CELL_WIDTH as i32)
             .clamp(0, i32::from(self.cols.get()));
-        let row = ((y - (HEADER + INSET) as i32) / CELL_HEIGHT as i32)
+        let row = ((y - (HEADER + TOP) as i32) / CELL_HEIGHT as i32)
             .clamp(0, i32::from(self.rows.get() - 1));
         (row as u16, column as u16)
     }
 }
 
 pub(crate) struct Renderer {
+    ui: Fonts,
     fonts: [Font; 4],
     glyphs: HashMap<(char, usize), (Metrics, Vec<u8>)>,
     frame: Frame,
@@ -67,6 +70,7 @@ impl Renderer {
             Ok(Font::from_bytes(fs::read(path)?, Default::default())?)
         };
         Ok(Self {
+            ui: Fonts::load()?,
             fonts: [
                 load("")?,
                 load("-Bold")?,
@@ -78,20 +82,25 @@ impl Renderer {
         })
     }
 
-    pub fn draw(
-        &mut self,
-        config: Configure,
-        screen: &Screen,
-        focused: bool,
-        chrome: &WindowControls,
-        selection: Option<Range<(u16, u16)>>,
-    ) -> &[u8] {
+    pub fn draw(&mut self, terminal: &Terminal) -> &[u8] {
+        let config = terminal.config;
+        let focused = terminal.focused;
+        let chrome = &terminal.chrome;
+        let selection = terminal.selection();
+        let screen = terminal.sessions[terminal.active].parser.screen();
+        let light = terminal.settings.get(senin_display::Setting::LightTheme) != 0;
+        let background = if light { [246, 246, 247] } else { BACKGROUND };
+        let foreground = if light { [35, 35, 38] } else { FOREGROUND };
+        let [_, r, g, b] = senin_ui::accents(light)
+            [terminal.settings.get(senin_display::Setting::Accent) as usize]
+            .to_be_bytes();
+        let cursor_rgb = [r, g, b];
         self.frame.w = config.width as usize;
         self.frame.h = config.height as usize;
         self.frame
             .pixels
-            .resize(self.frame.w * self.frame.h, rgba(BACKGROUND));
-        self.frame.pixels.fill(rgba(BACKGROUND));
+            .resize(self.frame.w * self.frame.h, rgba(background));
+        self.frame.pixels.fill(rgba(background));
         let (rows, cols) = screen.size();
         let style = screen.cursor_style();
         let cursor =
@@ -105,10 +114,10 @@ impl Renderer {
                     continue;
                 }
                 let x = INSET + usize::from(col) * CELL_WIDTH;
-                let y = HEADER + INSET + usize::from(row) * CELL_HEIGHT;
+                let y = HEADER + TOP + usize::from(row) * CELL_HEIGHT;
                 let width = CELL_WIDTH * if cell.is_wide() { 2 } else { 1 };
-                let mut fg = color(cell.fgcolor(), FOREGROUND);
-                let mut bg = color(cell.bgcolor(), BACKGROUND);
+                let mut fg = color(cell.fgcolor(), foreground);
+                let mut bg = color(cell.bgcolor(), background);
                 if cell.inverse() {
                     std::mem::swap(&mut fg, &mut bg);
                 }
@@ -130,9 +139,9 @@ impl Renderer {
                         CursorStyle::Default | CursorStyle::BlinkBlock | CursorStyle::SteadyBlock
                     );
                 if cursor_block {
-                    (fg, bg) = (BACKGROUND, CURSOR);
+                    (fg, bg) = (background, cursor_rgb);
                 }
-                if bg != BACKGROUND {
+                if bg != background {
                     self.frame.rect(x, y, width, CELL_HEIGHT, bg);
                 }
                 let face = usize::from(cell.bold()) + 2 * usize::from(cell.italic());
@@ -157,9 +166,10 @@ impl Renderer {
                             CursorStyle::BlinkVerticalBar | CursorStyle::SteadyVerticalBar
                         )
                     {
-                        self.frame.rect(x, y + 2, 2, CELL_HEIGHT - 4, CURSOR);
+                        self.frame.rect(x, y + 2, 2, CELL_HEIGHT - 4, cursor_rgb);
                     } else {
-                        self.frame.rect(x, y + CELL_HEIGHT - 2, width, 2, CURSOR);
+                        self.frame
+                            .rect(x, y + CELL_HEIGHT - 2, width, 2, cursor_rgb);
                     }
                 }
             }
@@ -172,29 +182,71 @@ impl Renderer {
             let thumb = (height * usize::from(rows.get()) / total)
                 .max(10)
                 .min(height);
-            let y = HEADER + INSET + (height - thumb) * (history - offset) / history;
+            let y = HEADER + TOP + (height - thumb) * (history - offset) / history;
             self.frame
                 .rect(self.frame.w.saturating_sub(6), y, 2, thumb, [81, 117, 110]);
         }
-        self.frame.rect(0, 0, self.frame.w, HEADER, [32, 36, 43]);
-        self.frame
-            .rect(0, HEADER - 1, self.frame.w, 1, [48, 55, 67]);
-        for (index, ch) in "Terminal".chars().enumerate() {
-            let glyph = self
-                .glyphs
-                .entry((ch, 0))
-                .or_insert_with(|| self.fonts[0].rasterize(ch, FONT_SIZE));
-            self.frame.glyph(
-                (INSET + index * CELL_WIDTH, (HEADER - CELL_HEIGHT) / 2),
-                CELL_WIDTH,
-                glyph,
-                FOREGROUND,
-            );
+        let mut header = Canvas::new(
+            senin_ui::Pixmap::new(config.width, HEADER as u32).unwrap(),
+            1.,
+            &self.ui,
+        );
+        header.appearance(terminal.settings);
+        header.fill(
+            Area::new(0., 0., config.width as f32, HEADER_HEIGHT),
+            0.,
+            BG,
+        );
+        header.text(
+            Area::new(49., 0., 73., HEADER_HEIGHT),
+            "Terminal",
+            13.5,
+            TEXT,
+            true,
+            false,
+        );
+        header.fill(
+            Area::new(config.width as f32 - 126., 21., 1., 17.),
+            0.,
+            0x404143,
+        );
+        for (a, tool) in terminal.tools() {
+            match tool {
+                Tool::Tab(i) => header.tab(
+                    a,
+                    "term",
+                    &terminal.sessions[i].pty.directory(),
+                    terminal.active == i,
+                    false,
+                ),
+                Tool::Close(_) => {}
+                _ => header.icon(
+                    a.x + 16.,
+                    29.,
+                    17.,
+                    match tool {
+                        Tool::Copy => "copy",
+                        Tool::Search => "search",
+                        _ => "plus",
+                    },
+                    MUTED,
+                ),
+            }
         }
+        if let Some(q) = &terminal.search {
+            let a = Area::new(123., 12., (config.width as f32 - 333.).max(40.), 34.);
+            header.fill(a, 9., senin_ui::HOVER);
+            header.outline_alpha(a, 9., TEAL, 220);
+            header.text(a, &format!("  Find  {q}|"), 13., TEXT, false, false);
+        }
+        let n = self.frame.h.min(HEADER) * self.frame.w * 4;
+        bytemuck::cast_slice_mut::<_, u8>(&mut self.frame.pixels)[..n]
+            .copy_from_slice(&header.pixels.data()[..n]);
         chrome.paint(
             bytemuck::cast_slice_mut(&mut self.frame.pixels),
             config.width,
             config.height,
+            senin_ui::Mark::Terminal,
         );
         bytemuck::cast_slice(&self.frame.pixels)
     }

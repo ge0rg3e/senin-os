@@ -21,7 +21,7 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
         .custom_flags(libc::O_NONBLOCK)
         .open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::other("Choose a JPEG file"));
+        return Err(io::Error::other("Choose a JPEG or PNG file"));
     }
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes)?;
@@ -32,6 +32,19 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub fn decode(bytes: &[u8]) -> io::Result<((i32, i32), Vec<u8>)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 {
+        let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+        if w.max(h) > 8192 || w.saturating_mul(h) > 9_000_000 {
+            return Err(io::Error::other("Wallpaper exceeds 9 megapixels"));
+        }
+        let pixmap = senin_ui::Pixmap::decode_png(bytes).map_err(io::Error::other)?;
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for pixel in pixmap.data().chunks_exact(4) {
+            rgb.extend_from_slice(&pixel[..3]);
+        }
+        return Ok(((w as i32, h as i32), rgb));
+    }
     let mut decoder = jpeg_decoder::Decoder::new(bytes);
     decoder.set_max_decoding_buffer_size(32 * 1024 * 1024);
     decoder

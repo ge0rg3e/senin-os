@@ -34,6 +34,7 @@ pub(super) fn retain_desktop(connection: &RustConnection, window: Window) -> Res
 
 use crate::{
     geometry::Rectangle,
+    shell::{argb_icon, App, Task, TaskId, TILE_SIZE},
     windows::{window_regions, CLIENT_RADIUS},
     Error,
 };
@@ -48,18 +49,26 @@ struct Atoms {
     max_h: Atom,
     max_v: Atom,
     pid: Atom,
+    active: Atom,
+    title: Atom,
+    icon: Atom,
+    hidden: Atom,
+    skip: Atom,
 }
 
 struct Client {
     window: Window,
     frame: Window,
     applied: Option<(u16, u16)>,
-    brave: bool,
+    task: Task,
+    skip: bool,
+    fullscreen: bool,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Windows {
-    pub brave: Option<Window>,
+    pub tasks: Vec<Task>,
+    pub fullscreen: bool,
     pub above_desktop: Vec<Rectangle>,
 }
 
@@ -94,6 +103,11 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
         max_h: atom(b"_NET_WM_STATE_MAXIMIZED_HORZ")?,
         max_v: atom(b"_NET_WM_STATE_MAXIMIZED_VERT")?,
         pid: atom(b"_NET_WM_PID")?,
+        active: atom(b"_NET_ACTIVE_WINDOW")?,
+        title: atom(b"_NET_WM_NAME")?,
+        icon: atom(b"_NET_WM_ICON")?,
+        hidden: atom(b"_NET_WM_STATE_HIDDEN")?,
+        skip: atom(b"_NET_WM_STATE_SKIP_TASKBAR")?,
     };
     watch(
         &connection,
@@ -103,20 +117,30 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
     let mut clients = Vec::new();
     sync_clients(&connection, &atoms, root, desktop, &mut clients);
     let mut previous = Windows::default();
+    let active_window = || {
+        property(&connection, root, atoms.active, AtomEnum::WINDOW)
+            .ok()
+            .and_then(|values| values.first().copied())
+    };
+    let mut active = active_window();
     loop {
         let current = Windows {
-            brave: clients
+            tasks: clients
                 .iter()
-                .rev()
-                .find(|client| client.brave)
-                .map(|client| client.window),
+                .filter(|client| !client.skip)
+                .map(|client| {
+                    let mut task = client.task.clone();
+                    task.active = active == Some(client.window);
+                    task
+                })
+                .collect(),
+            fullscreen: clients
+                .iter()
+                .any(|c| active == Some(c.window) && c.fullscreen),
             above_desktop: overlapping_windows(&connection, root, desktop, &clients),
         };
         if current != previous {
-            previous = Windows {
-                brave: current.brave,
-                above_desktop: current.above_desktop.clone(),
-            };
+            previous = current.clone();
             if updates.send(current).is_err() {
                 return Ok(());
             }
@@ -130,6 +154,33 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
                 if clients.iter().any(|client| client.window == event.window) =>
             {
                 sync_clients(&connection, &atoms, root, desktop, &mut clients);
+            }
+            Event::PropertyNotify(event) if event.window == root && event.atom == atoms.active => {
+                active = active_window();
+            }
+            Event::PropertyNotify(event)
+                if event.atom == atoms.title
+                    || event.atom == Atom::from(AtomEnum::WM_NAME)
+                    || event.atom == atoms.icon =>
+            {
+                if let Some(client) = clients
+                    .iter_mut()
+                    .find(|client| client.window == event.window)
+                {
+                    if event.atom == atoms.icon {
+                        client.task.icon = window_icon(&connection, &atoms, event.window);
+                    } else {
+                        client.task.title = title(&connection, &atoms, event.window);
+                    }
+                }
+            }
+            Event::PropertyNotify(event) if event.atom == Atom::from(AtomEnum::WM_CLASS) => {
+                if let Some(client) = clients
+                    .iter_mut()
+                    .find(|client| client.window == event.window)
+                {
+                    client.task.class = window_class(&connection, event.window);
+                }
             }
             Event::PropertyNotify(event) if event.atom == atoms.state => {
                 if let Some(client) = clients
@@ -257,19 +308,99 @@ fn sync_clients(
             window,
             frame,
             applied: None,
-            brave: is_brave(connection, atoms, window),
+            skip: false,
+            fullscreen: false,
+            task: Task {
+                window: TaskId::X11(window),
+                class: window_class(connection, window),
+                app: is_browser(connection, atoms, window).then_some(App::Browser),
+                title: title(connection, atoms, window),
+                icon: window_icon(connection, atoms, window),
+                minimized: false,
+                active: false,
+            },
         };
         let _ = apply(connection, atoms, &mut client);
         clients.push(client);
     }
 }
 
-fn is_brave(connection: &RustConnection, atoms: &Atoms, window: Window) -> bool {
+fn window_class(connection: &RustConnection, window: Window) -> Option<String> {
+    let reply = connection
+        .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
+        .ok()?
+        .reply()
+        .ok()?;
+    String::from_utf8_lossy(&reply.value)
+        .split(char::from(0))
+        .rfind(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+fn title(connection: &RustConnection, atoms: &Atoms, window: Window) -> String {
+    for atom in [
+        atoms.title,
+        AtomEnum::WM_NAME.into(),
+        AtomEnum::WM_CLASS.into(),
+    ] {
+        if let Some(reply) = connection
+            .get_property(false, window, atom, AtomEnum::ANY, 0, 256)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        {
+            let text = String::from_utf8_lossy(&reply.value);
+            if let Some(name) = text
+                .split(char::from(0))
+                .map(str::trim)
+                .find(|name| !name.is_empty())
+            {
+                return name.to_owned();
+            }
+        }
+    }
+    "Window".into()
+}
+
+fn window_icon(
+    connection: &RustConnection,
+    atoms: &Atoms,
+    window: Window,
+) -> Option<std::sync::Arc<[u8]>> {
+    // Limit the property read to 2 MiB even if a client offers many icon sizes.
+    let reply = connection
+        .get_property(false, window, atoms.icon, AtomEnum::CARDINAL, 0, 524288)
+        .ok()?
+        .reply()
+        .ok()?;
+    let words: Vec<_> = reply.value32()?.collect();
+    let mut rest = words.as_slice();
+    let mut best = None;
+    let mut distance = u32::MAX;
+    while let [width, height, pixels @ ..] = rest {
+        let Some(len) = width.checked_mul(*height) else {
+            break;
+        };
+        let Some((image, next)) = pixels.split_at_checked(len as usize) else {
+            break;
+        };
+        rest = next;
+        let delta = width.max(height).abs_diff(TILE_SIZE as u32);
+        if delta < distance && (1..=512).contains(width) && (1..=512).contains(height) {
+            best = Some((*width, *height, image));
+            distance = delta;
+        }
+    }
+    let (width, height, image) = best?;
+    let bytes: Vec<_> = image.iter().flat_map(|word| word.to_be_bytes()).collect();
+    argb_icon(width as i32, height as i32, &bytes, TILE_SIZE).map(Into::into)
+}
+
+fn is_browser(connection: &RustConnection, atoms: &Atoms, window: Window) -> bool {
     property(connection, window, atoms.pid, AtomEnum::CARDINAL)
         .ok()
         .and_then(|values| values.first().copied())
         .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
-        .is_some_and(|path| path == Path::new("/opt/brave.com/brave-origin/brave"))
+        .is_some_and(|path| path == Path::new(crate::shell::BROWSER.process))
 }
 
 pub(super) fn focus(
@@ -283,6 +414,21 @@ pub(super) fn focus(
         window,
         b"_NET_ACTIVE_WINDOW",
         [2, 0, 0, 0, 0],
+    )
+}
+
+pub(super) fn minimize(
+    connection: &RustConnection,
+    root: Window,
+    window: Window,
+) -> Result<(), Error> {
+    // ICCCM IconicState.
+    window_request(
+        connection,
+        root,
+        window,
+        b"WM_CHANGE_STATE",
+        [3, 0, 0, 0, 0],
     )
 }
 
@@ -345,8 +491,11 @@ fn property(
 
 fn apply(connection: &RustConnection, atoms: &Atoms, client: &mut Client) -> Result<(), Error> {
     let state = property(connection, client.window, atoms.state, AtomEnum::ATOM)?;
-    let expanded = state.contains(&atoms.fullscreen)
-        || (state.contains(&atoms.max_h) && state.contains(&atoms.max_v));
+    client.skip = state.contains(&atoms.skip);
+    client.task.minimized = state.contains(&atoms.hidden);
+    client.fullscreen = state.contains(&atoms.fullscreen);
+    let expanded =
+        client.fullscreen || (state.contains(&atoms.max_h) && state.contains(&atoms.max_v));
     if expanded {
         if client.applied.take().is_some() {
             connection

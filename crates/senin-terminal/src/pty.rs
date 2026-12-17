@@ -17,12 +17,12 @@ pub(crate) struct Pty {
 }
 
 impl Pty {
-    pub fn spawn(size: PtySize, events: SyncSender<Message>) -> Result<Self, Error> {
+    pub fn spawn(id: u64, size: PtySize, events: SyncSender<Message>) -> Result<Self, Error> {
         let pair = portable_pty::native_pty_system().openpty(size)?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
         let mut args = env::args_os().skip(1);
-        let first = args.next();
+        let first = (id == 0).then(|| args.next()).flatten();
         let (mut command, directory) = if first.as_deref() == Some(std::ffi::OsStr::new("--exec")) {
             let program = args.next().ok_or("missing executable")?;
             let mut command = CommandBuilder::new(program);
@@ -55,7 +55,7 @@ impl Pty {
                     Ok(0) => break Ok(()),
                     Ok(size) => {
                         if events
-                            .send(Message::Output(buffer[..size].to_vec()))
+                            .send(Message::Output(id, buffer[..size].to_vec()))
                             .is_err()
                         {
                             return;
@@ -65,7 +65,7 @@ impl Pty {
                     Err(error) => break Err(error),
                 }
             };
-            let _ = events.send(Message::PtyClosed(result));
+            let _ = events.send(Message::PtyClosed(id, result));
         });
         let (input, keys) = mpsc::sync_channel::<Vec<u8>>(256);
         thread::spawn(move || {
@@ -83,6 +83,26 @@ impl Pty {
         })
     }
 
+    pub fn directory(&self) -> String {
+        let Some(path) = self
+            .child
+            .process_id()
+            .and_then(|id| std::fs::read_link(format!("/proc/{id}/cwd")).ok())
+        else {
+            return "Shell".into();
+        };
+        if let Some(home) = env::var_os("HOME") {
+            if let Ok(rel) = path.strip_prefix(home) {
+                return PathBuf::from("~")
+                    .join(rel)
+                    .display()
+                    .to_string()
+                    .trim_end_matches('/')
+                    .to_owned();
+            }
+        }
+        path.display().to_string()
+    }
     pub fn resize(&self, size: PtySize) -> Result<(), Error> {
         self.master.resize(size)?;
         Ok(())

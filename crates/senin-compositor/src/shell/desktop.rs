@@ -16,9 +16,9 @@ pub(super) fn network_connected() -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Clock {
-    year: i32,
-    month: i32,
-    day: i32,
+    pub(super) year: i32,
+    pub(super) month: i32,
+    pub(super) day: i32,
     hour: i32,
     minute: i32,
 }
@@ -57,6 +57,11 @@ impl Clock {
                 format!("{hour}:{:02} {period}", self.minute)
             },
             match date_format {
+                4 => format!(
+                    "{} {}",
+                    self.day,
+                    &super::notifications::MONTHS[(self.month - 1) as usize][..3]
+                ),
                 1 => format!("{:02}.{:02}.{:04}", self.day, self.month, self.year),
                 2 => format!("{:02}/{:02}/{:04}", self.day, self.month, self.year),
                 3 => format!("{:04}-{:02}-{:02}", self.year, self.month, self.day),

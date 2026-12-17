@@ -12,10 +12,40 @@ install -d "$root/etc/xdg/senin" "$root/etc/xdg/gtk-3.0" "$root/etc/xdg/gtk-4.0"
 # Leave native shortcuts available to Senin and use Super+Tab for X11 windows.
 sed -e 's/key="A-Tab"/key="W-Tab"/' \
     -e 's/key="A-S-Tab"/key="W-S-Tab"/' \
+    -e 's/key="A-Escape"/key="W-Escape"/' \
     -e 's/key="A-F4"/key="C-W-F4"/' \
-    -e 's#<name>Clearlooks</name>#<name>Onyx</name>#' \
+    -e 's#<name>Clearlooks</name>#<name>Senin</name>#' \
     -e 's#<titleLayout>[^<]*</titleLayout>#<titleLayout>NLIMC</titleLayout>#' \
     "$root/etc/xdg/openbox/rc.xml" > "$root/etc/xdg/senin/openbox.xml"
+theme="$root/usr/share/themes/Senin/openbox-3"
+install -d "$theme"
+cat > "$theme/themerc" <<'EOF'
+border.width: 1
+padding.width: 8
+padding.height: 8
+window.handle.width: 0
+window.label.text.justify: left
+window.active.border.color: #50687d
+window.inactive.border.color: #303d50
+window.*.title.bg: flat solid
+window.*.title.bg.color: #1e2736
+window.*.label.bg: parentrelative
+window.active.label.text.color: #f5f5f5
+window.inactive.label.text.color: #a2a2a2
+window.*.button.*.bg: parentrelative
+window.active.button.*.image.color: #f5f5f5
+window.inactive.button.*.image.color: #a2a2a2
+window.*.button.*.hover.bg: flat solid
+window.*.button.*.hover.bg.color: #38485f
+window.*.button.close.hover.bg: flat solid
+window.*.button.close.hover.bg.color: #b64056
+menu.items.bg: flat solid
+menu.items.bg.color: #151b26
+menu.items.text.color: #f5f5f5
+menu.items.active.bg: flat solid
+menu.items.active.bg.color: #38485f
+menu.items.active.text.color: #ffffff
+EOF
 cat > "$root/etc/xdg/gtk-3.0/settings.ini" <<'EOF'
 [Settings]
 gtk-decoration-layout=:minimize,maximize,close

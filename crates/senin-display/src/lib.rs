@@ -18,6 +18,7 @@ pub const FILE_DROP_VERSION: u32 = 4;
 pub const CLIPBOARD_VERSION: u32 = 5;
 pub const REGION_VERSION: u32 = 7;
 pub const ACCESSIBILITY_VERSION: u32 = 12;
+pub const APPEARANCE_VERSION: u32 = 13;
 pub const MAX_DROP_BYTES: usize = 64 * 1024;
 pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 pub const MAX_WIDTH: u32 = 2560;
@@ -283,7 +284,7 @@ impl Event {
                 paths,
             });
         }
-        let mut payload = [0; 23];
+        let mut payload = [0; 25];
         let bytes = payload.get_mut(..length).ok_or_else(invalid)?;
         stream.read_exact(bytes)?;
         match (head[0], bytes.len()) {
@@ -318,7 +319,7 @@ impl Event {
                 x: signed(&bytes[..4])?,
                 y: signed(&bytes[4..])?,
             }),
-            (26, 9 | 15 | 23) => Settings::decode(bytes).map(Self::Settings),
+            (26, 9 | 15 | 23 | 25) => Settings::decode(bytes).map(Self::Settings),
             _ => Err(invalid()),
         }
     }
@@ -351,7 +352,8 @@ impl RequestReader {
                     1 => length == 4,
                     2 => (1..=MAX_TITLE).contains(&length),
                     3 => (8..=MAX_PAYLOAD).contains(&length) && length.is_multiple_of(4),
-                    4 | 9 => length == 1,
+                    4 => length == 1,
+                    9 => matches!(length, 1 | 7),
                     5 => (1..=MAX_CLIPBOARD_BYTES).contains(&length),
                     6 => length == 0,
                     7 => length == 2,
@@ -419,6 +421,12 @@ impl RequestReader {
                 std::str::from_utf8(bytes).map_err(|_| invalid())?,
             )),
             6 => Ok(Request::PasteText),
+            9 if bytes.len() == 7 => Ok(Request::Display(DisplayAction::Select {
+                width: u16::from_le_bytes([bytes[0], bytes[1]]),
+                height: u16::from_le_bytes([bytes[2], bytes[3]]),
+                rate: u16::from_le_bytes([bytes[4], bytes[5]]),
+                scale: bytes[6],
+            })),
             9 => DisplayAction::decode(bytes[0]).map(Request::Display),
             7 => Setting::decode(bytes[0])
                 .filter(|setting| setting.accepts(bytes[1]))
@@ -469,6 +477,10 @@ pub fn hello_with_regions(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&REGION_VERSION.to_le_bytes())
 }
 
+pub fn hello_appearance(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&APPEARANCE_VERSION.to_le_bytes())
+}
 pub fn hello_accessible(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
     stream.write_all(&ACCESSIBILITY_VERSION.to_le_bytes())

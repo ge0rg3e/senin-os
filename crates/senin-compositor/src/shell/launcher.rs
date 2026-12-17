@@ -4,6 +4,9 @@ use senin_display::{Key, NamedKey};
 #[derive(Default)]
 pub(super) struct Launcher {
     pub open: bool,
+    pub all: bool,
+    pub power_menu: bool,
+    pub navigating: bool,
     pub query: String,
     pub selected: usize,
     pub offset: usize,

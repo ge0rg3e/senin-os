@@ -12,7 +12,7 @@ binary_dir=$(realpath "$1")
 output=$(realpath -m "$2")
 iso_dir=$(realpath "$(dirname "$0")")
 repo=$(realpath "$iso_dir/../..")
-applications=(senin-compositor senin-files senin-terminal senin-editor senin-media senin-settings)
+applications=(senin-compositor senin-files senin-terminal senin-editor senin-media senin-settings senin-update)
 for app in "${applications[@]}"; do
     if [[ ! -x "$binary_dir/$app" ]] || ! readelf -h "$binary_dir/$app" | grep -q 'X86-64'; then
         echo "Expected a Linux amd64 executable at $binary_dir/$app" >&2
@@ -73,12 +73,9 @@ mv config/package-lists/live.list.chroot config/package-lists/live.list.chroot_l
 cp -a --no-preserve=mode,ownership "$iso_dir/config/." config/
 root=$work/config/includes.chroot
 bins=$root/usr/local/bin
-install -d "$bins"
-for app in "${applications[@]}"; do
-    install -m 755 -s "$binary_dir/$app" "$bins/$app"
-done
-install -m 755 "$repo/distro/vm/senin-session" "$repo/distro/vm/senin-xclient" "$bins/"
-install -Dm 644 "$repo/wallpaper.jpg" "$root/usr/local/share/senin/wallpaper.jpg"
+bash "$repo/distro/common/desktop.sh" "$binary_dir" "$root" -s
+install -m 755 "$repo/distro/vm/senin-session" "$repo/distro/vm/senin-xclient" "$repo/distro/common/senin-dev" "$bins/"
+install -Dm 644 "$repo/wallpaper.png" "$root/usr/local/share/senin/wallpaper.png"
 install -Dm 644 "$repo/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 install -Dm 644 "$repo/distro/vm/greetd.toml" "$root/etc/greetd/config.toml"
 theme=$root/usr/share/plymouth/themes/senin

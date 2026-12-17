@@ -1,7 +1,7 @@
 use std::{
     os::fd::{AsFd, BorrowedFd},
     sync::mpsc::Receiver,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use senin_display::{Key, Modifiers, NamedKey, MAX_HEIGHT, MAX_WIDTH};
@@ -15,7 +15,7 @@ use x11rb::{
 
 use crate::{
     geometry::{Point, Rectangle, Size},
-    state::{ClipboardRequest, Desktop},
+    state::{ClipboardRequest, Desktop, ExternalCommand},
     Error,
 };
 
@@ -47,11 +47,13 @@ pub(crate) struct Host {
     modes: Option<modes::Modes>,
     input: Option<input::Devices>,
     gpu: Option<gpu::Renderer>,
-    brave_updates: Option<Receiver<compat::Windows>>,
+    window_updates: Option<Receiver<compat::Windows>>,
     clipboard: clipboard::Clipboard,
     keyboard_focus: bool,
+    switch_grab: bool,
+    tab_code: Option<u8>,
     shell_overlays: Vec<overlay::Overlay>,
-    edge_probe: Instant,
+    last_poll: SystemTime,
     pub frame_interval: Duration,
     pub refresh_hz: u16,
     presentation: Presentation,
@@ -114,6 +116,7 @@ impl Host {
                     .background_pixel(screen.black_pixel)
                     .event_mask(
                         EventMask::EXPOSURE
+                            | EventMask::VISIBILITY_CHANGE
                             | EventMask::STRUCTURE_NOTIFY
                             | EventMask::FOCUS_CHANGE
                             | EventMask::ENTER_WINDOW
@@ -207,27 +210,65 @@ impl Host {
             input: None,
             modes: session.then(modes::Modes::default),
             gpu,
-            brave_updates: None,
+            window_updates: None,
+            switch_grab: false,
+            tab_code: None,
             clipboard: clipboard::Clipboard::default(),
             keyboard_focus: false,
             shell_overlays: Vec::new(),
-            edge_probe: Instant::now(),
+            last_poll: SystemTime::now(),
             frame_interval: Duration::from_secs_f64(1.0 / DEFAULT_HZ),
             refresh_hz: 0,
             presentation: Presentation::default(),
             logical: size,
             size,
         };
-        host.refresh_keys()?;
         host.watch_outputs();
         host.refresh_output();
         if x11_apps {
-            host.brave_updates = Some(compat::start(window));
+            host.reserve_taskbar()?;
+            host.window_updates = Some(compat::start(window));
             if let Err(error) = host.clipboard.enable_x11(&host.connection, root) {
                 tracing::warn!(%error, "could not enable the X11 clipboard");
             }
         }
+        host.refresh_keys()?;
         Ok(host)
+    }
+
+    // Openbox expects the reserved edge in physical root coordinates.
+    fn reserve_taskbar(&self) -> Result<(), Error> {
+        let work = crate::shell::Shell::work_area(self.logical).map_output(self.logical, self.size);
+        let bottom = (self.size.h - work.size.h).max(0) as u32;
+        let strut = [
+            0,
+            0,
+            0,
+            bottom,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            (self.size.w - 1) as u32,
+        ];
+        for (name, count) in [("_NET_WM_STRUT", 4), ("_NET_WM_STRUT_PARTIAL", 12)] {
+            let atom = self
+                .connection
+                .intern_atom(false, name.as_bytes())?
+                .reply()?
+                .atom;
+            self.connection.change_property32(
+                PropMode::REPLACE,
+                self.window,
+                atom,
+                AtomEnum::CARDINAL,
+                &strut[..count],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn update_clipboard(&mut self, desktop: &mut Desktop, requests: Vec<ClipboardRequest>) {
@@ -352,10 +393,63 @@ impl Host {
             .reply()?;
         self.keysyms_per_code = usize::from(reply.keysyms_per_keycode);
         self.keysyms = reply.keysyms;
+        if self.window_updates.is_some() {
+            let code = self
+                .keysyms
+                .chunks(self.keysyms_per_code)
+                .position(|group| group.first() == Some(&0xff09))
+                .map(|index| self.min_keycode + index as u8);
+            if code != self.tab_code {
+                if let Some(old) = self.tab_code.take() {
+                    self.connection.ungrab_key(old, self.root, ModMask::ANY)?;
+                }
+                self.tab_code = code;
+                if let Some(tab) = code {
+                    // Openbox uses Super+Tab in the Senin session. Include Caps and Num Lock.
+                    for locks in [
+                        ModMask::default(),
+                        ModMask::LOCK,
+                        ModMask::M2,
+                        ModMask::LOCK | ModMask::M2,
+                    ] {
+                        for modifiers in [ModMask::M1, ModMask::M1 | ModMask::SHIFT] {
+                            if let Err(error) = self
+                                .connection
+                                .grab_key(
+                                    true,
+                                    self.root,
+                                    modifiers | locks,
+                                    tab,
+                                    GrabMode::ASYNC,
+                                    GrabMode::ASYNC,
+                                )?
+                                .check()
+                            {
+                                tracing::warn!(%error,"Alt+Tab unavailable for external windows");
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
     pub fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
+        // Wall time includes suspend on Linux. Repaint even if the driver sends
+        // no Expose event after restoring scanout.
+        let now = SystemTime::now();
+        let resumed = now
+            .duration_since(self.last_poll)
+            .is_ok_and(|gap| gap >= Duration::from_secs(2));
+        self.last_poll = now;
+        if resumed {
+            desktop.redraw = true;
+            if let Some(input) = &mut self.input {
+                input.changed = true;
+            }
+            self.refresh_keys()?;
+        }
         if self.modes.is_some() && desktop.input_shell().is_some() {
             let input = self.input.get_or_insert_with(input::Devices::default);
             if input.update(&self.connection, self.root, desktop) {
@@ -363,26 +457,16 @@ impl Host {
             }
         }
         if let Some(windows) = self
-            .brave_updates
+            .window_updates
             .as_ref()
             .and_then(|updates| updates.try_iter().last())
         {
-            desktop.set_brave_window(windows.brave);
-            desktop.set_external_windows(windows.above_desktop);
-        }
-        let now = Instant::now();
-        if desktop.external_dock_blocked() && now >= self.edge_probe {
-            self.edge_probe = now + Duration::from_millis(16);
-            let position = self.connection.query_pointer(self.root)?.reply()?;
-            desktop.set_external_pointer(
-                position
-                    .same_screen
-                    .then(|| self.logical_point(position.root_x, position.root_y)),
-            );
+            desktop.set_external_tasks(windows.tasks);
+            desktop.set_external_windows(windows.above_desktop, windows.fullscreen);
         }
         let mut motion: Option<Point> = None;
         let mut drained = false;
-        let mut output_changed = false;
+        let mut output_changed = resumed;
         for _ in 0..256 {
             let Some(event) = self.connection.poll_for_event()? else {
                 drained = true;
@@ -408,6 +492,12 @@ impl Host {
             }
             match event {
                 Event::Expose(_) => desktop.redraw = true,
+                Event::MapNotify(event) if event.window == self.window => desktop.redraw = true,
+                Event::VisibilityNotify(event)
+                    if event.window == self.window && event.state != Visibility::FULLY_OBSCURED =>
+                {
+                    desktop.redraw = true;
+                }
                 Event::ConfigureNotify(event) if event.window == self.window => {
                     self.size = output_size(event.width, event.height);
 
@@ -423,18 +513,30 @@ impl Host {
                 Event::DestroyNotify(event) if event.window == self.window => {
                     desktop.running = false
                 }
-                Event::FocusIn(event) if event.event == self.window => {
+                Event::FocusIn(event)
+                    if event.event == self.window
+                        && !matches!(event.mode, NotifyMode::GRAB | NotifyMode::UNGRAB)
+                        && event.detail != NotifyDetail::POINTER =>
+                {
+                    desktop.redraw = true;
                     self.keyboard_focus = true;
                     desktop.speech_active(true);
                 }
-                Event::FocusOut(event) if event.event == self.window => {
+                Event::FocusOut(event)
+                    if event.event == self.window
+                        && !matches!(event.mode, NotifyMode::GRAB | NotifyMode::UNGRAB)
+                        && event.detail != NotifyDetail::POINTER =>
+                {
                     self.keyboard_focus = false;
                     desktop.speech_active(false);
                     desktop.stop_recording();
                     desktop.leave();
                 }
+                // Mapping the switcher over the pointer can itself produce LeaveNotify.
                 Event::LeaveNotify(event)
-                    if event.mode != NotifyMode::GRAB && event.event == self.window =>
+                    if event.mode != NotifyMode::GRAB
+                        && event.event == self.window
+                        && !desktop.switching() =>
                 {
                     desktop.leave()
                 }
@@ -481,6 +583,11 @@ impl Host {
                 Event::KeyRelease(event) => {
                     if let Some(code) = event.detail.checked_sub(self.min_keycode) {
                         let offset = usize::from(code) * self.keysyms_per_code;
+                        if self.keysyms.get(offset) == Some(&0xffbf) {
+                            if let Some(greeter) = &mut desktop.greeter {
+                                desktop.redraw |= greeter.reveal(false);
+                            }
+                        }
                         if matches!(self.keysyms.get(offset), Some(0xffe9 | 0xffea)) {
                             desktop.finish_switch(true);
                         }
@@ -532,22 +639,57 @@ impl Host {
                 desktop.display_status.scale.max(100),
             );
             self.logical = (i32::from(w), i32::from(h)).into();
+            if self.window_updates.is_some() {
+                self.reserve_taskbar()?;
+            }
             desktop.resize(self.logical);
             self.refresh_output();
+        }
+        if self.window_updates.is_some() && desktop.switching() {
+            // The passive Tab grab ends when Tab goes up. Keep the switcher active
+            // until Alt is released, even when an external client owns the focus.
+            if !self.switch_grab {
+                self.switch_grab = self
+                    .connection
+                    .grab_keyboard(
+                        false,
+                        self.root,
+                        x11rb::CURRENT_TIME,
+                        GrabMode::ASYNC,
+                        GrabMode::ASYNC,
+                    )?
+                    .reply()?
+                    .status
+                    == GrabStatus::SUCCESS;
+            }
+            if !self.switch_grab
+                || !self
+                    .connection
+                    .query_pointer(self.root)?
+                    .reply()?
+                    .mask
+                    .contains(KeyButMask::MOD1)
+            {
+                desktop.finish_switch(true);
+            }
+        }
+        if self.switch_grab && !desktop.switching() {
+            self.connection.ungrab_keyboard(x11rb::CURRENT_TIME)?;
+            self.switch_grab = false;
         }
         if desktop.take_desktop_activation() {
             if let Err(error) = compat::focus(&self.connection, self.root, self.window) {
                 tracing::debug!(%error, "could not focus the native desktop");
             }
         }
-        if let Some(window) = desktop.take_brave_activation() {
-            if let Err(error) = compat::focus(&self.connection, self.root, window) {
-                tracing::debug!(%error, "could not focus the X11 browser");
-            }
-        }
-        if let Some(window) = desktop.take_brave_close() {
-            if let Err(error) = compat::close(&self.connection, self.root, window) {
-                tracing::debug!(%error, "could not close the X11 browser window");
+        for command in desktop.external_commands() {
+            let result = match command {
+                ExternalCommand::Focus(id) => compat::focus(&self.connection, self.root, id),
+                ExternalCommand::Minimize(id) => compat::minimize(&self.connection, self.root, id),
+                ExternalCommand::Close(id) => compat::close(&self.connection, self.root, id),
+            };
+            if let Err(error) = result {
+                tracing::debug!(%error,"X11 window request failed");
             }
         }
         Ok(drained && !output_changed)

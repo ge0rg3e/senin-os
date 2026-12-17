@@ -5,18 +5,33 @@ use std::{
 
 use super::{Action, App};
 
-pub(super) const TILE_SIZE: i32 = 40;
+pub(crate) const TILE_SIZE: i32 = 40;
 pub(super) const STATUS_SIZE: i32 = 20;
 pub(super) const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.bgra"));
 
-pub(super) fn tile<'a>(action: &Action, brave: Option<&'a [u8]>) -> Option<&'a [u8]> {
+pub(super) fn start_logo(light: bool) -> &'static [u8] {
+    if !light {
+        return LOGO;
+    }
+    static DARK: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    DARK.get_or_init(|| {
+        let mut pixels = LOGO.to_vec();
+        for pixel in pixels.chunks_exact_mut(4) {
+            let alpha = pixel[3];
+            pixel[..3].fill(alpha / 8);
+        }
+        pixels
+    })
+}
+
+pub(super) fn tile<'a>(action: &Action, browser: Option<&'a [u8]>) -> Option<&'a [u8]> {
     Some(match action {
         Action::App(app) | Action::DockApp(app) => match app {
             App::Files => include_bytes!(concat!(env!("OUT_DIR"), "/files.bgra")),
             App::Terminal => include_bytes!(concat!(env!("OUT_DIR"), "/terminal.bgra")),
             App::Editor => include_bytes!(concat!(env!("OUT_DIR"), "/editor.bgra")),
             App::Media => include_bytes!(concat!(env!("OUT_DIR"), "/media.bgra")),
-            App::BraveOrigin => return brave,
+            App::Browser => return browser,
             App::Settings => include_bytes!(concat!(env!("OUT_DIR"), "/settings.bgra")),
         },
         _ => return None,
@@ -109,6 +124,27 @@ pub(super) fn status_icon(name: &str) -> Option<Vec<u8>> {
     None
 }
 
+pub(super) fn task_icon(pixels: &mut [u8], width: i32, x: i32, y: i32, image: &[u8]) {
+    let size = TILE_SIZE as u32;
+    let Some(source) = tiny_skia::PixmapRef::from_bytes(image, size, size) else {
+        return;
+    };
+    let mut scaled = tiny_skia::Pixmap::new(26, 26).unwrap();
+    let scale = 26.0 / size as f32;
+    scaled.draw_pixmap(
+        0,
+        0,
+        source,
+        &tiny_skia::PixmapPaint {
+            quality: tiny_skia::FilterQuality::Bilinear,
+            ..Default::default()
+        },
+        tiny_skia::Transform::from_scale(scale, scale),
+        None,
+    );
+    draw(pixels, width, x, y, 26, scaled.data());
+}
+
 pub(super) fn draw(pixels: &mut [u8], width: i32, x: i32, y: i32, size: i32, image: &[u8]) {
     let row_width = size as usize * 4;
     for (row, source) in image.chunks_exact(row_width).enumerate() {
@@ -121,4 +157,32 @@ pub(super) fn draw(pixels: &mut [u8], width: i32, x: i32, y: i32, size: i32, ima
             }
         }
     }
+}
+
+pub(crate) fn argb_icon(width: i32, height: i32, data: &[u8], size: i32) -> Option<Vec<u8>> {
+    if !(1..=512).contains(&width)
+        || !(1..=512).contains(&height)
+        || data.len() != (width * height * 4) as usize
+    {
+        return None;
+    }
+    let mut pixels = vec![0; (size * size * 4) as usize];
+    let extent = width.max(height);
+    for y in 0..size {
+        for x in 0..size {
+            let sx = (2 * x + 1) * extent / (2 * size) - (extent - width) / 2;
+            let sy = (2 * y + 1) * extent / (2 * size) - (extent - height) / 2;
+            if !(0..width).contains(&sx) || !(0..height).contains(&sy) {
+                continue;
+            }
+            let src = ((sy * width + sx) * 4) as usize;
+            let dst = ((y * size + x) * 4) as usize;
+            let alpha = data[src];
+            pixels[dst + 3] = alpha;
+            for c in 0..3 {
+                pixels[dst + c] = (u16::from(data[src + 3 - c]) * u16::from(alpha) / 255) as u8;
+            }
+        }
+    }
+    Some(pixels)
 }

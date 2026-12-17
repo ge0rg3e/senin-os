@@ -133,6 +133,16 @@ fn input(greeter: &mut Greeter, bytes: &[u8], pending: &mut Zeroizing<Vec<u8>>) 
         };
         pending.zeroize();
         let key = match ch {
+            Some('\x01') => {
+                greeter.key(
+                    Key::Text('a'),
+                    Modifiers {
+                        ctrl: true,
+                        ..Default::default()
+                    },
+                );
+                continue;
+            }
             Some('\n' | '\r') => Key::Named(NamedKey::Enter),
             Some('\x08' | '\x7f') => Key::Named(NamedKey::Backspace),
             Some('\x1b' | '\x15') => Key::Named(NamedKey::Escape),
@@ -184,6 +194,16 @@ pub(crate) fn run(interactive: bool) -> Result<(), Error> {
     let mut buffer = None;
     let mut pointer = Point::from((-1, -1));
     let mut down = false;
+    let mut reveal_held = false;
+    let setup = connection.setup();
+    let keys = connection
+        .get_keyboard_mapping(setup.min_keycode, setup.max_keycode - setup.min_keycode + 1)?
+        .reply()?;
+    let reveal_code = keys
+        .keysyms
+        .chunks(usize::from(keys.keysyms_per_keycode).max(1))
+        .position(|group| group.first() == Some(&0xffbf))
+        .map(|index| index + usize::from(setup.min_keycode));
     let mut show_pointer = false;
     let mut dirty = true;
     let mut pending = Zeroizing::new(Vec::with_capacity(4));
@@ -208,17 +228,25 @@ pub(crate) fn run(interactive: bool) -> Result<(), Error> {
         dirty |= changed;
         let previous = pointer;
         if interactive {
+            if let Some(code) = reveal_code {
+                let state = connection.query_keymap()?.reply()?;
+                let held = state.keys[code / 8] & (1 << (code % 8)) != 0;
+                if held != reveal_held {
+                    dirty |= greeter.reveal(held);
+                    reveal_held = held;
+                }
+            }
             let query = connection.query_pointer(window)?.reply()?;
             let next = (i32::from(query.win_x), i32::from(query.win_y)).into();
             let pressed = query.mask.contains(KeyButMask::BUTTON1);
             if pressed != down {
-                greeter.button(size, next, pressed);
+                greeter.button(&font, size, next, pressed);
                 down = pressed;
                 dirty = true;
             }
             if next != pointer {
                 show_pointer = pointer.x >= 0;
-                dirty |= greeter.hover_changed(size, pointer, next);
+                dirty |= greeter.hover_changed(&font, size, pointer, next);
                 pointer = next;
             }
             if activity.elapsed() > Duration::from_secs(30) && !greeter.answer.is_empty() {

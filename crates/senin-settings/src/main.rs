@@ -1,4 +1,5 @@
 mod frame;
+mod select;
 mod services;
 mod view;
 
@@ -23,6 +24,7 @@ enum Change {
     #[default]
     Instant,
     Page,
+    Menu,
     Setting(Setting),
 }
 
@@ -57,18 +59,10 @@ impl Account {
             home: env::var("HOME").unwrap_or_default(),
         }
     }
-
-    fn initials(&self) -> String {
-        self.name
-            .split_whitespace()
-            .take(2)
-            .filter_map(|word| word.chars().next())
-            .flat_map(char::to_uppercase)
-            .collect()
-    }
 }
 
 struct App {
+    menu: Option<select::Menu>,
     services: services::Services,
     account: Account,
     page: Page,
@@ -88,6 +82,14 @@ struct App {
 
 impl App {
     fn spoken_focus(&self) -> String {
+        if let Some(label) = self
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.view.selected_label())
+        {
+            return label.into();
+        }
+
         match self.focus {
             Some(Target::Search) => format!("Search. {} results", self.pages().len()),
             Some(Target::Clear) => "Clear search".into(),
@@ -116,7 +118,20 @@ impl App {
                     Setting::HideDesktopItems => "Show desktop items",
                     Setting::Clock24Hour => "24 hour clock",
                     Setting::KeepDock => "Keep dock visible",
-                    Setting::LargeText => "Larger text",
+                    Setting::LargeText => match value {
+                        Some(0) => "100%",
+                        Some(1) => "110%",
+                        Some(2) => "90%",
+                        _ => "Larger text",
+                    },
+                    Setting::DisableShadows => "Window shadows",
+                    Setting::Compact => {
+                        if value == Some(1) {
+                            "Compact"
+                        } else {
+                            "Standard"
+                        }
+                    }
                     Setting::ScreenReader => "Screen reader",
                     Setting::HighContrast => "High contrast",
                     Setting::OpaquePanels => "Opaque panels",
@@ -124,13 +139,15 @@ impl App {
                     Setting::NaturalScroll => "Natural scrolling",
                     Setting::KeyRepeat => "Key repeat",
                     Setting::TapToClick => "Tap to click",
-                    Setting::DateFormat => {
-                        ["United States", "Romania", "United Kingdom", "ISO date"]
-                            [value.unwrap_or(0) as usize]
-                    }
-                    Setting::Accent => {
-                        ["Blue", "Purple", "Pink", "Orange", "Green"][value.unwrap_or(0) as usize]
-                    }
+                    Setting::DateFormat => [
+                        "United States",
+                        "Romania",
+                        "United Kingdom",
+                        "ISO date",
+                        "Short date",
+                    ][value.unwrap_or(0) as usize],
+                    Setting::Accent => ["Amber", "Mint", "Blue", "Purple", "Rose", "Silver"]
+                        [value.unwrap_or(0) as usize],
                     Setting::LightTheme => {
                         if value == Some(1) {
                             "Light theme"
@@ -143,36 +160,20 @@ impl App {
                 let state = match value {
                     Some(v) if current == v => "Selected",
                     Some(_) => "Not selected",
-                    None if (current != 0) != (setting == Setting::HideDesktopItems) => "On",
+                    None if (current != 0)
+                        != (matches!(
+                            setting,
+                            Setting::HideDesktopItems | Setting::DisableShadows
+                        )) =>
+                    {
+                        "On"
+                    }
                     None => "Off",
                 };
                 format!("{name}. {state}")
             }
-            Some(Target::Step(setting, up)) => {
-                let value = self.settings.get(setting);
-                let control = match setting {
-                    Setting::Layout => format!(
-                        "Keyboard layout. {}",
-                        senin_display::LAYOUTS[value as usize].0
-                    ),
-                    Setting::PointerSpeed => format!("Pointer speed. {value} of 10"),
-                    _ => {
-                        let (_, name, key) = Setting::SHORTCUTS
-                            .iter()
-                            .find(|(s, _, _)| *s == setting)
-                            .unwrap();
-                        let (shift, alt) = setting.shortcut_modifiers(value);
-                        let modifier = if shift {
-                            "Shift"
-                        } else if alt {
-                            "Alt"
-                        } else {
-                            ""
-                        };
-                        format!("{name}. Super {modifier} {key}")
-                    }
-                };
-                format!("{control}. {}", if up { "Next" } else { "Previous" })
+            Some(Target::Select(choice)) => {
+                format!("Choose {}", choice.label(choice.current(self)))
             }
             Some(Target::Display(mode)) => {
                 use senin_display::DisplayAction::*;
@@ -184,6 +185,7 @@ impl App {
                     Keep => "Keep changes",
                     Revert => "Revert changes",
                     ScaleDown => "Decrease scale",
+                    Select { .. } => "Display mode",
                     ScaleUp => "Increase scale",
                 }
                 .into()
@@ -195,6 +197,7 @@ impl App {
     fn new() -> Self {
         Self {
             services: Default::default(),
+            menu: None,
             account: Account::current(),
             page: Page::Appearance,
             query: String::new(),
@@ -288,29 +291,19 @@ impl App {
                 }
                 self.show(page);
             }
-            Target::Step(key, up) if self.settings.available => {
-                let current = self.settings.get(key);
-                let value = if Setting::SHORTCUTS.iter().any(|(s, _, _)| *s == key) {
-                    (current + if up { 1 } else { 2 }) % 3
-                } else if key == Setting::Layout {
-                    let n = senin_display::LAYOUTS.len() as u8;
-                    (current + if up { 1 } else { n - 1 }) % n
-                } else if up {
-                    current.saturating_add(1).min(10)
-                } else {
-                    current.saturating_sub(1)
-                };
-                if current != value {
-                    senin_display::change_setting(stream, key, value)?;
-                }
+            Target::Select(choice) if self.settings.available => {
                 self.focus = Some(target);
+                self.change = Change::Menu;
+                self.menu = self
+                    .config
+                    .and_then(|config| choice.open(self, &Layout::new(self, config)));
             }
             Target::Display(action) if self.settings.available => {
                 action.send(stream)?;
                 self.focus = Some(target);
             }
             Target::Value(setting, value) if self.settings.available => {
-                let value = value.unwrap_or_else(|| 1 - self.settings.get(setting));
+                let value = value.unwrap_or_else(|| u8::from(self.settings.get(setting) == 0));
                 if self.settings.get(setting) != value {
                     self.animated_setting = (pointer
                         && !matches!(setting, Setting::Layout | Setting::PointerSpeed))
@@ -440,11 +433,7 @@ impl App {
     fn reveal_focused(&mut self, layout: &Layout) {
         if let Some(Target::Page(page)) = self.focus {
             let pages = self.pages();
-            if let Some(index) = pages
-                .iter()
-                .filter(|&&page| page != Page::Account)
-                .position(|&item| item == page)
-            {
+            if let Some(index) = pages.iter().position(|&item| item == page) {
                 self.scroll = self
                     .scroll
                     .min(index)
@@ -455,6 +444,7 @@ impl App {
 
     fn input(&mut self, stream: &mut UnixStream, event: Event) -> io::Result<bool> {
         if let Event::Configure(config) = event {
+            self.menu = None;
             self.config = Some(config);
             self.pressed = None;
             self.change = Change::Instant;
@@ -477,6 +467,9 @@ impl App {
                         .then_some(Target::Display(senin_display::DisplayAction::Revert));
                 }
             }
+            if self.settings != settings {
+                self.menu = None;
+            }
             self.settings = settings;
             self.settings_loaded = true;
             return Ok(true);
@@ -489,6 +482,53 @@ impl App {
         let old_hover = layout.hover(self, self.pointer);
         if let Event::Motion { x, y } | Event::Button { x, y, .. } = event {
             self.pointer = (x as f32, y as f32);
+        }
+        if matches!(event, Event::Focus(false)) {
+            self.menu = None;
+        }
+        if let Some(menu) = &mut self.menu {
+            use senin_ui::MenuInput;
+            let bounds = menu.bounds;
+            let result = match event {
+                Event::Motion { .. } => {
+                    return Ok(
+                        bounds.contains(self.pointer) && menu.view.hover(bounds, self.pointer)
+                    )
+                }
+                Event::Scroll { lines } => {
+                    return Ok(menu.view.scroll(bounds, lines.saturating_neg()))
+                }
+                Event::Button { pressed: true, .. } => menu.view.click(bounds, self.pointer),
+                Event::Key {
+                    key: Key::Named(NamedKey::Tab),
+                    ..
+                } => MenuInput::Dismiss,
+                Event::Key { key, .. } => menu.view.key(key),
+                _ => return Ok(false),
+            };
+            if matches!(result, MenuInput::Dismiss | MenuInput::Activate(_)) {
+                self.change = Change::Menu;
+            }
+            match result {
+                MenuInput::Ignored => return Ok(false),
+                MenuInput::Updated => menu.view.reveal_selected(bounds),
+                MenuInput::Dismiss => self.menu = None,
+                MenuInput::Activate(value) => {
+                    self.menu = None;
+                    if let Some(Target::Select(choice)) = self.focus {
+                        if choice.current(self) != value {
+                            match value {
+                                select::Value::Input(key, n) => {
+                                    senin_display::change_setting(stream, key, n)?
+                                }
+                                select::Value::Display(mode) => mode.send(stream)?,
+                                select::Value::Volume(i, n) => self.services.set_volume(i, n as u8),
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(true);
         }
         let hover_changed = old_hover != layout.hover(self, self.pointer);
         let window_input = self
@@ -552,7 +592,7 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
-    senin_display::hello_accessible(&mut stream)?;
+    senin_display::hello_appearance(&mut stream)?;
     let mut speech = senin_display::FocusLabel::default();
     senin_display::title(&mut stream, "Settings")?;
     let mut reader = stream.try_clone()?;
@@ -588,7 +628,13 @@ fn main() -> Result<(), Error> {
         let mut dirty = app.services.poll();
         if dirty {
             app.pressed = None;
-            app.focus = Some(Target::Page(app.page));
+            // A service refresh can finish while the user is typing in Search.
+            if matches!(
+                app.focus,
+                Some(Target::Service(_) | Target::Choose(_) | Target::Next(_))
+            ) {
+                app.focus = Some(Target::Page(app.page));
+            }
         }
         for event in first.into_iter().chain(events.try_iter()).take(32) {
             match event {

@@ -2,6 +2,8 @@ alsa-utils
 adduser
 passwd
 ca-certificates
+curl
+openssl
 cryptsetup-initramfs
 dbus-user-session
 espeak-ng

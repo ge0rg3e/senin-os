@@ -5,7 +5,7 @@ use senin_display::{Configure, DisplayAction as Mode, Region, Setting};
 use senin_ui::{Area, Canvas, Fonts};
 use tiny_skia::Pixmap;
 
-use crate::App;
+use crate::{select::Choice, App};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
@@ -16,6 +16,7 @@ pub(super) enum Page {
     Displays,
     Input,
     Shortcuts,
+    Sound,
     Bluetooth,
     Printers,
     Defaults,
@@ -25,26 +26,32 @@ pub(super) enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 13] = [
-        Self::Account,
+    pub const ALL: [Self; 14] = [
         Self::General,
         Self::Appearance,
         Self::Desktop,
         Self::Displays,
         Self::Input,
+        Self::Bluetooth,
+        Self::Sound,
+        Self::Region,
+        Self::Users,
         Self::Shortcuts,
+        Self::Account,
         Self::Printers,
         Self::Defaults,
         Self::Storage,
-        Self::Bluetooth,
-        Self::Region,
-        Self::Users,
     ];
 
     pub fn service(self) -> bool {
         matches!(
             self,
-            Self::Bluetooth | Self::Printers | Self::Defaults | Self::Storage | Self::Users
+            Self::Sound
+                | Self::Bluetooth
+                | Self::Printers
+                | Self::Defaults
+                | Self::Storage
+                | Self::Users
         )
     }
 
@@ -53,10 +60,11 @@ impl Page {
             Self::Account => "Account",
             Self::General => "General",
             Self::Appearance => "Appearance",
-            Self::Desktop => "Desktop & Dock",
+            Self::Desktop => "Desktop & Taskbar",
             Self::Displays => "Displays",
             Self::Input => "Keyboard & Mouse",
             Self::Shortcuts => "Keyboard Shortcuts",
+            Self::Sound => "Sound",
             Self::Bluetooth => "Bluetooth",
             Self::Printers => "Printers",
             Self::Defaults => "Default Apps",
@@ -71,8 +79,8 @@ impl Page {
             Self::Account => "profile user username local account home",
             Self::General => "contrast opaque transparency accessibility large text font size screen reader speech voice",
             Self::Appearance => "theme dark light reduced motion animations accent color",
-            Self::Desktop => "desktop icons dock clock time",
-            Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
+            Self::Desktop => "desktop icons taskbar clock time",
+            Self::Sound=>"sound speaker volume audio microphone mute output",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",
             Self::Defaults=>"default browser email applications pdf",
             Self::Storage=>"storage usb mount unmount eject removable drives",
@@ -92,7 +100,7 @@ pub(super) enum Target {
     Page(Page),
     Value(Setting, Option<u8>),
     Display(Mode),
-    Step(Setting, bool),
+    Select(Choice),
     Service(Option<usize>),
     Choose(usize),
     Next(bool),
@@ -100,7 +108,7 @@ pub(super) enum Target {
 
 pub(super) struct Layout {
     pub width: f32,
-    height: f32,
+    pub height: f32,
     pub side: f32,
     search: Area,
     clear: Area,
@@ -114,7 +122,7 @@ pub(super) struct Layout {
 }
 
 fn theme_chip_width(card_width: f32) -> f32 {
-    (card_width * 0.17).clamp(31.0, 58.0)
+    ((card_width - 20.) / 2.).clamp(31., 128.)
 }
 
 impl Layout {
@@ -125,27 +133,31 @@ impl Layout {
     pub fn new(app: &App, config: Configure) -> Self {
         let width = config.width as f32;
         let height = config.height as f32;
-        let side = (width * 0.34).clamp(128.0, 216.0).min(width * 0.5);
-        let search = Area::new(10.0, 34.0, side - 20.0, 31.0);
+        let side = (width * 0.34).clamp(128.0, 194.0).min(width * 0.5);
+        let search = Area::new(12.0, 57.0, side - 23.0, 31.0);
         let clear = Area::new(side - 33.0, search.y, 23.0, search.h);
         let pages = app.pages();
         let mut nav = Vec::new();
-        if pages.contains(&Page::Account) {
-            nav.push((Page::Account, Area::new(9.0, 71.0, side - 16.0, 50.0)));
-        }
-        let pages: Vec<_> = pages
-            .into_iter()
-            .filter(|&page| page != Page::Account)
-            .collect();
-        let rows = ((height - 130.0) / 34.0).floor().max(0.0) as usize;
+        let pitch = if app.settings.get(Setting::Compact) != 0 {
+            30.
+        } else {
+            34.
+        };
+        let rows = (((height - 101.) / pitch).floor().max(0.) as usize).min(
+            if app.query.is_empty() && height < 594. {
+                9
+            } else {
+                pages.len()
+            },
+        );
         let max_scroll = pages.len().saturating_sub(rows);
-        let mut y = 130.0;
+        let mut y = 103.;
         for &page in pages.iter().skip(app.scroll.min(max_scroll)).take(rows) {
-            nav.push((page, Area::new(9.0, y, side - 16.0, 32.0)));
-            y += 34.0;
+            nav.push((page, Area::new(11., y, side - 21., pitch - 2.)));
+            y += pitch;
         }
-        let inset = if width >= 600.0 { 26.0 } else { 14.0 };
-        let x = side + inset;
+        let inset = if width >= 600.0 { 25.0 } else { 14.0 };
+        let x = side + inset + 1.;
         let w = width - x - inset;
         let input = app.settings.input.unwrap_or_default();
         let count = if input.supports(Setting::TapToClick) {
@@ -153,35 +165,65 @@ impl Layout {
         } else {
             4
         };
-        let row_height = ((height - 94.0) / count as f32).clamp(38.0, 56.0);
+        let rows_in_card = if app.page == Page::Region { 6 } else { count };
+        let row_height = ((height - 115.) / rows_in_card as f32).clamp(38., 56.);
         let panel = panel::Panel::new(app, w, height);
         let h = match app.page {
-            Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
-                panel.height()
-            }
-            Page::Region => 5. * row_height,
+            Page::Sound
+            | Page::Bluetooth
+            | Page::Printers
+            | Page::Defaults
+            | Page::Storage
+            | Page::Users => panel.height(),
+            Page::Region => 6. * row_height,
             Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
             Page::Appearance => 181.0,
-            Page::Account => 165.0,
+            Page::Account => 186.,
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
             Page::Displays => 156.0,
-            Page::Desktop => 171.,
+            Page::Desktop => 114.,
             Page::General => 228.0,
         };
-        let card = Area::new(x, 63.0, w, h);
+        let card = Area::new(
+            x,
+            if app.page == Page::Appearance {
+                63.
+            } else {
+                94.
+            },
+            w,
+            h,
+        );
+        let select = |choice: Choice, top: f32, height: f32| {
+            let width = (w * 0.49).min(188.);
+            (
+                Target::Select(choice),
+                Area::new(
+                    x + w - width - 12.,
+                    card.y + top + (height - 32.) * 0.5,
+                    width,
+                    32.,
+                ),
+            )
+        };
         let mut controls = Vec::new();
         if app.settings.available {
             let mut toggle = |setting, top, height| {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
             };
             match app.page {
-                Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
+                Page::Sound
+                | Page::Bluetooth
+                | Page::Printers
+                | Page::Defaults
+                | Page::Storage
+                | Page::Users => {
                     panel.controls(app, card, &mut controls);
                 }
                 Page::Region => {
                     toggle(Setting::Clock24Hour, card.y, row_height);
-                    for i in 0..4 {
+                    for i in 0..5 {
                         controls.push((
                             Target::Value(Setting::DateFormat, Some(i)),
                             Area::new(x, card.y + f32::from(i + 1) * row_height, w, row_height),
@@ -190,17 +232,11 @@ impl Layout {
                 }
                 Page::Shortcuts => {
                     for (i, (key, _, _)) in Setting::SHORTCUTS.into_iter().enumerate() {
-                        for (idx, up) in [false, true].into_iter().enumerate() {
-                            controls.push((
-                                Target::Step(key, up),
-                                Area::new(
-                                    x + w - 85. + idx as f32 * 38.,
-                                    63. + i as f32 * row_height + (row_height - 28.) * 0.5,
-                                    32.,
-                                    28.,
-                                ),
-                            ));
-                        }
+                        controls.push(select(
+                            Choice::Input(key),
+                            i as f32 * row_height,
+                            row_height,
+                        ));
                     }
                 }
                 Page::Input => {
@@ -208,24 +244,13 @@ impl Layout {
                         if !input.supports(key) {
                             continue;
                         }
-                        let y = 63.0 + i as f32 * row_height;
+                        let y = card.y + i as f32 * row_height;
                         if matches!(key, Setting::Layout | Setting::PointerSpeed) {
-                            for (idx, up) in [false, true].into_iter().enumerate() {
-                                if key == Setting::PointerSpeed
-                                    && input.get(key) == if up { 10 } else { 0 }
-                                {
-                                    continue;
-                                }
-                                controls.push((
-                                    Target::Step(key, up),
-                                    Area::new(
-                                        x + w - 85.0 + idx as f32 * 38.0,
-                                        y + (row_height - 28.0) * 0.5,
-                                        32.0,
-                                        28.0,
-                                    ),
-                                ));
-                            }
+                            controls.push(select(
+                                Choice::Input(key),
+                                i as f32 * row_height,
+                                row_height,
+                            ));
                         } else {
                             controls
                                 .push((Target::Value(key, None), Area::new(x, y, w, row_height)));
@@ -233,35 +258,53 @@ impl Layout {
                     }
                 }
                 Page::Appearance => {
-                    toggle(Setting::ReducedMotion, 141.0, 57.0);
-                    let spacing = (w / 8.).clamp(20., 32.);
-                    for value in 0..5 {
-                        let left = x + w - 12. - spacing * f32::from(5 - value);
+                    let scale = ((height - 56.) / 471.).clamp(0.55, 1.);
+                    let cy = |v: f32| 56. + (v - 56.) * scale;
+                    toggle(Setting::DisableShadows, cy(414.), 44. * scale);
+                    toggle(Setting::ReducedMotion, cy(458.), 44. * scale);
+                    let spacing = (w / 9.).clamp(16., 29.);
+                    for value in 0..6 {
+                        let left = x + w + 5. - spacing * f32::from(6 - value);
                         controls.push((
                             Target::Value(Setting::Accent, Some(value)),
-                            Area::new(left, 205., spacing, 32.),
+                            Area::new(left, cy(211.) - 14., spacing, 28.),
                         ));
                     }
                     let chip = theme_chip_width(w);
-                    let dark = x + w - 15.0 - chip;
-                    let light = dark - chip - 10.0;
-                    for (left, value) in [(light, 1), (dark, 0)] {
+                    for (left, value) in [(x + 1., 1), (x + chip + 19., 0)] {
                         controls.push((
                             Target::Value(Setting::LightTheme, Some(value)),
-                            Area::new(left, 74.0, chip, 54.0),
+                            Area::new(left, cy(96.), chip, 94. * scale),
                         ));
+                    }
+                    for (key, values, y, width) in [
+                        (Setting::Compact, &[1, 0][..], 301., 159.),
+                        (Setting::LargeText, &[2, 0, 1][..], 346., 168_f32),
+                    ] {
+                        let width = width.min(w * 0.66);
+                        let step = (width - 8.) / values.len() as f32;
+                        for (i, &value) in values.iter().enumerate() {
+                            controls.push((
+                                Target::Value(key, Some(value)),
+                                Area::new(
+                                    x + w - width + 4. + i as f32 * step,
+                                    cy(y) - 12.5 * scale,
+                                    step,
+                                    25. * scale,
+                                ),
+                            ));
+                        }
                     }
                 }
                 Page::General => {
-                    toggle(Setting::OpaquePanels, 63.0, 57.0);
-                    toggle(Setting::HighContrast, 120.0, 57.0);
-                    toggle(Setting::LargeText, 177., 57.);
-                    toggle(Setting::ScreenReader, 234., 57.);
+                    toggle(Setting::OpaquePanels, card.y, 57.0);
+                    toggle(Setting::HighContrast, card.y + 57., 57.0);
+                    toggle(Setting::LargeText, card.y + 114., 57.);
+                    toggle(Setting::ScreenReader, card.y + 171., 57.);
                 }
                 Page::Desktop => {
-                    toggle(Setting::HideDesktopItems, 63.0, 57.0);
-                    toggle(Setting::Clock24Hour, 120.0, 57.0);
-                    toggle(Setting::KeepDock, 177., 57.);
+                    toggle(Setting::HideDesktopItems, card.y, 57.0);
+                    toggle(Setting::Clock24Hour, card.y + 57., 57.0);
                 }
                 Page::Displays => {
                     let display = app.settings.display;
@@ -272,33 +315,32 @@ impl Layout {
                                 Target::Display(action),
                                 Area::new(
                                     x + w - 15.0 - 2.0 * bw - 6.0 + idx as f32 * (bw + 6.0),
-                                    243.0,
+                                    card.y + 180.,
                                     bw,
                                     28.0,
                                 ),
                             ));
                         }
                     } else {
-                        for (enabled, y, actions) in [
-                            (display.resolution, 75.0, [Mode::Smaller, Mode::Larger]),
-                            (display.refresh, 127.0, [Mode::Slower, Mode::Faster]),
-                            (display.scale > 0, 179.0, [Mode::ScaleDown, Mode::ScaleUp]),
+                        for (enabled, top, choice) in [
+                            (display.resolution, 0., Choice::Resolution),
+                            (display.refresh, 52., Choice::Rate),
+                            (display.scale > 0, 104., Choice::Scale),
                         ] {
                             if enabled {
-                                for (i, action) in actions.into_iter().enumerate() {
-                                    if !app.settings.can_scale(action) {
-                                        continue;
-                                    }
-                                    controls.push((
-                                        Target::Display(action),
-                                        Area::new(x + w - 85.0 + i as f32 * 38.0, y, 32.0, 28.0),
-                                    ));
-                                }
+                                controls.push(select(choice, top, 52.));
                             }
                         }
                     }
                 }
                 Page::Account => {}
+            }
+        }
+        if app.page != Page::Appearance {
+            for (target, area) in &mut controls {
+                if matches!(target, Target::Value(_, None)) {
+                    area.w -= 14.;
+                }
             }
         }
         Self {
@@ -318,7 +360,7 @@ impl Layout {
     }
 
     pub fn titlebar(&self) -> Area {
-        Area::new(0.0, 0.0, self.width, 33.0)
+        Area::new(0.0, 0.0, self.width, 56.0)
     }
 
     pub fn pane_region(&self) -> Region {
@@ -328,7 +370,7 @@ impl Layout {
             x,
             y,
             width: ((self.card.x + self.card.w).ceil().min(self.width) as u16).saturating_sub(x),
-            height: (self.height.min(256.0) as u16).saturating_sub(y),
+            height: (self.height as u16).saturating_sub(y),
         }
     }
 
@@ -339,7 +381,7 @@ impl Layout {
             .find(|(target, _)| matches!(target, Target::Value(item, _) if *item == setting))?;
         let (x, y, width, height) = match target {
             Target::Value(_, None) => (
-                row.x + row.w - 56.0,
+                row.x + row.w - 39.0,
                 row.y + (row.h - 23.0) * 0.5 - 1.0,
                 41.0,
                 25.0,
@@ -381,7 +423,7 @@ impl Layout {
                     | Target::Choose(_)
                     | Target::Next(_)
                     | Target::Display(_)
-                    | Target::Step(..)
+                    | Target::Select(_)
             ) || Some(*target) == app.pressed
                 || Some(*target) == app.focus
         })
@@ -447,17 +489,12 @@ impl Switch {
 }
 
 fn switch_track(row: Area) -> Area {
-    Area::new(
-        row.x + row.w - 55.0,
-        row.y + (row.h - 23.0) * 0.5,
-        39.0,
-        23.0,
-    )
+    Area::new(row.x + row.w - 34.0, row.y + (row.h - 19.) * 0.5, 34., 19.)
 }
 
 fn switch_position(setting: Setting, value: u8) -> f32 {
     f32::from(u8::from(
-        (value != 0) != (setting == Setting::HideDesktopItems),
+        (value != 0) != (matches!(setting, Setting::HideDesktopItems | Setting::DisableShadows)),
     ))
 }
 
@@ -466,8 +503,9 @@ fn paint_switch(canvas: &mut Canvas<'_>, track: Area, off: u32, on: u32, positio
     if position > 0.0 {
         canvas.fill_alpha(track, 11.5, on, (position * 255.0).round() as u8);
     }
-    let knob = Area::new(track.x + 2.0 + 15.0 * position, track.y + 1.5, 20.0, 20.0);
-    canvas.fill(knob, 10.0, 0xf9f9fa);
+    canvas.outline_alpha(track, 10., if position > 0.5 { on } else { 0xaaaaaa }, 240);
+    let knob = Area::new(track.x + 4. + 15. * position, track.y + 4., 11., 11.);
+    canvas.fill(knob, 6., if position > 0.5 { 0x232426 } else { 0xb3b4b6 });
 }
 
 impl Palette {
@@ -490,17 +528,17 @@ impl Palette {
             }
         } else {
             Self {
-                main: 0x171717,
-                side: 0x141414,
-                card: 0x1f1f1f,
-                field: 0x242424,
-                hover: 0x252525,
-                selected: 0x2b2b2b,
-                line: 0x292929,
+                main: senin_ui::BG,
+                side: senin_ui::SIDE,
+                card: senin_ui::BAR,
+                field: senin_ui::WELL,
+                hover: senin_ui::HOVER,
+                selected: senin_ui::SELECT,
+                line: senin_ui::LINE,
                 text: 0xeaeaea,
                 muted: 0xa6a6a6,
                 blue,
-                off: 0x37373b,
+                off: senin_ui::BG,
             }
         }
     }
@@ -510,7 +548,7 @@ pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -
     let palette = Palette::new(app.settings);
     let (width, height) = (pixels.width(), pixels.height());
     let mut canvas = Canvas::new(pixels, 1.0, fonts);
-    canvas.set_large_text(app.settings.get(Setting::LargeText) != 0);
+    canvas.set_text_size(app.settings.get(Setting::LargeText));
     canvas.fill(
         Area::new(0.0, 0.0, layout.width, layout.height),
         0.0,
@@ -521,10 +559,28 @@ pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -
         0.0,
         palette.side,
     );
+    canvas.fill(Area::new(layout.side, 0., 1., layout.height), 0., 0x343537);
+    canvas.text(
+        Area::new(49., 0., layout.side - 52., 56.),
+        "Settings",
+        14.,
+        palette.text,
+        true,
+        false,
+    );
     let hover = layout.hover(app, app.pointer);
     sidebar(&mut canvas, app, layout, &palette, hover);
     pane(&mut canvas, app, layout, &palette, hover);
-    app.chrome.paint(canvas.pixels.data_mut(), width, height);
+    app.chrome.paint(
+        canvas.pixels.data_mut(),
+        width,
+        height,
+        senin_ui::Mark::Settings,
+    );
+    if let Some(menu) = &app.menu {
+        canvas.appearance(app.settings);
+        menu.view.paint(&mut canvas, menu.bounds);
+    }
     canvas.pixels
 }
 
@@ -536,7 +592,8 @@ fn sidebar(
     hover: Option<Target>,
 ) {
     let search = layout.search;
-    canvas.fill(search, 11.0, palette.field);
+    canvas.fill(search, 11., palette.field);
+    canvas.outline_alpha(search, 11., palette.text, 20);
     if app.focus == Some(Target::Search) {
         canvas.outline_alpha(search, 11.0, palette.blue, 240);
     }
@@ -549,7 +606,11 @@ fn sidebar(
             search.w - if populated { 57.0 } else { 38.0 },
             search.h,
         ),
-        if populated { &app.query } else { "Search" },
+        if populated {
+            &app.query
+        } else {
+            "Search settings"
+        },
         12.0,
         if populated {
             palette.text
@@ -578,39 +639,36 @@ fn sidebar(
         if app.focus == target && hover != target {
             canvas.outline_alpha(bounds, 8.0, palette.blue, 230);
         }
-        if page == Page::Account {
-            let avatar = Area::new(bounds.x + 10.0, bounds.y + 7.0, 36.0, 36.0);
-            canvas.fill(avatar, 18.0, 0x354f60);
-            canvas.outline_alpha(avatar, 18.0, 0xa3c3cf, 96);
-            canvas.text(avatar, &app.account.initials(), 13.0, 0xf2f9fb, true, true);
-            let w = bounds.w - 60.0;
-            canvas.text(
-                Area::new(bounds.x + 56.0, bounds.y + 9.0, w, 16.0),
-                &app.account.name,
-                12.0,
-                palette.text,
-                true,
-                false,
-            );
-            canvas.text(
-                Area::new(bounds.x + 56.0, bounds.y + 26.0, w, 15.0),
-                "Local Account",
-                10.0,
-                palette.muted,
-                false,
-                false,
-            );
-        } else {
-            symbols::badge(canvas, page, bounds.x + 7.0, bounds.y + 6.0);
-            canvas.text(
-                Area::new(bounds.x + 37.0, bounds.y, bounds.w - 42.0, bounds.h),
-                page.title(),
-                13.0,
-                palette.text,
-                false,
-                false,
-            );
-        }
+        let icon = match page {
+            Page::General => "sliders",
+            Page::Appearance => "look",
+            Page::Desktop => "apps",
+            Page::Displays => "desk",
+            Page::Input | Page::Shortcuts => "keys",
+            Page::Sound => "vol",
+            Page::Bluetooth => "blue",
+            Page::Region => "time",
+            Page::Users | Page::Account => "user",
+            Page::Storage => "disk",
+            Page::Printers => "print",
+            Page::Defaults => "apps",
+        };
+        let on = page == app.page;
+        canvas.icon(
+            30.,
+            bounds.y + bounds.h / 2.,
+            16.,
+            icon,
+            if on { palette.blue } else { palette.muted },
+        );
+        canvas.text(
+            Area::new(49., bounds.y, bounds.w - 41., bounds.h),
+            page.title(),
+            12.5,
+            if on { palette.blue } else { palette.text },
+            on,
+            false,
+        );
     }
     if layout.nav.is_empty() && populated {
         canvas.text(
@@ -635,49 +693,91 @@ fn pane(
     canvas.text(
         Area::new(
             card.x,
-            19.0,
+            15.0,
             layout.width - card.x - senin_ui::WINDOW_GUTTER,
             27.0,
         ),
         app.page.title(),
-        18.0,
+        16.5,
         palette.text,
         true,
         false,
     );
-    if !app.page.service() {
-        canvas.fill(card, 12.0, palette.card);
+    if app.page != Page::Appearance {
+        let heading = match app.page {
+            Page::General => "Accessibility",
+            Page::Desktop => "Desktop and clock",
+            Page::Displays => "Screen",
+            Page::Input => "Input devices",
+            Page::Shortcuts => "System shortcuts",
+            Page::Account => "Local profile",
+            Page::Region => "Date and time",
+            Page::Sound => "Audio devices",
+            Page::Bluetooth => "Wireless devices",
+            Page::Printers => "Print queues",
+            Page::Storage => "Connected drives",
+            Page::Users => "Local accounts",
+            Page::Defaults => "File and link handlers",
+            Page::Appearance => unreachable!(),
+        };
+        let inset = canvas.label_width(heading, 12.5) + 18.;
+        canvas.text(
+            Area::new(card.x, 62., card.w, 24.),
+            heading,
+            12.5,
+            palette.text,
+            true,
+            false,
+        );
+        if card.w > inset {
+            canvas.fill(
+                Area::new(card.x + inset, 74., card.w - inset, 1.),
+                0.,
+                palette.line,
+            );
+        }
+        if !app.page.service() {
+            canvas.fill(card, 14., palette.card);
+            canvas.outline_alpha(card, 14., palette.text, 18);
+        }
     }
     let row = |top, height| Area::new(card.x, card.y + top, card.w, height);
     match app.page {
         Page::Appearance => {
-            let reserve = theme_chip_width(card.w) * 2.0 + 26.0;
-            label(
-                canvas,
-                palette,
-                row(0.0, 78.0),
-                reserve,
-                "Appearance",
-                "Choose a light or dark theme.",
-            );
-            divider(canvas, palette, row(78.0, 0.0));
-            label(
-                canvas,
-                palette,
-                row(78.0, 57.0),
-                55.0,
-                "Reduced Motion",
-                "Minimize animations across the desktop.",
-            );
-            divider(canvas, palette, row(135., 0.));
-            label(
-                canvas,
-                palette,
-                row(135., 46.),
-                (card.w / 8.).clamp(20., 32.) * 5.,
-                "Accent Color",
-                "",
-            );
+            let scale = ((layout.height - 56.) / 471.).clamp(0.55, 1.);
+            for (label, y, heading, reserve) in [
+                ("Theme", 75., true, 52.),
+                ("Accent color", 211., false, 176.),
+                ("Layout", 257., true, 52.),
+                ("Spacing", 301., false, 159.),
+                ("Text size", 346., false, 168.),
+                ("Effects", 392., true, 52.),
+                ("Window shadows", 436., false, 40.),
+                ("Reduce motion", 480., false, 40.),
+            ] {
+                let y = 56. + (y - 56.) * scale;
+                if heading {
+                    canvas.fill(
+                        Area::new(card.x + reserve, y - 1., card.w - reserve, 1.),
+                        0.,
+                        palette.line,
+                    );
+                }
+                if !heading && matches!(label, "Spacing" | "Text size") {
+                    let w = reserve.min(card.w * 0.66);
+                    let a = Area::new(card.x + card.w - w, y - 16.5 * scale, w, 33. * scale);
+                    canvas.fill(a, 11., palette.side);
+                    canvas.outline_alpha(a, 11., palette.text, 22);
+                }
+                canvas.text(
+                    Area::new(card.x, y - 12., card.w - reserve.min(card.w * 0.66), 24.),
+                    label,
+                    12.5,
+                    palette.text,
+                    heading,
+                    false,
+                );
+            }
         }
         Page::General => {
             label(
@@ -685,7 +785,7 @@ fn pane(
                 palette,
                 row(0.0, 57.0),
                 55.0,
-                "Opaque Panels",
+                "Opaque panels",
                 "Use solid panel backgrounds.",
             );
             divider(canvas, palette, row(57.0, 0.0));
@@ -694,7 +794,7 @@ fn pane(
                 palette,
                 row(57.0, 57.0),
                 55.0,
-                "Increase Contrast",
+                "Increase contrast",
                 "Strengthen panel borders and text.",
             );
             divider(canvas, palette, row(114., 0.));
@@ -703,7 +803,7 @@ fn pane(
                 palette,
                 row(114., 57.),
                 55.,
-                "Larger Text",
+                "Larger text",
                 "Enlarge labels in Settings and desktop panels.",
             );
             divider(canvas, palette, row(171., 0.));
@@ -712,7 +812,7 @@ fn pane(
                 palette,
                 row(171., 57.),
                 55.,
-                "Screen Reader",
+                "Screen reader",
                 "Super+Alt+S toggles speech. Super+Alt+R repeats.",
             );
         }
@@ -722,7 +822,7 @@ fn pane(
                 palette,
                 row(0.0, 57.0),
                 55.0,
-                "Show Desktop Items",
+                "Show desktop items",
                 "Show files and folders on the desktop.",
             );
             divider(canvas, palette, row(57.0, 0.0));
@@ -731,37 +831,34 @@ fn pane(
                 palette,
                 row(57.0, 57.0),
                 55.0,
-                "24-Hour Clock",
-                "Show 24-hour time in the dock.",
-            );
-            divider(canvas, palette, row(114., 0.));
-            label(
-                canvas,
-                palette,
-                row(114., 57.),
-                55.,
-                "Keep Dock Visible",
-                "Keep the dock above overlapping windows.",
+                "24-hour clock",
+                "Show 24-hour time on the taskbar.",
             );
         }
-        Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
+        Page::Sound
+        | Page::Bluetooth
+        | Page::Printers
+        | Page::Defaults
+        | Page::Storage
+        | Page::Users => {
             layout.panel.paint(canvas, app, card, palette);
         }
         Page::Region => {
-            let h = card.h / 5.;
+            let h = card.h / 6.;
             label(
                 canvas,
                 palette,
                 row(0., h),
                 55.,
-                "24-Hour Clock",
-                "Choose how time appears in the dock.",
+                "24-hour clock",
+                "Choose how time appears on the taskbar.",
             );
             for (i, (title, example)) in [
                 ("United States", "12/9/2026"),
                 ("Romania", "09.12.2026"),
                 ("United Kingdom", "09/12/2026"),
                 ("ISO 8601", "2026-12-09"),
+                ("Short date", "9 Dec"),
             ]
             .into_iter()
             .enumerate()
@@ -773,26 +870,18 @@ fn pane(
         }
         Page::Shortcuts => {
             let h = card.h / 4.;
-            for (i, (setting, title, symbol)) in Setting::SHORTCUTS.into_iter().enumerate() {
+            for (i, (_, title, _)) in Setting::SHORTCUTS.into_iter().enumerate() {
                 let top = i as f32 * h;
                 if i > 0 {
                     divider(canvas, palette, row(top, 0.));
                 }
-                let (shift, alt) = setting.shortcut_modifiers(app.settings.get(setting));
-                let prefix = if alt {
-                    "Super + Alt"
-                } else if shift {
-                    "Super + Shift"
-                } else {
-                    "Super"
-                };
                 label(
                     canvas,
                     palette,
                     row(top, h),
-                    80.,
+                    (card.w * 0.49).min(188.),
                     title,
-                    &format!("{prefix} + {symbol}"),
+                    "",
                 );
             }
         }
@@ -804,17 +893,12 @@ fn pane(
                 4
             };
             let h = card.h / count as f32;
-            let speed = match input.get(Setting::PointerSpeed) {
-                5 => "Default".to_owned(),
-                value => format!("{:+}%", (i32::from(value) - 5) * 20),
-            };
-            let layout = senin_display::LAYOUTS[usize::from(input.get(Setting::Layout))].0;
             let rows = [
-                ("Keyboard Layout", layout),
-                ("Key Repeat", "Repeat a key while held down."),
-                ("Pointer Speed", &speed),
-                ("Natural Scrolling", "Move content with the scroll gesture."),
-                ("Tap to Click", "Tap the touchpad to click."),
+                ("Keyboard layout", ""),
+                ("Key repeat", "Repeat a key while held down."),
+                ("Pointer speed", ""),
+                ("Natural scrolling", "Move content with the scroll gesture."),
+                ("Tap to click", "Tap the touchpad to click."),
             ];
             for (i, (title, detail)) in rows.into_iter().take(count).enumerate() {
                 let key = Setting::INPUT[i];
@@ -823,12 +907,16 @@ fn pane(
                     divider(canvas, palette, row(top, 0.0));
                 }
                 let reserve = if matches!(key, Setting::Layout | Setting::PointerSpeed) {
-                    80.0
+                    (card.w * 0.49).min(188.)
                 } else {
                     54.0
                 };
                 let detail = if input.supports(key) {
-                    detail
+                    if matches!(key, Setting::Layout | Setting::PointerSpeed) {
+                        ""
+                    } else {
+                        detail
+                    }
                 } else {
                     "Unavailable on this device"
                 };
@@ -847,45 +935,32 @@ fn pane(
             } else {
                 format!("{} Hz", app.settings.refresh_hz)
             };
-            label(
-                canvas,
-                palette,
-                row(0.0, 52.0),
-                if display.resolution && display.seconds == 0 {
-                    80.0
-                } else {
-                    0.0
-                },
-                "Desktop Resolution",
-                &resolution,
-            );
-            divider(canvas, palette, row(52.0, 0.0));
-            label(
-                canvas,
-                palette,
-                row(52.0, 52.0),
-                if display.refresh && display.seconds == 0 {
-                    80.0
-                } else {
-                    0.0
-                },
-                "Display Refresh Rate",
-                &refresh,
-            );
-            divider(canvas, palette, row(104.0, 0.0));
             let scale = if display.scale == 0 {
-                "Unavailable".to_owned()
+                "Unavailable".to_string()
             } else {
                 format!("{}%", display.scale)
             };
-            label(
-                canvas,
-                palette,
-                row(104.0, 52.0),
-                if display.seconds == 0 { 80.0 } else { 0.0 },
-                "Display Scale",
-                &scale,
-            );
+            for (top, title, value, enabled) in [
+                (0., "Resolution", resolution, display.resolution),
+                (52., "Refresh rate", refresh, display.refresh),
+                (104., "Scale", scale, display.scale > 0),
+            ] {
+                if top > 0. {
+                    divider(canvas, palette, row(top, 0.));
+                }
+                if enabled && display.seconds == 0 {
+                    label(
+                        canvas,
+                        palette,
+                        row(top, 52.),
+                        (card.w * 0.49).min(188.),
+                        title,
+                        "",
+                    );
+                } else {
+                    label(canvas, palette, row(top, 52.), 0., title, &value);
+                }
+            }
             if display.seconds > 0 {
                 divider(canvas, palette, row(156.0, 0.0));
                 label(
@@ -899,32 +974,40 @@ fn pane(
             }
         }
         Page::Account => {
-            label(
-                canvas,
-                palette,
-                row(0.0, 55.0),
-                0.0,
-                "Full Name",
+            let avatar = Area::new(card.x + 15., card.y + 16., 44., 44.);
+            canvas.fill_alpha(avatar, 22., palette.blue, 38);
+            let initial = app
+                .account
+                .name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .collect::<String>();
+            canvas.text(avatar, &initial, 18., palette.blue, true, true);
+            canvas.text(
+                Area::new(card.x + 73., card.y + 14., card.w - 90., 25.),
                 &app.account.name,
+                15.,
+                palette.text,
+                true,
+                false,
             );
-            divider(canvas, palette, row(55.0, 0.0));
-            label(
-                canvas,
-                palette,
-                row(55.0, 55.0),
-                0.0,
-                "Username",
-                &app.account.login,
+            canvas.text(
+                Area::new(card.x + 73., card.y + 39., card.w - 90., 21.),
+                "Local account",
+                12.,
+                palette.muted,
+                false,
+                false,
             );
-            divider(canvas, palette, row(110.0, 0.0));
-            label(
-                canvas,
-                palette,
-                row(110.0, 55.0),
-                0.0,
-                "Home Folder",
-                &app.account.home,
-            );
+            for (top, title, detail) in [
+                (76., "Username", &app.account.login),
+                (131., "Home folder", &app.account.home),
+            ] {
+                divider(canvas, palette, row(top, 0.));
+                label(canvas, palette, row(top, 55.), 0., title, detail);
+            }
         }
     }
     for &(target, bounds) in &layout.controls {
@@ -944,11 +1027,40 @@ fn pane(
             }),
             Target::Display(Mode::Keep) => Some("Keep"),
             Target::Display(Mode::Revert) => Some("Revert"),
-            Target::Display(Mode::ScaleDown | Mode::Smaller | Mode::Slower)
-            | Target::Step(Setting::PointerSpeed, false) => Some("-"),
-            Target::Display(_) | Target::Step(Setting::PointerSpeed, true) => Some("+"),
-            Target::Step(_, true) => Some("\u{203a}"),
-            Target::Step(_, false) => Some("\u{2039}"),
+            Target::Select(choice) => {
+                let open = app.menu.is_some() && app.focus == Some(target);
+                canvas.fill(
+                    bounds,
+                    9.,
+                    if hover == Some(target) {
+                        palette.hover
+                    } else {
+                        palette.side
+                    },
+                );
+                canvas.outline_alpha(
+                    bounds,
+                    9.,
+                    palette.text,
+                    if app.focus == Some(target) { 110 } else { 26 },
+                );
+                canvas.text(
+                    Area::new(bounds.x + 11., bounds.y, bounds.w - 38., bounds.h),
+                    &choice.label(choice.current(app)),
+                    12.,
+                    palette.text,
+                    false,
+                    false,
+                );
+                canvas.icon(
+                    bounds.x + bounds.w - 16.,
+                    bounds.y + bounds.h * 0.5,
+                    15.,
+                    if open { "chevup" } else { "chevdown" },
+                    palette.muted,
+                );
+                continue;
+            }
             _ => None,
         };
         if let Some(name) = button {
@@ -962,7 +1074,7 @@ fn pane(
                 } else if hover == Some(target) {
                     palette.selected
                 } else if app.page.service() {
-                    palette.off
+                    palette.side
                 } else {
                     palette.field
                 },
@@ -981,8 +1093,8 @@ fn pane(
                 } else {
                     12.0
                 },
-                if primary { 0xffffff } else { palette.text },
-                true,
+                if primary { palette.main } else { palette.text },
+                primary,
                 true,
             );
             continue;
@@ -1009,7 +1121,7 @@ fn pane(
                 }
             }
             (Setting::Accent, Some(value)) => {
-                let d = (bounds.w - 7.).min(21.);
+                let d = (bounds.w - 6.).min(18.);
                 let circle = Area::new(
                     bounds.x + (bounds.w - d) * 0.5,
                     bounds.y + (bounds.h - d) * 0.5,
@@ -1023,43 +1135,76 @@ fn pane(
                     canvas.outline_alpha(
                         Area::new(circle.x - 2., circle.y - 2., d + 4., d + 4.),
                         d / 2. + 2.,
-                        if current == value {
-                            color
-                        } else {
-                            palette.text
-                        },
+                        palette.text,
                         255,
                     );
                 }
             }
             (Setting::LightTheme, Some(value)) => {
-                let preview = Area::new(bounds.x, bounds.y, bounds.w, 36.0);
-                canvas.fill(preview, 9.0, if value == 1 { 0xeeeeef } else { 0x1a1b1d });
-                if current == value || focused {
-                    canvas.outline_alpha(
+                let a = Area::new(bounds.x, bounds.y, bounds.w, bounds.h * 0.755);
+                static PREVIEW: std::sync::OnceLock<Pixmap> = std::sync::OnceLock::new();
+                let photo = PREVIEW
+                    .get_or_init(|| Pixmap::decode_png(include_bytes!("view/theme.png")).unwrap());
+                canvas.photo_rounded(a, photo, 10.);
+                let window = Area::new(a.x + a.w * 0.15, a.y + a.h * 0.15, a.w * 0.70, a.h * 0.70);
+                canvas.fill(window, 5., if value == 1 { 0xffffff } else { 0x1c1d1f });
+                canvas.fill(
+                    Area::new(window.x, window.y, window.w * 0.25, window.h),
+                    5.,
+                    if value == 1 { 0xeaeaec } else { 0x28292b },
+                );
+                canvas.fill(
+                    Area::new(window.x, window.y, window.w, window.h * 0.19),
+                    4.,
+                    if value == 1 { 0xe1e2e5 } else { 0x323335 },
+                );
+                for i in 0..6 {
+                    canvas.fill(
                         Area::new(
-                            preview.x - 1.0,
-                            preview.y - 1.0,
-                            preview.w + 2.0,
-                            preview.h + 2.0,
+                            window.x + window.w * (0.30 + 0.19 * (i % 3) as f32),
+                            window.y + window.h * (0.34 + 0.25 * (i / 3) as f32),
+                            window.w * 0.115,
+                            window.h * 0.17,
                         ),
-                        10.0,
-                        palette.blue,
-                        255,
+                        0.,
+                        0x7cb5eb,
                     );
-                } else if pressed {
-                    canvas.outline_alpha(preview, 9.0, palette.blue, 190);
-                } else {
-                    canvas.outline_alpha(preview, 9.0, palette.line, 220);
+                }
+                if current == value || focused || pressed {
+                    canvas.outline_alpha(a.inset(-2.), 12., palette.blue, 255);
+                    canvas.outline_alpha(a.inset(-3.), 13., palette.blue, 255);
+                    if current == value {
+                        canvas.fill(
+                            Area::new(a.x + a.w - 22., a.y + 5., 17., 17.),
+                            9.,
+                            palette.blue,
+                        );
+                        canvas.icon(a.x + a.w - 13.5, a.y + 13.5, 15., "tick", palette.main);
+                    }
                 }
                 canvas.text(
-                    Area::new(bounds.x, bounds.y + 39.0, bounds.w, 15.0),
+                    Area::new(bounds.x, a.y + a.h, bounds.w, bounds.h - a.h),
                     if value == 1 { "Light" } else { "Dark" },
-                    10.0,
+                    11.5,
                     palette.text,
-                    true,
+                    false,
                     true,
                 );
+            }
+            (Setting::LargeText | Setting::Compact, Some(v)) => {
+                if current == v || pressed || hover == Some(target) {
+                    canvas.fill(bounds, 8., palette.hover);
+                }
+                let name = if setting == Setting::Compact {
+                    if v == 1 {
+                        "Compact"
+                    } else {
+                        "Standard"
+                    }
+                } else {
+                    ["100%", "110%", "90%"][v as usize]
+                };
+                canvas.text(bounds, name, 11.5, palette.text, false, true);
             }
             (_, None) => {
                 let track = switch_track(bounds);
@@ -1115,9 +1260,9 @@ fn label(
     canvas.text(
         Area::new(row.x + 15.0, y, width, 16.0),
         title,
-        if row.w < 260.0 { 12.0 } else { 13.0 },
+        if row.w < 260.0 { 12.0 } else { 12.5 },
         palette.text,
-        true,
+        false,
         false,
     );
     if !detail.is_empty() {
@@ -1134,7 +1279,7 @@ fn label(
 
 fn divider(canvas: &mut Canvas<'_>, palette: &Palette, row: Area) {
     canvas.fill(
-        Area::new(row.x + 1.0, row.y, row.w - 2.0, 1.0),
+        Area::new(row.x + 14., row.y, row.w - 28., 1.),
         0.0,
         palette.line,
     );

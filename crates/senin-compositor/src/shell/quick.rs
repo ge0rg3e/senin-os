@@ -1,12 +1,10 @@
 mod devices;
-use super::{
-    rounded, Action, Control, Image, LabelStyle, Point, Rectangle, Shell, Size, INSET, MENU,
-};
+use super::{Action, Control, Image, Point, Rectangle, Shell, Size, INSET};
 pub(crate) use devices::Change;
 mod model;
 pub(super) use model::Quick;
-const ROW: i32 = 42;
-const HEADER: i32 = 59;
+const ROW: i32 = 44;
+const HEADER: i32 = 89;
 
 fn slider(bounds: Rectangle) -> (i32, i32) {
     (bounds.loc.x + 18, bounds.size.w - 80)
@@ -39,8 +37,8 @@ impl Shell {
         if !self.quick.open {
             return None;
         }
-        let dock = self.dock_home(size)?;
-        let w = 360.min(size.w - 2 * INSET);
+        let dock = self.dock_bounds(size)?;
+        let w = 390.min(size.w - 2 * INSET);
         let capacity = ((dock.loc.y - 22 - HEADER - 12) / ROW).min(8);
         let h = HEADER + ROW * (self.quick.row_count() as i32).min(capacity) + 12;
         if capacity < 1 {
@@ -48,7 +46,7 @@ impl Shell {
         }
         Some(Rectangle::new(
             (
-                (dock.loc.x + dock.size.w - w).max(INSET),
+                (dock.loc.x + dock.size.w - w - INSET).max(INSET),
                 dock.loc.y - h - 12,
             )
                 .into(),
@@ -72,8 +70,8 @@ impl Shell {
                     return None;
                 }
                 let (x, width) = match change {
-                    Change::Mute(false) => (12, 80),
-                    Change::Volume(_) => (98, size.w - 110),
+                    Change::Mute(false) => (12, 42),
+                    Change::Volume(_) => (54, size.w - 66),
                     _ => (12, size.w - 24),
                 };
                 Some(Control {
@@ -104,140 +102,164 @@ impl Shell {
         self.invalidate();
     }
 
-    pub(super) fn paint_quick(&self, size: Size) -> Image {
-        let w = size.w;
-        let mut pixels = vec![0; (w * size.h * 4) as usize];
-        rounded(
-            &mut pixels,
-            w,
-            Rectangle::from_size(size),
-            18,
-            self.panel_border(),
+    pub(super) fn paint_quick(&self, size: Size) -> Option<Image> {
+        use senin_ui::{Area, Canvas, Pixmap, BG, HOVER, LINE, MUTED, SIDE, TEAL, TEXT};
+        let mut c = Canvas::new(
+            Pixmap::new(size.w as u32, size.h as u32)?,
+            1.,
+            self.menu_fonts.as_ref()?,
         );
-        rounded(
-            &mut pixels,
-            w,
-            Rectangle::new((1, 1).into(), (w - 2, size.h - 2).into()),
-            17,
-            self.dock_material(MENU),
+        c.appearance(self.settings());
+        let w = size.w as f32;
+        let area = Area::new(0., 0., w, size.h as f32);
+        c.fill(area, 18., BG);
+        c.outline_alpha(area, 18., TEXT, 36);
+        c.text(
+            Area::new(21., 10., w - 42., 29.),
+            self.quick.title(),
+            16.,
+            TEXT,
+            true,
+            false,
         );
-        let title = self.quick.title();
-        self.draw_text(
-            &mut pixels,
-            w,
-            Rectangle::new((20, 7).into(), (w - 40, 25).into()),
-            title,
-            LabelStyle {
-                size: 17.,
-                color: self.dock_ink([245, 249, 255, 255]),
-                centered: false,
+        c.icon(
+            30.,
+            57.,
+            17.,
+            if self.quick.devices.wifi.is_some() {
+                "wifi"
+            } else {
+                "desk"
             },
+            MUTED,
         );
-        self.draw_text(
-            &mut pixels,
-            w,
-            Rectangle::new((20, 32).into(), (w - 40, 21).into()),
+        c.text(
+            Area::new(49., 43., w - 65., 28.),
             &self.quick.status(self.network_connected),
-            LabelStyle {
-                size: 13.,
-                color: self.dock_ink([174, 204, 226, 255]),
-                centered: false,
-            },
+            12.,
+            MUTED,
+            false,
+            false,
         );
+        c.fill(Area::new(20., 78., w - 40., 1.), 0., LINE);
         for item in self.quick_controls(size) {
-            let hover = self.hover.as_ref() == Some(&item.action);
-            let fill = if hover {
-                [61, 83, 104, 255]
-            } else if item.active {
-                [46, 70, 91, 255]
-            } else {
-                [44, 49, 58, 242]
+            let bounds = item.bounds;
+            let a = Area::new(
+                bounds.loc.x as f32,
+                bounds.loc.y as f32,
+                bounds.size.w as f32,
+                bounds.size.h as f32,
+            );
+            let cy = a.y + 20.;
+            let focus = item.active && self.quick.keyboard;
+            if focus || self.hover.as_ref() == Some(&item.action) {
+                c.fill(a, 10., HOVER);
+            }
+            if focus {
+                c.outline_alpha(a, 10., TEXT, 84);
+            }
+            let Action::Quick(change) = item.action else {
+                continue;
             };
-            let b = item.bounds;
-            rounded(&mut pixels, w, b, 10, self.dock_material(fill));
-            if item.active {
-                rounded(
-                    &mut pixels,
-                    w,
-                    Rectangle::new((b.loc.x + 5, b.loc.y + 10).into(), (3, 18).into()),
-                    1,
-                    self.accent(),
-                );
-            }
-            if let Action::Quick(Change::Volume(volume)) = item.action {
-                let (left, length) = slider(b);
-                let center = b.loc.y + b.size.h / 2;
-                let filled = length * i32::from(volume.min(100)) / 100;
-                let accent = if self.quick.devices.speaker.as_ref().is_some_and(|s| s.muted) {
-                    [158, 165, 175, 255]
-                } else {
-                    self.accent()
-                };
-                for (width, color) in [
-                    (length, self.dock_material([85, 98, 112, 255])),
-                    (filled, accent),
-                ] {
-                    rounded(
-                        &mut pixels,
-                        w,
-                        Rectangle::new((left, center - 3).into(), (width, 6).into()),
-                        3,
-                        color,
+            let icon = match change {
+                Change::Volume(level) => {
+                    let (left, length) = slider(bounds);
+                    let x = left as f32;
+                    let width = length.max(1) as f32;
+                    let fill = width * level.min(100) as f32 / 100.;
+                    let ink = if self.quick.muted() { MUTED } else { TEAL };
+                    c.fill(Area::new(x, cy - 2.5, width, 5.), 2.5, HOVER);
+                    if fill > 0. {
+                        c.fill(Area::new(x, cy - 2.5, fill, 5.), 2.5, ink);
+                    }
+                    c.fill(Area::new(x + fill - 7., cy - 7., 14., 14.), 7., ink);
+                    c.text(
+                        Area::new(w - 69., a.y, 52., a.h),
+                        &item.label,
+                        12.,
+                        TEXT,
+                        false,
+                        true,
                     );
+                    continue;
                 }
-                let radius = if self.dragging_volume() || hover {
-                    9
-                } else {
-                    7
-                };
-                rounded(
-                    &mut pixels,
-                    w,
-                    Rectangle::new(
-                        (left + filled - radius, center - radius).into(),
-                        (2 * radius, 2 * radius).into(),
-                    ),
-                    radius,
-                    accent,
+                Change::Mute(false) => {
+                    let muted = self.quick.muted();
+                    c.icon(a.x + 21., cy, 20., "vol", if muted { MUTED } else { TEXT });
+                    if muted {
+                        c.icon(a.x + 30., cy, 12., "close", TEXT);
+                    }
+                    continue;
+                }
+                Change::Mute(true) => "mic",
+                Change::Output(_) => "vol",
+                Change::Brightness(_) => "sun",
+                Change::Radio(_) | Change::Connect(_) => "wifi",
+                Change::Lock => "lock",
+                Change::LockTimeout => "time",
+                Change::SleepTimeout => "moon",
+                Change::Refresh | Change::Load => "restart",
+            };
+            c.icon(33., cy, 18., icon, MUTED);
+            let (mut label, value) = item.label.split_once("    ").unwrap_or((&item.label, ""));
+            let on = match change {
+                Change::Mute(true) => {
+                    label = "Microphone";
+                    Some(
+                        self.quick
+                            .devices
+                            .microphone
+                            .as_ref()
+                            .is_some_and(|m| !m.muted),
+                    )
+                }
+                Change::Radio(enable) => {
+                    label = "Wi-Fi";
+                    Some(!enable)
+                }
+                _ => None,
+            };
+            if let Some(on) = on {
+                c.fill(
+                    Area::new(w - 62., cy - 10., 36., 20.),
+                    10.,
+                    if on { TEAL } else { HOVER },
                 );
-                self.draw_label(
-                    &mut pixels,
-                    w,
-                    Rectangle::new(
-                        (b.loc.x + b.size.w - 52, b.loc.y).into(),
-                        (50, b.size.h).into(),
-                    ),
-                    &item.label,
-                    true,
-                );
-            } else {
-                self.draw_label(
-                    &mut pixels,
-                    w,
-                    Rectangle::new(
-                        (b.loc.x + 14, b.loc.y).into(),
-                        (b.size.w - 20, b.size.h).into(),
-                    ),
-                    &item.label,
-                    b.size.w == 80,
+                c.fill(
+                    Area::new(w - if on { 45. } else { 59. }, cy - 7., 14., 14.),
+                    7.,
+                    if on { SIDE } else { TEXT },
                 );
             }
-        }
-        let total = self.quick.row_count() as i32;
-        let shown = (size.h - HEADER - 12) / ROW;
-        if total > shown {
-            let first = (self.quick.row_index(self.quick.selected) as i32 + 1 - shown).max(0);
-            let track = shown * ROW - 4;
-            let height = (track * shown / total).max(8);
-            let top = HEADER + (track - height) * first / (total - shown);
-            rounded(
-                &mut pixels,
-                w,
-                Rectangle::new((w - 8, top).into(), (3, height).into()),
-                1,
-                self.dock_ink([166, 198, 226, 255]),
+            if !value.is_empty() {
+                let width = c.label_width(value, 12.).ceil() + 5.;
+                c.text(
+                    Area::new(w - 25. - width, a.y, width, a.h),
+                    value,
+                    12.,
+                    MUTED,
+                    false,
+                    false,
+                );
+            }
+            c.text(
+                Area::new(
+                    54.,
+                    a.y,
+                    w - if on.is_some() || !value.is_empty() {
+                        143.
+                    } else {
+                        79.
+                    },
+                    a.h,
+                ),
+                label,
+                13.,
+                TEXT,
+                false,
+                false,
             );
         }
-        Image::new(size, pixels)
+        Some(super::start::image(size, c))
     }
 }

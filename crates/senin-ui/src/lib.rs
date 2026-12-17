@@ -1,23 +1,26 @@
 use fontdue::Font;
+pub use tiny_skia::Pixmap;
 use tiny_skia::{
-    FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke,
-    Transform,
+    FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, PixmapPaint, Stroke, Transform,
 };
 mod context_menu;
+mod mark;
+mod symbols;
 mod window;
 pub use context_menu::{ContextMenu, MenuInput, MenuItem};
+pub use mark::Mark;
 pub use window::{WindowControls, HEADER_HEIGHT, WINDOW_GUTTER};
 
-pub const BG: u32 = 0x181b20;
-pub const BAR: u32 = 0x20242b;
-pub const SIDE: u32 = 0x1c2026;
-pub const LINE: u32 = 0x303743;
-pub const WELL: u32 = 0x2a3039;
-pub const HOVER: u32 = 0x353d49;
-pub const SELECT: u32 = 0x263e50;
-pub const TEAL: u32 = 0x9bd5ed;
-pub const TEXT: u32 = 0xedf1f5;
-pub const MUTED: u32 = 0xa9b3c1;
+pub const BG: u32 = 0x1c1d1f;
+pub const BAR: u32 = 0x1c1d1f;
+pub const SIDE: u32 = 0x232426;
+pub const LINE: u32 = 0x2d2e30;
+pub const WELL: u32 = 0x252527;
+pub const HOVER: u32 = 0x323335;
+pub const SELECT: u32 = 0x3c362e;
+pub const TEAL: u32 = 0xf7bd65;
+pub const TEXT: u32 = 0xf1f0eb;
+pub const MUTED: u32 = 0xb3b4b6;
 
 #[derive(Clone, Copy)]
 pub struct Area {
@@ -84,7 +87,9 @@ impl Fonts {
 pub struct Canvas<'a> {
     pub pixels: Pixmap,
     scale: f32,
-    large_text: bool,
+    text_scale: f32,
+    light: bool,
+    accent: u32,
     fonts: &'a Fonts,
 }
 
@@ -93,15 +98,50 @@ impl<'a> Canvas<'a> {
         Self {
             pixels,
             scale,
-            large_text: false,
+            text_scale: 1.,
+            light: false,
+            accent: TEAL,
             fonts,
         }
     }
 
+    pub fn appearance(&mut self, settings: senin_display::Settings) {
+        use senin_display::Setting;
+        self.light = settings.get(Setting::LightTheme) != 0;
+        self.accent = accents(self.light)[settings.get(Setting::Accent) as usize];
+        self.set_text_size(settings.get(Setting::LargeText));
+    }
+    fn ink(&self, color: u32) -> u32 {
+        if color == TEAL {
+            return self.accent;
+        }
+        if !self.light {
+            return color;
+        }
+        match color {
+            BG => 0xf6f6f7,
+            SIDE => 0xeaeaec,
+            LINE | 0x343537 | 0x404143 => 0xdadade,
+            WELL => 0xffffff,
+            HOVER => 0xe0e0e3,
+            SELECT | 0x363027 | 0x463b2d => 0xe4ded3,
+            TEXT => 0x232326,
+            MUTED => 0x5c5c64,
+            0xffffff => 0x202124,
+            _ => color,
+        }
+    }
     pub fn set_large_text(&mut self, enabled: bool) {
-        self.large_text = enabled;
+        self.text_scale = if enabled { 1.1 } else { 1. };
     }
 
+    pub fn set_text_size(&mut self, choice: u8) {
+        self.text_scale = match choice {
+            1 => 1.1,
+            2 => 0.9,
+            _ => 1.,
+        };
+    }
     pub fn set_fonts(&mut self, fonts: &'a Fonts) {
         self.fonts = fonts;
     }
@@ -128,7 +168,7 @@ impl<'a> Canvas<'a> {
         if let Some(path) = rounded_path(area, radius) {
             self.pixels.fill_path(
                 &path,
-                &paint_alpha(color, alpha),
+                &paint_alpha(self.ink(color), alpha),
                 tiny_skia::FillRule::Winding,
                 Transform::from_scale(self.scale, self.scale),
                 None,
@@ -140,7 +180,7 @@ impl<'a> Canvas<'a> {
         if let Some(path) = rounded_path(area.inset(0.5), (radius - 0.5).max(0.0)) {
             self.pixels.stroke_path(
                 &path,
-                &paint_alpha(color, alpha),
+                &paint_alpha(self.ink(color), alpha),
                 &Stroke::default(),
                 Transform::from_scale(self.scale, self.scale),
                 None,
@@ -165,12 +205,20 @@ impl<'a> Canvas<'a> {
             };
             self.pixels.stroke_path(
                 &path,
-                &paint(color),
+                &paint(self.ink(color)),
                 &stroke,
                 Transform::from_scale(self.scale, self.scale),
                 None,
             );
         }
+    }
+
+    pub fn label_width(&self, label: &str, size: f32) -> f32 {
+        label
+            .chars()
+            .map(|ch| self.fonts.advance(ch, size * self.text_scale * self.scale))
+            .sum::<f32>()
+            / self.scale
     }
 
     pub fn text(
@@ -187,23 +235,23 @@ impl<'a> Canvas<'a> {
         } else {
             &self.fonts.regular
         };
-        let size = if self.large_text {
-            (size * 1.2).min(area.h)
-        } else {
-            size
-        };
+        let size = (size * self.text_scale).min(area.h);
         let size = size * self.scale;
         let width = area.w * self.scale;
-        let advance = |ch| font.metrics(ch, size).advance_width;
+        if area.w <= 0. || area.h <= 0. {
+            return;
+        }
+        let advance = |ch| font.metrics(ch, size).advance_width * if bold { 0.90 } else { 1. };
         let text_width: f32 = text.chars().map(advance).sum();
         let mut pen = area.x * self.scale;
         if centered {
             pen += (width - text_width.min(width)) * 0.5;
         }
         let limit = pen + width;
-        let baseline = ((area.y + area.h * 0.5) * self.scale + size * 0.35).round() as i32;
+        let baseline = ((area.y + area.h * 0.5) * self.scale + size * 0.35 + 1.0).round() as i32;
         let stride = self.pixels.width() as usize;
         let height = self.pixels.height() as i32;
+        let color = self.ink(color);
         let data = self.pixels.data_mut();
         let rgb = [(color >> 16) as u8, (color >> 8) as u8, color as u8];
         let ellipsis = advance('…');
@@ -232,7 +280,7 @@ impl<'a> Canvas<'a> {
                 }
                 data[index + 3] = (coverage + u16::from(data[index + 3]) * behind / 255) as u8;
             }
-            pen += glyph.advance_width;
+            pen += advance(ch);
             if clipped {
                 break;
             }
@@ -241,30 +289,116 @@ impl<'a> Canvas<'a> {
 
     pub fn folder(&mut self, x: f32, y: f32, size: f32) {
         let sub = |px, py, w, h| Area::new(x + px * size, y + py * size, w * size, h * size);
-        self.fill(sub(0.03, 0.08, 0.47, 0.34), size * 0.10, 0x397ca4);
-        self.fill(sub(0.03, 0.18, 0.94, 0.61), size * 0.11, 0x79b8d7);
-        self.fill(sub(0.03, 0.33, 0.94, 0.52), size * 0.11, 0x579fbe);
-        self.fill(sub(0.12, 0.38, 0.72, 0.04), size * 0.02, 0x8bc4db);
+        self.fill(sub(0.03, 0.10, 0.42, 0.4), size * 0.1, 0x5384b3);
+        self.fill(sub(0.03, 0.19, 0.94, 0.5), size * 0.06, 0x5384b3);
+        self.fill(sub(0.04, 0.24, 0.92, 0.38), size * 0.06, 0xe5edfc);
+        let front = sub(0., 0.28, 1., 0.59);
+        if let Some(path) = rounded_path(front, size * 0.13) {
+            let brush = Paint {
+                shader: tiny_skia::LinearGradient::new(
+                    tiny_skia::Point::from_xy(x, front.y),
+                    tiny_skia::Point::from_xy(x, front.y + front.h),
+                    vec![
+                        tiny_skia::GradientStop::new(
+                            0.,
+                            tiny_skia::Color::from_rgba8(153, 204, 250, 255),
+                        ),
+                        tiny_skia::GradientStop::new(
+                            1.,
+                            tiny_skia::Color::from_rgba8(104, 166, 224, 255),
+                        ),
+                    ],
+                    tiny_skia::SpreadMode::Pad,
+                    Transform::identity(),
+                )
+                .unwrap(),
+                ..Default::default()
+            };
+            self.pixels.fill_path(
+                &path,
+                &brush,
+                tiny_skia::FillRule::Winding,
+                Transform::from_scale(self.scale, self.scale),
+                None,
+            );
+        }
     }
-
     pub fn file(&mut self, x: f32, y: f32, size: f32) {
-        self.fill(
-            Area::new(x + size * 0.15, y + size * 0.04, size * 0.70, size * 0.84),
-            size * 0.11,
-            0x718c89,
+        let mut path = PathBuilder::new();
+        let k = size / 41.;
+        let mut shape = |px: f32, py: f32, first| {
+            if first {
+                path.move_to(x + px * k, y + py * k);
+            } else {
+                path.line_to(x + px * k, y + py * k);
+            }
+        };
+        shape(8., 1., true);
+        shape(24., 1., false);
+        shape(33., 10., false);
+        shape(33., 37., false);
+        shape(8., 37., false);
+        path.close();
+        if let Some(path) = path.finish() {
+            let transform = Transform::from_scale(self.scale, self.scale);
+            self.pixels.fill_path(
+                &path,
+                &paint(0xe9eff5),
+                tiny_skia::FillRule::Winding,
+                transform,
+                None,
+            );
+            self.pixels.stroke_path(
+                &path,
+                &paint(0x90a5ba),
+                &Stroke {
+                    width: 1.65 * k,
+                    ..Stroke::default()
+                },
+                transform,
+                None,
+            );
+        }
+        let point = |px: f32, py: f32| (x + px * k, y + py * k);
+        self.stroke(
+            &[point(24., 1.), point(24., 10.), point(33., 10.)],
+            0x90a5ba,
         );
-        self.fill(
-            Area::new(x + size * 0.27, y + size * 0.30, size * 0.42, size * 0.06),
-            size * 0.02,
-            0xd0e7e1,
-        );
-        self.fill(
-            Area::new(x + size * 0.27, y + size * 0.47, size * 0.32, size * 0.06),
-            size * 0.02,
-            0xb1cec8,
-        );
+        for row in [19., 26.] {
+            self.stroke(&[point(15., row), point(26., row)], 0x90a5ba);
+        }
     }
 
+    pub fn photo_rounded(&mut self, area: Area, photo: &Pixmap, radius: f32) {
+        let ratio = (area.w / photo.width() as f32).max(area.h / photo.height() as f32);
+        self.photo_cropped(area, ratio, photo, radius);
+    }
+    pub fn photo_cropped(&mut self, area: Area, ratio: f32, photo: &Pixmap, radius: f32) {
+        let Some(path) = rounded_path(area, radius) else {
+            return;
+        };
+        let transform = Transform::from_scale(ratio, ratio).post_translate(
+            area.x + (area.w - photo.width() as f32 * ratio) / 2.,
+            area.y + (area.h - photo.height() as f32 * ratio) / 2.,
+        );
+        let paint = Paint {
+            shader: tiny_skia::Pattern::new(
+                photo.as_ref(),
+                tiny_skia::SpreadMode::Pad,
+                FilterQuality::Bilinear,
+                1.,
+                transform,
+            ),
+            ..Default::default()
+        };
+        self.pixels.fill_path(
+            &path,
+            &paint,
+            tiny_skia::FillRule::Winding,
+            Transform::from_scale(self.scale, self.scale),
+            None,
+        );
+    }
     pub fn photo(&mut self, area: Area, photo: &Pixmap) {
         let dx = area.w * self.scale;
         let dy = area.h * self.scale;
@@ -316,10 +450,148 @@ fn rounded_path(area: Area, radius: f32) -> Option<Path> {
 }
 
 /// RGB swatches shared by Settings and the shell, ordered by preference ID.
-pub fn accents(light: bool) -> [u32; 5] {
+pub fn accents(light: bool) -> [u32; 6] {
     if light {
-        [0x1261c9, 0x7d42cc, 0xc03068, 0xb55314, 0x087d65]
+        [0xa76005, 0x087d65, 0x1261c9, 0x7d42cc, 0xc03068, 0x515e66]
     } else {
-        [0x358bff, 0xa579ff, 0xf55893, 0xf68b3d, 0x27bc9c]
+        [0xf7bd65, 0x76d4b8, 0x7db5ff, 0xb69ef6, 0xf38695, 0xafb8be]
     }
+}
+
+/// Geometry is shared by painting and hit testing. Keep the active tab visible.
+pub fn tabs(
+    start: f32,
+    end: f32,
+    count: usize,
+    active: usize,
+    max_width: f32,
+) -> Vec<(usize, Area)> {
+    let space = (end - start - 34.).max(0.);
+    let visible = count.min((space / 78.).floor().max(1.) as usize);
+    if visible == 0 || space < 55. {
+        return Vec::new();
+    }
+    let step = (space / visible as f32).min(max_width + 5.);
+    let first = (active + 1).saturating_sub(visible);
+    (0..visible)
+        .map(|i| {
+            (
+                first + i,
+                Area::new(start + i as f32 * step, 13., step - 5., 32.),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn overflow_keeps_active_tab_and_space_for_add_button() {
+    assert!(tabs(40., 100., 1, 0, 130.).is_empty());
+    assert!(tabs(40., 380., 0, 0, 130.).is_empty());
+    for active in 0..20 {
+        let strip = tabs(40., 380., 20, active, 130.);
+        assert!(strip.iter().any(|(i, _)| *i == active));
+        assert!(strip.iter().all(|(_, a)| a.x >= 40. && a.x + a.w <= 346.));
+        assert!(strip.windows(2).all(|p| p[0].1.x + p[0].1.w < p[1].1.x));
+    }
+}
+
+/// Most recently opened local documents. Never write paths outside the user's private state directory.
+pub fn recent_dir() -> Option<std::path::PathBuf> {
+    let root = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state"))
+        })?;
+    Some(root.join("senin/recent"))
+}
+#[cfg(unix)]
+pub fn remember(path: &std::path::Path) {
+    use std::{
+        fs,
+        hash::{DefaultHasher, Hash, Hasher},
+        os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    };
+    let Some(dir) = recent_dir() else { return };
+    let Ok(path) = path.canonicalize() else {
+        return;
+    };
+    if fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .is_err()
+    {
+        return;
+    }
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    let tmp = dir.join(format!(".{}", std::process::id()));
+    if fs::write(&tmp, path.as_os_str().as_bytes()).is_ok() {
+        let _ = fs::rename(tmp, dir.join(format!("{:016x}", hasher.finish())));
+    }
+    if let Ok(files) = dir.read_dir() {
+        let mut files: Vec<_> = files
+            .flatten()
+            .filter(|e| e.file_name().len() == 16)
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .collect();
+        files.sort_unstable_by(|a, b| b.cmp(a));
+        for (_, path) in files.into_iter().skip(32) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Decode one local frame off the UI thread, bounded by a timeout and pixel limit.
+#[cfg(unix)]
+pub fn thumbnail(path: &std::path::Path, width: u32, height: u32) -> Option<Pixmap> {
+    if width > 512 || height > 512 || !path.is_file() {
+        return None;
+    }
+    let filter = format!("scale={width}:{height}:force_original_aspect_ratio=decrease,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0");
+    let output = std::process::Command::new("/usr/bin/timeout")
+        .args([
+            "-k",
+            "1",
+            "8",
+            "/usr/bin/ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-threads",
+            "1",
+            "-filter_threads",
+            "1",
+            "-max_pixels",
+            "67108864",
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            &filter,
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let pixels = output.stdout;
+    if !output.status.success() || pixels.len() != (width * height * 4) as usize {
+        return None;
+    }
+    Pixmap::from_vec(pixels, tiny_skia::IntSize::from_wh(width, height)?)
 }

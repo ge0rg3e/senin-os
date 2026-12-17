@@ -4,15 +4,16 @@ use senin_display::{Key, NamedKey};
 
 use super::{Area, Canvas, MUTED, TEXT};
 
-const WIDTH: f32 = 234.0;
+const WIDTH: f32 = 250.0;
 const PAD: f32 = 6.0;
-const ROW: f32 = 27.0;
+const ROW: f32 = 34.0;
 const SEPARATOR: f32 = 6.0;
 
 #[derive(Clone)]
 pub struct MenuItem<A> {
     pub action: A,
     pub label: Cow<'static, str>,
+    pub icon: &'static str,
     pub shortcut: &'static str,
     pub enabled: bool,
     pub starts_group: bool,
@@ -102,6 +103,14 @@ impl<A: Copy> ContextMenu<A> {
         true
     }
 
+    pub fn selected_label(&self) -> Option<&str> {
+        self.items.get(self.selected?).map(|i| i.label.as_ref())
+    }
+
+    pub fn select_index(&mut self, index: usize) {
+        self.selected = self.items.get(index).filter(|i| i.enabled).map(|_| index);
+    }
+
     pub fn reveal_selected(&mut self, bounds: Area) {
         if let Some(selected) = self.selected {
             self.first = self.first.min(selected);
@@ -161,35 +170,56 @@ impl<A: Copy> ContextMenu<A> {
     }
 
     pub fn paint(&self, canvas: &mut Canvas<'_>, bounds: Area) {
-        canvas.fill_alpha(bounds, 11.0, 0x141d2a, 176);
-        canvas.outline_alpha(bounds, 11.0, 0x99b3ce, 132);
+        canvas.fill(bounds, 13., super::SIDE);
+        canvas.outline_alpha(bounds, 13., 0xffffff, 34);
+        let count = self.rows(bounds).count();
+        if count > 0 && self.items.len() > count {
+            let track = bounds.h - 20.;
+            let thumb = (track * count as f32 / self.items.len() as f32).max(8.);
+            let y = (track - thumb) * self.first as f32 / (self.items.len() - count) as f32;
+            canvas.fill_alpha(
+                Area::new(bounds.x + bounds.w - 5., bounds.y + 10. + y, 2., thumb),
+                1.,
+                MUTED,
+                150,
+            );
+        }
         for (index, row, item) in self.rows(bounds) {
             if item.starts_group {
                 canvas.fill_alpha(
                     Area::new(row.x + 7.0, row.y - 3.0, row.w - 14.0, 1.0),
                     0.0,
-                    0x8299ae,
-                    110,
+                    super::TEXT,
+                    26,
                 );
             }
             if self.selected == Some(index) {
-                canvas.fill(row, 6.0, 0x315677);
+                canvas.fill(row, 8., super::HOVER);
             }
-            let color = if item.enabled { TEXT } else { 0x98a5b4 };
-            let shortcut_width = item
-                .shortcut
-                .chars()
-                .map(|ch| canvas.fonts.advance(ch, 11.0))
-                .sum::<f32>();
+            let color = if item.enabled { TEXT } else { 0x88898b };
+            let inset = if item.icon.is_empty() {
+                9.
+            } else {
+                canvas.icon(
+                    row.x + 18.,
+                    row.y + row.h * 0.5,
+                    16.,
+                    item.icon,
+                    if item.enabled { TEXT } else { 0x88898b },
+                );
+                34.
+            };
+            let shortcut_width = canvas.label_width(item.shortcut, 11.).ceil();
             let label_width = row.w
-                - 18.0
+                - inset
+                - 9.
                 - if shortcut_width > 0.0 {
                     shortcut_width + 12.0
                 } else {
                     0.0
                 };
             canvas.text(
-                Area::new(row.x + 9.0, row.y, label_width, row.h),
+                Area::new(row.x + inset, row.y, label_width, row.h),
                 &item.label,
                 13.0,
                 color,
@@ -205,7 +235,7 @@ impl<A: Copy> ContextMenu<A> {
                 ),
                 item.shortcut,
                 11.0,
-                if item.enabled { MUTED } else { 0x98a5b4 },
+                MUTED,
                 false,
                 false,
             );
@@ -223,6 +253,7 @@ mod tests {
         let item = |action, enabled| MenuItem {
             action,
             label: "Action".into(),
+            icon: "",
             shortcut: "",
             enabled,
             starts_group: false,
@@ -255,12 +286,13 @@ mod tests {
             [MenuItem {
                 action: (),
                 label: "New folder".into(),
+                icon: "",
                 shortcut: "",
                 enabled: true,
                 starts_group: false,
             }],
         );
-        menu.paint(&mut canvas, Area::new(0.0, 0.0, 234.0, 39.0));
+        menu.paint(&mut canvas, Area::new(0.0, 0.0, 234.0, 46.0));
         assert!(canvas
             .pixels
             .data()

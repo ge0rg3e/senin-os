@@ -10,6 +10,7 @@ use crate::{
 };
 
 mod assets;
+pub(crate) use assets::{argb_icon, TILE_SIZE};
 mod desktop;
 mod desktop_actions;
 mod desktop_files;
@@ -17,6 +18,7 @@ mod dock_menu;
 mod hud;
 mod keyboard;
 mod launcher;
+mod start;
 pub(crate) use hud::SPACES;
 mod locker;
 mod motion;
@@ -38,17 +40,15 @@ use motion::Slide;
 use palette::{icon, Icon};
 use preferences::Store;
 
-const HEIGHT: i32 = 54;
-const DOCK_CLEARANCE: i32 = 14;
-const REVEAL_EDGE: i32 = 6;
+const HEIGHT: i32 = 48;
 const INSET: i32 = 10;
 const BUTTON_HEIGHT: i32 = 40;
-const APP_SLOT: i32 = 44;
+const APP_SLOT: i32 = 38;
 const START_WIDTH: i32 = APP_SLOT + GAP;
-const TASK_GAP: i32 = 14;
+const TASK_GAP: i32 = GAP;
 const GAP: i32 = 6;
 const CLOCK_WIDTH: i32 = 76;
-const NETWORK_WIDTH: i32 = 22;
+const NETWORK_WIDTH: i32 = 48;
 const QUICK_WIDTH: i32 = NETWORK_WIDTH + CLOCK_WIDTH;
 const TRAY_WIDTH: i32 = GAP + QUICK_WIDTH;
 const MENU_HEADER: i32 = 68;
@@ -57,7 +57,7 @@ const ROW_HEIGHT: i32 = 106;
 const COLUMNS: usize = 3;
 const AMBER: [u8; 4] = [222, 185, 122, 255];
 const PANEL: [u8; 4] = [16, 20, 23, 219];
-const MENU: [u8; 4] = [23, 25, 27, 216];
+const MENU: [u8; 4] = [28, 29, 31, 255];
 
 pub(crate) const FONT: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 
@@ -68,9 +68,34 @@ pub(crate) enum App {
     Terminal,
     Editor,
     Media,
-    BraveOrigin,
+    Browser,
     Settings,
 }
+
+pub(crate) struct Browser {
+    executable: &'static str,
+    name: &'static str,
+    desktop: &'static std::ffi::CStr,
+    pub(crate) process: &'static str,
+}
+
+pub(crate) static BROWSER: std::sync::LazyLock<Browser> = std::sync::LazyLock::new(|| {
+    if Path::new("/usr/bin/brave-origin").is_file() {
+        Browser {
+            executable: "/usr/bin/brave-origin",
+            name: "Brave Origin",
+            desktop: c"brave-origin.desktop",
+            process: "/opt/brave.com/brave-origin/brave",
+        }
+    } else {
+        Browser {
+            executable: "/usr/bin/firefox-esr",
+            name: "Firefox ESR",
+            desktop: c"firefox-esr.desktop",
+            process: "/usr/lib/firefox-esr/firefox-esr",
+        }
+    }
+});
 
 impl App {
     const ALL: [Self; 6] = [
@@ -78,10 +103,9 @@ impl App {
         Self::Terminal,
         Self::Editor,
         Self::Media,
-        Self::BraveOrigin,
+        Self::Browser,
         Self::Settings,
     ];
-    const BRAVE: &str = "/usr/bin/brave-origin";
 
     fn desktop_id(self) -> &'static std::ffi::CStr {
         match self {
@@ -89,7 +113,7 @@ impl App {
             Self::Terminal => c"senin-terminal.desktop",
             Self::Editor => c"senin-editor.desktop",
             Self::Media => c"senin-media.desktop",
-            Self::BraveOrigin => c"brave-origin.desktop",
+            Self::Browser => BROWSER.desktop,
             Self::Settings => c"senin-settings.desktop",
         }
     }
@@ -100,7 +124,7 @@ impl App {
             Self::Terminal => "Terminal",
             Self::Editor => "Editor",
             Self::Media => "Media",
-            Self::BraveOrigin => "Brave Origin",
+            Self::Browser => BROWSER.name,
             Self::Settings => "Settings",
         }
     }
@@ -111,7 +135,7 @@ impl App {
             Self::Terminal => "senin-terminal",
             Self::Editor => "senin-editor",
             Self::Media => "senin-media",
-            Self::BraveOrigin => Self::BRAVE,
+            Self::Browser => BROWSER.executable,
             Self::Settings => "senin-settings",
         }
     }
@@ -119,7 +143,7 @@ impl App {
     pub(crate) fn from_native_executable(executable: &std::ffi::OsStr) -> Option<Self> {
         Self::ALL
             .into_iter()
-            .find(|app| *app != Self::BraveOrigin && executable == app.executable())
+            .find(|app| *app != Self::Browser && executable == app.executable())
     }
 
     pub(crate) fn launch(self, socket: &OsStr, path: Option<&Path>) {
@@ -132,11 +156,14 @@ impl App {
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ) {
         let executable = self.executable();
-        let mut command = if self == Self::BraveOrigin {
+        let mut command = if self == Self::Browser {
             let mut command = Command::new(executable);
-            command
-                .arg("--ozone-platform=x11")
-                .env_remove(senin_display::DISPLAY_ENV);
+            if executable == "/usr/bin/brave-origin" {
+                command.arg("--ozone-platform=x11");
+            } else {
+                command.env("MOZ_ENABLE_WAYLAND", "0");
+            }
+            command.env_remove(senin_display::DISPLAY_ENV);
             command
         } else {
             let bundled = std::env::current_exe()
@@ -168,21 +195,34 @@ pub(crate) enum Action {
     Keyboard(usize),
     Type(Key, bool),
     ToggleApps,
+    AllApps,
+    PowerMenu,
+    OpenPath(App, std::path::PathBuf),
     ToggleQuick,
+    Clock,
     Tray(u64),
     Quick(quick::Change),
     App(App),
+    External(std::path::PathBuf),
     DockApp(App),
-    Window(WindowId),
-    ToggleWindow(WindowId),
+    Window(TaskId),
+    ToggleWindow(TaskId),
     CycleWindows { backwards: bool },
     CloseFocused,
     Power(Power),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskId {
+    Native(WindowId),
+    X11(u32),
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Task {
-    pub window: WindowId,
+    pub window: TaskId,
+    pub class: Option<String>,
+    pub icon: Option<std::sync::Arc<[u8]>>,
     pub app: Option<App>,
     pub title: String,
     pub active: bool,
@@ -228,23 +268,31 @@ pub struct Shell {
     menu_fonts: Option<senin_ui::Fonts>,
     dock_menu: Option<dock_menu::DockMenu>,
     dock_drag: Option<DockDrag>,
-    dock_slide: Slide,
-    edge_reveal: bool,
     clock: Option<Clock>,
     clock_check: Instant,
     network_connected: bool,
     menu: Option<Image>,
     size: Size<i32>,
     tasks: Vec<Task>,
+    task_buttons: Vec<(Action, String)>,
     keyboard: keyboard::Keyboard,
     hud: Option<hud::Hud>,
     center: notifications::Center,
     launcher: Launcher,
-    brave_available: bool,
-    brave_running: bool,
-    brave_icon: Option<Vec<u8>>,
+    recent: start::Recent,
+    installed: Vec<desktop_actions::Installed>,
+    scan: Option<std::sync::mpsc::Receiver<Vec<desktop_actions::Installed>>>,
+    browser_available: bool,
+    browser_icon: Option<Vec<u8>>,
     preferences: Store,
     launcher_slide: Slide,
+    quick_motion: motion::Popup,
+    calendar_motion: motion::Popup,
+    session_motion: motion::Popup,
+    context_motion: motion::Popup,
+    power_image: Option<Image>,
+    hover_slide: Slide,
+    last_hover: Option<Action>,
     hover: Option<Action>,
     pressed: Option<Action>,
     captures_button: bool,
@@ -269,7 +317,9 @@ impl Shell {
         let font = Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?;
         let wallpaper = load_wallpaper(wallpaper)?;
         let (sender, backgrounds) = std::sync::mpsc::sync_channel(1);
-        if let Some(path) = senin_files::wallpaper::location() {
+        if let Some(path) = senin_files::wallpaper::location()
+            .filter(|_| std::env::var_os("SENIN_SAFE_MODE").is_none())
+        {
             std::thread::spawn(move || {
                 use std::os::unix::fs::MetadataExt;
                 let mut previous = None;
@@ -289,8 +339,8 @@ impl Shell {
                 }
             });
         }
-        let brave_available =
-            std::env::var_os("SENIN_X11_APPS").is_some() && Path::new(App::BRAVE).is_file();
+        let browser_available =
+            std::env::var_os("SENIN_X11_APPS").is_some() && Path::new(BROWSER.executable).is_file();
         let preferences = Store::open();
         let mut desktop_files = DesktopFiles::open();
         desktop_files.set_visible(
@@ -299,7 +349,7 @@ impl Shell {
                 .get(senin_display::Setting::HideDesktopItems)
                 == 0,
         );
-        Ok(Self {
+        let mut shell = Self {
             speech: Default::default(),
             tray: tray::Tray::new(session),
             font,
@@ -311,25 +361,41 @@ impl Shell {
             menu_fonts: None,
             dock_menu: None,
             dock_drag: None,
-            dock_slide: Slide::shown(),
-            edge_reveal: false,
             clock: Clock::now(),
             clock_check: Instant::now(),
             network_connected: desktop::network_connected(),
             menu: None,
             size: (0, 0).into(),
             tasks: Vec::new(),
+            task_buttons: Vec::new(),
             keyboard: Default::default(),
             hud: None,
             center: notifications::Center::new(session),
             launcher: Launcher::default(),
-            brave_available,
-            brave_running: false,
-            brave_icon: brave_available
-                .then(|| assets::desktop_icon("brave-origin"))
+            recent: Default::default(),
+            installed: Vec::new(),
+            scan: None,
+            browser_available,
+            browser_icon: browser_available
+                .then(|| {
+                    assets::desktop_icon(
+                        BROWSER
+                            .desktop
+                            .to_str()
+                            .unwrap()
+                            .trim_end_matches(".desktop"),
+                    )
+                })
                 .flatten(),
             preferences,
             launcher_slide: Slide::default(),
+            quick_motion: Default::default(),
+            calendar_motion: Default::default(),
+            session_motion: Default::default(),
+            context_motion: Default::default(),
+            power_image: None,
+            hover_slide: Default::default(),
+            last_hover: None,
             hover: None,
             pressed: None,
             captures_button: false,
@@ -337,10 +403,13 @@ impl Shell {
             quick: quick::Quick::new(session),
             quick_image: None,
             power: power::PowerMenu::new(session),
-        })
+        };
+        shell.refresh_apps();
+        Ok(shell)
     }
 
     fn invalidate(&mut self) {
+        self.power_image = None;
         self.keyboard.image = None;
         self.center.image = None;
         self.quick_image = None;
@@ -358,12 +427,26 @@ impl Shell {
                 .unwrap_or(usize::MAX)
         });
         if self.tasks != tasks {
+            if self
+                .tasks
+                .iter()
+                .any(|old| !tasks.iter().any(|task| task.window == old.window))
+            {
+                self.close_dock_menu();
+                if self
+                    .selection()
+                    .is_some_and(|id| !tasks.iter().any(|task| task.window == id))
+                {
+                    self.take_selection();
+                }
+            }
             self.tasks = tasks;
+            self.update_task_buttons();
             self.invalidate();
         }
     }
 
-    pub fn next_window(&self, focused: Option<WindowId>, backwards: bool) -> Option<WindowId> {
+    pub fn next_window(&self, focused: Option<TaskId>, backwards: bool) -> Option<TaskId> {
         let count = self.tasks.len();
         if count == 0 {
             return None;
@@ -380,11 +463,7 @@ impl Shell {
     }
 
     pub fn work_area(size: Size<i32>) -> Rectangle {
-        let bottom = if Self::shell_fits(size) {
-            HEIGHT + 2 * INSET
-        } else {
-            0
-        };
+        let bottom = if Self::shell_fits(size) { HEIGHT } else { 0 };
         Rectangle::new(Point::default(), (size.w, (size.h - bottom).max(1)).into())
     }
 
@@ -402,10 +481,9 @@ impl Shell {
             .dock_order()
             .filter({
                 let apps = App::ALL.map(|app| {
-                    (app != App::BraveOrigin || self.brave_available)
+                    (app != App::Browser || self.browser_available)
                         && (self.preferences.current.pinned(app)
-                            || self.tasks.iter().any(|task| task.app == Some(app))
-                            || (app == App::BraveOrigin && self.brave_running))
+                            || self.tasks.iter().any(|task| task.app == Some(app)))
                 });
                 move |app| apps[*app as usize]
             })
@@ -417,7 +495,23 @@ impl Shell {
         apps * APP_SLOT + (apps - 1).max(0) * GAP
     }
 
-    fn dock_tasks(&self, size: Size) -> usize {
+    fn installed_for(&self, task: &Task) -> Option<&desktop_actions::Installed> {
+        let class = task.class.as_deref()?;
+        self.installed
+            .iter()
+            .find(|app| {
+                app.class
+                    .as_ref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(class))
+            })
+            .or_else(|| {
+                self.installed
+                    .iter()
+                    .find(|app| app.id.eq_ignore_ascii_case(class))
+            })
+    }
+
+    fn dock_tasks(&self, size: Size) -> &[(Action, String)] {
         let available = size.w
             - self.tray.width(size)
             - self.pins_width(size)
@@ -426,88 +520,52 @@ impl Shell {
             - 4 * INSET
             - TASK_GAP;
         let capacity = ((available + GAP) / (APP_SLOT + GAP)).max(0) as usize;
-        self.tasks
+        &self.task_buttons[..self.task_buttons.len().min(capacity)]
+    }
+
+    fn update_task_buttons(&mut self) {
+        let mut items = Vec::new();
+        let mut remaining: Vec<_> = self
+            .tasks
             .iter()
             .filter(|task| task.app.is_none())
-            .count()
-            .min(capacity)
-    }
-
-    fn dock_home(&self, size: Size<i32>) -> Option<Rectangle<i32>> {
-        let tasks = self.dock_tasks(size) as i32;
-        let apps_width = self.pins_width(size);
-        let task_width = if tasks == 0 {
-            0
-        } else {
-            tasks * (APP_SLOT + GAP) - GAP + if apps_width > 0 { TASK_GAP } else { 0 }
-        };
-        let width =
-            2 * INSET + START_WIDTH + apps_width + task_width + TRAY_WIDTH + self.tray.width(size);
-        Self::shell_fits(size).then(|| {
-            Rectangle::new(
-                ((size.w - width) / 2, size.h - HEIGHT - INSET).into(),
-                (width, HEIGHT).into(),
-            )
-        })
-    }
-
-    pub fn dock_bounds(&self, size: Size) -> Option<Rectangle> {
-        let mut dock = self.dock_home(size)?;
-        dock.loc.y += self.dock_slide.offset(HEIGHT + INSET);
-        (dock.loc.y < size.h).then_some(dock)
-    }
-
-    pub fn dock_clearance(&self, size: Size) -> Option<Rectangle> {
-        let home = self.dock_home(size)?;
-        Some(Rectangle::new(
-            (home.loc.x - DOCK_CLEARANCE, home.loc.y - DOCK_CLEARANCE).into(),
-            (
-                home.size.w + 2 * DOCK_CLEARANCE,
-                HEIGHT + INSET + DOCK_CLEARANCE,
-            )
-                .into(),
-        ))
-    }
-
-    pub fn update_dock(
-        &mut self,
-        size: Size,
-        blocked: bool,
-        pointer: Point,
-        dragging: bool,
-    ) -> bool {
-        let Some(zone) = self.dock_clearance(size) else {
-            return false;
-        };
-        let edge = Rectangle::new(
-            (0, size.h - REVEAL_EDGE).into(),
-            (size.w, REVEAL_EDGE).into(),
-        );
-        self.edge_reveal =
-            !dragging && (edge.contains(pointer) || (self.edge_reveal && zone.contains(pointer)));
-        let holding = self.captures_button
-            || self.dock_menu.is_some()
-            || self.launcher.open
-            || self.quick.open;
-        let visible = !blocked
-            || self.edge_reveal
-            || holding
-            || self
-                .preferences
-                .current
-                .value(senin_display::Setting::KeepDock)
-                != 0;
-        if self.dock_slide.showing() == visible {
-            return false;
+            .collect();
+        for id in &self.preferences.current.external_pins {
+            let Some(app) = self.installed.iter().find(|app| app.id == *id) else {
+                continue;
+            };
+            if let Some(index) = remaining.iter().position(|task| {
+                self.installed_for(task)
+                    .is_some_and(|entry| entry.id == *id)
+            }) {
+                let task = remaining.remove(index);
+                items.push((Action::ToggleWindow(task.window), task.title.clone()));
+            } else {
+                items.push((Action::External(app.path.clone()), app.name.clone()));
+            }
         }
-        self.hover = None;
-        self.dock = None;
-        self.dock_slide
-            .set_visible(visible, Instant::now(), self.reduce_motion());
-        self.reduce_motion()
+        items.extend(
+            remaining
+                .into_iter()
+                .map(|task| (Action::ToggleWindow(task.window), task.title.clone())),
+        );
+        self.task_buttons = items;
+    }
+
+    pub fn dock_bounds(&self, size: Size<i32>) -> Option<Rectangle<i32>> {
+        Self::shell_fits(size)
+            .then(|| Rectangle::new((0, size.h - HEIGHT).into(), (size.w, HEIGHT).into()))
+    }
+
+    fn taskbar_start(&self, size: Size) -> i32 {
+        let buttons = 1 + self.dock_apps(size).count() + self.dock_tasks(size).len();
+        let width = buttons as i32 * (APP_SLOT + GAP) - GAP;
+        let right = size.w - INSET - QUICK_WIDTH - self.tray.width(size) - GAP;
+        ((size.w - width) / 2).min(right - width).max(INSET)
     }
 
     fn dock_controls(&self, size: Size) -> Vec<Control> {
+        let start = self.taskbar_start(size);
         let top = (HEIGHT - BUTTON_HEIGHT) / 2;
         let mut controls: Vec<_> = self
             .dock_apps(size)
@@ -515,37 +573,30 @@ impl Shell {
             .map(|(index, app)| Control {
                 action: Action::DockApp(app),
                 bounds: Rectangle::new(
-                    (INSET + START_WIDTH + index as i32 * (APP_SLOT + GAP), top).into(),
+                    (start + START_WIDTH + index as i32 * (APP_SLOT + GAP), top).into(),
                     (APP_SLOT, BUTTON_HEIGHT).into(),
                 ),
                 label: app.name().into(),
-                active: self.tasks.iter().any(|task| task.app == Some(app))
-                    || (app == App::BraveOrigin && self.brave_running),
+                active: self.tasks.iter().any(|task| task.app == Some(app)),
             })
             .collect();
         let apps_width = self.pins_width(size);
         let task_start =
-            INSET + START_WIDTH + apps_width + if apps_width > 0 { TASK_GAP } else { 0 };
-        for (index, task) in self
-            .tasks
-            .iter()
-            .filter(|task| task.app.is_none())
-            .take(self.dock_tasks(size))
-            .enumerate()
-        {
+            start + START_WIDTH + apps_width + if apps_width > 0 { TASK_GAP } else { 0 };
+        for (index, (action, label)) in self.dock_tasks(size).iter().enumerate() {
             controls.push(Control {
-                action: Action::ToggleWindow(task.window),
+                action: action.clone(),
                 bounds: Rectangle::new(
                     (task_start + index as i32 * (APP_SLOT + GAP), top).into(),
                     (APP_SLOT, BUTTON_HEIGHT).into(),
                 ),
-                label: task.title.clone(),
-                active: true,
+                label: label.clone(),
+                active: matches!(action, Action::ToggleWindow(_)),
             });
         }
         controls.push(Control {
             action: Action::ToggleApps,
-            bounds: Rectangle::new((INSET, top).into(), (APP_SLOT, BUTTON_HEIGHT).into()),
+            bounds: Rectangle::new((start, top).into(), (APP_SLOT, BUTTON_HEIGHT).into()),
             label: "Senin".into(),
             active: self.launcher.open,
         });
@@ -553,18 +604,38 @@ impl Shell {
         controls
     }
 
-    pub(crate) fn set_brave_running(&mut self, running: bool) {
-        if self.brave_running != running {
-            self.brave_running = running;
-            self.dock = None;
-        }
-    }
-
     fn results(&self) -> Vec<(Action, String)> {
         let query = self.launcher.query.trim().to_lowercase();
+        if self.start_home(self.size) {
+            return self.home_results();
+        }
         let mut results = Vec::new();
+        if !query.is_empty() {
+            results.extend(self.recent.matches(&query));
+            if let Some(home) = std::env::var_os("HOME") {
+                let home = std::path::PathBuf::from(home);
+                for name in [
+                    "Home",
+                    "Desktop",
+                    "Documents",
+                    "Downloads",
+                    "Music",
+                    "Pictures",
+                    "Videos",
+                ] {
+                    if name.to_lowercase().contains(&query) {
+                        let p = if name == "Home" {
+                            home.clone()
+                        } else {
+                            home.join(name)
+                        };
+                        results.push((Action::OpenPath(App::Files, p), name.into()));
+                    }
+                }
+            }
+        }
         for app in App::ALL {
-            if app == App::BraveOrigin && !self.brave_available {
+            if app == App::Browser && !self.browser_available {
                 continue;
             }
             let settings_match = app == App::Settings
@@ -580,6 +651,10 @@ impl Shell {
                     "layout",
                     "account",
                     "reduced motion",
+                    "accent color",
+                    "text size",
+                    "window shadows",
+                    "spacing",
                 ]
                 .iter()
                 .any(|keyword| keyword.contains(&query));
@@ -590,7 +665,45 @@ impl Shell {
                 results.push((Action::App(app), app.name().into()));
             }
         }
+        results.extend(
+            self.installed
+                .iter()
+                .filter(|app| app.search.contains(&query))
+                .map(|app| (Action::External(app.path.clone()), app.name.clone())),
+        );
         results
+    }
+
+    fn refresh_apps(&mut self) {
+        if self.scan.is_some() || std::env::var_os("SENIN_X11_APPS").is_none() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.scan = Some(receiver);
+        std::thread::spawn(move || {
+            let _ = sender.send(desktop_actions::installed());
+        });
+    }
+
+    pub fn poll_apps(&mut self) -> bool {
+        let Some(scan) = &self.scan else { return false };
+        match scan.try_recv() {
+            Ok(apps) => self.installed = apps,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(_) => tracing::warn!("application scan failed"),
+        }
+        self.scan = None;
+        self.update_task_buttons();
+        self.invalidate();
+        if self.launcher.open {
+            self.launcher
+                .fit(self.results().len(), Self::visible_rows(self.size));
+        }
+        true
+    }
+
+    pub fn panel_needs_keys(&self) -> bool {
+        self.launcher.open || self.quick.open
     }
 
     fn visible_rows(size: Size<i32>) -> usize {
@@ -600,21 +713,23 @@ impl Shell {
     }
 
     fn menu_bounds(&self, size: Size<i32>) -> Option<Rectangle<i32>> {
-        let taskbar = self.dock_home(size)?;
+        let taskbar = self.dock_bounds(size)?;
         let rows = Self::visible_rows(size);
         if rows == 0 {
             return None;
+        }
+        if self.start_panel(size) {
+            return Some(Rectangle::new(
+                ((size.w - 548) / 2, taskbar.loc.y - 447).into(),
+                (548, 435).into(),
+            ));
         }
         let height = MENU_HEADER
             + self.results().len().clamp(1, rows).div_ceil(COLUMNS) as i32 * ROW_HEIGHT
             + MENU_FOOTER;
         let width = (size.w - 2 * INSET).min(570);
         Some(Rectangle::new(
-            (
-                taskbar.loc.x.clamp(INSET, size.w - width - INSET),
-                taskbar.loc.y - height - 12,
-            )
-                .into(),
+            ((size.w - width) / 2, taskbar.loc.y - height - 12).into(),
             (width, height).into(),
         ))
     }
@@ -622,7 +737,7 @@ impl Shell {
     fn panel_bounds(&self, size: Size) -> Option<Rectangle> {
         let bounds = self.menu_bounds(size)?;
         Some(Rectangle::new(
-            bounds.loc + (0, self.launcher_slide.offset(7)).into(),
+            bounds.loc + (0, self.launcher_slide.offset(16)).into(),
             bounds.size,
         ))
     }
@@ -635,41 +750,66 @@ impl Shell {
         }
     }
 
+    fn popups_moving(&self) -> bool {
+        self.quick_motion.active(self.quick.open)
+            || self
+                .calendar_motion
+                .active(self.center.bounds(self.size).is_some())
+            || self.session_motion.active(self.power_popup_open())
+            || self
+                .context_motion
+                .active(self.desktop_files.has_menu() || self.dock_menu.is_some())
+    }
+
     pub fn motion_active(&self) -> bool {
-        self.launcher_slide.active() || self.dock_slide.active()
+        self.launcher_slide.active() || self.popups_moving() || self.hover_slide.active()
     }
 
     pub fn advance_panel(&mut self, now: Instant, immediate: bool) -> Option<Rectangle> {
-        let old_dock = self.dock_bounds(self.size);
-        self.dock_slide.advance(now, self.reduce_motion());
-        let new_dock = self.dock_bounds(self.size);
+        let instant = immediate || self.reduce_motion();
+        let other = self.popups_moving();
+        self.quick_motion.advance(self.quick.open, now, instant);
+        self.calendar_motion
+            .advance(self.center.bounds(self.size).is_some(), now, instant);
+        self.session_motion
+            .advance(self.power_popup_open(), now, instant);
+        self.context_motion.advance(
+            self.desktop_files.has_menu() || self.dock_menu.is_some(),
+            now,
+            instant,
+        );
+        let fade = self.hover_slide.active();
+        if fade {
+            self.hover_slide.advance(now, instant);
+            self.dock = None;
+            if !self.hover_slide.active() {
+                self.last_hover = None;
+            }
+        }
         let old = self.visible_launcher(self.size);
-        self.launcher_slide
-            .advance(now, immediate || self.preferences.current.reduce_motion);
+        self.launcher_slide.advance(now, instant);
         let new = self.visible_launcher(self.size);
-        let panel_damage = match (old, new) {
+        if other {
+            return Some(Rectangle::from_size(self.size));
+        }
+        let damage = match (old, new) {
             (Some(old), Some(new)) => Some(old.union(new)),
             _ => old.or(new),
-        };
-        let dock_damage = if old_dock == new_dock {
-            None
-        } else {
-            match (old_dock, new_dock) {
-                (Some(old), Some(new)) => Some(old.union(new)),
-                _ => old_dock.or(new_dock),
-            }
-        };
-        match (panel_damage, dock_damage) {
-            (Some(panel), Some(dock)) => Some(panel.union(dock)),
-            _ => panel_damage.or(dock_damage),
         }
+        .map(crate::windows::panel_shadow_area);
+        if fade {
+            if let Some(bar) = self.dock_bounds(self.size) {
+                return Some(damage.map_or(bar, |r| r.union(bar)));
+            }
+        }
+        damage
     }
 
     pub fn enable_lock(&mut self, wallpaper: &Path) {
         match locker::Locker::start(self, wallpaper) {
             Ok(locker) => {
                 self.locker = Some(locker);
-                let current = self.preferences.current;
+                let current = &self.preferences.current;
                 self.quick.timers = Some((current.lock_minutes, current.sleep_minutes));
             }
             Err(error) => tracing::warn!(%error,"screen locking is unavailable"),
@@ -723,6 +863,10 @@ impl Shell {
             self.desktop_files.notify(message);
         }
         let mut changed = self.desktop_files.poll() || power_changed || lock_changed;
+        if self.recent.poll() {
+            self.menu = None;
+            changed = true;
+        }
         changed |= self.expire_hud();
         changed |= self.center.poll(self.preferences.current.quiet);
         if self.tray.poll() {
@@ -745,6 +889,8 @@ impl Shell {
             let connected = desktop::network_connected();
             if self.clock != clock || self.network_connected != connected {
                 self.clock = clock;
+                self.center.image = None;
+                self.menu = None;
                 self.network_connected = connected;
                 self.quick_image = None;
                 self.dock = None;
@@ -755,8 +901,20 @@ impl Shell {
         changed
     }
 
+    pub fn shadows(&self) -> bool {
+        self.preferences.current.appearance[1] == 0
+    }
     pub fn reduce_motion(&self) -> bool {
         self.preferences.current.reduce_motion
+    }
+
+    pub fn saved_display(&self) -> Option<(u16, u16, u16, u8)> {
+        self.preferences.current.display
+    }
+
+    pub fn save_display(&mut self, size: (u16, u16), rate: u16, scale: u8) {
+        self.preferences.current.display = Some((size.0, size.1, rate, scale));
+        self.preferences.enqueue_save();
     }
 
     pub fn saved_input(&self) -> senin_display::InputSettings {
@@ -787,6 +945,9 @@ impl Shell {
     }
 
     fn menu_controls(&self, size: Size<i32>, panel: Size) -> Vec<Control> {
+        if self.start_panel(size) {
+            return self.home_controls(panel);
+        }
         let tile = (panel.w - 36 - 2 * GAP) / COLUMNS as i32;
         self.results()
             .into_iter()
@@ -905,6 +1066,13 @@ impl Shell {
             .flatten()
             .filter(|bounds| bounds.to_f64().contains(point))
         {
+            if let Some(popup) = self.power_popup_bounds() {
+                return if popup.to_f64().contains(point) {
+                    self.power_at(popup, point)
+                } else {
+                    Some(Action::PowerMenu)
+                };
+            }
             return self
                 .menu_controls(size, bounds.size)
                 .into_iter()
@@ -914,6 +1082,9 @@ impl Shell {
         let dock = self.dock_bounds(size)?;
         if !dock.to_f64().contains(point) {
             return None;
+        }
+        if point.x >= f64::from(dock.loc.x + dock.size.w - INSET - CLOCK_WIDTH) {
+            return Some(Action::Clock);
         }
         if point.x >= f64::from(dock.loc.x + dock.size.w - INSET - QUICK_WIDTH) {
             return Some(Action::ToggleQuick);
@@ -935,7 +1106,8 @@ impl Shell {
                 return false;
             }
             if drag.image.is_none() {
-                let artwork = assets::tile(&Action::DockApp(drag.app), self.brave_icon.as_deref());
+                let artwork =
+                    assets::tile(&Action::DockApp(drag.app), self.browser_icon.as_deref());
                 if let Some(pixels) = artwork {
                     drag.image = Some(Image::new(
                         (assets::TILE_SIZE, assets::TILE_SIZE).into(),
@@ -960,9 +1132,40 @@ impl Shell {
             drag.offset = (delta.x.round() as i32, delta.y.round() as i32).into();
             return true;
         }
+        if self.quick.keyboard {
+            self.quick.keyboard = false;
+            self.quick_image = None;
+        }
+        let notice_changed = self.center.hover(size, point);
         let hover = self.action_at(size, point);
         if self.hover == hover {
-            return false;
+            return notice_changed;
+        }
+        if matches!(
+            hover,
+            Some(
+                Action::ToggleQuick
+                    | Action::Clock
+                    | Action::ToggleApps
+                    | Action::DockApp(_)
+                    | Action::ToggleWindow(_)
+                    | Action::Tray(_)
+            )
+        ) || matches!(
+            self.hover,
+            Some(
+                Action::ToggleQuick
+                    | Action::Clock
+                    | Action::ToggleApps
+                    | Action::DockApp(_)
+                    | Action::ToggleWindow(_)
+                    | Action::Tray(_)
+            )
+        ) {
+            self.last_hover = self.hover.take();
+            self.hover_slide = Slide::default();
+            self.hover_slide
+                .set_visible(true, Instant::now(), self.reduce_motion());
         }
         self.hover = hover;
         self.invalidate();
@@ -982,6 +1185,7 @@ impl Shell {
         self.center.close();
         self.quick.close();
         self.launcher.open = false;
+        self.launcher.power_menu = false;
         self.power.reset();
         self.retarget_panel();
     }
@@ -993,7 +1197,7 @@ impl Shell {
     fn activate(&mut self, action: Action) -> Option<Action> {
         match action {
             Action::Tray(id) => {
-                if let Some(dock) = self.dock_home(self.size) {
+                if let Some(dock) = self.dock_bounds(self.size) {
                     let x = self
                         .dock_controls(self.size)
                         .iter()
@@ -1006,7 +1210,9 @@ impl Shell {
                 None
             }
             Action::Keyboard(index) => self.keyboard.activate(index),
+            Action::Clock => None,
             Action::ToggleQuick => {
+                self.center.close();
                 self.keyboard = Default::default();
                 if self.launcher.open {
                     self.close_panels();
@@ -1023,16 +1229,35 @@ impl Shell {
                 self.invalidate();
                 None
             }
+            Action::AllApps => {
+                if self.launcher.query.is_empty() {
+                    self.launcher.all = !self.launcher.all;
+                } else {
+                    self.launcher.query.clear();
+                }
+                self.launcher.navigating = false;
+                self.launcher.selected = 0;
+                self.launcher.offset = 0;
+                self.invalidate();
+                None
+            }
+            Action::PowerMenu => {
+                self.launcher.power_menu = !self.launcher.power_menu;
+                self.power.reset();
+                self.invalidate();
+                None
+            }
             Action::ToggleApps => {
                 self.keyboard = Default::default();
                 self.quick.close();
+                self.center.close();
                 if self.launcher.open {
                     self.close_panels();
                 } else {
                     self.power.reset();
-                    if !self.launcher_slide.active() {
-                        self.launcher.close();
-                    }
+                    self.launcher.close();
+                    self.recent.refresh();
+                    self.refresh_apps();
                     self.launcher.open = true;
                     self.retarget_panel();
                 }
@@ -1040,6 +1265,7 @@ impl Shell {
             }
             Action::Power(action) => {
                 if !self.power.select(action) {
+                    self.invalidate();
                     return None;
                 }
                 self.close_panels();
@@ -1074,7 +1300,11 @@ impl Shell {
         if pressed && self.center_press(size, point) {
             self.captures_button = true;
             self.pressed = None;
-            return (true, None);
+            let action = self.center.activated.take().map(Action::App);
+            if action.is_some() {
+                self.close_panels();
+            }
+            return (true, action);
         }
         let action = self.action_at(size, point);
         if pressed {
@@ -1165,6 +1395,18 @@ impl Shell {
         {
             return false;
         }
+        if self.start_panel(size) {
+            if !self.start_home(size) {
+                self.launcher.selected = self
+                    .launcher
+                    .selected
+                    .saturating_add_signed(if amount > 0. { 1 } else { -1 })
+                    .min(self.results().len().saturating_sub(1));
+                self.launcher.navigating = true;
+                self.invalidate();
+            }
+            return true;
+        }
         if amount > 0.0 {
             self.launcher.selected += COLUMNS;
         } else if amount < 0.0 {
@@ -1237,6 +1479,7 @@ impl Shell {
             }
         }
         if self.center_key(key) {
+            self.dock = None;
             return Some(None);
         }
         let window_action = if modifiers.alt && !modifiers.ctrl && !modifiers.logo {
@@ -1274,6 +1517,40 @@ impl Shell {
         if !self.launcher.open {
             return None;
         }
+        if self.power_popup_open() {
+            self.invalidate();
+            self.hover = None;
+            match key {
+                Key::Named(NamedKey::Escape | NamedKey::Tab) => {
+                    return Some(self.activate(Action::PowerMenu))
+                }
+                Key::Named(NamedKey::Enter) | Key::Text(' ') => {
+                    return Some(
+                        self.power
+                            .focus
+                            .and_then(|p| self.activate(Action::Power(p))),
+                    )
+                }
+                Key::Named(NamedKey::Up | NamedKey::Down | NamedKey::Left | NamedKey::Right) => {
+                    let forward = matches!(key, Key::Named(NamedKey::Down | NamedKey::Right));
+                    if self.power.confirmation.is_some() {
+                        return Some(self.activate(Action::PowerMenu));
+                    }
+                    if self.power.focus.is_some() {
+                        self.power.step(forward);
+                    } else {
+                        self.power.focus = if forward {
+                            self.power.options.first()
+                        } else {
+                            self.power.options.last()
+                        }
+                        .copied();
+                    }
+                }
+                _ => {}
+            }
+            return Some(None);
+        }
         if key == Key::Named(NamedKey::Escape) {
             self.close_panels();
             return Some(None);
@@ -1282,6 +1559,7 @@ impl Shell {
         let allow_input = !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
         if key == Key::Named(NamedKey::Tab) && allow_input {
             let enter = self.power.focus.is_none();
+            self.launcher.power_menu = enter;
             self.power.reset();
             if enter {
                 self.power.focus = Some(Power::Logout);
@@ -1306,6 +1584,40 @@ impl Shell {
             .into_iter()
             .map(|(action, _)| action)
             .collect();
+        self.launcher.navigating = matches!(
+            key,
+            Key::Named(NamedKey::Left | NamedKey::Right | NamedKey::Up | NamedKey::Down)
+        );
+        if self.start_panel(self.size) && !self.start_home(self.size) && self.launcher.navigating {
+            let delta = if matches!(key, Key::Named(NamedKey::Up | NamedKey::Left)) {
+                -1
+            } else {
+                1
+            };
+            self.launcher.selected = self
+                .launcher
+                .selected
+                .saturating_add_signed(delta)
+                .min(matches.len().saturating_sub(1));
+            return Some(None);
+        }
+        if self.start_home(self.size) && self.launcher.navigating {
+            let n = self.launcher.selected;
+            self.launcher.selected = match key {
+                Key::Named(NamedKey::Down) => {
+                    if n < 5 {
+                        5
+                    } else {
+                        n + 1
+                    }
+                }
+                Key::Named(NamedKey::Right) => n + 1,
+                _ => n.saturating_sub(1),
+            }
+            .min(matches.len().saturating_sub(1));
+            return Some(None);
+        }
+        self.launcher.power_menu = false;
         let action = self.launcher.key(
             key,
             &matches,
@@ -1339,8 +1651,17 @@ impl Shell {
         }
         self.launcher
             .fit(self.results().len(), Self::visible_rows(size));
+        if (self.quick.open
+            || self.visible_launcher(size).is_some()
+            || self.center.bounds(size).is_some())
+            && self.menu_fonts.is_none()
+        {
+            self.menu_fonts = senin_ui::Fonts::load().ok();
+        }
         self.draw_keyboard(size);
         self.draw_center(size);
+        let settings = self.settings();
+        let popup = self.power_popup_bounds();
         let mut panels = Vec::new();
         if let Some(dock) = self.dock_bounds(size) {
             if self.dock.is_none() {
@@ -1363,34 +1684,47 @@ impl Shell {
                 opacity: self.launcher_slide.opacity(),
             });
         }
-        if let Some(bounds) = self.quick_bounds(size) {
-            if self.quick_image.is_none() {
-                self.quick_image = Some(self.paint_quick(bounds.size));
+        let power = if let Some(bounds) = popup {
+            if self.power_image.is_none() {
+                self.power_image = self.power_popup_image(bounds.size);
             }
-            panels.push(Panel {
+            self.power_image.as_ref().map(|image| Panel {
                 bounds,
-                image: self.quick_image.as_ref().unwrap(),
+                image,
                 opacity: 255,
-            });
-        }
+            })
+        } else {
+            None
+        };
+        let quick = if let Some(bounds) = self.quick_bounds(size) {
+            if self.quick_image.is_none() {
+                self.quick_image = self.paint_quick(bounds.size);
+            }
+            self.quick_image.as_ref().map(|image| Panel {
+                bounds,
+                image,
+                opacity: 255,
+            })
+        } else {
+            None
+        };
         if (self.desktop_files.has_menu() || self.dock_menu_open()) && self.menu_fonts.is_none() {
             self.menu_fonts = senin_ui::Fonts::load().ok();
         }
         let dock_viewport = self.dock_menu_viewport(size);
-        if let (Some(menu), Some(fonts)) = (&mut self.dock_menu, &self.menu_fonts) {
-            if let Some(panel) = menu.panel(dock_viewport, fonts) {
-                panels.push(panel);
-            }
-        }
-        if self.desktop_files.has_menu() {
-            if let Some(fonts) = &self.menu_fonts {
-                if let Some(popup) = self.desktop_files.context_panel(size, fonts) {
-                    panels.push(popup);
-                }
-            }
-        } else if let Some(notice) = self.desktop_files.notice_panel(size, &self.font) {
-            panels.push(notice);
-        }
+        panels.extend(self.session_motion.present(power, 9));
+        panels.extend(self.quick_motion.present(quick, 14));
+        let context = if let (Some(menu), Some(fonts)) = (&mut self.dock_menu, &self.menu_fonts) {
+            menu.panel(dock_viewport, fonts, settings)
+        } else if self.desktop_files.has_menu() {
+            self.menu_fonts
+                .as_ref()
+                .and_then(|fonts| self.desktop_files.context_panel(size, fonts, settings))
+        } else {
+            panels.extend(self.desktop_files.notice_panel(size, &self.font));
+            None
+        };
+        panels.extend(self.context_motion.present(context, 7));
         if let Some(drag) = &self.dock_drag {
             if let Some(image) = &drag.image {
                 let center = (
@@ -1408,7 +1742,7 @@ impl Shell {
             }
         }
         panels.extend(self.keyboard.panel(size));
-        panels.extend(self.center.panel(size));
+        panels.extend(self.calendar_motion.present(self.center.panel(size), 14));
         panels.extend(Self::hud_panel(&self.hud, size));
         panels
     }
@@ -1418,6 +1752,31 @@ impl Shell {
             color[3] = 255;
         }
         color
+    }
+
+    fn task_hover(&self, action: &Action, active: bool) -> Option<[u8; 4]> {
+        let progress = self.hover_slide.opacity() as u16;
+        let level = if self.hover.as_ref() == Some(action) {
+            if self.pressed.as_ref() == Some(action) {
+                360
+            } else {
+                progress
+            }
+        } else if self.last_hover.as_ref() == Some(action) {
+            255 - progress
+        } else {
+            0
+        };
+        let level = if active { level.max(255) } else { level };
+        if level == 0 {
+            return None;
+        }
+        let delta = (18 * level / 255) as u8;
+        Some(if self.preferences.current.light_theme {
+            [245 - delta, 244 - delta, 243 - delta, 255]
+        } else {
+            [21 + delta, 22 + delta, 24 + delta, 255]
+        })
     }
 
     fn dock_material(&self, mut color: [u8; 4]) -> [u8; 4] {
@@ -1438,23 +1797,44 @@ impl Shell {
     }
 
     fn paint(&self, size: Size<i32>, controls: Vec<Control>, menu: bool) -> Image {
+        if menu && self.start_panel(self.size) {
+            if let Some(image) = self.start_image(size, &controls) {
+                return image;
+            }
+        }
         let width = size.w;
         let mut pixels = vec![0; (width * size.h * 4) as usize];
-        let radius = if menu { 20 } else { 17 };
-        rounded(
-            &mut pixels,
-            width,
-            Rectangle::from_size(size),
-            radius,
-            self.panel_border(),
-        );
-        rounded(
-            &mut pixels,
-            width,
-            Rectangle::new((1, 1).into(), (width - 2, size.h - 2).into()),
-            radius - 1,
-            self.dock_material(if menu { MENU } else { PANEL }),
-        );
+        if menu {
+            rounded(
+                &mut pixels,
+                width,
+                Rectangle::from_size(size),
+                20,
+                self.panel_border(),
+            );
+            rounded(
+                &mut pixels,
+                width,
+                Rectangle::new((1, 1).into(), (width - 2, size.h - 2).into()),
+                19,
+                self.dock_material(MENU),
+            );
+        } else {
+            rounded(
+                &mut pixels,
+                width,
+                Rectangle::from_size(size),
+                0,
+                self.dock_material([21, 22, 24, 255]),
+            );
+            rounded(
+                &mut pixels,
+                width,
+                Rectangle::new((0, 0).into(), (width, 1).into()),
+                0,
+                self.dock_material([52, 53, 55, 255]),
+            );
+        }
         if menu {
             let field = Rectangle::new((18, 15).into(), (width - 36, 36).into());
             rounded(
@@ -1462,7 +1842,7 @@ impl Shell {
                 width,
                 field,
                 10,
-                self.dock_material([47, 53, 62, 241]),
+                self.dock_material([50, 51, 53, 255]),
             );
             icon(
                 &mut pixels,
@@ -1504,26 +1884,33 @@ impl Shell {
             );
         } else {
             let status_x = width - INSET - QUICK_WIDTH;
-            let divider_x = status_x - self.tray.width(self.size) - GAP / 2;
-            rounded(
-                &mut pixels,
-                width,
-                Rectangle::new((divider_x, 13).into(), (1, size.h - 26).into()),
-                0,
-                self.panel_border(),
-            );
-            if self.quick.open || self.hover == Some(Action::ToggleQuick) {
-                rounded(
-                    &mut pixels,
-                    width,
-                    Rectangle::new((status_x, 7).into(), (QUICK_WIDTH, BUTTON_HEIGHT).into()),
-                    10,
-                    self.dock_material([56, 74, 93, 255]),
-                );
+            for (action, active, left, len) in [
+                (
+                    Action::ToggleQuick,
+                    self.quick.open,
+                    status_x,
+                    NETWORK_WIDTH,
+                ),
+                (
+                    Action::Clock,
+                    self.center.open,
+                    status_x + NETWORK_WIDTH + 2,
+                    CLOCK_WIDTH + 4,
+                ),
+            ] {
+                if let Some(color) = self.task_hover(&action, active) {
+                    rounded(
+                        &mut pixels,
+                        width,
+                        Rectangle::new((left, 4).into(), (len, 40).into()),
+                        10,
+                        color,
+                    );
+                }
             }
             if let Some(clock) = self.clock {
                 let line_height = 16;
-                let x = status_x + NETWORK_WIDTH;
+                let x = status_x + NETWORK_WIDTH + 14;
                 let top = size.h / 2 - line_height;
                 for (line, label) in clock
                     .taskbar(
@@ -1535,11 +1922,14 @@ impl Shell {
                     .iter()
                     .enumerate()
                 {
-                    let y = top + line as i32 * line_height;
+                    let y = top + line as i32 * line_height + 1;
                     self.draw_text(
                         &mut pixels,
                         width,
-                        Rectangle::new((x, y).into(), (CLOCK_WIDTH, line_height).into()),
+                        Rectangle::new(
+                            (if label.chars().count() > 6 { x - 14 } else { x }, y).into(),
+                            (CLOCK_WIDTH, line_height).into(),
+                        ),
                         label,
                         LabelStyle {
                             size: 12.0,
@@ -1554,7 +1944,14 @@ impl Shell {
                 width,
                 (status_x + 4, (size.h - 18) / 2),
                 Icon::Network(self.network_connected),
-                self.dock_ink([166, 198, 226, 255]),
+                self.dock_ink([240, 240, 240, 255]),
+            );
+            icon(
+                &mut pixels,
+                width,
+                (status_x + 28, (size.h - 18) / 2),
+                Icon::Speaker(self.quick.muted()),
+                self.dock_ink([240, 240, 240, 255]),
             );
         }
         for item in controls {
@@ -1583,6 +1980,17 @@ impl Shell {
             let y = bounds.loc.y;
             let w = bounds.size.w;
             let h = bounds.size.h;
+            let focused = !menu
+                && match item.action {
+                    Action::DockApp(app) => {
+                        self.tasks.iter().any(|t| t.app == Some(app) && t.active)
+                    }
+                    Action::ToggleWindow(id) => {
+                        self.tasks.iter().any(|t| t.window == id && t.active)
+                    }
+                    Action::ToggleApps => self.launcher.open,
+                    _ => false,
+                };
             if menu && item.active {
                 rounded(&mut pixels, width, bounds, 10, [118, 148, 193, 225]);
                 rounded(
@@ -1592,10 +2000,34 @@ impl Shell {
                     9,
                     color,
                 );
-            } else if self.hover.as_ref() == Some(&item.action) {
-                rounded(&mut pixels, width, bounds, 10, color);
+            } else if menu && self.hover.as_ref() == Some(&item.action) {
+                rounded(
+                    &mut pixels,
+                    width,
+                    bounds,
+                    8,
+                    self.dock_material([50, 51, 53, 255]),
+                );
+            } else if let Some(fill) = self.task_hover(&item.action, focused) {
+                rounded(&mut pixels, width, bounds, 10, fill);
             }
-            let artwork = assets::tile(&item.action, self.brave_icon.as_deref());
+            let artwork = match &item.action {
+                Action::External(path) => self
+                    .installed
+                    .iter()
+                    .find(|app| &app.path == path)
+                    .and_then(|app| app.icon.as_deref()),
+                Action::ToggleWindow(id) => self
+                    .tasks
+                    .iter()
+                    .find(|task| task.window == *id)
+                    .and_then(|task| {
+                        task.icon
+                            .as_deref()
+                            .or_else(|| self.installed_for(task)?.icon.as_deref())
+                    }),
+                _ => assets::tile(&item.action, self.browser_icon.as_deref()),
+            };
             if let Action::Power(action) = item.action {
                 let show_icon = action != Power::Suspend
                     && w >= 140
@@ -1701,15 +2133,14 @@ impl Shell {
                         x + (w - icon_size) / 2,
                         y + (h - icon_size) / 2,
                         icon_size,
-                        assets::LOGO,
+                        assets::start_logo(self.preferences.current.light_theme),
                     );
                 } else if let Some(image) = artwork {
-                    assets::draw(
+                    assets::task_icon(
                         &mut pixels,
                         width,
-                        x + (w - assets::TILE_SIZE) / 2,
-                        y + (h - assets::TILE_SIZE) / 2,
-                        assets::TILE_SIZE,
+                        x + (w - 26) / 2,
+                        y + (h - 26) / 2,
                         image,
                     );
                 } else {
@@ -1729,9 +2160,16 @@ impl Shell {
                     rounded(
                         &mut pixels,
                         width,
-                        Rectangle::new((x + (w - 4) / 2, size.h - 6).into(), (4, 4).into()),
+                        Rectangle::new(
+                            (x + (w - if focused { 16 } else { 6 }) / 2, size.h - 5).into(),
+                            (if focused { 16 } else { 6 }, 2).into(),
+                        ),
                         2,
-                        [231, 240, 250, 235],
+                        if focused {
+                            self.accent()
+                        } else {
+                            self.dock_ink([174, 174, 174, 255])
+                        },
                     );
                 }
             }
@@ -1767,7 +2205,7 @@ impl Shell {
     }
 
     fn accent(&self) -> [u8; 4] {
-        let prefs = self.preferences.current;
+        let prefs = &self.preferences.current;
         let rgb = senin_ui::accents(prefs.light_theme)
             [prefs.value(senin_display::Setting::Accent) as usize];
         let [_, r, g, b] = rgb.to_be_bytes();
@@ -1795,16 +2233,17 @@ impl Shell {
             color,
             centered,
         } = style;
-        let mut size = if self
-            .preferences
-            .current
-            .value(senin_display::Setting::LargeText)
-            != 0
-        {
-            (size * 1.2).min(bounds.size.h as f32)
-        } else {
-            size
-        };
+        let mut size = (size
+            * match self
+                .preferences
+                .current
+                .value(senin_display::Setting::LargeText)
+            {
+                1 => 1.1,
+                2 => 0.9,
+                _ => 1.,
+            })
+        .min(bounds.size.h as f32);
         let available = bounds.size.w as f32 - 6.0;
         // Keep the entire date visible, including with larger labels enabled.
         if bounds.size.w == CLOCK_WIDTH && bounds.size.h == 16 && centered {

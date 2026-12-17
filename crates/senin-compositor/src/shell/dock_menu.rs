@@ -3,19 +3,20 @@ use std::{borrow::Cow, ffi::CString};
 use senin_display::{Key, NamedKey};
 use senin_ui::{Area, ContextMenu, MenuInput, MenuItem};
 
-use super::{desktop_actions, desktop_files::context_panel, tray, Action, App, Panel, Shell};
+use super::{
+    desktop_actions, desktop_files::context_panel, tray, Action, App, Panel, Shell, TaskId,
+};
 use crate::{
     geometry::{Point, Rectangle, Size},
     render::Image,
-    windows::WindowId,
 };
 
 pub(crate) enum DockCommand {
     Activate(Action),
-    ShowBrowser,
-    CloseWindow(WindowId),
+    CloseWindow(TaskId),
     CloseApp(App),
     Pin(App, bool),
+    PinExternal(String, bool),
     Custom(App, CString),
 }
 
@@ -30,8 +31,13 @@ mod tray_menu;
 use tray_menu::TrayMenu;
 
 impl DockMenu {
-    pub(super) fn panel(&mut self, viewport: Area, fonts: &senin_ui::Fonts) -> Option<Panel<'_>> {
-        context_panel(&self.view, &mut self.image, viewport, fonts)
+    pub(super) fn panel(
+        &mut self,
+        viewport: Area,
+        fonts: &senin_ui::Fonts,
+        settings: senin_display::Settings,
+    ) -> Option<Panel<'_>> {
+        context_panel(&self.view, &mut self.image, viewport, fonts, settings)
     }
 }
 
@@ -45,6 +51,11 @@ fn add_row(
     items.push(MenuItem {
         action: commands.len(),
         label: label.into(),
+        icon: match &command {
+            DockCommand::Pin(..) | DockCommand::PinExternal(..) => "pin",
+            DockCommand::CloseWindow(..) | DockCommand::CloseApp(..) => "close",
+            _ => "open",
+        },
         shortcut: "",
         enabled: true,
         starts_group,
@@ -59,7 +70,28 @@ impl Shell {
         let mut row = |label: Cow<'static, str>, command, starts_group| {
             add_row(&mut items, &mut commands, label, command, starts_group);
         };
+        let external_pin = |app: &super::desktop_actions::Installed| {
+            let pinned = self.preferences.current.external_pins.contains(&app.id);
+            let label = if pinned {
+                "Unpin from taskbar"
+            } else {
+                "Pin to taskbar"
+            };
+            (label, DockCommand::PinExternal(app.id.clone(), !pinned))
+        };
         match self.action_at(size, point.to_f64()) {
+            Some(Action::External(path)) => {
+                let Some(app) = self.installed.iter().find(|app| app.path == path) else {
+                    return false;
+                };
+                row(
+                    format!("Open {}", app.name).into(),
+                    DockCommand::Activate(Action::External(path)),
+                    false,
+                );
+                let (label, command) = external_pin(app);
+                row(label.into(), command, true);
+            }
             Some(Action::Tray(id)) => {
                 self.tray_click(id, true, point);
                 return true;
@@ -91,10 +123,6 @@ impl Shell {
                     );
                     count += 1;
                 }
-                let browser_window = app == App::BraveOrigin && self.brave_running;
-                if browser_window {
-                    row("Show browser window".into(), DockCommand::ShowBrowser, true);
-                }
                 let pinned = self.preferences.current.pinned(app);
                 let pin_label = if pinned {
                     "Unpin from taskbar"
@@ -102,7 +130,7 @@ impl Shell {
                     "Pin to taskbar"
                 };
                 row(pin_label.into(), DockCommand::Pin(app, !pinned), true);
-                if browser_window || count > 0 {
+                if count > 0 {
                     let close = if count > 1 {
                         "Close all windows"
                     } else {
@@ -113,10 +141,22 @@ impl Shell {
             }
             Some(Action::ToggleWindow(id)) => {
                 row(
-                    "Show window".into(),
+                    self.tasks
+                        .iter()
+                        .find(|task| task.window == id && !task.title.is_empty())
+                        .map_or_else(|| "Show window".into(), |task| task.title.clone().into()),
                     DockCommand::Activate(Action::Window(id)),
                     false,
                 );
+                if let Some(app) = self
+                    .tasks
+                    .iter()
+                    .find(|task| task.window == id)
+                    .and_then(|task| self.installed_for(task))
+                {
+                    let (label, command) = external_pin(app);
+                    row(label.into(), command, true);
+                }
                 row("Close window".into(), DockCommand::CloseWindow(id), true);
             }
             _ => return false,
@@ -237,6 +277,24 @@ impl Shell {
 
     pub(crate) fn close_dock_menu(&mut self) {
         self.dock_menu = None;
+    }
+
+    pub(crate) fn set_external_pin(&mut self, id: String, pinned: bool) {
+        if pinned {
+            if !self.preferences.current.pin_external(&id) {
+                self.desktop_files
+                    .notify("Could not pin application".into());
+                return;
+            }
+        } else {
+            self.preferences
+                .current
+                .external_pins
+                .retain(|entry| *entry != id);
+        }
+        self.preferences.enqueue_save();
+        self.update_task_buttons();
+        self.invalidate();
     }
 
     pub(crate) fn set_dock_pin(&mut self, app: App, pinned: bool) {

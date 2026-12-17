@@ -8,6 +8,7 @@ pub(super) enum Icon {
     Power,
     Search,
     Network(bool),
+    Speaker(bool),
 }
 
 pub(super) fn icon(
@@ -28,6 +29,24 @@ pub(super) fn icon(
         );
     };
     match glyph {
+        Icon::Speaker(muted) => {
+            shape(1, 6, 4, 6, 1);
+            for i in 0..4 {
+                shape(5 + i, 6 - i, 1, 6 + 2 * i, 0);
+            }
+            if muted {
+                for i in 0..5 {
+                    shape(11 + i, 7 + i, 1, 1, 0);
+                    shape(11 + i, 11 - i, 1, 1, 0);
+                }
+            } else {
+                for i in [0, 3] {
+                    shape(11 + i, 6 - i / 3, 1, 2, 0);
+                    shape(12 + i, 8 - i / 3, 1, 2 + 2 * (i / 3), 0);
+                    shape(11 + i, 10 + i / 3, 1, 2, 0);
+                }
+            }
+        }
         Icon::Window => {
             shape(1, 2, 16, 5, 1);
             shape(1, 7, 2, 9, 0);

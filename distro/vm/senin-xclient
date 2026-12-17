@@ -1,12 +1,58 @@
 #!/bin/sh
 set -eu
 wallpaper=/usr/local/share/senin/wallpaper-session.jpg
-[ -f "$wallpaper" ] || wallpaper=/usr/local/share/senin/wallpaper.jpg
+[ -f "$wallpaper" ] || wallpaper=/usr/local/share/senin/wallpaper.png
 export LANG="${LANG:-C.UTF-8}"
+base=/usr/local/lib/senin
+desktop=$(readlink -f "$base/current")
+safe=0
+if grep -Eq '(^| )senin[.]safe=1( |$)' /proc/cmdline; then
+    safe=1
+fi
+
+# Remember early failures across fresh X servers, even when logind removes
+# the user's runtime directory. Ignore stale records after a reboot or update.
+state=/tmp/senin-start-$(id -u)
+key="$(cat /proc/sys/kernel/random/boot_id):$desktop"
+failures=0
+if mkdir -m 700 "$state" 2>/dev/null ||
+   { [ ! -L "$state" ] && [ -d "$state" ] && [ "$(stat -c %u:%a "$state")" = "$(id -u):700" ]; }; then
+    if [ -f "$state/failed" ] && read -r previous count < "$state/failed" && [ "$previous" = "$key" ]; then
+        case "$count" in 1|2|3) failures=$count ;; esac
+    fi
+else
+    state=
+fi
+if [ "$failures" -ge 1 ]; then safe=1; fi
+if [ "$failures" -ge 2 ] && [ -x "$base/previous/senin-compositor" ]; then
+    desktop=$(readlink -f "$base/previous")
+fi
+if [ "$failures" -ge 3 ]; then
+    echo 'Repeated startup failures. Use Ctrl+Alt+F3 and sudo senin-update rollback.' >&2
+    sleep 15
+fi
+if [ "$safe" = 1 ]; then
+    export SENIN_RENDERER=software SENIN_SAFE_MODE=1
+    echo "Senin safe graphics: $desktop (startup failures: $failures)" >&2
+fi
 if [ "${1-}" = --greeter ]; then
     unset SENIN_X11_APPS
-    exec /usr/local/bin/senin-compositor --session --greeter --desktop "$wallpaper"
+else
+    openbox --config-file /etc/xdg/senin/openbox.xml &
+    export SENIN_X11_APPS=1
 fi
-openbox --config-file /etc/xdg/senin/openbox.xml &
-export SENIN_X11_APPS=1
-exec /usr/local/bin/senin-compositor --session "$@" --desktop "$wallpaper"
+start=$(cut -d. -f1 /proc/uptime)
+status=0
+"$desktop/senin-compositor" --session "$@" --desktop "$wallpaper" || status=$?
+elapsed=$(( $(cut -d. -f1 /proc/uptime) - start ))
+if [ -n "$state" ]; then
+    if [ "$status" -eq 124 ] || { [ "$status" -ne 0 ] && [ "$elapsed" -lt 30 ]; }; then
+        if [ "$failures" -lt 3 ]; then failures=$((failures + 1)); fi
+        printf '%s %s\n' "$key" "$failures" > "$state/next"
+        mv -f "$state/next" "$state/failed"
+        echo "Senin startup failed ($status), attempt $failures. Ctrl+Alt+F3 opens a console." >&2
+    elif [ "$failures" -gt 0 ] && [ "$status" -eq 0 ]; then
+        rm -f "$state/failed"
+    fi
+fi
+exit "$status"

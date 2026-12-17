@@ -62,6 +62,7 @@ pub struct Network {
 
 #[derive(Clone, Default)]
 pub struct Devices {
+    pub address: Option<String>,
     pub battery: Option<String>,
     pub brightness: Option<Backlight>,
     pub speaker: Option<Level>,
@@ -293,6 +294,16 @@ impl Devices {
             vec![]
         };
         Self {
+            address: run(
+                "/usr/sbin/ip",
+                &["-o", "-4", "addr", "show", "up", "scope", "global"],
+            )
+            .and_then(|s| {
+                let mut fields = s.lines().next()?.split_whitespace();
+                let interface = fields.nth(1)?;
+                let ip = fields.nth(1)?.split('/').next()?;
+                Some(format!("{interface}  ·  {ip}"))
+            }),
             battery: battery(),
             brightness: brightness(),
             speaker,

@@ -15,13 +15,19 @@ use crate::{
     login::{self, Greeter, Reveal},
     peer::{Action as PeerAction, Peer},
     render::{Canvas, Image, Scene},
-    shell::{launch_desktop_action, Action, App, DockCommand, Panel, Shell, Task, FONT},
+    shell::{launch_desktop_action, Action, App, DockCommand, Panel, Shell, Task, TaskId, FONT},
     windows::{Control, Edges, Hit, Mode, MoveDrag, Row, Window, WindowId},
 };
 
 mod capture;
 
 const MAX_PEERS: usize = 12;
+
+pub(crate) enum ExternalCommand {
+    Focus(u32),
+    Minimize(u32),
+    Close(u32),
+}
 
 pub(crate) enum ClipboardRequest {
     Copy(String),
@@ -51,7 +57,8 @@ pub(crate) struct Desktop {
     pub input_request: Option<(senin_display::Setting, u8)>,
     pub display_request: Option<senin_display::DisplayAction>,
     client_damage: Option<Rectangle>,
-    socket: PathBuf,
+    panel_shadow: Option<Image>,
+    pub(crate) socket: PathBuf,
     font: Font,
     shell: Option<Shell>,
     wallpaper: Option<Vec<u32>>,
@@ -65,12 +72,11 @@ pub(crate) struct Desktop {
     hover: Option<WindowId>,
     grab: Option<Grab>,
     last_title_click: Option<(WindowId, Point, Instant)>,
-    brave_window: Option<u32>,
+    external_tasks: Vec<Task>,
     external_windows: Vec<Rectangle>,
-    external_pointer: Option<Point>,
+    external_fullscreen: bool,
     activate_desktop: bool,
-    activate_brave: Option<u32>,
-    close_brave: Option<u32>,
+    external_commands: Vec<ExternalCommand>,
 }
 
 impl Desktop {
@@ -89,6 +95,7 @@ impl Desktop {
             input_request: None,
             display_request: None,
             client_damage: None,
+            panel_shadow: None,
             socket,
             font: Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?,
             shell,
@@ -103,12 +110,11 @@ impl Desktop {
             hover: None,
             grab: None,
             last_title_click: None,
-            brave_window: None,
+            external_tasks: Vec::new(),
             external_windows: Vec::new(),
-            external_pointer: None,
+            external_fullscreen: false,
             activate_desktop: false,
-            activate_brave: None,
-            close_brave: None,
+            external_commands: Vec::new(),
         })
     }
 
@@ -211,7 +217,10 @@ impl Desktop {
     }
 
     pub fn drag_lift(&self) -> u8 {
-        self.top().map_or(0, Window::lift_amount)
+        if self.shell.as_ref().is_some_and(|s| !s.shadows()) {
+            return 0;
+        }
+        self.top().map_or(0, |window| window.shadow_strength(true))
     }
 
     pub fn dragging_desktop_items(&self) -> bool {
@@ -254,16 +263,15 @@ impl Desktop {
 
     fn shell_visible(&self) -> bool {
         self.shell.as_ref().is_some_and(Shell::showing_hud)
-            || self
-                .top()
-                .is_none_or(|window| window.mode != Mode::Fullscreen)
-            || self
-                .shell
-                .as_ref()
-                .is_some_and(|shell| shell.dock_bounds(self.output).is_some())
+            || (!self.external_fullscreen
+                && (self.external_active()
+                    || self
+                        .top()
+                        .is_none_or(|window| window.mode != Mode::Fullscreen)))
     }
 
-    pub fn set_external_windows(&mut self, windows: Vec<Rectangle>) {
+    pub fn set_external_windows(&mut self, windows: Vec<Rectangle>, fullscreen: bool) {
+        self.external_fullscreen = fullscreen;
         self.external_windows = windows;
         self.redraw = true;
     }
@@ -271,7 +279,7 @@ impl Desktop {
     pub fn external_dock_blocked(&self) -> bool {
         self.shell
             .as_ref()
-            .and_then(|shell| shell.dock_clearance(self.output))
+            .and_then(|shell| shell.dock_bounds(self.output))
             .is_some_and(|zone| {
                 let physical = self
                     .physical_size
@@ -281,36 +289,6 @@ impl Desktop {
                     .iter()
                     .any(|bounds| bounds.intersection(zone).is_some())
             })
-    }
-
-    pub fn set_external_pointer(&mut self, point: Option<Point>) {
-        self.external_pointer = point;
-    }
-
-    fn update_dock(&mut self) {
-        let external = self.external_dock_blocked();
-        let Some(shell) = &mut self.shell else { return };
-        let blocked = external
-            || shell.dock_clearance(self.output).is_some_and(|zone| {
-                self.windows
-                    .iter()
-                    // Tiles already reserve the dock strip. Its extra hover margin is
-                    // only for windows that can overlap the dock.
-                    .any(|window| {
-                        window.visible_on(self.space)
-                            && !matches!(window.mode, Mode::Tiled { .. })
-                            && window.bounds.intersection(zone).is_some()
-                    })
-            });
-        let pointer = self
-            .external_pointer
-            .filter(|_| external)
-            .unwrap_or(self.pointer);
-        let dragging = matches!(
-            self.grab,
-            Some(Grab::Move(..) | Grab::Resize(..) | Grab::Client(..))
-        );
-        self.redraw |= shell.update_dock(self.output, blocked, pointer, dragging);
     }
 
     fn hit(&self, point: Point) -> Option<&Window> {
@@ -332,22 +310,9 @@ impl Desktop {
             self.redraw = true;
         }
         self.poll_capture();
+        self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_apps);
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_preferences);
         let usable = self.usable();
-        for _ in 0..MAX_PEERS {
-            match listener.accept() {
-                Ok((stream, _)) if self.windows.len() < MAX_PEERS => {
-                    let peer = Peer::new(stream)?;
-                    self.windows
-                        .push(Window::new(self.next_id, peer, usable, self.space));
-                    self.next_id += 1;
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            }
-        }
         let mut mapped = None;
         let mut actions = Vec::new();
         self.windows.retain_mut(|window| {
@@ -382,6 +347,21 @@ impl Desktop {
                 }
             }
         });
+        // Reclaim disconnected clients before applying the limit to new connections.
+        for _ in 0..MAX_PEERS {
+            match listener.accept() {
+                Ok((stream, _)) if self.windows.len() < MAX_PEERS => {
+                    let peer = Peer::new(stream)?;
+                    self.windows
+                        .push(Window::new(self.next_id, peer, usable, self.space));
+                    self.next_id += 1;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
         if let Some(id) = mapped {
             self.focus(Some(id));
         } else if self
@@ -430,7 +410,6 @@ impl Desktop {
         for window in &mut self.windows {
             window.peer.update_settings(settings);
         }
-        self.update_dock();
         if let Some(shell) = &mut self.shell {
             let window = self.windows.iter().find(|w| Some(w.id) == self.focused);
             shell.read_focus(
@@ -620,41 +599,55 @@ impl Desktop {
         }
     }
 
-    pub fn set_brave_window(&mut self, window: Option<u32>) {
-        if self.brave_window.is_some() != window.is_some() {
-            if let Some(shell) = &mut self.shell {
-                shell.set_brave_running(window.is_some());
-                self.redraw = true;
-            }
-        }
-        self.brave_window = window;
+    pub fn set_external_tasks(&mut self, tasks: Vec<Task>) {
+        self.external_tasks = tasks;
+        self.redraw = true;
     }
 
-    pub fn take_brave_activation(&mut self) -> Option<u32> {
-        self.activate_brave.take()
+    pub fn external_active(&self) -> bool {
+        self.external_tasks.iter().any(|task| task.active)
+    }
+
+    pub fn switching(&self) -> bool {
+        self.shell.as_ref().and_then(Shell::selection).is_some()
+    }
+
+    pub fn external_commands(&mut self) -> impl Iterator<Item = ExternalCommand> + '_ {
+        self.external_commands.drain(..)
     }
 
     pub fn take_desktop_activation(&mut self) -> bool {
         std::mem::take(&mut self.activate_desktop)
     }
 
-    pub fn take_brave_close(&mut self) -> Option<u32> {
-        self.close_brave.take()
-    }
-
     fn dock_command(&mut self, command: DockCommand) {
         match command {
             DockCommand::Activate(action) => self.apply(action),
-            DockCommand::ShowBrowser => self.activate_brave = self.brave_window,
-            DockCommand::CloseWindow(id) => self.close(id),
-            DockCommand::CloseApp(App::BraveOrigin) => self.close_brave = self.brave_window,
+            DockCommand::CloseWindow(TaskId::Native(id)) => self.close(id),
+            DockCommand::CloseWindow(TaskId::X11(id)) => {
+                self.external_commands.push(ExternalCommand::Close(id))
+            }
             DockCommand::CloseApp(app) => {
+                for task in self
+                    .external_tasks
+                    .iter()
+                    .filter(|task| task.app == Some(app))
+                {
+                    if let TaskId::X11(id) = task.window {
+                        self.external_commands.push(ExternalCommand::Close(id));
+                    }
+                }
                 for window in self
                     .windows
                     .iter_mut()
                     .filter(|window| window.space == self.space && window.peer.app == Some(app))
                 {
                     window.peer.send(Event::Close);
+                }
+            }
+            DockCommand::PinExternal(id, pinned) => {
+                if let Some(shell) = &mut self.shell {
+                    shell.set_external_pin(id, pinned);
                 }
             }
             DockCommand::Pin(app, pinned) => {
@@ -670,11 +663,15 @@ impl Desktop {
     }
 
     fn dock_app(&mut self, app: App) {
-        if app == App::BraveOrigin {
-            if let Some(window) = self.brave_window {
-                self.activate_brave = Some(window);
-                return;
-            }
+        if let Some(task) = self
+            .external_tasks
+            .iter()
+            .rev()
+            .filter(|task| task.app == Some(app))
+            .max_by_key(|task| (task.active, !task.minimized))
+        {
+            self.apply(Action::ToggleWindow(task.window));
+            return;
         }
         let mut current = self
             .windows
@@ -693,10 +690,10 @@ impl Desktop {
     }
 
     fn apply(&mut self, action: Action) {
-        if self.external_dock_blocked()
+        if (self.external_dock_blocked() || self.external_active())
             && match &action {
-                Action::App(app) | Action::DockApp(app) => *app != App::BraveOrigin,
-                Action::Window(_) | Action::ToggleWindow(_) => true,
+                Action::App(app) | Action::DockApp(app) => *app != App::Browser,
+                Action::Window(TaskId::Native(_)) | Action::ToggleWindow(TaskId::Native(_)) => true,
                 _ => false,
             }
         {
@@ -715,15 +712,52 @@ impl Desktop {
                 }
             }
             Action::App(app) => app.launch(self.socket.as_os_str(), None),
+            Action::OpenPath(app, path) => app.launch(self.socket.as_os_str(), Some(&path)),
+            Action::AllApps | Action::PowerMenu => {}
+            Action::External(path) => {
+                std::thread::spawn(move || {
+                    let result = std::process::Command::new("/usr/bin/gio")
+                        .arg("launch")
+                        .arg(&path)
+                        .env_remove(senin_display::DISPLAY_ENV)
+                        .status();
+                    if !matches!(result, Ok(status) if status.success()) {
+                        tracing::warn!(?path, "could not launch application");
+                    }
+                });
+            }
             Action::DockApp(app) => self.dock_app(app),
-            Action::Window(id) => self.focus(Some(id)),
-            Action::ToggleWindow(id) if self.focused == Some(id) && !self.activate_desktop => {
+            Action::ToggleWindow(TaskId::Native(id))
+                if self.focused == Some(id) && !self.activate_desktop =>
+            {
                 self.minimize(id)
             }
-            Action::ToggleWindow(id) => self.focus(Some(id)),
+            Action::Window(TaskId::Native(id)) | Action::ToggleWindow(TaskId::Native(id)) => {
+                self.focus(Some(id))
+            }
+            Action::ToggleWindow(TaskId::X11(id)) | Action::Window(TaskId::X11(id)) => {
+                if let Some(task) = self
+                    .external_tasks
+                    .iter()
+                    .find(|task| task.window == TaskId::X11(id))
+                {
+                    let command = if task.active && matches!(action, Action::ToggleWindow(_)) {
+                        ExternalCommand::Minimize(id)
+                    } else {
+                        ExternalCommand::Focus(id)
+                    };
+                    self.external_commands.push(command);
+                }
+            }
             Action::CycleWindows { backwards } => {
                 if let Some(shell) = &mut self.shell {
-                    shell.cycle(self.focused, backwards, self.output);
+                    let active = self
+                        .external_tasks
+                        .iter()
+                        .find(|task| task.active)
+                        .map(|task| task.window)
+                        .or_else(|| self.focused.map(TaskId::Native));
+                    shell.cycle(active, backwards, self.output);
                 }
             }
             Action::CloseFocused => {
@@ -747,6 +781,7 @@ impl Desktop {
             ),
             Action::Keyboard(_)
             | Action::ToggleApps
+            | Action::Clock
             | Action::ToggleQuick
             | Action::Tray(_)
             | Action::Quick(_) => {}
@@ -825,7 +860,7 @@ impl Desktop {
     pub fn finish_switch(&mut self, accept: bool) {
         if let Some(id) = self.shell.as_mut().and_then(Shell::take_selection) {
             if accept {
-                self.focus(Some(id));
+                self.apply(Action::Window(id));
             }
             self.redraw = true;
         }
@@ -879,7 +914,7 @@ impl Desktop {
             }
             return;
         }
-        if self.shell.as_ref().and_then(Shell::selection).is_some() {
+        if self.switching() {
             match key {
                 Key::Named(NamedKey::Enter) => self.finish_switch(true),
                 Key::Named(NamedKey::Tab | NamedKey::Right | NamedKey::Left) => {
@@ -1011,6 +1046,7 @@ impl Desktop {
         let visible = self.shell_visible();
         if let Some(shell) = &mut self.shell {
             if visible && shell.open_dock_menu(self.output, point) {
+                self.activate_desktop |= self.external_active();
                 self.redraw = true;
                 return;
             }
@@ -1215,8 +1251,8 @@ impl Desktop {
         self.redraw |= self.magnifier;
         let old = self.pointer;
         self.pointer = point;
-        if let Some(greeter) = &self.greeter {
-            self.redraw |= greeter.hover_changed(self.output, old, point);
+        if let Some(greeter) = &mut self.greeter {
+            self.redraw |= greeter.hover_changed(&self.font, self.output, old, point);
             return;
         }
         let (output, usable) = (self.output, self.usable());
@@ -1300,7 +1336,7 @@ impl Desktop {
     pub fn button(&mut self, pressed: bool) {
         self.finish_switch(false);
         if let Some(greeter) = &mut self.greeter {
-            greeter.button(self.output, self.pointer, pressed);
+            greeter.button(&self.font, self.output, self.pointer, pressed);
             self.redraw = true;
             return;
         }
@@ -1414,6 +1450,9 @@ impl Desktop {
         if self.shell_visible() {
             if let Some(shell) = &mut self.shell {
                 let (consumed, action) = shell.click(self.output, point.to_f64(), pressed, true);
+                if consumed && !pressed && shell.panel_needs_keys() {
+                    self.activate_desktop |= self.external_active();
+                }
                 self.redraw = true;
                 if let Some(action) = action {
                     self.apply(action);
@@ -1567,12 +1606,15 @@ impl Desktop {
                     .iter()
                     .filter(|w| w.space == self.space && w.peer.frame.is_some())
                     .map(|window| Task {
-                        window: window.id,
+                        window: TaskId::Native(window.id),
+                        icon: None,
+                        class: None,
                         app: window.peer.app,
                         title: window.peer.title.clone(),
                         active: self.focused == Some(window.id),
                         minimized: window.minimized,
                     })
+                    .chain(self.external_tasks.iter().cloned())
                     .collect(),
             );
             if let Some(items) = shell.desktop_items(self.output) {
@@ -1608,6 +1650,7 @@ impl Desktop {
         {
             window.draw(
                 scene,
+                self.shell.as_ref().is_none_or(Shell::shadows),
                 &self.font,
                 self.focused == Some(window.id),
                 if omit.is_some() {
@@ -1642,9 +1685,21 @@ impl Desktop {
                 }
             }
         }
+        let shadows = self.shell.as_ref().is_some_and(Shell::shadows);
+        let mut shadow = self.panel_shadow.take();
         for panel in self.panels(None) {
+            if shadows && panel.bounds.size.h >= 300 && panel.bounds.size.w < 600 {
+                let area = crate::windows::panel_shadow_area(panel.bounds);
+                let image = shadow
+                    .take()
+                    .filter(|s| s.size == area.size)
+                    .unwrap_or_else(|| crate::windows::panel_shadow(area.size));
+                scene.overlay(area, &image, panel.opacity);
+                shadow = Some(image);
+            }
             scene.overlay(panel.bounds, panel.image, panel.opacity);
         }
+        self.panel_shadow = shadow;
         if let (Some(shell), Some(Grab::DesktopEntry(_, start))) = (&self.shell, &self.grab) {
             shell.draw_desktop_drag(scene, self.pointer - *start);
         }

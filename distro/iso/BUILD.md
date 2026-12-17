@@ -21,7 +21,7 @@ Install the build tools.
 sudo apt-get update
 sudo apt-get install -y apt-utils binutils build-essential ca-certificates cpio \
     curl debootstrap dosfstools fonts-dejavu-core git grub-efi-amd64-bin grub-pc-bin libgtk2.0-dev \
-    librsvg2-bin live-build mtools pkg-config squashfs-tools xorriso
+    librsvg2-bin live-build mtools openssl pkg-config squashfs-tools xorriso
 ```
 
 If Rustup is missing, install it as your regular user and load its environment. Cargo will use the toolchain pinned in `rust-toolchain.toml` when you run it in the checkout. [Rustup installation](https://rustup.rs/)

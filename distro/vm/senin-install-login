@@ -10,8 +10,8 @@ if [[ $password == *$'\n'* || $password == *$'\r'* ]]; then
 fi
 
 printf 'senin:%s\n' "$password" | chroot "$root" chpasswd
-install -m 755 "$files/senin-session" "$files/senin-xclient" "$root/usr/local/bin/"
-chroot "$root" ffmpeg -v error -y -i /usr/local/share/senin/wallpaper.jpg \
+install -m 755 "$files/senin-session" "$files/senin-xclient" "$files/../common/senin-dev" "$root/usr/local/bin/"
+chroot "$root" ffmpeg -v error -y -i /usr/local/share/senin/wallpaper.png \
     -vf scale=1920:-2 -frames:v 1 -threads 1 -q:v 3 /usr/local/share/senin/wallpaper-session.jpg
 
 install -m 644 "$files/greetd.toml" "$root/etc/greetd/config.toml"

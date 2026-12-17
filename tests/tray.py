@@ -134,26 +134,23 @@ def test_tray(runtime):
                              dbus_interface=dbus.PROPERTIES_IFACE)) == 1
         assert (right - x, bottom - y) == (19, 19)
 
-        def check_status_group(left, right):
+        def check_status_group(right):
             width, _, pixels = capture(window)
             row = pixels[(y+9)*width:(y+10)*width]
-            # The divider precedes the whole group. The network glyph follows
-            # the last indicator with no second divider between them.
-            assert row[left-8] != row[left-7]
-            assert row[right+12] == 0xA6C6E2
+            assert row[right+12] == 0xF0F0F0
 
-        check_status_group(x, right)
+        check_status_group(right)
         second = Probe(bus, "/SecondIndicator")
         watcher.RegisterStatusNotifierItem("/SecondIndicator")
         pair = until(lambda: (b if (b := icon()) and b[2]-b[0] == 49 else None),
                      "two adjacent tray icons")
-        check_status_group(pair[0], pair[2])
+        check_status_group(pair[2])
         second.NewStatus("Passive")
         until(lambda: icon() == (x, y, right, bottom), "single tray icon restored")
 
-        def panel_pixel():
+        def panel_pixel(start=False):
             width, height, pixels = capture(window)
-            return pixels[(height-110)*width + x-80]
+            return pixels[(height-110)*width + (width//2 if start else x-80)]
 
         desktop = panel_pixel()
         mouse(window, right+12, y+9, "click", "1")
@@ -165,15 +162,16 @@ def test_tray(runtime):
         mouse(window, x+8, y+8, "click", "3")
         until(lambda: pump() and probe.menu, "application context menu")
         probe.clicked = False
+        desktop = panel_pixel(True)
         run("xdotool", "key", "ctrl+shift+space")
-        until(lambda: panel_pixel() != desktop, "Start opened")
+        until(lambda: panel_pixel(True) != desktop, "Start opened")
         assert icon() == (x, y, right, bottom), "tray icon duplicated in Start"
         run("xdotool", "type", "tray probe")
         run("xdotool", "key", "Return")
         # A match would activate the indicator and close Start. With no
         # results the panel stays open until the user dismisses it.
         run("xdotool", "key", "Escape")
-        until(lambda: panel_pixel() == desktop, "Start dismissed")
+        until(lambda: panel_pixel(True) == desktop, "Start dismissed")
         probe.NewStatus("Passive")
         until(lambda: not icon(), "hidden passive icon")
         assert not probe.clicked, "Start search activated a tray indicator"
@@ -183,7 +181,7 @@ def test_tray(runtime):
         until(icon, "restored icon")
         width, height, _ = capture(window)
         # Two rows, a group separator, and padding above the dock.
-        top = height - 71 - 72
+        top = height - 55 - 86
 
         def pixel(y):
             pump()
@@ -226,7 +224,7 @@ def test_tray(runtime):
         wait_for_layout(0)
         until(lambda: first_label() != disabled, "enabled row label")
         mouse(window, x+90, top-8)
-        until(lambda: pixel(top-8) == 0x315677, "enabled row highlight")
+        until(lambda: pixel(top-8) == 0x323335, "enabled row highlight")
         mouse(window, x+90, top-8, "click", "1")
         until(lambda: pump() and menu.events == [(2, "clicked")], "clicked enabled action")
         until(lambda: pixel(top+10) == background, "dismiss after event")
@@ -247,7 +245,7 @@ def test_tray(runtime):
 
         until(action_visible, "submenu action rendered")
         run("xdotool", "key", "Up")
-        until(lambda: pixel(top+52) == 0x315677, "nested action selected")
+        until(lambda: pixel(top+52) == 0x323335, "nested action selected")
         run("xdotool", "key", "Return")
         until(lambda: pump() and menu.events[-1] == (7, "clicked"), "nested action")
         mouse(window, x+8, y+8, "click", "3")

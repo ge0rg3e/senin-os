@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager
 
 SERVER = pathlib.Path("target/debug/senin-compositor").resolve()
-WALLPAPER = pathlib.Path("wallpaper.jpg").resolve()
+WALLPAPER = pathlib.Path("wallpaper.png").resolve()
 
 
 def run(*args):
@@ -250,6 +250,31 @@ def test_text_clipboard(runtime):
     print("PASS: native text clipboard respects focus and outlives its source window")
 
 
+def test_desktop_thumbnails(runtime):
+    home = runtime / "thumbnails-home"
+    desktop = home / "Desktop"
+    desktop.mkdir(parents=True)
+
+    def photo(color):
+        run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=120x180",
+            "-threads", "1", "-frames:v", "1", "-y", str(desktop / "Image.png"))
+
+    run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=240x120:d=1",
+        "-c:v", "mpeg4", str(desktop / "Clip.mp4"))
+    photo("lime")
+    (desktop / "Broken.png").write_bytes(b"invalid")
+    with server(runtime, home=home, desktop=True) as (process, _, window):
+        width, height, pixels = capture(window)
+        until(lambda: capture(window)[2][170 * width + 74] >> 16 > 240, "video thumbnail")
+        until(lambda: capture(window)[2][258 * width + 74] & 0xff00 > 0xf000, "image thumbnail")
+        photo("blue")
+        until(lambda: capture(window)[2][258 * width + 74] & 255 > 240, "image replaced")
+        pixels = capture(window)[2]
+        assert pixels[(height-24)*width + 4] == pixels[(height-24)*width + width-4] == 0x111824
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0
+
+
 def test_files(runtime):
     home = runtime / "home"
     home.mkdir()
@@ -258,16 +283,16 @@ def test_files(runtime):
     with server(runtime, home=home, desktop=True) as (process, address, window):
         until(lambda: capture(window)[2][0] != 0, "wallpaper")
         width, height, pixels = capture(window)
-        start_x = width // 2 - 152
+        start_x = width // 2 - 88
         assert any(pixels[y * width + x] == 0xFFFFFF
-                   for y in range(height - 46, height - 23) for x in range(start_x - 10, start_x + 10))
-        mouse(window, start_x, height - 37, "click", "1")
+                   for y in range(height - 34, height - 14) for x in range(start_x - 10, start_x + 10))
+        mouse(window, start_x, height - 24, "click", "1")
         run("xdotool", "type", "files")
         run("xdotool", "key", "Return")
-        until(lambda: (match := bounds(window, 0x181B20)) and match[2] - match[0] > 600,
+        until(lambda: (match := bounds(window, 0x151B26)) and match[2] - match[0] > 600,
               "Files launched through the application menu")
-        dock_x = width // 2 - 102
-        indicator = (height - 14) * width + dock_x
+        dock_x = width // 2 - 44
+        indicator = (height - 6) * width + dock_x
         assert capture(window)[2][indicator] != pixels[indicator], "running dot below the same Files icon"
         run("xdotool", "key", "ctrl+shift+n")
         run("xdotool", "type", "native-folder")
@@ -276,20 +301,20 @@ def test_files(runtime):
         probe_x, probe_y = width * 3 // 5, height // 2
         assert capture(window)[2][probe_y * width + probe_x] != pixels[probe_y * width + probe_x]
         left = (width - 900) * 3 // 5
-        top = (height - 74 - 620) // 3
-        mouse(window, left + 830, top + 22, "click", "1")
+        top = (height - 48 - 620) // 3
+        mouse(window, left + 785, top + 16, "click", "1")
         until(lambda: capture(window)[2][probe_y * width + probe_x] == pixels[probe_y * width + probe_x],
               "Files minimized")
-        mouse(window, dock_x, height - 36, "click", "1")
+        mouse(window, dock_x, height - 24, "click", "1")
         until(lambda: capture(window)[2][probe_y * width + probe_x] != pixels[probe_y * width + probe_x],
               "Files restored with the taskbar")
         run("xdotool", "key", "Right", "Right", "Return")
         edit_x, edit_y = left + 900 - 218 + 19, top + 59 + 26
-        until(lambda: capture(window)[2][edit_y * width + edit_x] == 0x263E50, "Edit button in Files text preview")
+        until(lambda: capture(window)[2][edit_y * width + edit_x] == 0x204342, "Edit button in Files text preview")
         mouse(window, edit_x, edit_y, "click", "1")
         new_left = left + 24
         new_top = top + 24
-        until(lambda: capture(window)[2][(new_top + 15) * width + new_left + 891] == 0x20242B,
+        until(lambda: capture(window)[2][(new_top + 15) * width + new_left + 891] == 0x1E2736,
               "Editor toolbar after opening from Files")
         run("xdotool", "key", "ctrl+a")
         run("xdotool", "type", "Edited from Files")
@@ -317,7 +342,7 @@ def test_desktop_items(runtime):
         until(lambda: capture(window)[2][176 * width + 72] == 0x6C92AE,
               "new Desktop file appears in the left grid")
         mouse(window, 70, 80, "click", "--repeat", "2", "--delay", "75", "1")
-        left, top = (width - 900) * 3 // 5, (height - 74 - 620) // 3
+        left, top = (width - 900) * 3 // 5, (height - 48 - 620) // 3
         def projects_visible():
             _, _, pixels = capture(window)
             return any(pixels[y * width + x] == 0x718C89
@@ -334,7 +359,7 @@ def test_desktop_items(runtime):
         mouse(window, 72, 176, "click", "1")
         run("xdotool", "key", "Return")
         edit_x, edit_y = left + 24 + 900 - 218 + 19, top + 24 + 59 + 26
-        until(lambda: capture(window)[2][edit_y * width + edit_x] == 0x263E50,
+        until(lambda: capture(window)[2][edit_y * width + edit_x] == 0x204342,
               "Desktop text file opened in the Files preview")
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
@@ -368,7 +393,7 @@ def test_desktop_selection(runtime):
                                                   for name in names), "both files cut")
         mouse(window, 70, 80, "click", "1")
         run("xdotool", "key", "Return")
-        until(lambda: bounds(window, 0x181B20), "destination opened in Files")
+        until(lambda: bounds(window, 0x151B26), "destination opened in Files")
         run("xdotool", "key", "ctrl+v")
         until(lambda: all((folder / name).is_file() for name in names), "both files moved to Files")
         assert all(not (desktop / name).exists() for name in names)
@@ -386,12 +411,12 @@ def test_file_actions(runtime):
     source.write_text("Move me\n")
     with server(runtime, home=home, desktop=True) as (process, address, window):
         width, height, _ = capture(window)
-        left, top = (width - 900) * 3 // 5, (height - 74 - 620) // 3
+        left, top = (width - 900) * 3 // 5, (height - 48 - 620) // 3
 
         def menu(x, y, steps):
             mouse(window, x, y, "click", "3")
             run("xdotool", "key", "Down")
-            until(lambda: bounds(window, 0x315677), "context menu selection")
+            until(lambda: bounds(window, 0x323335), "context menu selection")
             for _ in range(steps - 1):
                 run("xdotool", "key", "Down")
             run("xdotool", "key", "Return")
@@ -402,7 +427,7 @@ def test_file_actions(runtime):
 
         def dialog_visible():
             _, _, pixels = capture(window)
-            return pixels[(top + 276) * width + left + 450] == 0x9BD5ED
+            return pixels[(top + 276) * width + left + 450] == 0x7BE2CE
 
         def await_file(x, y):
             def rendered():
@@ -422,7 +447,7 @@ def test_file_actions(runtime):
 
         mouse(window, 70, 80, "click", "1")
         run("xdotool", "key", "Return")
-        until(lambda: bounds(window, 0x181B20), "Files opened separately")
+        until(lambda: bounds(window, 0x151B26), "Files opened separately")
         mouse(window, left + 50, top + 350, "click", "1")
         await_file(left + 400, top + 148)
         menu(left + 500, top + 400, 2)
@@ -499,8 +524,8 @@ def test_dock_menu(runtime):
 
     with server(runtime, home=home, desktop=True) as (process, address, window):
         width, height, _ = capture(window)
-        icon = (width // 2 - 52, height - 36)
-        left, top = (width - 900) * 3 // 5, (height - 74 - 620) // 3
+        icon = (width // 2, height - 24)
+        left, top = (width - 900) * 3 // 5, (height - 48 - 620) // 3
         terminal_sample = (top + 250) * width + left + 450
 
         def terminal_visible():
@@ -509,7 +534,7 @@ def test_dock_menu(runtime):
         def dock_menu():
             mouse(window, *icon, "click", "3")
             run("xdotool", "key", "Down")
-            until(lambda: bounds(window, 0x315677), "dock menu keyboard highlight")
+            until(lambda: bounds(window, 0x323335), "dock menu keyboard highlight")
 
         dock_menu()
         run("xdotool", "key", "Down", "Return")
@@ -524,8 +549,8 @@ def test_dock_menu(runtime):
         run("xdotool", "key", "Return")
         until(terminal_visible, "unpinned Terminal window opened from launcher")
         def running_dot():
-            rgb = capture(window)[2][(height - 14) * width + icon[0]]
-            return min((rgb >> shift) & 255 for shift in (0, 8, 16)) > 195
+            rgb = capture(window)[2][(height - 6) * width + icon[0]]
+            return rgb != 0x111824
         until(running_dot, "running app remains in the dock")
         dock_menu()
         run("xdotool", "key", "Up", "Up", "Return")
@@ -540,7 +565,7 @@ def test_dock_menu(runtime):
 
     with server(runtime, home=home, desktop=True) as (process, address, window):
         width, height, _ = capture(window)
-        icon = (width // 2 - 102, height - 36)
+        icon = (width // 2 - 44, height - 24)
         dock_menu()
         marker.unlink()
         run("xdotool", "key", "Down", "Return")
@@ -556,13 +581,13 @@ def test_quick_settings(runtime):
     with server(runtime, home=home, desktop=True) as (process, _, window):
         width, height, _ = capture(window)
         center = width // 2
-        tray = (center + 115, height - 37)
+        tray = (width - 60, height - 24)
         mouse(window, *tray)
         until(lambda: bounds(window, 0x384A5D), "status area hover")
 
         def panel_strip():
             pixels = capture(window)[2]
-            start = (height - 110) * width + center - 70
+            start = (height - 110) * width + width - 220
             return pixels[start:start + 140].tobytes()
 
         desktop = panel_strip()
@@ -583,17 +608,25 @@ def test_start_power(runtime):
     home.mkdir()
     with server(runtime, home=home, desktop=True) as (process, address, window):
         width, height, _ = capture(window)
-        start_x = width // 2 - 152
-        menu_left = min((width - 368) // 2, width - 580)
+        start_x = width // 2 - 88
+        menu_left = (width - 570) // 2
         power_x = menu_left + 570 - 166 + 20
-        power_y = height - 64 - 12 - 28
-        mouse(window, start_x, height - 37, "click", "1")
+        power_y = height - 48 - 12 - 28
+        mouse(window, start_x, height - 24, "click", "1")
         until(lambda: bounds(window, 0xDEB97A), "power button in the Start footer")
         mouse(window, power_x, power_y, "click", "1")
         assert process.poll() is None, "first power click asks for confirmation"
         run("xdotool", "key", "Return")
         assert process.wait(timeout=10) == 0 and not address.exists()
     print("PASS: Start power button opens logout confirmation and Enter confirms")
+
+
+def test_x11_clipboard(runtime):
+    with tempfile.TemporaryDirectory(dir=runtime) as directory, server(
+        pathlib.Path(directory), "--session", x11_apps=True, desktop=True
+    ) as (_, address, _):
+        subprocess.run([sys.executable, pathlib.Path(__file__).with_name("x11_clipboard.py")],
+                       env=dict(os.environ, SENIN_DISPLAY=str(address)), check=True, timeout=60)
 
 
 def test_x11_window_move(runtime):
@@ -621,32 +654,41 @@ def test_x11_window_move(runtime):
                 finally:
                     desktop.send_signal(signal.SIGCONT)
                 width, height, _ = capture(root)
-                sample = (height - 29) * width + width // 2 + 125
+                sample = (height - 29) * width + width // 2 + 200
                 run("xdotool", "windowsize", "--sync", other, "550", "420")
                 run("xdotool", "windowmove", "--sync", other, str(width // 2 - 275), str(height - 420))
                 run("xdotool", "mousemove", str(width // 2), str(height - 130))
-                def external_pixel():
-                    pixel = capture(root)[2][sample]
-                    return pixel if pixel > 0xaaaaaa else None
-
-                above = until(external_pixel, "external window paints over the dock position")
-                run("xdotool", "mousemove", str(width // 2), str(height - 1))
-                until(lambda: capture(root)[2][sample] < 0x555555, "dock revealed above the external X11 window")
-                run("xdotool", "mousemove", str(width // 2), str(height - 130))
-                until(lambda: capture(root)[2][sample] == above, "dock hides and exposes the X11 window")
-                run("xdotool", "mousemove", str(width // 2), str(height - 1))
-                until(lambda: capture(root)[2][sample] < 0x555555, "dock is available to click over X11")
-                run("xdotool", "mousemove", str(width // 2 - 52), str(height - 37), "click", "1")
+                until(lambda: capture(root)[2][sample] == 0x111824, "taskbar visible above X11")
+                # The external task adds a 38px button and a 6px gap to the centered dock.
+                browser = any(pathlib.Path(path).is_file() for path in
+                              ("/usr/bin/brave-origin", "/usr/bin/firefox-esr"))
+                terminal_x = width // 2 - 22 - (22 if browser else 0)
+                run("xdotool", "mousemove", str(terminal_x), str(height - 24), "click", "1")
                 until(lambda: run("xdotool", "getactivewindow").decode().strip() == window,
                       "selecting Terminal raises the native desktop")
                 until(lambda: bounds(window, 0x111719), "Terminal opens from the X11 overlay")
+                task_x = width // 2 + 110 + (22 if browser else 0)
+
+                def click_external_task():
+                    run("xdotool", "mousemove", str(task_x), str(height - 1))
+                    until(lambda: capture(root)[2][sample] < 0x555555, "dock visible")
+                    run("xdotool", "mousemove", str(task_x), str(height - 24), "click", "1")
+
+                click_external_task()
+                until(lambda: run("xdotool", "getactivewindow").decode().strip() == other,
+                      "external task receives focus")
+                click_external_task()
+                until(lambda: b"Iconic" in run("xprop", "-id", other, "WM_STATE"), "external task minimized")
+                click_external_task()
+                until(lambda: run("xdotool", "getactivewindow").decode().strip() == other,
+                      "minimized external task restored")
             finally:
                 client.terminate()
                 client.wait(timeout=8)
         run("xdotool", "windowactivate", "--sync", window)
         run("xdotool", "key", "alt+F4")
         assert desktop.wait(timeout=8) == 0 and not address.exists()
-    print("PASS: X11 movement retains the desktop and the dock rises above the external window")
+    print("PASS: X11 movement retains the desktop and the taskbar stays above the external window")
 
 
 def test_desktop_inline(runtime):
@@ -721,7 +763,7 @@ def test_desktop_inline(runtime):
         run("xdotool", "key", "Return")
         until((desktop / "Projects").is_dir, "new folder renamed in place")
         until(lambda: not bounds(window, 0x8FBFF7), "inline folder name field closed")
-        assert not bounds(window, 0x181B20), "creation and rename did not open Files"
+        assert not bounds(window, 0x151B26), "creation and rename did not open Files"
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
 
@@ -730,8 +772,8 @@ def test_desktop_inline(runtime):
         until(lambda: file_at(178), "desktop position restored after restart")
         mouse(window, 70, 80, "click", "1")
         run("xdotool", "key", "Return")
-        left, top = (width - 900) * 3 // 5, (height - 74 - 620) // 3
-        until(lambda: capture(window)[2][(top + 365) * width + left + 540] == 0x181B20,
+        left, top = (width - 900) * 3 // 5, (height - 48 - 620) // 3
+        until(lambda: capture(window)[2][(top + 365) * width + left + 540] == 0x151B26,
               "Files window open to Archive")
         drag(window, 178, 168, left + 540 - 178, top + 365 - 168)
         moved = archive / renamed.name
@@ -749,7 +791,7 @@ def test_terminal(runtime):
         until(lambda: capture(window)[2][0] != 0, "terminal desktop wallpaper")
         width, height, wallpaper = capture(window)
         left = (width - 900) * 3 // 5
-        top = (height - 74 - 620) // 3
+        top = (height - 48 - 620) // 3
         sample = (top + 180) * width + left + 350
         run("xdotool", "key", "ctrl+shift+space")
         run("xdotool", "type", "terminal")
@@ -782,21 +824,16 @@ def test_terminal(runtime):
         run("xdotool", "mousemove_relative", "40", "160")
         until(lambda: capture(window)[2][(top + 250) * width + left + 920] == 0x111719,
               "terminal toolbar drag follows pointer while held")
-        until(lambda: capture(window)[2][dock_sample] == 0x111719,
-              "dock retracts when the dragged terminal reaches it")
+        assert capture(window)[2][dock_sample] == dock_before, "taskbar remains visible during drag"
         run("xdotool", "mousemove_relative", "--", "-40", "-160")
         until(lambda: capture(window)[2][dock_sample] == dock_before, "exposed taskbar restored during drag")
         run("xdotool", "mouseup", "1")
 
-        mouse(window, left + 855, top + 22, "click", "1")
+        mouse(window, left + 831, top + 16, "click", "1")
         until(lambda: capture(window)[2][200 * width + 18] == 0x111719, "terminal maximized")
-        until(lambda: capture(window)[2][dock_sample] == 0x111719, "maximized terminal fills the dock area")
-        mouse(window, width // 2, height - 1)
-        until(lambda: capture(window)[2][dock_sample] != 0x111719, "bottom edge reveals the dock over Terminal")
-        mouse(window, width // 2, height - 37)
-        assert capture(window)[2][dock_sample] != 0x111719, "dock stays visible while the pointer is over it"
+        assert capture(window)[2][dock_sample] == dock_before, "maximized Terminal reserves taskbar"
         mouse(window, width // 2, height - 140)
-        until(lambda: capture(window)[2][dock_sample] == 0x111719, "leaving the dock hides it again")
+        assert capture(window)[2][dock_sample] == dock_before, "taskbar remains visible away from edge"
         dimensions.unlink()
         command(f"stty size > {shlex.quote(str(dimensions))}")
         expanded = until(lambda: read_terminal_size(dimensions), "resized PTY dimensions")
@@ -824,22 +861,22 @@ def test_editor(runtime):
     with server(runtime, home=home, desktop=True) as (process, address, window):
         until(lambda: capture(window)[2][0] != 0, "editor desktop wallpaper")
         width, height, _ = capture(window)
-        left, top = (width - 900) * 3 // 5, (height - 74 - 620) // 3
+        left, top = (width - 900) * 3 // 5, (height - 48 - 620) // 3
         run("xdotool", "key", "ctrl+shift+space")
         run("xdotool", "type", "editor")
         run("xdotool", "key", "Return")
-        until(lambda: capture(window)[2][(top + 15) * width + left + 210] == 0x20242B, "new editor window")
+        until(lambda: capture(window)[2][(top + 15) * width + left + 210] == 0x1E2736, "new editor window")
         def editor_path_dialog():
-            return capture(window)[2][(top + 275) * width + left + 450] == 0x9BD5ED
+            return capture(window)[2][(top + 275) * width + left + 450] == 0x7BE2CE
 
         run("xdotool", "type", "A new document")
-        mouse(window, left + 764, top + 22, "click", "1")
+        mouse(window, left + 712, top + 22, "click", "1")
         until(editor_path_dialog, "toolbar Save opens the save dialog")
         run("xdotool", "type", "document.txt")
         run("xdotool", "key", "Return")
         until(lambda: note.is_file() and note.read_text() == "A new document", "new document saved")
 
-        mouse(window, left + 675, top + 22, "click", "1")
+        mouse(window, left + 623, top + 22, "click", "1")
         until(editor_path_dialog, "toolbar Open opens the file dialog")
         run("xdotool", "key", "Escape")
         until(lambda: not editor_path_dialog(), "open dialog dismissed")
@@ -854,7 +891,7 @@ def test_editor(runtime):
         copy = home / "copy.txt"
         until(lambda: copy.is_file() and copy.read_text() == "A new document!", "save a copy after conflict")
         mouse(window, left + 880, top + 22, "click", "1")
-        until(lambda: capture(window)[2][(top + 15) * width + left + 210] != 0x20242B,
+        until(lambda: capture(window)[2][(top + 15) * width + left + 210] != 0x1E2736,
               "right-side Close still works after using the toolbar")
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
@@ -877,7 +914,7 @@ def test_settings(runtime):
         def find():
             width, height, pixels = capture(window)
             left = (width - 900) * 3 // 5
-            top = (height - 74 - 710) // 3
+            top = (height - 48 - 710) // 3
             return (left, top) if pixels[(top + 250) * width + left + 480] == color else None
         return until(find, "Settings window and expected theme")
 
@@ -891,7 +928,7 @@ def test_settings(runtime):
         run("xdotool", "key", "Escape")
         time.sleep(0.35)
         open_settings(window, "settings")
-        left, top = locate(window, 0x171717)
+        left, top = locate(window, 0x151B26)
         width, _, _ = capture(window)
         mouse(window, left + 760, top + 92, "click", "1")
         locate(window, 0xF6F6F7)
@@ -942,7 +979,7 @@ def test_media(runtime):
     with server(runtime, home=home, desktop=True) as (process, address, window):
         until(lambda: capture(window)[2][0] != 0, "media desktop wallpaper")
         width, height, _ = capture(window)
-        left, top = (width - 900) * 3 // 5, (height - 74 - 620) // 3
+        left, top = (width - 900) * 3 // 5, (height - 48 - 620) // 3
 
         def launch(name):
             run("xdotool", "key", "ctrl+shift+space")
@@ -951,7 +988,7 @@ def test_media(runtime):
 
         launch("media")
         sample = (top + 350) * width + left + 445
-        until(lambda: capture(window)[2][sample] == 0x0D1214, "Media window")
+        until(lambda: capture(window)[2][(top+110)*width+left+70] == 0x151B26, "Media window")
         run("xdotool", "key", "ctrl+o")
         run("xdotool", "type", photo.name)
         run("xdotool", "key", "Return")
@@ -968,7 +1005,7 @@ def test_media(runtime):
         until(lambda: not channel_at(sample, "green"), "Media window closed")
 
         launch("files")
-        until(lambda: (match := bounds(window, 0x181B20)) and match[2] - match[0] > 600,
+        until(lambda: (match := bounds(window, 0x151B26)) and match[2] - match[0] > 600,
               "Files window")
         def file_entries_shown():
             _, _, pixels = capture(window)
@@ -1020,6 +1057,8 @@ if __name__ == "__main__":
         test_protocol(runtime)
         test_present_region(runtime)
         test_text_clipboard(runtime)
+        test_x11_clipboard(runtime)
+        test_desktop_thumbnails(runtime)
         test_files(runtime)
         test_desktop_items(runtime)
         test_file_actions(runtime)

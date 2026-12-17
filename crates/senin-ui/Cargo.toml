@@ -7,4 +7,4 @@ publish = false
 [dependencies]
 senin-display = { path = "../senin-display" }
 fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
-tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }
+tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd", "png-format"] }

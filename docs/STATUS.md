@@ -1,5 +1,74 @@
 # Engineering status
 
+## Microphone permission
+
+The Windows preview now uses Intel HDA duplex with SDL by default. In a disposable WHPX session, ALSA listed a capture device and Brave Origin displayed the Block and Allow prompt from [the local microphone test](../tests/microphone.html) served on 127.0.0.1. No permission was granted. Physical input levels remain untested. Shut down QEMU and relaunch the preview to change the virtual codec. Use `-Microphone:$false` for playback only.
+
+## Session load and recovery
+
+The [session load test](TESTING.md#session-load-and-client-recovery) reproduced a connection reset when opening a replacement immediately after killing an Editor at the twelve-client limit. The compositor now removes disconnected clients before accepting replacements. The release overlay in `dist/senin-vm-load` depends on `dist/senin-vm-windows/senin.qcow2`.
+
+In the 3 GiB QEMU TCG Xorg test session at 1600 × 900, Escape preserved focus after a burst of 36 Tab presses with Alt held. Focus moved while an Editor was stopped. After that process was killed, a replacement immediately received keyboard input and the other nine application processes remained alive. Compositor RSS was 61,064 KiB initially, 113,384 KiB under load and 61,188 KiB six seconds after closing the clients. This single run does not establish long-term memory behavior.
+
+## Repeated suspend and resume
+
+The senin-vm-windows base image booted through graphical login in a disposable QEMU TCG snapshot with standard VGA at 1600 × 900 and s2idle. Super+L locked the session. A wrong password showed an error and the correct one restored the unsaved Editor document. Two Start menu suspend cycles each woke on Shift to the lock screen. Editor retained the original text and the changes made between cycles. Keyboard input worked after both unlocks. Terminal reported 2 in `/sys/power/suspend_stats/success`.
+
+The serial console logged `ata2.00: Check power mode failed (err_mask=0x1)` on both wakes. The VM had an empty virtual optical drive and a VirtIO system disk. The warning remains unresolved.
+
+## Stereo playback and Quick Settings
+
+The senin-vm-windows preview passed [the audio checks](TESTING.md#stereo-playback-in-qemu) under QEMU TCG with ich9-intel-hda and hda-output. The minimal Xorg harness loaded snd_hda_intel explicitly. Quick Settings changed ALSA Master from 91% to 72%. Both channels in the 44.1 kHz PCM capture showed median peaks of 2612 and 2067, silence during mute, then 2066 after unmute. Senin Media played the generated MP4's 1320 Hz AAC track. Automatic driver loading at graphical login, SDL output to host speakers and PipeWire remain separate checks.
+
+## Wired networking in QEMU
+
+The [network test](../tests/network.py) passed on the Debian 13 senin-vm-windows preview using TCG, virtio-net and user networking. The guest acquired 10.0.2.15 via DHCP. The default route disappeared on virtual cable disconnect and returned automatically on reconnect. Both probes resolved example.com and downloaded the expected HTML over verified HTTPS. The test used a dedicated systemd target and Python in the guest. Browser downloads, Wi-Fi and the graphical network indicator still need separate tests.
+
+## X11 clipboard and browser launch
+
+On the Debian 13 QEMU preview at 1600 × 900, [the clipboard test](../tests/x11_clipboard.py) read multiline Romanian text from both X11 selections and returned UTF-8 text from an external selection owner to a native client. The test ran against the installed release compositor with an explicitly focused desktop. Start search opened Brave Origin and its window became active.
+
+The [browser test](../tests/browser_clipboard.py) passed on the same release in a disposable QEMU TCG session with 4 GiB RAM and networking disabled. It selected the free Linux option in a temporary Brave Origin profile. A local page verified multiline Romanian text pasted from Editor. The test copied a different string from Brave and verified both the saved Editor file and the input received by a process in Terminal.
+
+## External windows in the dock and switcher
+
+The local `dist/senin-vm-windows` release overlay uses `dist/senin-vm-daily-preview/senin.qcow2` as its backing disk. The guest runs Openbox with the Senin shortcut configuration. In QEMU TCG, two X11 test windows and native Files exercised task activation, minimization, restoration, forward and reverse switching, and removal from the switcher. The second X11 client received a close request through its dock menu. A launcher matched by StartupWMClass stayed pinned after its window closed, launched a test command and could be unpinned after restarting the compositor.
+
+The X11 tests used controlled clients. Browser dialogs, workspace changes and application-specific window classes still need coverage.
+
+## Installed applications and document opening
+
+The X11 launcher refreshes visible GIO applications when Start opens. In Debian 13 under QEMU TCG, keyboard search launched a user-installed desktop entry, then found and launched a second entry added during the same session. Opening Files from Start and pressing Right and Enter on a PDF passed its full path, including a space, to the configured test handler. Each external process received the X11 display with the native socket variable cleared. This tested dispatch using a probe application. PDF rendering and external window management were outside the test.
+
+The compositor, display protocol, Files and UI test binaries passed 45 tests in the guest. The local release overlay in `dist/senin-vm-apps` depends on the base disk in `dist/senin-vm-daily-preview`. It passed `qemu-img check` and booted through graphical login to the desktop on QEMU TCG with standard VGA.
+
+## Session recovery and display settings
+
+Launch the local export from the repository root with
+`powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-daily-preview`.
+The standalone QCOW2 passed offline ext4 and image checks and compared
+equal to the source after removal of test-only console logging. This older
+preview base has a standard account, no release key and no curl. Use it for
+desktop testing. Developer setup and signed upgrades require a provisioned
+administrator installation.
+
+The Debian 13 amd64 workspace build, workspace tests, recovery launcher test,
+format check and Linux Clippy checks passed. Tests used temporary overlays
+of the admin preview with rebuilt debug binaries and the current X11 launcher.
+The first WHPX run with an older compositor showed a black screen until
+keyboard input. TCG reached the desktop without extra input. The updated
+compositor logged first frames for the greeter and desktop on three WHPX
+boots, including two with VirtIO VGA and one with standard VGA. WHPX still
+reported an MSI injection error during early boot.
+
+Deep suspend stalled in firmware on WHPX. With s2idle and VirtIO VGA,
+Linux resumed but the display stayed stale. With standard VGA and s2idle,
+the session resumed locked, accepted the preview password and preserved a
+Terminal that successfully ran another command. Switching to TTY3 and back
+to VT7 worked. Settings applied 125% scale at 1280 × 800 and restored it
+after logout and login. Full ISO installation, release updates, repeated
+suspend cycles and physical GPU, sound and network testing remain open.
+
 ## Native window snapping
 
 Launch with `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-motion`. Keep the senin-vm-unlock base disk in place.
@@ -44,7 +113,7 @@ Super+L covered both the native desktop and a focused Brave window. The Quick Se
 
 The Windows QEMU 10.2.0 test used a fresh overlay of the fast-login image with the updated Linux compositor and polkitd. The guest binary matched the host SHA-256. The standalone preview in `dist/senin-vm-quick-settings` passed an offline ext4 check before export, a QCOW2 check and a disk comparison after export. Launch it from this workspace with `powershell -File .\preview.ps1 -ImageDirectory .\dist\senin-vm-quick-settings`.
 
-Super+A and the taskbar opened Quick Settings. With a virtual duplex HDA device, ALSA reported the volume changing from 73% to 78%, both playback and capture switching off, and both returning to their original states. The stock launcher uses an output-only device. Audible playback, physical microphone input, PipeWire output switching and Wi-Fi remain unverified.
+Super+A and the taskbar opened Quick Settings. With a virtual duplex HDA device, ALSA reported the volume changing from 73% to 78%, both playback and capture switching off, and both returning to their original states. The launcher used an output-only device at the time of this test. Audible playback, physical microphone input, PipeWire output switching and Wi-Fi remain unverified.
 
 Cancelling a restart left the session running. Logout returned to the greeter. With software emulation, restart returned to the greeter and shutdown exited QEMU. WHPX exited with an unexpected VP exit code 4 during restart and wake. Software emulation entered suspend and QEMU reported running after wake, but the display stayed inactive. In a separate software login test the screen stayed black until a key was pressed. Suspend does not lock the session.
 

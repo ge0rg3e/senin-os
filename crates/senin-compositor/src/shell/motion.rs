@@ -9,18 +9,6 @@ pub(super) struct Slide {
 }
 
 impl Slide {
-    pub fn shown() -> Self {
-        Self {
-            progress: 1.0,
-            target: 1.0,
-            ..Self::default()
-        }
-    }
-
-    pub fn showing(&self) -> bool {
-        self.target == 1.0
-    }
-
     pub fn set_visible(&mut self, visible: bool, now: Instant, immediate: bool) {
         self.advance(now, immediate);
         self.target = if visible { 1.0 } else { 0.0 };
@@ -69,6 +57,48 @@ impl Slide {
         self.progress = self.target;
         self.velocity = 0.0;
         self.since = None;
+    }
+}
+
+// Retain the last texture through dismissal. A closing popup never captures input.
+#[derive(Default)]
+pub(super) struct Popup {
+    slide: Slide,
+    last: Option<(super::Rectangle, super::Image)>,
+}
+
+impl Popup {
+    pub fn active(&self, open: bool) -> bool {
+        self.slide.active() || (self.slide.target > 0.) != open
+    }
+
+    pub fn advance(&mut self, open: bool, now: Instant, immediate: bool) {
+        if (self.slide.target > 0.) != open {
+            self.slide.set_visible(open, now, immediate);
+        } else {
+            self.slide.advance(now, immediate);
+        }
+        if !open && !self.slide.active() {
+            self.last = None;
+        }
+    }
+
+    pub fn present(
+        &mut self,
+        panel: Option<super::Panel<'_>>,
+        travel: i32,
+    ) -> Option<super::Panel<'_>> {
+        if let Some(p) = panel {
+            self.last = Some((p.bounds, p.image.clone()));
+        }
+        let (bounds, image) = self.last.as_ref()?;
+        let mut bounds = *bounds;
+        bounds.loc.y += self.slide.offset(travel);
+        Some(super::Panel {
+            bounds,
+            image,
+            opacity: self.slide.opacity(),
+        })
     }
 }
 

@@ -1,5 +1,33 @@
 # Validation
 
+## Native desktop visual comparison
+
+Capture the guest output at 1600 by 900 with 100% scaling in the dark theme. Use QEMU monitor screendump and convert the PPM to PNG without resizing. Match the window positions in the reference scene. Name the four captures \`studioMENU.png\`, \`studioCAL.png\`, \`studioFILES.png\` and \`studioAPPS.png\`. Use Start, the date panel with two notifications, Files with Settings, and Terminal with Editor and Media respectively.
+
+Run \`python tests/ui_compare.py REFERENCES CAPTURES --diff DIFFS\` on a host with Pillow. Supply the original reference directory with \`06 Senin.png\`, \`07 Senin.png\`, \`08 Start.png\` and \`08a Calendar.png\`. The report counts exact RGB matches and mean absolute error per channel. It includes dynamic content such as the date, notification times and paths. Use \`--exact\` for a nonzero exit code on any changed pixel in the measured regions.
+
+## Session load and client recovery
+
+Use an otherwise empty disposable X11 session with the release apps installed, xdotool and the native compositor socket exported as SENIN_DISPLAY. Export SENIN_TEST_SERVER_PID with the compositor PID. Run `python3 -u tests/session_load.py` from the external test harness. A native Terminal running the test would itself take one of the twelve slots.
+
+The test opens three Files, four Editor and three Terminal processes plus two protocol probes. It sends a burst of Tab keys while holding Alt and checks that Escape preserves keyboard focus. It stops one test Editor, switches focus, kills that process and immediately requests a replacement window. Check for SESSION_LOAD_PASS and compare the baseline, loaded and closed memory samples. Summed process RSS counts shared pages more than once.
+
+## Repeated X11 suspend
+
+In a disposable standard VGA preview, record the initial value of `cat /sys/power/suspend_stats/success` in Terminal. Type a unique line in Editor and leave it unsaved. Lock with Super+L, verify rejection of a wrong password, then unlock. Open Start, select Suspend and confirm. Wait for the screen to go black, press Shift and verify that the password prompt appears before the document becomes accessible. Unlock and append a marker. Repeat the suspend cycle, check both the line and marker and append a second marker. Verify the kernel success counter increased by two.
+
+## Stereo playback in QEMU
+
+Use a disposable preview with the standard Intel HDA output. Replace the SDL audio argument with `-audiodev wav,id=senin-audio,path=out.wav`. Keep the two audio device arguments from preview.ps1. Run `bash tests/audio.sh` inside the logged-in Senin session with DISPLAY and SENIN_DISPLAY exported. Use the default Super+A shortcut and leave the keyboard alone. The probe changes Master volume and mute, plays four test tones and starts Media with a generated MP4.
+
+After AUDIO_DONE, shut down the guest and run `python tests/audio.py out.wav` on the host. Both channels should show the volume reduction, silence during the 880 Hz probe, recovery of the previous level and the 1320 Hz AAC signal.
+
+## Wired networking in the preview
+
+Run `python tests/network.py dist/senin-vm-windows` with QEMU on PATH. Use `--qemu` for the executable and `--firmware` for a separate QEMU firmware directory. The test boots a temporary snapshot of the base image into a systemd test target and starts networkd and resolved. It needs internet access and Python 3 in the guest.
+
+The test checks the DHCP default route, flushes the DNS cache, resolves example.com and downloads its HTTPS page into /run. QEMU then disconnects the virtual NIC. The test waits for the route to disappear, reconnects the NIC and repeats the checks without restarting either service. An unreachable example.com can also cause a failure.
+
 ## Native window snapping
 
 Resize Terminal along its right edge and watch for blank strips while the application redraws. Drag it by the title bar and check that the shadow fades after release. Snap it, then drag it away and verify it returns to the resized width. Press Super+Up and quickly press Super+Down during the transition. Verify that the window reverses smoothly and lands at the original bounds. Enable Reduced Motion in Appearance and repeat to check that transitions are immediate.
@@ -57,6 +85,8 @@ The file actions test uses a temporary home directory and Trash. It opens both c
 
 The text clipboard test copies multiline UTF-8 through the native protocol, verifies that a background window cannot overwrite it, and pastes it after the source window closes.
 
+Run `python3 tests/browser_clipboard.py` separately in a disposable 1600 × 900 Senin X11 session with the release apps installed, Brave Origin, xdotool and both DISPLAY and SENIN_DISPLAY exported. The test drives the keyboard and mouse, replaces clipboard text and selects the free Linux option in a temporary browser profile. It expects the 540 × 600 first-run window at 100% scale. Leave the session untouched until all three clipboard checks finish.
+
 The desktop selection test checks the visible rectangle and translucent fill during a pointer drag, verifies that the rectangle disappears on release, and moves both selected items into Files with Cut and Paste.
 
 The desktop naming and drag test confirms that the icon follows the pointer while held and snaps to an invisible grid on release, including a drop at the far right edge. It checks that labels render directly over the wallpaper, rename text is centered, and successful file operations show no toast. It creates a folder on the desktop, restores a changed icon position after restarting the shell, and drops a file into an open Files window.
@@ -86,7 +116,7 @@ Build on Linux with the development packages for libseat, libinput, libudev and 
 
 ```sh
 cargo build --workspace --locked --release --features senin-compositor/drm-backend
-target/release/senin-compositor --drm --desktop wallpaper.jpg
+target/release/senin-compositor --drm --desktop wallpaper.png
 ```
 
 The compositor should report `CPU/DRM/KMS` in the session's `.renderer` file. Open Terminal from the taskbar and type a command. Switch to a different VT with **Ctrl+Alt+F2** and return to the original VT to verify the desktop and window contents recover. Use **Start → Power → Log out** to verify the original text VT returns.

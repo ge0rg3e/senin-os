@@ -1,12 +1,29 @@
 use std::{
     ffi::{c_char, c_void, CStr, CString, OsStr},
     os::unix::ffi::OsStrExt,
+    path::PathBuf,
     sync::OnceLock,
 };
 
 use libloading::Library;
 
-use super::App;
+use super::{assets, App};
+
+#[repr(C)]
+struct GList {
+    data: *mut c_void,
+    next: *mut GList,
+    prev: *mut GList,
+}
+
+pub(super) struct Installed {
+    pub id: String,
+    pub class: Option<String>,
+    pub path: PathBuf,
+    pub name: String,
+    pub search: String,
+    pub icon: Option<Vec<u8>>,
+}
 
 pub(super) struct DesktopAction {
     pub id: CString,
@@ -14,6 +31,13 @@ pub(super) struct DesktopAction {
 }
 
 struct Gio {
+    all: unsafe extern "C" fn() -> *mut GList,
+    free_list: unsafe extern "C" fn(*mut GList),
+    visible: unsafe extern "C" fn(*mut c_void) -> i32,
+    id: unsafe extern "C" fn(*mut c_void) -> *const c_char,
+    display_name: unsafe extern "C" fn(*mut c_void) -> *const c_char,
+    startup_class: unsafe extern "C" fn(*mut c_void) -> *const c_char,
+    filename: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     new_info: unsafe extern "C" fn(*const c_char) -> *mut c_void,
     list: unsafe extern "C" fn(*mut c_void) -> *const *const c_char,
     name: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
@@ -34,6 +58,15 @@ impl Gio {
             unsafe {
                 let library = Library::new("libgio-2.0.so.0").ok()?;
                 Some(Self {
+                    all: *library.get(b"g_app_info_get_all").ok()?,
+                    free_list: *library.get(b"g_list_free").ok()?,
+                    visible: *library.get(b"g_app_info_should_show").ok()?,
+                    id: *library.get(b"g_app_info_get_id").ok()?,
+                    display_name: *library.get(b"g_app_info_get_display_name").ok()?,
+                    startup_class: *library
+                        .get(b"g_desktop_app_info_get_startup_wm_class")
+                        .ok()?,
+                    filename: *library.get(b"g_desktop_app_info_get_filename").ok()?,
                     new_info: *library.get(b"g_desktop_app_info_new").ok()?,
                     list: *library.get(b"g_desktop_app_info_list_actions").ok()?,
                     name: *library.get(b"g_desktop_app_info_get_action_name").ok()?,
@@ -62,6 +95,38 @@ struct AppInfo<'a> {
 }
 
 impl AppInfo<'_> {
+    fn installed(&self) -> Option<Installed> {
+        // GIO owns these strings until the AppInfo reference is released.
+        unsafe {
+            if (self.gio.visible)(self.value) == 0 {
+                return None;
+            }
+            let id = (self.gio.id)(self.value);
+            let name = (self.gio.display_name)(self.value);
+            let filename = (self.gio.filename)(self.value);
+            if id.is_null() || name.is_null() || filename.is_null() {
+                return None;
+            }
+            let id = CStr::from_ptr(id);
+            if App::ALL.iter().any(|app| app.desktop_id() == id) {
+                return None;
+            }
+            let path = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(filename).to_bytes()));
+            let id = id.to_str().ok()?.strip_suffix(".desktop")?;
+            let name = CStr::from_ptr(name).to_string_lossy().into_owned();
+            let class = (self.gio.startup_class)(self.value);
+            Some(Installed {
+                id: id.to_owned(),
+                class: (!class.is_null())
+                    .then(|| CStr::from_ptr(class).to_string_lossy().into_owned()),
+                path,
+                search: format!("{name} {id}").to_lowercase(),
+                name,
+                icon: assets::desktop_icon(id),
+            })
+        }
+    }
+
     fn ids(&self) -> impl Iterator<Item = &CStr> {
         // GIO lends a terminated array of C strings for the lifetime of this app info.
         let mut next = unsafe { (self.gio.list)(self.value) };
@@ -80,6 +145,31 @@ impl Drop for AppInfo<'_> {
     fn drop(&mut self) {
         unsafe { (self.gio.unref)(self.value) };
     }
+}
+
+pub(super) fn installed() -> Vec<Installed> {
+    let mut apps = Vec::new();
+    let Some(gio) = Gio::get() else {
+        return apps;
+    };
+    // g_app_info_get_all transfers the list and one reference per item.
+    unsafe {
+        let list = (gio.all)();
+        let mut node = list;
+        while !node.is_null() {
+            let info = AppInfo {
+                value: (*node).data,
+                gio,
+            };
+            if let Some(app) = info.installed() {
+                apps.push(app);
+            }
+            node = (*node).next;
+        }
+        (gio.free_list)(list);
+    }
+    apps.sort_by(|a, b| a.search.cmp(&b.search));
+    apps
 }
 
 pub(super) fn actions(app: App) -> Vec<DesktopAction> {
@@ -122,7 +212,7 @@ pub(crate) fn launch(app: App, id: &CStr, socket: &OsStr) {
         for variable in [c"WAYLAND_DISPLAY", c"WAYLAND_SOCKET"] {
             (gio.unset_var)(context, variable.as_ptr());
         }
-        if app == App::BraveOrigin {
+        if app == App::Browser {
             (gio.unset_var)(context, c"SENIN_DISPLAY".as_ptr());
         } else {
             (gio.unset_var)(context, c"DISPLAY".as_ptr());

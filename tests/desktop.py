@@ -15,7 +15,7 @@ def test_spaces(runtime):
         until(lambda: bounds(window, color) == original, "window restored")
         run("xdotool", "key", "super+ctrl+shift+Right")
         w, h, _ = capture(window)
-        until(lambda: capture(window)[2][(h//2+12)*w+w//2-19] == 0x358BFF, "second desktop indicator")
+        until(lambda: capture(window)[2][(h//2+12)*w+w//2-19] == 0xF7BD65, "second desktop indicator")
         run("xdotool", "key", "x")
         assert struct.unpack("<IB", client.event(21)) == (ord("x"), 0)
         run("xdotool", "key", "super+ctrl+Left")
@@ -39,7 +39,7 @@ def test_switcher(runtime):
         w, h, _ = capture(window)
         sample = (h//2-13)*w+w//2-58
         run("xdotool", "keydown", "alt", "key", "Tab")
-        until(lambda: capture(window)[2][sample] == 0x358BFF, "selected icon")
+        until(lambda: capture(window)[2][sample] == 0xF7BD65, "selected icon")
         run("xdotool", "key", "Escape", "keyup", "alt", "key", "x")
         assert struct.unpack("<IB", b.event(21)) == (ord("x"), 0)
         run("xdotool", "key", "alt+Tab", "key", "y")
@@ -90,84 +90,94 @@ def test_notifications(runtime):
         return run("busctl", "--user", "call", "org.freedesktop.Notifications",
                    "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
                    "Notify", "susssasa{sv}i", "Senin", "0", "", "Hello", "Test message", "0", "0", "5000")
+    def quiet_icon(window, count):
+        w, h, pixels = capture(window)
+        y = h - 60 - 274 - 52 - 63 * max(count, 1) + 31
+        return any(pixels[row*w+x] == 0xF7BD65
+                   for row in range(y-9, y+10) for x in range(w-53, w-34))
+
     with server(runtime, home=runtime, desktop=True) as (_, _, window):
-        w, _, _ = capture(window)
+        w, h, _ = capture(window)
         sample = 45*w+w-201
         pixel = lambda: capture(window)[2][sample]
         before = pixel()
-        capture_before = capture(window)[2][215*w+w-201]
         assert until(notify, "notification service").startswith(b"u ")
         assert b"body" in run("busctl", "--user", "call", "org.freedesktop.Notifications",
                               "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
                               "GetCapabilities")
         until(lambda: pixel() != before, "banner")
         run("xdotool", "key", "super+n", "key", "d")
-        until(lambda: bounds(window, 0x358BFF), "Do Not Disturb enabled")
+        until(lambda: quiet_icon(window, 1), "Do Not Disturb enabled")
         run("xdotool", "key", "Escape")
         until(lambda: pixel() == before, "closed center")
         notify()
         time.sleep(.35)
         assert pixel() == before
         run("xdotool", "key", "super+n")
-        until(lambda: capture(window)[2][215*w+w-201] != capture_before, "two items")
+        until(lambda: quiet_icon(window, 2), "two items")
         run("xdotool", "key", "Delete")
-        until(lambda: capture(window)[2][215*w+w-201] == capture_before, "cleared history")
+        until(lambda: quiet_icon(window, 0), "cleared history")
         until(lambda: (runtime / ".config/senin/appearance.conf").exists(), "saved setting")
     restart = runtime / "restart"
     restart.mkdir(mode=0o700)
     with server(restart, home=runtime, desktop=True) as (_, _, window):
         run("xdotool", "key", "super+n")
-        until(lambda: bounds(window, 0x358BFF), "restored Do Not Disturb")
+        until(lambda: quiet_icon(window, 1), "restored Do Not Disturb")
     print("PASS application notifications, history and persistent Do Not Disturb")
 
 
-def test_dock(runtime):
+def test_taskbar(runtime):
     from nested import mouse
     with server(runtime, home=runtime, desktop=True) as (_, _, window):
         run("xdotool", "key", "ctrl+shift+space")
         run("xdotool", "type", "settings")
         run("xdotool", "key", "Return")
         w, h, _ = capture(window)
-        x, y = (w-900)*3//5, (h-74-710)//3
-        until(lambda: capture(window)[2][(y+250)*w+x+480] == 0x171717, "Settings")
-        mouse(window, x+846, y+220, "click", "1")
+        x, y = (w-707)*3//5, (h-48-527)//3
+        until(lambda: capture(window)[2][(y+250)*w+x+480] == 0x1C1D1F, "Settings")
+        mouse(window, x+556, y+211, "click", "1")
         path = runtime / ".config/senin/appearance.conf"
-        until(lambda: path.exists() and "accent=4" in path.read_text(), "accent preference")
+        until(lambda: path.exists() and "accent=1" in path.read_text(), "accent preference")
         run("xdotool", "key", "super+ctrl+Left")
-        until(lambda: capture(window)[2][(h//2+12)*w+w//2-57] == 0x27BC9C, "green desktop indicator")
-        mouse(window, x+90, y+146, "click", "1")
-        mouse(window, x+840,y+205,"click","1")
+        until(lambda: capture(window)[2][(h//2+12)*w+w//2-57] == 0x76D4B8, "green desktop indicator")
+        mouse(window, x+651, y+346, "click", "1")
         until(lambda: "large_text=1" in path.read_text(), "larger labels")
-        mouse(window, x+90, y+214, "click", "1")
-        mouse(window, x+840, y+205, "click", "1")
-        until(lambda: path.exists() and "keep_dock=1" in path.read_text(), "dock visibility")
+        mouse(window, x+558, y+301, "click", "1")
+        until(lambda: "compact=1" in path.read_text(), "compact spacing")
+        mouse(window, x+664, y+436, "click", "1")
+        until(lambda: "disable_shadows=1" in path.read_text(), "disable shadows")
+        mouse(window, 20, 20)
+        assert capture(window)[2][(h-15)*w+90] == 0x151618, "fixed taskbar"
         run("xdotool", "key", "ctrl+f")
         run("xdotool", "type", "regional")
         run("xdotool", "key", "Return")
-        mouse(window, x+840, y+203, "click", "1")
+        mouse(window, x+650, y+234, "click", "1")
         until(lambda: "date_format=1" in path.read_text(), "Romanian date format")
-        mouse(window, x+840, y+90, "click", "1")
-        until(lambda: "clock_24_hour=true" in path.read_text(), "24-hour dock clock")
+        mouse(window, x+650, y+120, "click", "1")
+        until(lambda: "clock_24_hour=false" in path.read_text(), "12-hour taskbar clock")
         run("xdotool", "key", "ctrl+f")
         run("xdotool", "type", "shortcuts")
         run("xdotool", "key", "Return")
-        mouse(window, x+844,y+147,"click","1")
+        mouse(window, x+651,y+178,"click","1")
+        run("xdotool", "key", "Down", "Return")
         until(lambda: "shortcut_notifications=1" in path.read_text(), "shortcut saved")
-        baseline = capture(window)[2][70*w+w-60]
+        baseline = capture(window)[2][(h-92)*w+w-60]
         run("xdotool", "key", "super+shift+n")
-        until(lambda: capture(window)[2][70*w+w-60] != baseline, "remapped Notification Center")
+        until(lambda: capture(window)[2][(h-92)*w+w-60] != baseline, "remapped Notification Center")
         run("xdotool", "key", "Escape")
         # Check each panel's own header, independent of devices on the host.
-        for query, color in [("printers", 0x687D98), ("default apps", 0x7754D7),
-                             ("bluetooth", 0x107FF1), ("removable", 0x148B82),
-                             ("users", 0x5367CF)]:
+        for query in ["printers", "default apps", "bluetooth", "removable", "users", "sound"]:
             run("xdotool", "key", "ctrl+f")
             run("xdotool", "type", query)
             run("xdotool", "key", "Return")
-            until(lambda: capture(window)[2][(y+89)*w+x+266] == color, query)
-        mouse(window, x+880, y+22, "click", "1")
-        until(lambda: capture(window)[2][(y+250)*w+x+480] != 0x171717, "Settings closed")
-    print("PASS Settings dock, accent preferences and service panels")
+            def badge_visible():
+                pixels = capture(window)[2]
+                return any(0x76D4B8 in pixels[row*w+x+236:row*w+x+276]
+                           for row in range(y+112, y+152))
+            until(badge_visible, query)
+        mouse(window, x+679, y+22, "click", "1")
+        until(lambda: capture(window)[2][(y+250)*w+x+480] != 0x1C1D1F, "Settings closed")
+    print("PASS Settings taskbar, accent preferences and service panels")
 
 
 def test_wallpaper(runtime):
@@ -238,7 +248,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         test_notifications(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
-        test_dock(pathlib.Path(name))
+        test_taskbar(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_wallpaper(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:

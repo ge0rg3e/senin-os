@@ -8,9 +8,9 @@ use tiny_skia::Pixmap;
 
 use super::{Action, Media};
 
-pub(super) const STAGE: u32 = 0x0d1214;
+pub(super) const STAGE: u32 = BG;
 const HEADER: f32 = HEADER_HEIGHT;
-const FOOTER: f32 = 63.0;
+const FOOTER: f32 = 78.0;
 
 pub(super) struct Layout {
     w: f32,
@@ -26,7 +26,7 @@ pub(super) struct Layout {
 
 impl Layout {
     pub fn viewport(&self) -> Area {
-        self.stage.inset(8.0)
+        self.stage
     }
 }
 
@@ -60,8 +60,13 @@ impl Media {
         Some(Layout {
             w,
             h,
-            stage: Area::new(0.0, HEADER, w, (footer - HEADER).max(0.0)),
-            open: Area::new(w - WINDOW_GUTTER - 106.0, 7.0, 90.0, 30.0),
+            stage: Area::new(
+                14.,
+                HEADER + 1.,
+                (w - 28.).max(1.),
+                (footer - HEADER - 1.).max(0.0),
+            ),
+            open: Area::new(w - WINDOW_GUTTER - 154., 13., 32., 32.),
             toggle: Area::new(16.0, footer + 11.0, 84.0, 41.0),
             timeline: Area::new(110.0, footer + 9.0, (w - 210.0).max(1.0), 45.0),
             dialog,
@@ -70,6 +75,58 @@ impl Media {
         })
     }
 
+    fn tools(&self, l: &Layout) -> Vec<(Area, Action, &'static str)> {
+        let mut items = Vec::new();
+        for (i, (action, name)) in [
+            (Action::Open, "open"),
+            (Action::Rotate, "rotate"),
+            (Action::Zoom, if self.zoom { "fit" } else { "zoom" }),
+            (Action::Expand, "expand"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if matches!(action, Action::Rotate | Action::Zoom)
+                && self.source.as_ref().is_none_or(|s| !s.still)
+            {
+                continue;
+            }
+            items.push((
+                Area::new(l.open.x + 34. * i as f32, 13., 32., 32.),
+                action,
+                name,
+            ));
+        }
+        if !self.video() && !self.gallery.is_empty() && !self.loading {
+            for (x, action, icon) in [
+                (l.w - 122., Action::Previous, "left"),
+                (l.w - 50., Action::Next, "right"),
+            ] {
+                items.push((Area::new(x, l.h - 56., 32., 32.), action, icon));
+            }
+            let count = self
+                .gallery
+                .len()
+                .min(((l.w - 260.) / 66.).clamp(0., 5.) as usize);
+            let start = self
+                .index
+                .saturating_sub(count / 2)
+                .min(self.gallery.len() - count);
+            for i in 0..count {
+                items.push((
+                    Area::new(
+                        (l.w - count as f32 * 66.) / 2. + 4. + i as f32 * 66.,
+                        l.h - 57.,
+                        58.,
+                        35.,
+                    ),
+                    Action::At(start + i),
+                    "",
+                ));
+            }
+        }
+        items
+    }
     pub(super) fn hit(&self) -> Option<Action> {
         let layout = self.layout()?;
         let point = self.pointer;
@@ -82,8 +139,14 @@ impl Media {
             }
             return None;
         }
-        if layout.open.contains(point) {
-            Some(Action::Open)
+        if let Some((_, action, _)) = self
+            .tools(&layout)
+            .into_iter()
+            .find(|(a, _, _)| a.contains(point))
+        {
+            Some(action)
+        } else if !self.video() && self.decoded.is_some() && layout.stage.contains(point) {
+            Some(Action::Zoom)
         } else if self.video() && layout.toggle.contains(point) {
             Some(Action::Toggle)
         } else if self.duration().is_some() && self.video() && layout.timeline.contains(point) {
@@ -133,25 +196,97 @@ impl Media {
             .or_else(|| Pixmap::new(config.width, config.height))
             .ok_or_else(|| io::Error::other("could not allocate media window"))?;
         let mut canvas = Canvas::new(pixmap, 1.0, &self.fonts);
+        canvas.appearance(self.settings);
         if repaint {
             self.chrome(&mut canvas, &layout);
         }
         if let Some(frame) = &self.decoded {
-            paint_frame(&mut canvas, layout.viewport(), frame);
+            if self.video() {
+                paint_frame(&mut canvas, layout.viewport(), frame);
+            } else {
+                let mut rotated = None;
+                if self.rotation != 0 {
+                    let (w, h) = (frame.width(), frame.height());
+                    let mut out = if self.rotation % 2 == 1 {
+                        Pixmap::new(h, w)
+                    } else {
+                        Pixmap::new(w, h)
+                    }
+                    .unwrap();
+                    let (dx, dy) = match self.rotation {
+                        1 => (h, 0),
+                        2 => (w, h),
+                        _ => (0, w),
+                    };
+                    out.draw_pixmap(
+                        0,
+                        0,
+                        frame.as_ref(),
+                        &Default::default(),
+                        tiny_skia::Transform::from_rotate(self.rotation as f32 * 90.)
+                            .post_translate(dx as f32, dy as f32),
+                        None,
+                    );
+                    rotated = Some(out);
+                }
+                let image = rotated.as_ref().unwrap_or(frame);
+                let a = layout.viewport();
+                let w = image.width() as f32;
+                let h = image.height() as f32;
+                let ratio = if self.zoom {
+                    1.
+                } else {
+                    (a.w / w).min(a.h / h)
+                };
+                let width = (ratio * w).min(a.w);
+                let height = (ratio * h).min(a.h);
+                canvas.photo_cropped(
+                    Area::new(
+                        a.x + (a.w - width) / 2.,
+                        a.y + (a.h - height) / 2.,
+                        width,
+                        height,
+                    ),
+                    ratio,
+                    image,
+                    11.,
+                );
+            }
         }
         canvas.fill(
             Area::new(0.0, layout.h - FOOTER, layout.w, FOOTER),
             0.0,
             BAR,
         );
-        canvas.fill(Area::new(0.0, layout.h - FOOTER, layout.w, 1.0), 0.0, LINE);
+        for (a, action, icon) in self.tools(&layout) {
+            if a.contains(self.pointer) {
+                canvas.fill(a, 9., HOVER);
+            }
+            if let Action::At(i) = action {
+                if let Some(pic) = &self.thumbs[i] {
+                    canvas.photo_rounded(a, pic, 6.);
+                } else {
+                    canvas.fill(a, 6., WELL);
+                }
+                if i == self.index {
+                    canvas.outline_alpha(a.inset(-3.), 9., TEAL, 255);
+                    canvas.outline_alpha(a.inset(-4.), 10., TEAL, 255);
+                }
+            } else {
+                canvas.icon(a.x + 16., a.y + 16., 17., icon, MUTED);
+            }
+        }
         self.controls(&mut canvas, &layout);
         if let Some(path) = &self.dialog {
             self.path_dialog(&mut canvas, &layout, path);
         }
         if repaint {
-            self.chrome
-                .paint(canvas.pixels.data_mut(), config.width, config.height);
+            self.chrome.paint(
+                canvas.pixels.data_mut(),
+                config.width,
+                config.height,
+                senin_ui::Mark::Media,
+            );
         }
         senin_display::present(stream, config, canvas.pixels.data())?;
         self.frame = Some(canvas.pixels);
@@ -160,23 +295,48 @@ impl Media {
 
     fn chrome(&self, canvas: &mut Canvas<'_>, layout: &Layout) {
         canvas.fill(Area::new(0.0, 0.0, layout.w, layout.h), 0.0, BAR);
-        canvas.fill(layout.stage, 0.0, STAGE);
-        canvas.fill(Area::new(0.0, HEADER - 1.0, layout.w, 1.0), 0.0, LINE);
-        let name = self
-            .source
-            .as_ref()
-            .map_or_else(|| "Media".to_owned(), |media| media.name());
+        canvas.fill(
+            layout.stage,
+            0.0,
+            if self.source.is_none() { BG } else { STAGE },
+        );
         canvas.text(
-            Area::new(16.0, 0.0, layout.w - WINDOW_GUTTER - 132.0, HEADER),
-            &name,
-            17.0,
+            Area::new(49., 0., 60., HEADER),
+            "Media",
+            13.5,
             TEXT,
             true,
             false,
         );
-        self.button(canvas, layout.open, Action::Open, "Open…", false);
+        canvas.fill(Area::new(layout.w - 126., 21., 1., 17.), 0., 0x404143);
+        if let Some(source) = &self.source {
+            canvas.fill(Area::new(108., 21., 1., 17.), 0., 0x404143);
+            canvas.text(
+                Area::new(121., 0., layout.open.x - 126., HEADER),
+                &source.name(),
+                12.5,
+                TEXT,
+                false,
+                false,
+            );
+        }
         if self.decoded.is_none() {
-            let y = layout.stage.y + (layout.stage.h - 42.0) * 0.5;
+            let y = layout.stage.y + layout.stage.h * 0.5 + 6.;
+            if layout.stage.h > 154. {
+                let x = layout.w / 2.;
+                canvas.fill(Area::new(x - 32., y - 76., 64., 64.), 20., 0x302b49);
+                senin_ui::Mark::Media.draw(&mut canvas.pixels.as_mut(), x - 16., y - 60., 32.);
+                if self.source.is_none() && !self.loading {
+                    canvas.text(
+                        Area::new(12., y + 34., layout.w - 24., 22.),
+                        "Choose a file with Ctrl + O",
+                        13.,
+                        MUTED,
+                        false,
+                        true,
+                    );
+                }
+            }
             let title = if self.loading || self.playback.is_some() {
                 "Opening media…"
             } else {
@@ -185,7 +345,7 @@ impl Media {
             canvas.text(
                 Area::new(15.0, y, layout.w - 30.0, 33.0),
                 title,
-                21.0,
+                19.0,
                 TEXT,
                 true,
                 true,
@@ -216,8 +376,25 @@ impl Media {
         }
         if !self.video() {
             if let Some(source) = self.source.as_ref().filter(|_| self.decoded.is_some()) {
-                let dimensions = format!("{} × {}", source.original.0, source.original.1);
-                canvas.text(footer, &dimensions, 12.0, MUTED, false, false);
+                let dimensions = format!("{} × {} px", source.original.0, source.original.1);
+                canvas.text(
+                    Area::new(19., footer.y, 125., FOOTER),
+                    &dimensions,
+                    11.5,
+                    MUTED,
+                    false,
+                    false,
+                );
+                if !self.gallery.is_empty() {
+                    canvas.text(
+                        Area::new(layout.w - 90., footer.y, 40., FOOTER),
+                        &format!("{} / {}", self.index + 1, self.gallery.len()),
+                        11.,
+                        TEXT,
+                        false,
+                        true,
+                    );
+                }
             }
             return;
         }
@@ -265,7 +442,7 @@ impl Media {
         canvas.text(
             Area::new(panel.x + 18.0, panel.y + 13.0, panel.w - 36.0, 27.0),
             "Open media",
-            17.0,
+            14.0,
             TEXT,
             true,
             false,

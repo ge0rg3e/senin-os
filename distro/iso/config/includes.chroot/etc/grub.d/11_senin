@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+# Reuse Debian's kernel, microcode, encrypted root and separate /boot handling.
+export GRUB_DISABLE_SUBMENU=false GRUB_CMDLINE_LINUX_DEFAULT=
+entry=$(/etc/grub.d/10_linux 2>/dev/null | awk '
+    /^menuentry / && !done { capture=1; next }
+    capture && /^}/ { capture=0; done=1 }
+    capture { print }
+')
+if ! printf '%s\n' "$entry" | grep -q '^[[:space:]]*linux[[:space:]]'; then
+    echo "Senin recovery entries unavailable: no Linux boot entry" >&2
+    exit 0
+fi
+
+recovery_entry() {
+    printf "menuentry '%s' --id '%s' {\n" "$1" "$2"
+    printf '%s\n' "$entry" | sed "/^[[:space:]]*linux[[:space:]]/s/$/ $3/"
+    echo '}'
+}
+recovery_entry 'Senin OS (safe graphics)' senin-safe senin.safe=1
+recovery_entry 'Senin OS (text console)' senin-console systemd.unit=multi-user.target

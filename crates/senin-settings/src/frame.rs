@@ -135,9 +135,10 @@ impl Frames {
         let animated = match change {
             Change::Instant => None,
             Change::Page => Some(layout.pane_region()),
+            Change::Menu => damage,
             Change::Setting(setting) => layout.setting_region(setting),
         }
-        .filter(|region| region.byte_len(config).is_some());
+        .filter(|region| !app.reduced_motion() && region.byte_len(config).is_some());
 
         if let Some(region) = animated.filter(|_| damage.is_some()) {
             let mut previous = base.clone_rect(rect(region)).unwrap();

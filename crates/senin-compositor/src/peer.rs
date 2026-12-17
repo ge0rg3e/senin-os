@@ -39,6 +39,7 @@ pub(crate) struct Peer {
     pub title: String,
     pub focus_label: String,
     accessible: bool,
+    appearance: bool,
     pub app: Option<App>,
     pub decorated: bool,
     pub context_input: bool,
@@ -85,6 +86,7 @@ impl Peer {
             title: "Application".into(),
             focus_label: String::new(),
             accessible: false,
+            appearance: false,
             app,
             decorated: false,
             context_input: false,
@@ -137,6 +139,18 @@ impl Peer {
     }
 
     pub fn update_settings(&mut self, mut settings: Settings) {
+        if !self.appearance {
+            settings.appearance = None;
+            for (key, max) in [
+                (Setting::Accent, 4),
+                (Setting::DateFormat, 3),
+                (Setting::LargeText, 1),
+            ] {
+                if settings.get(key) > max {
+                    settings.set(key, 0);
+                }
+            }
+        }
         if !self.accessible {
             settings.set(Setting::ScreenReader, 0);
         }
@@ -190,10 +204,12 @@ impl Peer {
                         | SCALE_VERSION
                         | senin_display::INPUT_VERSION
                         | senin_display::DESKTOP_VERSION
-                        | senin_display::ACCESSIBILITY_VERSION),
+                        | senin_display::ACCESSIBILITY_VERSION
+                        | senin_display::APPEARANCE_VERSION),
                     ),
                 ) => {
                     self.decorated = true;
+                    self.appearance = version >= senin_display::APPEARANCE_VERSION;
                     self.accessible = version >= senin_display::ACCESSIBILITY_VERSION;
                     self.context_input = version >= CONTEXT_MENU_VERSION;
                     self.file_drop = version >= FILE_DROP_VERSION;
@@ -277,13 +293,16 @@ impl Peer {
                         && (self.scaling
                             || !matches!(
                                 request,
-                                DisplayAction::ScaleUp | DisplayAction::ScaleDown
+                                DisplayAction::ScaleUp
+                                    | DisplayAction::ScaleDown
+                                    | DisplayAction::Select { .. }
                             )) =>
                 {
                     action = Some(Action::Display(request));
                 }
                 (Some(_), Request::ChangeSetting(setting, value))
                     if self.settings_client
+                        && (self.appearance || setting.appearance_index().is_none())
                         && (self.accessible || setting != Setting::ScreenReader)
                         && (self.desktop_settings || setting.desktop_index().is_none())
                         && (self.input || setting.input_index().is_none()) =>

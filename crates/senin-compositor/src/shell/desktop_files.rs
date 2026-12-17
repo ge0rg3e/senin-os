@@ -17,6 +17,8 @@ use senin_display::{Key, Modifiers, NamedKey};
 use senin_files::{Command, Operation};
 use senin_ui::{Area, Canvas, ContextMenu, Fonts, MenuInput};
 
+pub(super) mod thumbnails;
+
 const INSET: i32 = 20;
 const TILE_WIDTH: i32 = 108;
 const TILE_HEIGHT: i32 = 88;
@@ -28,6 +30,7 @@ struct Entry {
     path: PathBuf,
     label: String,
     folder: bool,
+    media: Option<thumbnails::Source>,
 }
 
 struct Popup {
@@ -56,6 +59,7 @@ impl NameEdit {
 }
 
 pub(crate) struct DesktopFiles {
+    previews: thumbnails::Previews,
     updates: Receiver<Vec<Entry>>,
     monitor: Sender<()>,
     directory: Option<PathBuf>,
@@ -104,6 +108,7 @@ impl DesktopFiles {
         let (results, operations) = mpsc::channel();
         let positions = directory.as_deref().map(load_positions).unwrap_or_default();
         Self {
+            previews: thumbnails::Previews::default(),
             updates,
             monitor,
             directory,
@@ -128,6 +133,15 @@ impl DesktopFiles {
     }
 
     pub(super) fn poll(&mut self) -> bool {
+        let mut changed = self.poll_directory();
+        if self.previews.poll(&self.entries) {
+            self.image = None;
+            changed = true;
+        }
+        changed
+    }
+
+    fn poll_directory(&mut self) -> bool {
         let mut changed = false;
         if let Ok(result) = self.operations.try_recv() {
             self.busy = false;
@@ -176,6 +190,7 @@ impl DesktopFiles {
         self.selected
             .retain(|path| entries.iter().any(|entry| &entry.path == path));
         self.entries = entries;
+        self.previews.retain(&self.entries);
         if self
             .name_after_create
             .as_ref()
@@ -391,9 +406,20 @@ impl DesktopFiles {
         }
     }
 
-    pub(super) fn context_panel(&mut self, size: Size, fonts: &Fonts) -> Option<Panel<'_>> {
+    pub(super) fn context_panel(
+        &mut self,
+        size: Size,
+        fonts: &Fonts,
+        settings: senin_display::Settings,
+    ) -> Option<Panel<'_>> {
         let menu = self.menu.as_mut()?;
-        context_panel(&menu.view, &mut menu.image, menu_viewport(size), fonts)
+        context_panel(
+            &menu.view,
+            &mut menu.image,
+            menu_viewport(size),
+            fonts,
+            settings,
+        )
     }
 
     pub(super) fn notice_panel(&mut self, size: Size, font: &fontdue::Font) -> Option<Panel<'_>> {
@@ -714,6 +740,7 @@ pub(super) fn context_panel<'a, A: Copy>(
     cached: &'a mut Option<(Rectangle, Image)>,
     viewport: Area,
     fonts: &Fonts,
+    settings: senin_display::Settings,
 ) -> Option<Panel<'a>> {
     let area = view.bounds(viewport);
     let bounds = Rectangle::new(
@@ -726,6 +753,7 @@ pub(super) fn context_panel<'a, A: Copy>(
     {
         let pixmap = tiny_skia::Pixmap::new(bounds.size.w as u32, bounds.size.h as u32)?;
         let mut canvas = Canvas::new(pixmap, 1.0, fonts);
+        canvas.appearance(settings);
         view.paint(&mut canvas, Area::new(0.0, 0.0, area.w, area.h));
         let mut pixels = canvas.pixels.take();
         for color in pixels.chunks_exact_mut(4) {
@@ -830,6 +858,9 @@ impl Shell {
 
     pub(crate) fn desktop_items(&mut self, size: Size) -> Option<Panel<'_>> {
         let (bounds, rows, slots) = self.desktop_files.layout(size)?;
+        self.desktop_files
+            .previews
+            .request(&self.desktop_files.entries, &slots);
         if self
             .desktop_files
             .image
@@ -889,11 +920,12 @@ impl Shell {
         if selected {
             tile(4, 2, 100, 82, 12, self.material([42, 70, 102, 210]));
         }
+        let preview = self.desktop_files.previews.get(entry);
         if entry.folder {
             tile(31, 14, 23, 12, 4, [66, 131, 171, 255]);
             tile(31, 20, 46, 34, 5, [88, 161, 197, 255]);
             tile(35, 25, 38, 2, 1, [150, 203, 224, 255]);
-        } else {
+        } else if preview.is_none() {
             tile(36, 12, 36, 43, 5, [108, 146, 174, 255]);
             tile(43, 25, 22, 2, 1, [217, 234, 244, 255]);
             tile(43, 32, 17, 2, 1, [192, 220, 237, 255]);
@@ -959,6 +991,9 @@ impl Shell {
                 },
             );
         }
+        if let Some(preview) = preview {
+            preview.draw(bgra, width, origin);
+        }
         self.draw_text(bgra, width, label_bounds, label, label_style);
         if let Some(caret) = caret {
             rounded(
@@ -987,6 +1022,11 @@ fn read_entries(directory: &Path) -> Vec<Entry> {
             let path = item.path();
             let folder = kind.is_dir() || (kind.is_symlink() && path.is_dir());
             (folder || kind.is_file() || kind.is_symlink()).then_some(Entry {
+                media: if kind.is_file() {
+                    thumbnails::Source::new(&path)
+                } else {
+                    None
+                },
                 path,
                 label,
                 folder,

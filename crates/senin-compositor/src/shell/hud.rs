@@ -1,11 +1,11 @@
-use super::{assets, rounded, Action, Image, Panel, Rectangle, Shell, Size, WindowId, PANEL};
+use super::{assets, rounded, Action, Image, Panel, Rectangle, Shell, Size, TaskId, PANEL};
 use std::time::{Duration, Instant};
 
 pub(crate) const SPACES: u8 = 4;
 pub(super) struct Hud {
     image: Image,
     until: Option<Instant>,
-    selection: Option<WindowId>,
+    selection: Option<TaskId>,
 }
 
 impl Shell {
@@ -53,17 +53,17 @@ impl Shell {
         pixels
     }
 
-    pub(crate) fn selection(&self) -> Option<WindowId> {
+    pub(crate) fn selection(&self) -> Option<TaskId> {
         self.hud.as_ref()?.selection
     }
 
-    pub(crate) fn take_selection(&mut self) -> Option<WindowId> {
+    pub(crate) fn take_selection(&mut self) -> Option<TaskId> {
         let id = self.selection()?;
         self.hud = None;
         Some(id)
     }
 
-    pub(crate) fn cycle(&mut self, focused: Option<WindowId>, backwards: bool, output: Size) {
+    pub(crate) fn cycle(&mut self, focused: Option<TaskId>, backwards: bool, output: Size) {
         let Some(next) = self.next_window(self.selection().or(focused), backwards) else {
             return;
         };
@@ -90,10 +90,10 @@ impl Shell {
                     self.accent(),
                 );
             }
-            if let Some(tile) = task
-                .app
-                .and_then(|app| assets::tile(&Action::App(app), self.brave_icon.as_deref()))
-            {
+            if let Some(tile) = task.icon.as_deref().or_else(|| {
+                task.app
+                    .and_then(|app| assets::tile(&Action::App(app), self.browser_icon.as_deref()))
+            }) {
                 assets::draw(&mut pixels, w, x + 16, 24, assets::TILE_SIZE, tile);
             } else {
                 assets::draw(

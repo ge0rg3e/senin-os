@@ -17,7 +17,7 @@ const BORDER: i32 = 5;
 const BUTTON_WIDTH: i32 = 36;
 const MIN_WIDTH: i32 = 376;
 const MIN_HEIGHT: i32 = 285;
-pub(crate) const CLIENT_RADIUS: i32 = 12;
+pub(crate) const CLIENT_RADIUS: i32 = 18;
 
 pub(crate) fn window_regions(bounds: Rectangle, radius: i32) -> Vec<Rectangle> {
     let radius = radius.min(bounds.size.w / 2).min(bounds.size.h / 2);
@@ -106,6 +106,9 @@ impl Mode {
     }
 
     pub fn placement(self, output: Size, work: Rectangle) -> Rectangle {
+        if self == Self::Maximized {
+            return work;
+        }
         let Self::Tiled { right, row } = self else {
             return Rectangle::from_size(output);
         };
@@ -250,7 +253,7 @@ pub(crate) struct Window {
     motion: Option<Motion>,
 }
 
-pub(crate) const SHADOW: i32 = 16;
+pub(crate) const SHADOW: i32 = 32;
 
 pub(crate) fn shadow_area(bounds: Rectangle) -> Rectangle {
     Rectangle::new(
@@ -269,22 +272,75 @@ pub(crate) fn outside(bounds: Rectangle, pad: i32) -> [Rectangle; 4] {
     ]
 }
 
+// Cache the two soft shadow layers together. A single texture gives the CPU
+// and GPU the same falloff and avoids hundreds of draw calls per panel.
+pub(crate) const PANEL_PAD: i32 = 68;
+pub(crate) fn panel_shadow_area(bounds: Rectangle) -> Rectangle {
+    Rectangle::new(
+        bounds.loc - (PANEL_PAD, PANEL_PAD).into(),
+        (bounds.size.w + 2 * PANEL_PAD, bounds.size.h + 2 * PANEL_PAD).into(),
+    )
+}
+
+pub(crate) fn panel_shadow(size: Size) -> crate::render::Image {
+    let mut pixels = vec![0; (size.w * size.h * 4) as usize];
+    let radius = CLIENT_RADIUS as f32;
+    let (w, h) = (size.w as f32 / 2., size.h as f32 / 2.);
+    let edge = |d: f32, sigma: f32| 1. / (1. + (1.7 * d / sigma).exp());
+    for y in 0..size.h {
+        let dy = y as f32 + 0.5 - h;
+        for x in 0..size.w {
+            let dx = (x as f32 + 0.5 - w).abs() - w + PANEL_PAD as f32 + radius;
+            let distance = |offset: f32| {
+                let v = (dy - offset).abs() - h + PANEL_PAD as f32 + radius;
+                (dx.max(0.).powi(2) + v.max(0.).powi(2)).sqrt() + dx.max(v).min(0.) - radius
+            };
+            let far = edge(distance(16.), 23.) / 3.;
+            let near = edge(distance(4.), 6.) / 5.;
+            pixels[((y * size.w + x) * 4 + 3) as usize] =
+                (255. * (far + near * (1. - far))).round() as u8;
+        }
+    }
+    crate::render::Image::new(size, pixels)
+}
+
 pub(crate) fn paint_shadow(scene: &mut impl Scene, bounds: Rectangle, amount: u8) {
     if amount == 0 {
         return;
     }
-    for depth in 0..SHADOW {
+    // Add narrow translucent layers with successively larger corner radii.
+    // Painting behind the opaque client also shades the exposed rounded corners.
+    let radius = CLIENT_RADIUS.min(bounds.size.w / 2).min(bounds.size.h / 2);
+    for depth in (0..SHADOW).step_by(2) {
         let d = SHADOW - depth;
-        let alpha = (amount as i32 * d * d / (SHADOW * SHADOW * 3)) as u8;
+        let alpha = (i32::from(amount) * d * 2 / (SHADOW * SHADOW * 2)) as u8;
         if alpha == 0 {
             continue;
         }
-        let inner = Rectangle::new(
-            bounds.loc - (depth, depth).into(),
-            (bounds.size.w + 2 * depth, bounds.size.h + 2 * depth).into(),
+        let spread = (depth + 2) * 4 / 5;
+        let r = radius + spread;
+        let rect = Rectangle::new(
+            bounds.loc - (spread, spread * 3 / 4).into(),
+            (bounds.size.w + 2 * spread, bounds.size.h + 2 * spread).into(),
         );
-        for rect in outside(inner, 1) {
-            scene.fill_translucent(rect, 0x040717, alpha);
+        let (x, y, w, h) = (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
+        for row in (0..r).step_by(2) {
+            let inset = corner_inset(r, row);
+            let height = 2.min(r - row);
+            for top in [y + row, y + h - row - height] {
+                scene.fill_translucent(
+                    Rectangle::new((x + inset, top).into(), (w - inset * 2, height).into()),
+                    0,
+                    alpha,
+                );
+            }
+        }
+        for left in [x, x + w - spread] {
+            scene.fill_translucent(
+                Rectangle::new((left, y + r).into(), (spread, h - 2 * r).into()),
+                0,
+                alpha,
+            );
         }
     }
 }
@@ -302,12 +358,15 @@ fn fit_position(bounds: Rectangle, work: Rectangle) -> Point {
 impl Window {
     pub fn new(id: WindowId, peer: Peer, work: Rectangle, space: u8) -> Self {
         let usable = work.size;
-        let w = (usable.w - 24).clamp(1, 900);
-        let ideal_height = if peer.app == Some(App::Settings) {
-            710
-        } else {
-            620
+        let (ideal_width, ideal_height) = match peer.app {
+            Some(App::Files) => (849, 557),
+            Some(App::Settings) => (707, 527),
+            Some(App::Editor) => (697, 389),
+            Some(App::Media) => (778, 604),
+            Some(App::Terminal) => (697, 345),
+            _ => (900, 620),
         };
+        let w = (usable.w - 24).clamp(1, ideal_width);
         let h = (usable.h - 24).clamp(1, ideal_height);
         let offset = ((id - 1) % 6) as i32 * 24;
         let x = (((usable.w - w) * 3 / 5 + offset).min(usable.w - w)).max(0);
@@ -468,8 +527,20 @@ impl Window {
             .filter(move |(_, area)| area.loc.x >= bounds.loc.x)
     }
 
-    pub fn draw(&self, canvas: &mut impl Scene, font: &Font, active: bool, pointer: Point) {
-        paint_shadow(canvas, self.bounds, self.lift_amount());
+    pub fn shadow_strength(&self, active: bool) -> u8 {
+        self.lift_amount().max(if active { 215 } else { 130 })
+    }
+    pub fn draw(
+        &self,
+        canvas: &mut impl Scene,
+        shadows: bool,
+        font: &Font,
+        active: bool,
+        pointer: Point,
+    ) {
+        if shadows && self.radius() > 0 {
+            paint_shadow(canvas, self.bounds, self.shadow_strength(active));
+        }
         if self.radius() != 0 {
             for region in window_regions(self.bounds, self.radius()) {
                 canvas.fill(region, 0x151b21);
@@ -558,7 +629,11 @@ mod tests {
             target(1280, 200),
             Rectangle::new((640, 0).into(), (641, 727).into())
         );
-        assert_eq!(target(640, 0), Rectangle::from_size(output));
+        assert_eq!(target(640, 0), work);
+        assert_eq!(
+            Mode::Fullscreen.placement(output, work),
+            Rectangle::from_size(output)
+        );
         assert_eq!(
             target(1270, 799),
             Rectangle::new((640, 363).into(), (641, 364).into())

@@ -33,7 +33,7 @@ impl Host {
         let mut overlays = std::mem::take(&mut self.shell_overlays);
         let result = (|| {
             let mut used = 0;
-            if desktop.external_dock_blocked() {
+            if desktop.external_dock_blocked() || desktop.external_active() {
                 for panel in desktop.panels(None).into_iter().filter(|panel| {
                     panel.opacity > 0 && panel.bounds.intersection(output).is_some()
                 }) {

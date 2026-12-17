@@ -1,0 +1,34 @@
+#!/bin/bash
+set -euo pipefail
+if [[ $EUID == 0 || $# != 1 || $1 != setup ]]; then
+    echo 'Run senin-dev setup as your regular user.' >&2
+    exit 2
+fi
+
+checkout=$HOME/senin
+if [[ -f crates/senin-compositor/Cargo.toml && -f crates/senin-update/Cargo.toml ]]; then
+    checkout=$PWD
+fi
+export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+packages=()
+command -v git >/dev/null || packages+=(git)
+command -v cc >/dev/null || packages+=(build-essential)
+command -v rustup >/dev/null || packages+=(rustup)
+command -v codex >/dev/null || command -v npm >/dev/null || packages+=(npm)
+if ((${#packages[@]})); then
+    sudo apt-get update
+    sudo apt-get install -y --no-install-recommends "${packages[@]}"
+fi
+if [[ ! -e $checkout ]]; then
+    git clone https://github.com/ge0rg3e/senin-os.git "$checkout"
+fi
+cd "$checkout"
+if [[ ! -f crates/senin-update/Cargo.toml || ! -f rust-toolchain.toml ]]; then
+    echo "Expected a Senin checkout with local updates at $checkout" >&2
+    exit 1
+fi
+cargo build --workspace --locked --release --target-dir target --target x86_64-unknown-linux-gnu
+if ! command -v codex >/dev/null; then
+    npm install --global --prefix "$HOME/.local" @openai/codex
+fi
+printf 'Checkout ready: %s\nRun %s to sign in, then senin-update local to deploy edits.\n' "$checkout" "$(command -v codex)"

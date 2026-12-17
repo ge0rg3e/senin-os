@@ -14,6 +14,23 @@ use std::{
 use rustix::fs::{flock, renameat_with, FlockOperation, RenameFlags, CWD};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Video,
+}
+
+pub fn media_kind(path: &Path) -> Option<MediaKind> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "avif" => {
+            Some(MediaKind::Image)
+        }
+        "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "mpeg" | "mpg" | "ogv" | "wmv" | "ts"
+        | "m2ts" | "3gp" => Some(MediaKind::Video),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Open,
     Rename,
@@ -54,7 +71,11 @@ pub fn context_menu(
         && path
             .and_then(Path::extension)
             .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("jpg")
+                    || ext.eq_ignore_ascii_case("jpeg")
+                    || ext.eq_ignore_ascii_case("png")
+            })
     {
         items.push(Command::Wallpaper);
     } else if desktop && !target && wallpaper::location().is_some_and(|p| p.is_file()) {
@@ -102,6 +123,20 @@ fn file_menu(
             .map(|(index, action)| senin_ui::MenuItem {
                 action,
                 label: action.label().into(),
+                icon: match action {
+                    Command::Open => "open",
+                    Command::Rename => "rename",
+                    Command::Cut => "cut",
+                    Command::Copy => "copy",
+                    Command::Paste => "paste",
+                    Command::Trash => "trash",
+                    Command::Restore | Command::Refresh => "restart",
+                    Command::NewFile => "doc",
+                    Command::NewFolder => "folder",
+                    Command::Terminal => "term",
+                    Command::Wallpaper | Command::ResetWallpaper => "photo",
+                    Command::Print => "print",
+                },
                 shortcut: action.shortcut(),
                 enabled: action != Command::Paste || paste,
                 starts_group: index != 0

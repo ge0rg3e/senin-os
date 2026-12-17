@@ -65,6 +65,10 @@ impl Clipboard {
         if let Some(bridge) = &mut self.bridge {
             bridge.finish(connection, String::new());
             connection.set_selection_owner(owner, bridge.atoms.CLIPBOARD, CURRENT_TIME)?;
+            // PRIMARY is the conventional X11 selection for middle-click paste.
+            // Keep it in sync with the explicit clipboard so native and external
+            // applications share the same copied text.
+            connection.set_selection_owner(owner, AtomEnum::PRIMARY.into(), CURRENT_TIME)?;
             connection.flush()?;
         }
         Ok(())
@@ -139,7 +143,10 @@ impl Clipboard {
             return Ok(None);
         };
         match event {
-            Event::SelectionRequest(request) if request.selection == bridge.atoms.CLIPBOARD => {
+            Event::SelectionRequest(request)
+                if request.selection == bridge.atoms.CLIPBOARD
+                    || request.selection == u32::from(AtomEnum::PRIMARY) =>
+            {
                 bridge.send(connection, request, &self.text)?;
             }
             Event::SelectionNotify(reply)

@@ -25,8 +25,8 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 enum Message {
     Display(io::Result<Event>),
-    Output(Vec<u8>),
-    PtyClosed(io::Result<()>),
+    Output(u64, Vec<u8>),
+    PtyClosed(u64, io::Result<()>),
 }
 
 enum Update {
@@ -35,10 +35,42 @@ enum Update {
     Close,
 }
 
-struct Terminal {
-    config: Configure,
+struct Session {
+    id: u64,
     pty: Pty,
     parser: vt100::Parser<Replies>,
+}
+impl Session {
+    fn open(id: u64, config: Configure, tx: mpsc::SyncSender<Message>) -> Result<Self, Error> {
+        let grid = Grid::from_config(config);
+        Ok(Self {
+            id,
+            pty: Pty::spawn(id, grid.pty_size(), tx)?,
+            parser: vt100::Parser::new_with_callbacks(
+                grid.rows,
+                grid.cols,
+                HISTORY_LINES,
+                Replies::default(),
+            ),
+        })
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Tab(usize),
+    Close(usize),
+    New,
+    Search,
+    Copy,
+}
+struct Terminal {
+    settings: senin_display::Settings,
+    config: Configure,
+    sessions: Vec<Session>,
+    active: usize,
+    next: u64,
+    tx: mpsc::SyncSender<Message>,
+    search: Option<String>,
     focused: bool,
     chrome: WindowControls,
     selection: Option<((u16, u16), (u16, u16))>,
@@ -46,6 +78,92 @@ struct Terminal {
 }
 
 impl Terminal {
+    fn tools(&self) -> Vec<(Area, Tool)> {
+        let w = self.config.width as f32;
+        let mut items = vec![
+            (Area::new(w - 202., 13., 32., 32.), Tool::Search),
+            (Area::new(w - 168., 13., 32., 32.), Tool::Copy),
+        ];
+        let mut x = 123.;
+        for (i, a) in senin_ui::tabs(x, w - 206., self.sessions.len(), self.active, 136.) {
+            items.push((Area::new(a.x + a.w - 26., a.y, 26., a.h), Tool::Close(i)));
+            items.push((a, Tool::Tab(i)));
+            x = a.x + a.w + 5.;
+        }
+        if x + 30. < w - 202. {
+            items.push((Area::new(x, 13., 30., 32.), Tool::New));
+        }
+        items
+    }
+    fn tool(&mut self, tool: Tool, stream: &mut UnixStream) -> Result<Update, Error> {
+        match tool {
+            Tool::Tab(i) => self.active = i,
+            Tool::New => {
+                let tab = Session::open(self.next, self.config, self.tx.clone())?;
+                self.next += 1;
+                self.active = self.sessions.len();
+                self.sessions.push(tab);
+            }
+            Tool::Close(i) => {
+                if self.sessions.len() == 1 {
+                    return Ok(Update::Close);
+                }
+                self.sessions.remove(i);
+                if self.active > i || self.active == self.sessions.len() {
+                    self.active -= 1;
+                }
+            }
+            Tool::Search => {
+                self.search = if self.search.is_some() {
+                    None
+                } else {
+                    Some(String::new())
+                };
+                return Ok(Update::Repaint);
+            }
+            Tool::Copy => {
+                let screen = self.sessions[self.active].parser.screen();
+                let text = if let Some(r) = self.selection().filter(|r| !r.is_empty()) {
+                    screen.contents_between(r.start.0, r.start.1, r.end.0, r.end.1)
+                } else {
+                    screen.contents()
+                };
+                if !text.is_empty() {
+                    senin_display::copy_text(stream, &text)?;
+                }
+                return Ok(Update::Keep);
+            }
+        }
+        self.search = None;
+        self.selection = None;
+        self.selecting = false;
+        Ok(Update::Repaint)
+    }
+    fn find(&mut self) {
+        let Some(q) = &self.search else { return };
+        if q.is_empty() {
+            return;
+        }
+        let screen = self.sessions[self.active].parser.screen_mut();
+        let (rows, cols) = screen.size();
+        let old = screen.scrollback();
+        for offset in (0..=screen.scrollback_len())
+            .step_by(rows.get() as usize)
+            .chain(std::iter::once(screen.scrollback_len()))
+        {
+            screen.set_scrollback(offset);
+            for row in 0..rows.get() {
+                let line = screen.contents_between(row, 0, row, cols.get());
+                if let Some(n) = line.find(q) {
+                    let col = line[..n].chars().count() as u16;
+                    self.selection = Some(((row, col), (row, col + q.chars().count() as u16)));
+                    return;
+                }
+            }
+        }
+        screen.set_scrollback(old);
+        self.selection = None;
+    }
     fn selection(&self) -> Option<Range<(u16, u16)>> {
         let (start, end) = self.selection?;
         Some(start.min(end)..start.max(end))
@@ -53,6 +171,20 @@ impl Terminal {
 
     fn update(&mut self, message: Message, stream: &mut UnixStream) -> Result<Update, Error> {
         if let Message::Display(Ok(event)) = &message {
+            if let Event::Button {
+                x,
+                y,
+                pressed: true,
+            } = event
+            {
+                if let Some((_, tool)) = self
+                    .tools()
+                    .into_iter()
+                    .find(|(a, _)| a.contains((*x as f32, *y as f32)))
+                {
+                    return self.tool(tool, stream);
+                }
+            }
             let header = Area::new(0.0, 0.0, self.config.width as f32, HEADER_HEIGHT);
             if let Some(repaint) =
                 self.chrome
@@ -66,13 +198,16 @@ impl Terminal {
             }
         }
         match message {
+            Message::Display(Ok(Event::Settings(s))) => self.settings = s,
             Message::Display(Ok(Event::Configure(config))) => {
                 if (config.width, config.height) != (self.config.width, self.config.height) {
                     self.selection = None;
                     self.selecting = false;
                     let grid = Grid::from_config(config);
-                    self.parser.set_size(grid.rows, grid.cols);
-                    self.pty.resize(grid.pty_size())?;
+                    for session in &mut self.sessions {
+                        session.parser.set_size(grid.rows, grid.cols);
+                        session.pty.resize(grid.pty_size())?;
+                    }
                 }
                 self.config = config;
             }
@@ -95,29 +230,35 @@ impl Terminal {
             Message::Display(Ok(Event::Scroll { lines })) => {
                 self.selection = None;
                 self.selecting = false;
-                let screen = self.parser.screen_mut();
+                let screen = self.sessions[self.active].parser.screen_mut();
                 let offset = screen
                     .scrollback()
                     .saturating_add_signed(lines.saturating_mul(3) as isize);
                 screen.set_scrollback(offset);
             }
             Message::Display(Ok(Event::Key { key, modifiers })) => {
+                if let Some(q) = &mut self.search {
+                    match key {
+                        Key::Named(NamedKey::Escape) => self.search = None,
+                        Key::Named(NamedKey::Enter) => self.find(),
+                        Key::Named(NamedKey::Backspace) => {
+                            q.pop();
+                        }
+                        Key::Text(c) if q.len() < 128 => q.push(c),
+                        _ => {}
+                    }
+                    return Ok(Update::Repaint);
+                }
                 if modifiers.ctrl && modifiers.shift && !modifiers.alt && !modifiers.logo {
                     match key {
-                        Key::Text('c' | 'C') => {
-                            if let Some(range) = self.selection() {
-                                let text = self.parser.screen().contents_between(
-                                    range.start.0,
-                                    range.start.1,
-                                    range.end.0,
-                                    range.end.1,
-                                );
-                                if !text.is_empty() {
-                                    senin_display::copy_text(stream, &text)?;
-                                }
-                            }
-                            return Ok(Update::Keep);
+                        Key::Named(NamedKey::Tab) => {
+                            return self
+                                .tool(Tool::Tab((self.active + 1) % self.sessions.len()), stream)
                         }
+                        Key::Text('c' | 'C') => return self.tool(Tool::Copy, stream),
+                        Key::Text('f' | 'F') => return self.tool(Tool::Search, stream),
+                        Key::Text('t' | 'T') => return self.tool(Tool::New, stream),
+                        Key::Text('w' | 'W') => return self.tool(Tool::Close(self.active), stream),
                         Key::Text('v' | 'V') => {
                             senin_display::paste_text(stream)?;
                             return Ok(Update::Keep);
@@ -127,7 +268,7 @@ impl Terminal {
                 }
                 let cleared_selection = self.selection.take().is_some();
                 self.selecting = false;
-                let screen = self.parser.screen_mut();
+                let screen = self.sessions[self.active].parser.screen_mut();
                 if modifiers.shift && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
                     match key {
                         Key::Named(NamedKey::Home) => {
@@ -141,41 +282,48 @@ impl Terminal {
                         _ => {}
                     }
                 }
-                self.pty.send(keyboard::encode(
-                    key,
-                    modifiers,
-                    screen.application_cursor(),
-                ));
-                if screen.scrollback() == 0 && !cleared_selection {
+                let bytes = keyboard::encode(key, modifiers, screen.application_cursor());
+                let keep = screen.scrollback() == 0 && !cleared_selection;
+                screen.set_scrollback(0);
+                self.sessions[self.active].pty.send(bytes);
+                if keep {
                     return Ok(Update::Keep);
                 }
-                screen.set_scrollback(0);
             }
             Message::Display(Ok(Event::ClipboardText(text)))
                 if self.focused && !text.is_empty() =>
             {
-                let screen = self.parser.screen_mut();
+                let screen = self.sessions[self.active].parser.screen_mut();
                 let bytes = keyboard::paste(&text, screen.bracketed_paste());
-                self.pty.send(bytes);
                 screen.set_scrollback(0);
+                self.sessions[self.active].pty.send(bytes);
                 self.selection = None;
                 self.selecting = false;
             }
-            Message::Output(bytes) => {
-                self.selection = None;
-                self.selecting = false;
-                self.parser.process(&bytes);
-                for reply in self.parser.callbacks_mut().0.drain(..) {
-                    self.pty.send(reply);
+            Message::Output(id, bytes) => {
+                let Some(tab) = self.sessions.iter_mut().find(|s| s.id == id) else {
+                    return Ok(Update::Keep);
+                };
+                tab.parser.process(&bytes);
+                for reply in tab.parser.callbacks_mut().0.drain(..) {
+                    tab.pty.send(reply);
                 }
+                if tab.id != self.sessions[self.active].id {
+                    return Ok(Update::Keep);
+                }
+                self.selection = None;
+                self.selecting = false;
             }
-            Message::Display(Ok(Event::Close)) | Message::PtyClosed(Ok(())) => {
-                return Ok(Update::Close)
+            Message::PtyClosed(id, result) => {
+                if let Some(i) = self.sessions.iter().position(|s| s.id == id) {
+                    result?;
+                    return self.tool(Tool::Close(i), stream);
+                }
+                return Ok(Update::Keep);
             }
+            Message::Display(Ok(Event::Close)) => return Ok(Update::Close),
             Message::Display(Err(error)) if disconnected(&error) => return Ok(Update::Close),
-            Message::Display(Err(error)) | Message::PtyClosed(Err(error)) => {
-                return Err(error.into())
-            }
+            Message::Display(Err(error)) => return Err(error.into()),
             _ => return Ok(Update::Keep),
         }
         Ok(Update::Repaint)
@@ -225,7 +373,7 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(address)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    senin_display::hello_clipboard(&mut stream)?;
+    senin_display::hello_appearance(&mut stream)?;
     senin_display::title(&mut stream, "Senin Terminal")?;
     let config = match Event::read_from(&mut stream)? {
         Event::Configure(config) => config,
@@ -235,17 +383,15 @@ fn main() -> Result<(), Error> {
     stream.set_read_timeout(None)?;
     let mut reader = stream.try_clone()?;
     let mut renderer = Renderer::new()?;
-    let grid = Grid::from_config(config);
     let (events, receiver) = mpsc::sync_channel(64);
     let mut terminal = Terminal {
+        settings: Default::default(),
         config,
-        pty: Pty::spawn(grid.pty_size(), events.clone())?,
-        parser: vt100::Parser::new_with_callbacks(
-            grid.rows,
-            grid.cols,
-            HISTORY_LINES,
-            Replies::default(),
-        ),
+        tx: events.clone(),
+        active: 0,
+        next: 1,
+        sessions: vec![Session::open(0, config, events.clone())?],
+        search: None,
         focused: false,
         chrome: WindowControls::default(),
         selection: None,
@@ -263,13 +409,7 @@ fn main() -> Result<(), Error> {
     let mut next_frame = Instant::now();
     loop {
         if dirty && Instant::now() >= next_frame {
-            let frame = renderer.draw(
-                terminal.config,
-                terminal.parser.screen(),
-                terminal.focused,
-                &terminal.chrome,
-                terminal.selection(),
-            );
+            let frame = renderer.draw(&terminal);
             if let Err(error) = senin_display::present(&mut stream, terminal.config, frame) {
                 if disconnected(&error) {
                     return Ok(());
