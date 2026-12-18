@@ -814,14 +814,13 @@ fn load_positions(directory: &Path) -> BTreeMap<PathBuf, (usize, usize)> {
 
 // Shared by stationary and dragged tiles. Store premultiplied BGRA once per icon.
 fn desktop_icon(entry: &Entry) -> &'static [u8] {
-    use senin_ui::Mark;
     use std::sync::OnceLock;
     static FOLDER: OnceLock<Vec<u8>> = OnceLock::new();
     static DOCUMENT: OnceLock<Vec<u8>> = OnceLock::new();
     static PACKAGE: OnceLock<Vec<u8>> = OnceLock::new();
     static MEDIA: OnceLock<Vec<u8>> = OnceLock::new();
-    let (cache, mark) = if entry.folder {
-        (&FOLDER, Some(Mark::Files))
+    let (cache, icon) = if entry.folder {
+        (&FOLDER, Some(senin_ui::Mark::Files.image()))
     } else if entry
         .path
         .extension()
@@ -829,14 +828,25 @@ fn desktop_icon(entry: &Entry) -> &'static [u8] {
     {
         (&PACKAGE, None)
     } else if entry.media.is_some() {
-        (&MEDIA, Some(Mark::Media))
+        (&MEDIA, Some(super::assets::file_image(true)))
     } else {
-        (&DOCUMENT, Some(Mark::Editor))
+        (&DOCUMENT, Some(super::assets::file_image(false)))
     };
     cache.get_or_init(|| {
         let mut image = tiny_skia::Pixmap::new(48, 48).unwrap();
-        if let Some(mark) = mark {
-            mark.draw(&mut image.as_mut(), 0., 0., 48.);
+        if let Some(icon) = icon {
+            let scale = image.width() as f32 / icon.width() as f32;
+            image.draw_pixmap(
+                0,
+                0,
+                icon.as_ref(),
+                &tiny_skia::PixmapPaint {
+                    quality: tiny_skia::FilterQuality::Bicubic,
+                    ..Default::default()
+                },
+                tiny_skia::Transform::from_scale(scale, scale),
+                None,
+            );
         } else {
             draw_package(&mut image);
         }

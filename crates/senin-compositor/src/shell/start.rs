@@ -507,7 +507,8 @@ impl Shell {
                 if let Some(photo) = &d.thumbnail {
                     c.photo_rounded(thumb, photo, 5.);
                 } else {
-                    c.photo(thumb, Mark::Editor.image());
+                    let media = senin_files::media_kind(&d.path).is_some();
+                    c.photo(thumb, super::assets::file_image(media));
                 }
                 c.text(
                     Area::new(68., y + 4., 335., 20.),

@@ -39,6 +39,18 @@ pub(super) fn tile<'a>(action: &Action, browser: Option<&'a [u8]>) -> Option<&'a
     })
 }
 
+pub(super) fn file_image(media: bool) -> &'static tiny_skia::Pixmap {
+    use std::sync::OnceLock;
+    static DOCUMENT: OnceLock<tiny_skia::Pixmap> = OnceLock::new();
+    static MEDIA: OnceLock<tiny_skia::Pixmap> = OnceLock::new();
+    let (cache, bytes): (_, &[u8]) = if media {
+        (&MEDIA, include_bytes!("../../../../icons/media-file.png"))
+    } else {
+        (&DOCUMENT, include_bytes!("../../../../icons/document.png"))
+    };
+    cache.get_or_init(|| tiny_skia::Pixmap::decode_png(bytes).expect("bundled file icon"))
+}
+
 pub(super) fn desktop_icon(id: &str) -> Option<Vec<u8>> {
     let data_home = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
