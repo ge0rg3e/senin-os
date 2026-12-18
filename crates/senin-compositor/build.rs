@@ -13,6 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("senin-editor", "editor", 40),
         ("senin-media", "media", 40),
         ("senin-settings", "settings", 40),
+        ("senin-software", "software", 40),
         ("senin-task-manager", "task-manager", 40),
     ] {
         let path = workspace.join("icons").join(format!("{name}.png"));

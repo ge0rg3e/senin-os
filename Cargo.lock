@@ -627,6 +627,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "senin-software"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "jpeg-decoder",
+ "senin-display",
+ "senin-ui",
+ "serde_json",
+]
+
+[[package]]
 name = "senin-task-manager"
 version = "0.1.0"
 dependencies = [

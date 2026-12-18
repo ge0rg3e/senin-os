@@ -6,7 +6,7 @@ out=$(realpath -m "${2:?pass a new output directory}")
 test -x "$binary"
 binary_dir=$(dirname "$binary")
 assets=$(realpath "$(dirname "$0")/../..")
-applications=(senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-update)
+applications=(senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-software senin-update)
 for app in "${applications[@]}"; do test -x "$binary_dir/$app"; done
 mkdir "$out"
 work=$(mktemp -d /var/tmp/senin-vm.XXXXXXXX)
@@ -36,9 +36,11 @@ chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-instal
 bash "$(dirname "$0")/senin-install-browser" "$root"
 rm "$root/usr/sbin/policy-rc.d"
 chroot "$root" apt-get clean
-chroot "$root" useradd -m -c Senin -s /bin/bash -G audio senin
+chroot "$root" useradd -m -c Senin -s /bin/bash -G audio,sudo senin
 chroot "$root" runuser -u senin -- env HOME=/home/senin LANG=C.UTF-8 xdg-user-dirs-update
 SENIN_COMPOSITOR="$binary" bash "$assets/distro/common/desktop.sh" "$binary_dir" "$root"
+install -Dm644 "$assets/distro/common/senin-refresh.service" "$root/usr/lib/systemd/system/senin-refresh.service"
+install -Dm644 "$assets/distro/common/50-senin-refresh.rules" "$root/usr/share/polkit-1/rules.d/50-senin-refresh.rules"
 install -Dm 644 "$assets/wallpaper.png" "$root/usr/local/share/senin/wallpaper.png"
 install -Dm 644 "$assets/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 bash "$(dirname "$0")/senin-install-login" "$root"

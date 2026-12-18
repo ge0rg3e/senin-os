@@ -1,5 +1,9 @@
 # Debian VM preview
 
+Open **Software** from Start to browse graphical applications in the configured APT repositories. Click the refresh icon or press **F5** to download package lists in the background. This requires network access and an active local session in the sudo group. Software caches Debian icons and downloads available screenshots when you open an application. The catalog uses local APT data, Debian application tags, installed desktop entries and a small set of featured programs.
+
+Select **Install**, or open an installed application's details to select **Remove**. Review the operation in Senin Terminal and authorize it with sudo. Read the APT output, then press Enter to return to the refreshed catalog. **Updates** includes system packages. **Update listed** applies only to the filtered results and their dependencies. Senin desktop components are managed together by `senin-update`.
+
 In the X11 session, press **Ctrl+Shift+Space** to search installed applications by name or desktop ID. Start refreshes the list on opening, including visible entries under `~/.local/share/applications`. Press **Enter** to launch the selected application. Right-click a result to pin it to the taskbar.
 
 Use **Alt+Tab** and **Alt+Shift+Tab** to cycle through native and external windows. Release Alt to activate the selection or press Escape to cancel. Click an external task to focus, minimize or restore its window. Right-click to close it. Senin associates an X11 window with its launcher by matching its window class against `StartupWMClass` or the desktop ID. A window without a match has a separate task button. Openbox manages external window placement.
@@ -10,7 +14,7 @@ Senin displays exported DBusMenu actions in the taskbar's native menu. Click a s
 
 Turn on **Screen Reader** in General or press **Super+Alt+S**. Press **Super+Alt+R** to repeat the focused item. Senin uses local eSpeak NG speech for native window titles, Start, the switcher, Quick Settings, notification headings, Settings controls, Files selections and previews, and the current Editor line. Terminal content, passwords, external X11 apps and the login screen are outside this first version. Speech stops when the desktop loses keyboard focus.
 
-Open **Users** to see local login accounts. Choose **Change** to change your password, **Add User** to create a standard account or **Reset** to reset another user's password. Confirm the action, follow the prompts in Senin Terminal and refresh the list. Adding users and resetting other passwords require sudo authorization. The preview account keeps its existing permissions.
+Open **Users** to see local login accounts. Choose **Change** to change your password, **Add User** to create a standard account or **Reset** to reset another user's password. Confirm the action, follow the prompts in Senin Terminal and refresh the list. Adding users and resetting other passwords require sudo authorization. New VM builds include `senin` in the `sudo` group. Install local packages from their directory with `sudo apt install ./package.deb`. Use only trusted packages and change the default preview password with `passwd` before using the VM for personal work.
 
 In **Region & Time**, choose the taskbar date format and switch between 12-hour and 24-hour time. Senin saves each user's choices. The system time zone and application languages stay unchanged.
 

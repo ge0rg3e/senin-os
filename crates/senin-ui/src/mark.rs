@@ -8,6 +8,7 @@ pub enum Mark {
     Media,
     Settings,
     TaskManager,
+    Software,
 }
 impl Mark {
     pub fn image(self) -> &'static Pixmap {
@@ -40,6 +41,13 @@ impl Mark {
                         .expect("bundled icon")
                 })
             }
+            Self::Software => {
+                static ICON: OnceLock<Pixmap> = OnceLock::new();
+                ICON.get_or_init(|| {
+                    Pixmap::decode_png(include_bytes!("../../../icons/senin-software.png"))
+                        .expect("bundled icon")
+                })
+            }
             Self::TaskManager => {
                 static ICON: OnceLock<Pixmap> = OnceLock::new();
                 ICON.get_or_init(|| {
@@ -59,7 +67,7 @@ impl Mark {
     // Prefilter the bundled 64px images before drawing small marks. A single
     // bilinear lookup can skip entire strokes of the terminal prompt.
     fn small(self) -> &'static Pixmap {
-        static SMALL: [OnceLock<Pixmap>; 6] = [const { OnceLock::new() }; 6];
+        static SMALL: [OnceLock<Pixmap>; 7] = [const { OnceLock::new() }; 7];
         SMALL[self as usize].get_or_init(|| {
             let icon = self.image();
             let mut half = Pixmap::new(icon.width() / 2, icon.height() / 2).unwrap();

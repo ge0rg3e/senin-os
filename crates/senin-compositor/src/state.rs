@@ -707,7 +707,7 @@ impl Desktop {
             self.activate_desktop = true;
         }
         match action {
-            Action::App(app @ (App::Settings | App::TaskManager)) => {
+            Action::App(app @ (App::Settings | App::TaskManager | App::Software)) => {
                 if let Some(window) = self.windows.iter().rev().find(|window| {
                     window.space == self.space
                         && window.peer.app == Some(app)

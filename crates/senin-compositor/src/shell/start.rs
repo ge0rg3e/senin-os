@@ -433,6 +433,7 @@ impl Shell {
                             App::Files => Some(Mark::Files),
                             App::Terminal => Some(Mark::Terminal),
                             App::Settings => Some(Mark::Settings),
+                            App::Software => Some(Mark::Software),
                             App::TaskManager => Some(Mark::TaskManager),
                             App::Media => Some(Mark::Media),
                             App::Editor => Some(Mark::Editor),

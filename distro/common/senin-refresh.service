@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh signed package indexes for Senin Software
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/apt-get --error-on=any update
+TimeoutStartSec=3min
+ProtectHome=yes
+PrivateTmp=yes

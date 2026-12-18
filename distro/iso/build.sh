@@ -12,7 +12,7 @@ binary_dir=$(realpath "$1")
 output=$(realpath -m "$2")
 iso_dir=$(realpath "$(dirname "$0")")
 repo=$(realpath "$iso_dir/../..")
-applications=(senin-compositor senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-update)
+applications=(senin-compositor senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-software senin-update)
 for app in "${applications[@]}"; do
     if [[ ! -x "$binary_dir/$app" ]] || ! readelf -h "$binary_dir/$app" | grep -q 'X86-64'; then
         echo "Expected a Linux amd64 executable at $binary_dir/$app" >&2
@@ -74,6 +74,8 @@ cp -a --no-preserve=mode,ownership "$iso_dir/config/." config/
 root=$work/config/includes.chroot
 bins=$root/usr/local/bin
 bash "$repo/distro/common/desktop.sh" "$binary_dir" "$root" -s
+install -Dm644 "$repo/distro/common/senin-refresh.service" "$root/usr/lib/systemd/system/senin-refresh.service"
+install -Dm644 "$repo/distro/common/50-senin-refresh.rules" "$root/usr/share/polkit-1/rules.d/50-senin-refresh.rules"
 install -m 755 "$repo/distro/vm/senin-session" "$repo/distro/vm/senin-xclient" "$repo/distro/common/senin-dev" "$bins/"
 install -Dm 644 "$repo/wallpaper.png" "$root/usr/local/share/senin/wallpaper.png"
 install -Dm 644 "$repo/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"

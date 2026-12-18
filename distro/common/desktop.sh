@@ -10,7 +10,7 @@ version=${SENIN_VERSION:-0.0.0}
 }
 base=$root/usr/local/lib/senin
 install -d "$base/$version" "$root/usr/local/bin"
-for app in senin-{compositor,files,terminal,editor,media,settings,task-manager,update}; do
+for app in senin-{compositor,files,terminal,editor,media,settings,task-manager,software,update}; do
     source_file=$source_dir/$app
     if [[ $app == senin-compositor ]]; then
         source_file=${SENIN_COMPOSITOR:-$source_file}

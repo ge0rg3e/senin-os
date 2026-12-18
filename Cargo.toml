@@ -9,6 +9,7 @@ members = [
     "crates/senin-media",
     "crates/senin-settings",
     "crates/senin-task-manager",
+    "crates/senin-software",
     "crates/senin-update",
 ]
 resolver = "2"

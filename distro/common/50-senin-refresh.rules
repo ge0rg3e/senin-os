@@ -1,0 +1,8 @@
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") === "senin-refresh.service" &&
+        action.lookup("verb") === "start" &&
+        subject.active && subject.local && subject.isInGroup("sudo")) {
+        return polkit.Result.YES;
+    }
+});

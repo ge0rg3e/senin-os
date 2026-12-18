@@ -694,6 +694,7 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
             "senin-files" => Some(Mark::Files),
             "senin-media" => Some(Mark::Media),
             "senin-settings" => Some(Mark::Settings),
+            "senin-software" => Some(Mark::Software),
             "senin-task-manager" => Some(Mark::TaskManager),
             _ => None,
         };

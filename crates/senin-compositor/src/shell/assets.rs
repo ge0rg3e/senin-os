@@ -32,6 +32,7 @@ pub(super) fn tile<'a>(action: &Action, browser: Option<&'a [u8]>) -> Option<&'a
             App::Editor => include_bytes!(concat!(env!("OUT_DIR"), "/editor.bgra")),
             App::Media => include_bytes!(concat!(env!("OUT_DIR"), "/media.bgra")),
             App::Browser => return browser,
+            App::Software => include_bytes!(concat!(env!("OUT_DIR"), "/software.bgra")),
             App::TaskManager => include_bytes!(concat!(env!("OUT_DIR"), "/task-manager.bgra")),
             App::Settings => include_bytes!(concat!(env!("OUT_DIR"), "/settings.bgra")),
         },

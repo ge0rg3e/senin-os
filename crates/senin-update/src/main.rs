@@ -19,6 +19,7 @@ const APPS: &[&str] = &[
     "senin-media",
     "senin-settings",
     "senin-task-manager",
+    "senin-software",
     "senin-update",
 ];
 
@@ -91,7 +92,7 @@ fn validate_apps(directory: &Path, allow_legacy: bool) -> Result<()> {
         let file = match directory.join(app).symlink_metadata() {
             Err(e)
                 if allow_legacy
-                    && *app == "senin-task-manager"
+                    && matches!(*app, "senin-task-manager" | "senin-software")
                     && e.kind() == std::io::ErrorKind::NotFound =>
             {
                 continue

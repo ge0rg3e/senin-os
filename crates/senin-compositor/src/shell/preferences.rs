@@ -51,10 +51,11 @@ impl Default for Preferences {
             hide_desktop_items: false,
             external_pins: Vec::new(),
             unpinned_apps: (1 << App::Browser as u8)
+                | (1 << App::Software as u8)
                 | (1 << App::TaskManager as u8)
                 | (1 << App::Editor as u8)
                 | (1 << App::Media as u8),
-            dock_order: [1, 0, 2, 3, 5, 4, 6],
+            dock_order: [1, 0, 2, 3, 5, 4, 6, 7],
         }
     }
 }
@@ -158,7 +159,7 @@ impl Preferences {
                 };
                 // Extend saved orders without pinning newly introduced apps.
                 let mut missing = 0;
-                for app in [App::Settings, App::TaskManager] {
+                for app in [App::Settings, App::TaskManager, App::Software] {
                     if order.len() == app as usize {
                         order.push(app as u8);
                         missing |= 1 << app as u8;
@@ -461,11 +462,16 @@ fn editor_and_media_are_optional_taskbar_pins() {
 #[cfg(test)]
 #[test]
 fn older_dock_orders_keep_their_pins() {
+    let previous = Preferences::parse("unpinned_apps=0\ndock_order=4,1,0,2,3,5,6");
+    assert!(previous.pinned(App::TaskManager));
+    assert!(!previous.pinned(App::Software));
+    assert_eq!(previous.dock_order, [4, 1, 0, 2, 3, 5, 6, 7]);
     for old in ["1,0,2,3,4", "1,0,2,3,4,5"] {
         let prefs = Preferences::parse(&format!("unpinned_apps=0\ndock_order={old}"));
         assert!(!prefs.pinned(App::TaskManager));
         assert_eq!(prefs.pinned(App::Settings), old.ends_with('5'));
-        assert_eq!(prefs.dock_order().count(), 7);
+        assert!(!prefs.pinned(App::Software));
+        assert_eq!(prefs.dock_order().count(), 8);
     }
 }
 

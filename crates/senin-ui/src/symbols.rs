@@ -377,6 +377,70 @@ impl Canvas<'_> {
                 p.quad_to(4.0, 14.0, 12.0, 14.0);
                 p.quad_to(20.0, 14.0, 20.0, 21.0);
             }
+            "updates" => {
+                p.move_to(20., 9.);
+                p.cubic_to(17., -1., 3., 3., 4., 13.);
+                p.cubic_to(5., 21., 16., 23., 20., 16.);
+                p.move_to(20., 4.);
+                p.line_to(20., 9.);
+                p.line_to(15., 9.);
+            }
+            "notebook" => {
+                p.move_to(4., 3.);
+                p.line_to(20., 3.);
+                p.line_to(20., 21.);
+                p.line_to(4., 21.);
+                p.close();
+                for (y, end) in [(8., 16.), (12., 16.), (16., 12.)] {
+                    p.move_to(8., y);
+                    p.line_to(end, y);
+                }
+            }
+            "package" => {
+                p.move_to(3., 7.);
+                for (x, y) in [(12., 2.), (21., 7.), (21., 17.), (12., 22.), (3., 17.)] {
+                    p.line_to(x, y);
+                }
+                p.close();
+                p.move_to(3., 7.);
+                p.line_to(12., 12.);
+                p.line_to(21., 7.);
+                p.move_to(12., 12.);
+                p.line_to(12., 22.);
+            }
+            "globe" => {
+                p.push_circle(12., 12., 10.);
+                p.move_to(2., 12.);
+                p.line_to(22., 12.);
+                p.move_to(12., 2.);
+                p.quad_to(3., 12., 12., 22.);
+                p.quad_to(21., 12., 12., 2.);
+            }
+            "code" => {
+                p.move_to(7., 6.);
+                p.line_to(1., 12.);
+                p.line_to(7., 18.);
+                p.move_to(17., 6.);
+                p.line_to(23., 12.);
+                p.line_to(17., 18.);
+                p.move_to(14., 3.);
+                p.line_to(10., 21.);
+            }
+            "case" => {
+                p.move_to(3., 8.);
+                p.line_to(21., 8.);
+                p.line_to(21., 21.);
+                p.line_to(3., 21.);
+                p.close();
+                p.move_to(8., 8.);
+                p.line_to(8., 4.);
+                p.line_to(16., 4.);
+                p.line_to(16., 8.);
+                p.move_to(3., 13.);
+                p.line_to(21., 13.);
+                p.move_to(12., 12.);
+                p.line_to(12., 15.);
+            }
             "apps" => {
                 p.move_to(3.0, 3.0);
                 p.line_to(10.0, 3.0);

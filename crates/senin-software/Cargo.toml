@@ -1,0 +1,12 @@
+[package]
+name = "senin-software"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+flate2 = "=1.1.11"
+serde_json = "=1.0.157"
+jpeg-decoder = { version = "=0.3.2", default-features = false }
+senin-display = { path = "../senin-display" }
+senin-ui = { path = "../senin-ui" }

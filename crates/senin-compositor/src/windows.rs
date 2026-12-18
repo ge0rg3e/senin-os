@@ -360,6 +360,7 @@ impl Window {
         let usable = work.size;
         let (ideal_width, ideal_height) = match peer.app {
             Some(App::Files) => (849, 557),
+            Some(App::Software) => (746, 556),
             Some(App::Settings) => (707, 527),
             Some(App::TaskManager) => (1024, 674),
             Some(App::Editor) => (697, 389),

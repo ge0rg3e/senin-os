@@ -47,7 +47,8 @@ fn signed_release_and_rollback() -> Result<()> {
         .arg(root.join("image"))
         .env("SENIN_VERSION", "1.9.0")
         .env_remove("SENIN_UPDATE_PUBLIC_KEY"))?;
-    // The previous desktop predates Task Manager.
+    // The previous desktop predates Task Manager and Software.
+    fs::remove_file(base.join("1.9.0/senin-software"))?;
     fs::remove_file(base.join("1.9.0/senin-task-manager"))?;
     assert!(validate(&base.join("1.9.0")).is_err());
     run(Command::new("openssl")
