@@ -313,7 +313,7 @@ pub(crate) fn paint_shadow(scene: &mut impl Scene, bounds: Rectangle, amount: u8
     let radius = CLIENT_RADIUS.min(bounds.size.w / 2).min(bounds.size.h / 2);
     for depth in (0..SHADOW).step_by(2) {
         let d = SHADOW - depth;
-        let alpha = (i32::from(amount) * d * 2 / (SHADOW * SHADOW * 2)) as u8;
+        let alpha = ((i32::from(amount) * d + SHADOW * SHADOW / 2) / (SHADOW * SHADOW)) as u8;
         if alpha == 0 {
             continue;
         }
@@ -529,7 +529,7 @@ impl Window {
     }
 
     pub fn shadow_strength(&self, active: bool) -> u8 {
-        self.lift_amount().max(if active { 215 } else { 130 })
+        self.lift_amount().max(if active { 250 } else { 165 })
     }
     pub fn draw(
         &self,
