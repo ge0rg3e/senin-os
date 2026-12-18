@@ -885,6 +885,20 @@ impl Desktop {
             self.redraw = true;
             return;
         }
+        if key == Key::Named(NamedKey::Escape)
+            && modifiers.ctrl
+            && modifiers.shift
+            && !modifiers.alt
+            && !modifiers.logo
+            && self.shell.is_some()
+        {
+            if let Some(shell) = &mut self.shell {
+                shell.close_app_panels();
+            }
+            self.apply(Action::App(App::TaskManager));
+            self.redraw = true;
+            return;
+        }
         if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
             if let Some(command) = shell.dock_menu_key(self.output, key) {
                 self.dock_command(command);

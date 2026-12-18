@@ -54,6 +54,7 @@ pub(crate) struct Host {
     keyboard_focus: bool,
     switch_grab: bool,
     tab_code: Option<u8>,
+    manager_code: Option<u8>,
     shell_overlays: Vec<overlay::Overlay>,
     last_poll: SystemTime,
     pub frame_interval: Duration,
@@ -217,6 +218,7 @@ impl Host {
             reduced_motion: Default::default(),
             switch_grab: false,
             tab_code: None,
+            manager_code: None,
             clipboard: clipboard::Clipboard::default(),
             keyboard_focus: false,
             shell_overlays: Vec::new(),
@@ -400,6 +402,40 @@ impl Host {
         self.keysyms_per_code = usize::from(reply.keysyms_per_keycode);
         self.keysyms = reply.keysyms;
         if self.window_updates.is_some() {
+            let escape = self
+                .keysyms
+                .chunks(self.keysyms_per_code)
+                .position(|group| group.first() == Some(&0xff1b))
+                .map(|index| self.min_keycode + index as u8);
+            if escape != self.manager_code {
+                if let Some(old) = self.manager_code.take() {
+                    self.connection.ungrab_key(old, self.root, ModMask::ANY)?;
+                }
+                self.manager_code = escape;
+                if let Some(code) = escape {
+                    for locks in [
+                        ModMask::default(),
+                        ModMask::LOCK,
+                        ModMask::M2,
+                        ModMask::LOCK | ModMask::M2,
+                    ] {
+                        if let Err(error) = self
+                            .connection
+                            .grab_key(
+                                true,
+                                self.root,
+                                ModMask::CONTROL | ModMask::SHIFT | locks,
+                                code,
+                                GrabMode::ASYNC,
+                                GrabMode::ASYNC,
+                            )?
+                            .check()
+                        {
+                            tracing::warn!(%error, "Ctrl+Shift+Esc unavailable for external windows");
+                        }
+                    }
+                }
+            }
             let code = self
                 .keysyms
                 .chunks(self.keysyms_per_code)
