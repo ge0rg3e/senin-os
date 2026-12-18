@@ -13,7 +13,7 @@ use std::{
 use buffer::{Buffer, Move};
 use disk::OpenFile;
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, DISPLAY_ENV};
-use senin_ui::{Area, Fonts, WindowControls};
+use senin_ui::{Area, FilePicker, Fonts, Pick, Selection, WindowControls};
 use tiny_skia::Pixmap;
 
 type Error = Box<dyn std::error::Error>;
@@ -24,13 +24,13 @@ enum Next {
     Close,
 }
 
+enum FileAction {
+    Open,
+    Save(Option<Next>),
+}
+
 enum Dialog {
     Find(String),
-    Path {
-        save: bool,
-        value: String,
-        after: Option<Next>,
-    },
     Confirm(Next),
 }
 
@@ -72,6 +72,7 @@ struct Editor {
     saved: String,
     status: Option<(String, bool)>,
     dialog: Option<Dialog>,
+    picker: Option<(FilePicker, FileAction)>,
     top: usize,
     left: usize,
     position: (f32, f32),
@@ -101,6 +102,7 @@ impl Editor {
             saved: String::new(),
             status: None,
             dialog: None,
+            picker: None,
             top: 0,
             left: 0,
             position: (-1.0, -1.0),
@@ -179,13 +181,67 @@ impl Editor {
         }
     }
 
-    fn enter_path(&mut self, save: bool, after: Option<Next>) {
+    fn pick(&mut self, action: FileAction) {
+        if self.picker.is_some() {
+            return;
+        }
+        let current = self.file.as_ref().map(|f| f.path.as_path());
+        let directory = current.and_then(Path::parent).unwrap_or(&self.home);
+        let mode = match action {
+            FileAction::Open => Pick::File,
+            FileAction::Save(_) => Pick::Save(
+                current
+                    .and_then(Path::file_name)
+                    .unwrap_or("Untitled.txt".as_ref()),
+            ),
+        };
         self.status = None;
-        self.dialog = Some(Dialog::Path {
-            save,
-            value: String::new(),
-            after,
-        });
+        self.dialog = None;
+        match FilePicker::launch(mode, directory) {
+            Ok(picker) => self.picker = Some((picker, action)),
+            Err(error) => self.status = Some((format!("Could not open Files. {error}"), true)),
+        }
+    }
+
+    fn picked(&mut self, action: FileAction, selection: io::Result<Option<Selection>>) {
+        let selection = match selection {
+            Ok(Some(selection)) => selection,
+            Ok(None) => return,
+            Err(error) => {
+                self.status = Some((error.to_string(), true));
+                return;
+            }
+        };
+        let path = &selection.path;
+        let FileAction::Save(after) = action else {
+            self.load(path);
+            return;
+        };
+        // Keep the original snapshot when Save As points at the current file.
+        if selection.replace
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|file| path.canonicalize().is_ok_and(|p| p == file.path))
+        {
+            self.save(after);
+            return;
+        }
+        let result = if selection.replace {
+            OpenFile::load(path).and_then(|(mut file, _)| {
+                file.save(self.buffer.text())?;
+                Ok(file)
+            })
+        } else {
+            OpenFile::create(path, self.buffer.text())
+        };
+        match result {
+            Ok(file) => {
+                self.file = Some(file);
+                self.saved(after);
+            }
+            Err(error) => self.status = Some((format!("Could not save file. {error}"), true)),
+        }
     }
 
     fn save(&mut self, after: Option<Next>) {
@@ -194,7 +250,7 @@ impl Editor {
             return;
         }
         let Some(file) = &mut self.file else {
-            self.enter_path(true, after);
+            self.pick(FileAction::Save(after));
             return;
         };
         match file.save(self.buffer.text()) {
@@ -233,36 +289,6 @@ impl Editor {
                 }
             }
             self.status = Some(("No matches".into(), true));
-            return;
-        }
-        let Some(Dialog::Path { save, value, after }) = &self.dialog else {
-            return;
-        };
-        let value = value.trim();
-        if value.is_empty() {
-            self.status = Some(("Enter a file path".into(), true));
-            return;
-        }
-        let path = value
-            .strip_prefix("~/")
-            .map_or_else(|| self.home.join(value), |path| self.home.join(path));
-        let after = *after;
-        if *save {
-            match OpenFile::create(&path, self.buffer.text()) {
-                Ok(file) => {
-                    self.file = Some(file);
-                    self.saved(after);
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    self.status = Some((
-                        "That file already exists. Choose another name.".into(),
-                        true,
-                    ))
-                }
-                Err(error) => self.status = Some((format!("Could not save file. {error}"), true)),
-            }
-        } else {
-            self.load(&path);
         }
     }
 
@@ -315,7 +341,7 @@ impl Editor {
                 self.request(Next::CloseTab);
             }
             Action::Find => self.dialog = Some(Dialog::Find(String::new())),
-            Action::Open => self.enter_path(false, None),
+            Action::Open => self.pick(FileAction::Open),
             Action::Save => self.save(None),
             Action::SaveAndContinue => {
                 if let Some(Dialog::Confirm(next)) = self.dialog {
@@ -339,26 +365,19 @@ impl Editor {
         if let Some(dialog) = &mut self.dialog {
             match (key, dialog) {
                 (Key::Named(NamedKey::Escape), _) => self.action(Action::Cancel),
-                (Key::Named(NamedKey::Enter), Dialog::Path { .. } | Dialog::Find(_)) => {
-                    self.submit()
-                }
+                (Key::Named(NamedKey::Enter), Dialog::Find(_)) => self.submit(),
                 (Key::Named(NamedKey::Enter), Dialog::Confirm(_)) => {
                     self.action(Action::SaveAndContinue)
                 }
-                (
-                    Key::Named(NamedKey::Backspace),
-                    Dialog::Path { value, .. } | Dialog::Find(value),
-                ) => {
+                (Key::Named(NamedKey::Backspace), Dialog::Find(value)) => {
                     value.pop();
                     self.status = None;
                 }
-                (Key::Text('a' | 'A'), Dialog::Path { value, .. } | Dialog::Find(value))
-                    if mods.ctrl =>
-                {
+                (Key::Text('a' | 'A'), Dialog::Find(value)) if mods.ctrl => {
                     value.clear();
                     self.status = None;
                 }
-                (Key::Text(ch), Dialog::Path { value, .. } | Dialog::Find(value))
+                (Key::Text(ch), Dialog::Find(value))
                     if !mods.ctrl && !mods.alt && !mods.logo && value.len() < 4096 =>
                 {
                     value.push(ch);
@@ -374,9 +393,9 @@ impl Editor {
                 Key::Text('t' | 'T' | 'n' | 'N') => self.action(Action::NewTab),
                 Key::Text('w' | 'W') => self.request(Next::CloseTab),
                 Key::Text('f' | 'F') => self.action(Action::Find),
-                Key::Text('s' | 'S') if mods.shift => self.enter_path(true, None),
+                Key::Text('s' | 'S') if mods.shift => self.pick(FileAction::Save(None)),
                 Key::Text('s' | 'S') => self.save(None),
-                Key::Text('o' | 'O') => self.enter_path(false, None),
+                Key::Text('o' | 'O') => self.pick(FileAction::Open),
                 Key::Text('a' | 'A') => self.buffer.select_all(),
                 Key::Text('z' | 'Z' | 'y' | 'Y') => {
                     if mods.shift || matches!(key, Key::Text('y' | 'Y')) {
@@ -510,6 +529,12 @@ impl Editor {
                     self.selecting = false;
                 }
             }
+            Event::Close => {
+                self.picker = None;
+                self.request(Next::Close);
+            }
+            // Keep the pending selection bound to this tab until Files returns.
+            _ if self.picker.is_some() => {}
             Event::Motion { x, y } => {
                 self.position = (x as f32, y as f32);
                 if self.selecting && x >= 0 && y >= 0 {
@@ -551,7 +576,7 @@ impl Editor {
             }
             Event::ClipboardText(text) if self.focused && !text.is_empty() => {
                 match &mut self.dialog {
-                    Some(Dialog::Path { value, .. } | Dialog::Find(value)) => {
+                    Some(Dialog::Find(value)) => {
                         let line = text.lines().next().unwrap_or_default();
                         let available = 4096usize.saturating_sub(value.len());
                         let length = line.floor_char_boundary(line.len().min(available));
@@ -565,7 +590,6 @@ impl Editor {
                     }
                 }
             }
-            Event::Close => self.request(Next::Close),
             _ => {}
         }
         Ok(())
@@ -596,8 +620,27 @@ fn main() -> Result<(), Error> {
             break;
         }
     });
-    while let Ok(event) = receiver.recv() {
-        for event in std::iter::once(event).chain(receiver.try_iter().take(63)) {
+    loop {
+        let event = if editor.picker.is_some() {
+            match receiver.recv_timeout(FilePicker::POLL) {
+                Ok(event) => Some(event),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+            }
+        } else {
+            let Ok(event) = receiver.recv() else { break };
+            Some(event)
+        };
+        if let Some(result) = editor.picker.as_mut().and_then(|(picker, _)| picker.poll()) {
+            let (_, action) = editor.picker.take().unwrap();
+            editor.picked(action, result);
+            if !editor.running {
+                return Ok(());
+            }
+        } else if event.is_none() {
+            continue;
+        }
+        for event in event.into_iter().chain(receiver.try_iter().take(63)) {
             match event {
                 Ok(event) => {
                     speech.event(&event);

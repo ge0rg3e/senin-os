@@ -115,16 +115,6 @@ impl Editor {
                 modal_button(113., 83., "Cancel", Action::Cancel, false),
                 modal_button(15., 90., "Find", Action::Submit, true),
             ],
-            Some(Dialog::Path { save, .. }) => vec![
-                modal_button(113.0, 83.0, "Cancel", Action::Cancel, false),
-                modal_button(
-                    15.0,
-                    90.0,
-                    if save { "Save" } else { "Open" },
-                    Action::Submit,
-                    true,
-                ),
-            ],
             Some(Dialog::Confirm(_)) => vec![
                 modal_button(203.0, 80.0, "Cancel", Action::Cancel, false),
                 modal_button(105.0, 91.0, "Discard", Action::Discard, false),
@@ -327,8 +317,6 @@ impl Editor {
         let title = match dialog {
             Dialog::Find(_) => "Find text",
             Dialog::Confirm(_) => "Save your changes?",
-            Dialog::Path { save: true, .. } => "Save document",
-            Dialog::Path { save: false, .. } => "Open document",
         };
         canvas.text(
             Area::new(panel.x + 17.0, panel.y + 10.0, panel.w - 34.0, 32.0),
@@ -339,18 +327,14 @@ impl Editor {
             false,
         );
         match dialog {
-            Dialog::Path { value, .. } | Dialog::Find(value) => {
+            Dialog::Find(value) => {
                 let field = Area::new(panel.x + 16.0, panel.y + 52.0, panel.w - 32.0, 36.0);
                 canvas.fill(field, 9.0, TEAL);
                 canvas.fill(field.inset(1.0), 8.0, BG);
                 canvas.text(
                     Area::new(field.x + 10.0, field.y, field.w - 20.0, field.h),
                     if value.is_empty() {
-                        if matches!(dialog, Dialog::Find(_)) {
-                            "Find in document"
-                        } else {
-                            "Path in Home or an absolute path"
-                        }
+                        "Find in document"
                     } else {
                         value
                     },
