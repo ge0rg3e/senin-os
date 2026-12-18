@@ -15,7 +15,7 @@ use crate::{
 };
 use senin_display::{Key, Modifiers, NamedKey};
 use senin_files::{Command, Operation};
-use senin_ui::{Area, Canvas, ContextMenu, Fonts, MenuInput};
+use senin_ui::{Area, Canvas, ContextMenu, Fonts, MenuInput, MenuItem};
 
 pub(super) mod thumbnails;
 
@@ -37,6 +37,32 @@ impl IconSize {
 
     fn pixels(self) -> i32 {
         [32, 40, 48, 64][self as usize]
+    }
+
+    fn label(self) -> &'static str {
+        ["Small", "Medium", "Large", "Extra large"][self as usize]
+    }
+
+    fn menu(self, anchor: (f32, f32)) -> ContextMenu<DesktopAction> {
+        let back = MenuItem {
+            action: DesktopAction::Back,
+            label: "Icon size".into(),
+            icon: "left",
+            shortcut: "",
+            enabled: true,
+            starts_group: false,
+        };
+        let choices = Self::ALL.into_iter().map(|size| MenuItem {
+            action: DesktopAction::Resize(size),
+            label: size.label().into(),
+            icon: if size == self { "tick" } else { "blank" },
+            shortcut: ["32 px", "40 px", "48 px", "64 px"][size as usize],
+            enabled: true,
+            starts_group: size == Self::Small,
+        });
+        let mut menu = ContextMenu::new(anchor, std::iter::once(back).chain(choices));
+        menu.select_index(1 + self as usize);
+        menu
     }
 
     fn load(config: &Path) -> Self {
@@ -84,8 +110,18 @@ struct Entry {
     media: Option<thumbnails::Source>,
 }
 
+#[derive(Clone, Copy)]
+enum DesktopAction {
+    File(Command),
+    IconSize,
+    Resize(IconSize),
+    Back,
+}
+
 struct Popup {
-    view: ContextMenu<Command>,
+    view: ContextMenu<DesktopAction>,
+    parent: Option<ContextMenu<DesktopAction>>,
+    anchor: (f32, f32),
     target: Option<PathBuf>,
     image: Option<(Rectangle, Image)>,
 }
@@ -407,13 +443,28 @@ impl DesktopFiles {
             self.select(target.clone());
         }
         let anchor = (point.x as f32, point.y as f32);
-        let view = if self.selected.len() > 1 {
+        let mut view = if self.selected.len() > 1 {
             senin_files::selection_menu(anchor)
         } else {
             senin_files::context_menu(anchor, target.as_deref(), socket, true, false)
-        };
+        }
+        .map_actions(DesktopAction::File);
+        if target.is_none() {
+            view.push(MenuItem {
+                action: DesktopAction::IconSize,
+                label: "Icon size".into(),
+                icon: "apps",
+                shortcut: ["Small  ›", "Medium  ›", "Large  ›", "Extra large  ›"]
+                    [self.icon_size as usize],
+                enabled: true,
+                starts_group: true,
+            });
+        }
+        let bounds = view.bounds(menu_viewport(size));
         self.menu = Some(Popup {
             view,
+            anchor: (bounds.x, bounds.y),
+            parent: None,
             target,
             image: None,
         });
@@ -443,13 +494,59 @@ impl DesktopFiles {
     }
 
     pub fn menu_key(&mut self, key: senin_display::Key) -> Option<(Command, Option<PathBuf>)> {
-        let input = self.menu.as_mut()?.view.key(key);
+        let menu = self.menu.as_mut()?;
+        let input = match key {
+            Key::Named(NamedKey::Left | NamedKey::Escape) if menu.parent.is_some() => {
+                MenuInput::Activate(DesktopAction::Back)
+            }
+            Key::Named(NamedKey::Right)
+                if matches!(menu.view.selected_action(), Some(DesktopAction::IconSize)) =>
+            {
+                MenuInput::Activate(DesktopAction::IconSize)
+            }
+            _ => menu.view.key(key),
+        };
         self.menu_action(input)
     }
 
-    fn menu_action(&mut self, input: MenuInput<Command>) -> Option<(Command, Option<PathBuf>)> {
+    fn menu_action(
+        &mut self,
+        input: MenuInput<DesktopAction>,
+    ) -> Option<(Command, Option<PathBuf>)> {
         match input {
-            MenuInput::Activate(command) => self.menu.take().map(|menu| (command, menu.target)),
+            MenuInput::Activate(DesktopAction::File(command)) => {
+                self.menu.take().map(|menu| (command, menu.target))
+            }
+            MenuInput::Activate(DesktopAction::IconSize) => {
+                let menu = self.menu.as_mut()?;
+                menu.parent = Some(std::mem::replace(
+                    &mut menu.view,
+                    self.icon_size.menu(menu.anchor),
+                ));
+                menu.image = None;
+                None
+            }
+            MenuInput::Activate(DesktopAction::Back) => {
+                let menu = self.menu.as_mut()?;
+                menu.view = menu.parent.take()?;
+                menu.image = None;
+                None
+            }
+            MenuInput::Activate(DesktopAction::Resize(size)) => {
+                self.close_menu();
+                if self.icon_size != size {
+                    self.icon_size = size;
+                    self.offset = 0;
+                    self.invalidate();
+                    if let Some(path) = desktop_config("desktop-icon-size") {
+                        if let Err(error) = save_config(&path, size.pixels().to_string().as_bytes())
+                        {
+                            self.notify(format!("Could not save icon size. {error}"));
+                        }
+                    }
+                }
+                None
+            }
             MenuInput::Dismiss => {
                 self.close_menu();
                 None
