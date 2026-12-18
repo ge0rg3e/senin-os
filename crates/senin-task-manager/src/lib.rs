@@ -1,0 +1,367 @@
+//! Linux resource counters. An absent value means the kernel did not provide it.
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+pub type Value = Option<f64>;
+pub const NAMES: [&str; 5] = ["CPU", "GPU", "Memory", "Storage", "Network"];
+pub const COLORS: [u32; 5] = [0xf7bd65, 0x71d8bf, 0xb59afa, 0x81b9ff, 0x78d1ec];
+#[derive(Clone, Default)]
+pub struct Resource {
+    pub model: String,
+    pub usage: Value,
+    pub temperature: Value,
+    pub stats: Vec<(&'static str, String)>,
+    pub capacity: Option<(&'static str, f64, f64)>,
+    pub short: String,
+}
+impl Resource {
+    fn capacity(&mut self, label: &'static str, used: f64, total: f64) {
+        if total > 0. && used <= total {
+            self.capacity = Some((label, used, total));
+            if label != "VRAM" {
+                self.usage = ratio(used, total);
+                self.short = bytes(used);
+            }
+        }
+    }
+}
+#[derive(Default)]
+pub struct Snapshot {
+    pub resources: [Resource; 5],
+    pub cores: BTreeMap<String, Value>,
+}
+#[derive(Default)]
+pub struct Sampler {
+    cpu: BTreeMap<String, (u64, u64)>,
+    net: Option<(String, u64, u64)>,
+    disk: Option<(String, u64, u64)>,
+    last: Option<Instant>,
+}
+fn text(p: impl AsRef<Path>) -> Option<String> {
+    Some(fs::read_to_string(p).ok()?.trim().to_owned())
+}
+fn number(p: impl AsRef<Path>) -> Value {
+    text(p)?.parse().ok()
+}
+fn dirs(p: impl AsRef<Path>) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = fs::read_dir(p)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|d| d.path())
+        .collect();
+    paths.sort();
+    paths
+}
+pub fn bytes(n: f64) -> String {
+    for (unit, factor) in [("TB", 1e12), ("GB", 1e9), ("MB", 1e6), ("KB", 1e3)] {
+        if n >= factor {
+            return format!("{:.1} {unit}", n / factor);
+        }
+    }
+    format!("{n:.0} B")
+}
+pub fn show(v: Value, unit: &str) -> String {
+    v.map_or_else(|| "—".into(), |v| format!("{v:.0}{unit}"))
+}
+fn ratio(v: f64, total: f64) -> Value {
+    (total > 0.).then(|| (v * 100. / total).clamp(0., 100.))
+}
+fn field<'a>(data: &'a str, name: &str) -> Option<&'a str> {
+    data.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(k, _)| k.trim() == name)
+        .map(|(_, v)| v.trim())
+}
+fn ticks(line: &str) -> Option<(String, (u64, u64))> {
+    let mut f = line.split_whitespace();
+    let name = f.next()?.strip_prefix("cpu")?;
+    let v = f
+        .take(8)
+        .map(str::parse::<u64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    Some((
+        name.into(),
+        (
+            v.iter().sum(),
+            *v.get(3)? + v.get(4).copied().unwrap_or_default(),
+        ),
+    ))
+}
+fn usage(old: (u64, u64), new: (u64, u64)) -> Value {
+    let all = new.0.checked_sub(old.0)?;
+    let idle = new.1.checked_sub(old.1)?;
+    ratio(all.saturating_sub(idle) as f64, all as f64)
+}
+fn sensor(names: &[&str], root: &Path) -> Value {
+    dirs(root)
+        .iter()
+        .filter(|p| text(p.join("name")).is_some_and(|id| names.contains(&id.as_str())))
+        .filter_map(|p| number(p.join("temp1_input")))
+        .map(|v| v / 1000.)
+        .find(|v| (-50.0..=180.).contains(v))
+}
+fn processor(out: &mut Snapshot, old: &mut BTreeMap<String, (u64, u64)>) {
+    let data = text("/proc/stat").unwrap_or_default();
+    let next: BTreeMap<_, _> = data.lines().filter_map(ticks).collect();
+    let r = &mut out.resources[0];
+    for (id, &v) in &next {
+        let percent = old.get(id).and_then(|&a| usage(a, v));
+        if id.is_empty() {
+            r.usage = percent
+        } else {
+            out.cores.insert(id.clone(), percent);
+        }
+    }
+    *old = next;
+    let info = text("/proc/cpuinfo").unwrap_or_default();
+    r.model = field(&info, "model name").unwrap_or("Processor").into();
+    r.temperature = sensor(
+        &["coretemp", "k10temp", "zenpower", "cpu_thermal"],
+        Path::new("/sys/class/hwmon"),
+    );
+    let speed = field(&info, "cpu MHz")
+        .and_then(|v| v.parse::<f64>().ok())
+        .map_or_else(|| "—".into(), |mhz| format!("{:.2} GHz", mhz / 1000.));
+    r.short = if r.temperature.is_some() {
+        show(r.temperature, " °C")
+    } else {
+        speed.clone()
+    };
+    let cores = info
+        .split("\n\n")
+        .filter_map(|p| Some((field(p, "physical id")?, field(p, "core id")?)))
+        .collect::<std::collections::BTreeSet<_>>();
+    r.stats = vec![
+        ("Speed", speed),
+        ("Temperature", show(r.temperature, " °C")),
+        (
+            "Cores",
+            if cores.is_empty() {
+                "—".into()
+            } else {
+                cores.len().to_string()
+            },
+        ),
+        ("Threads", out.cores.len().to_string()),
+    ];
+}
+fn memory(r: &mut Resource) {
+    let data = text("/proc/meminfo").unwrap_or_default();
+    let get = |key| -> Value {
+        Some(
+            field(&data, key)?
+                .split_whitespace()
+                .next()?
+                .parse::<f64>()
+                .ok()?
+                * 1024.,
+        )
+    };
+    r.model = "System RAM".into();
+    r.temperature = sensor(&["jc42", "spd5118"], Path::new("/sys/class/hwmon"));
+    if let (Some(total), Some(free)) = (get("MemTotal"), get("MemAvailable")) {
+        r.capacity("RAM", (total - free).max(0.), total);
+        r.stats = vec![
+            ("In use", bytes(total - free)),
+            ("Available", bytes(free)),
+            ("Cached", get("Cached").map_or("—".into(), bytes)),
+            ("Temperature", show(r.temperature, " °C")),
+        ];
+    }
+}
+fn graphics(r: &mut Resource) {
+    let mut best = 0;
+    r.model = "No DRM adapter detected".into();
+    for p in dirs("/sys/class/drm") {
+        let Some(card) = p.file_name().and_then(|s| s.to_str()).filter(|s| {
+            s.strip_prefix("card")
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some()
+        }) else {
+            continue;
+        };
+        let dev = p.join("device");
+        let driver = text(dev.join("uevent"))
+            .and_then(|s| {
+                s.lines()
+                    .find_map(|s| s.strip_prefix("DRIVER=").map(str::to_owned))
+            })
+            .unwrap_or_else(|| "DRM".into());
+        let busy = number(dev.join("gpu_busy_percent")).filter(|v| (0.0..=100.0).contains(v));
+        let total = number(dev.join("mem_info_vram_total"));
+        let rank = 1 + u8::from(total.is_some()) + 2 * u8::from(busy.is_some());
+        if rank <= best {
+            continue;
+        }
+        best = rank;
+        *r = Resource {
+            model: format!("{driver} · {card}"),
+            usage: busy,
+            temperature: sensor(
+                &["amdgpu", "nouveau", "i915", "xe", "radeon"],
+                &dev.join("hwmon"),
+            ),
+            ..Resource::default()
+        };
+        if let (Some(used), Some(total)) = (number(dev.join("mem_info_vram_used")), total) {
+            r.capacity("VRAM", used, total);
+            r.short = bytes(used);
+        }
+        r.stats = vec![
+            ("GPU usage", show(busy, "%")),
+            ("Temperature", show(r.temperature, " °C")),
+            (
+                "VRAM",
+                show(r.capacity.and_then(|(_, u, t)| ratio(u, t)), "%"),
+            ),
+            ("Adapter", card.into()),
+        ];
+    }
+}
+type Counters = Option<(String, u64, u64)>;
+fn rates(last: &mut Counters, now: Counters, dt: f64) -> (Value, Value) {
+    let mut values = (None, None);
+    if let (Some((a, x, y)), Some((b, u, v))) = (&*last, &now) {
+        if a == b && dt > 0. {
+            values = (
+                u.checked_sub(*x).map(|n| n as f64 / dt),
+                v.checked_sub(*y).map(|n| n as f64 / dt),
+            );
+        }
+    }
+    *last = now;
+    values
+}
+fn storage(r: &mut Resource, last: &mut Counters, dt: f64) {
+    use std::os::unix::fs::MetadataExt;
+    r.model = "Root filesystem · /".into();
+    if let Ok(s) = rustix::fs::statvfs("/") {
+        let unit = s.f_frsize as f64;
+        let used = s.f_blocks.saturating_sub(s.f_bfree) as f64 * unit;
+        let available = s.f_bavail as f64 * unit;
+        r.capacity("Storage", used, used + available);
+    }
+    let counts = (|| {
+        let id = fs::metadata("/").ok()?.dev();
+        let dir = fs::canonicalize(format!(
+            "/sys/dev/block/{}:{}",
+            rustix::fs::major(id),
+            rustix::fs::minor(id)
+        ))
+        .ok()?;
+        let name = dir.file_name()?.to_str()?;
+        let model = text(dir.join("device/model")).unwrap_or_default();
+        r.model = format!("/dev/{name}  {model}  ·  /");
+        r.temperature = dir.ancestors().find_map(|a| {
+            if a.starts_with("/sys/devices") && a.join("hwmon").is_dir() {
+                sensor(&["nvme", "drivetemp"], &a.join("hwmon"))
+            } else {
+                None
+            }
+        });
+        let stat = text(dir.join("stat"))?;
+        let mut parts = stat.split_whitespace();
+        Some((
+            name.into(),
+            parts.nth(2)?.parse().ok()?,
+            parts.nth(3)?.parse().ok()?,
+        ))
+    })();
+    let (read, write) = rates(last, counts, dt);
+    let format = |n: Value| n.map_or("—".into(), |v| bytes(v * 512.) + "/s");
+    r.stats = vec![
+        ("Read", format(read)),
+        ("Write", format(write)),
+        ("Temperature", show(r.temperature, " °C")),
+        ("Volume", "/".into()),
+    ];
+}
+fn network(r: &mut Resource, last: &mut Counters, dt: f64) {
+    let default = text("/proc/net/route").and_then(|s| {
+        s.lines().find_map(|l| {
+            let mut f = l.split_whitespace();
+            let name = f.next()?;
+            (f.next()? == "00000000").then(|| name.to_owned())
+        })
+    });
+    r.model = "Offline".into();
+    let mut speed = None;
+    let counts = (|| {
+        let p = dirs("/sys/class/net")
+            .into_iter()
+            .filter(|p| {
+                p.file_name().unwrap() != "lo" && text(p.join("operstate")).as_deref() == Some("up")
+            })
+            .max_by_key(|p| p.file_name().and_then(|s| s.to_str()) == default.as_deref())?;
+        let name = p.file_name()?.to_str()?.to_owned();
+        r.model = name.clone();
+        speed = number(p.join("speed")).filter(|s| *s > 0.);
+        Some((
+            name,
+            text(p.join("statistics/rx_bytes"))?.parse().ok()?,
+            text(p.join("statistics/tx_bytes"))?.parse().ok()?,
+        ))
+    })();
+    let (rx, tx) = rates(last, counts, dt);
+    if let (Some(a), Some(b)) = (rx, tx) {
+        r.usage = speed.and_then(|s| ratio(a.max(b) * 8., s * 1e6));
+    }
+    let rate = |n: Value| n.map_or("—".into(), |v| bytes(v) + "/s");
+    r.short = rate(rx);
+    r.stats = vec![
+        ("Download", rate(rx)),
+        ("Upload", rate(tx)),
+        ("Link speed", show(speed, " Mbps")),
+        ("Temperature", "—".into()),
+    ];
+}
+impl Sampler {
+    pub fn read(&mut self) -> Snapshot {
+        let now = Instant::now();
+        let dt = self
+            .last
+            .replace(now)
+            .map_or(0., |t| now.duration_since(t).as_secs_f64());
+        let mut out = Snapshot::default();
+        processor(&mut out, &mut self.cpu);
+        graphics(&mut out.resources[1]);
+        memory(&mut out.resources[2]);
+        storage(&mut out.resources[3], &mut self.disk, dt);
+        network(&mut out.resources[4], &mut self.net, dt);
+        out
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exclude_guest_and_iowait() {
+        let v = ticks("cpu1 20 0 10 50 20 0 0 0 14 2").unwrap();
+        assert_eq!(v.1, (100, 70));
+        assert_eq!(usage((0, 0), v.1), Some(30.));
+        assert_eq!(usage(v.1, v.1), None);
+    }
+    #[test]
+    fn counter_reset_or_replacement() {
+        let mut last = Some(("sda".into(), 10, 10));
+        assert_eq!(
+            rates(&mut last, Some(("sda".into(), 20, 6)), 2.),
+            (Some(5.), None)
+        );
+        assert_eq!(
+            rates(&mut last, Some(("sdb".into(), 30, 40)), 1.),
+            (None, None)
+        );
+    }
+    #[test]
+    fn missing_is_not_idle() {
+        assert_eq!(show(None, "%"), "—");
+        assert_eq!(show(Some(0.), "%"), "0%");
+    }
+}
