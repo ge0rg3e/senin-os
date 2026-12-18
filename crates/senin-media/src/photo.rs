@@ -91,9 +91,11 @@ impl View {
         // Keep the source pixel under the pointer fixed until a photo edge meets the viewport.
         let ratio = scale / old.scale;
         self.scale = Some(scale);
+        // Use the rounded origin that was actually painted, including odd-sized photos.
+        let (w, h) = self.dimensions(size);
         self.offset = (
-            (anchor.0 - x) * (1. - ratio) + old.pan.0 * ratio,
-            (anchor.1 - y) * (1. - ratio) + old.pan.1 * ratio,
+            anchor.0 - (anchor.0 - old.bounds.x) * ratio - x + w * scale * 0.5,
+            anchor.1 - (anchor.1 - old.bounds.y) * ratio - y + h * scale * 0.5,
         );
         self.clamp(stage, size);
     }
