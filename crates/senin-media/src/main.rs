@@ -1,4 +1,5 @@
 mod decode;
+mod photo;
 mod view;
 
 use std::{
@@ -28,7 +29,9 @@ enum Update {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Rotate,
-    Zoom,
+    Zoom(i32),
+    Fit,
+    Pan,
     Expand,
     Previous,
     Next,
@@ -51,8 +54,8 @@ struct Media {
     gallery: Vec<PathBuf>,
     thumbs: Vec<Option<Pixmap>>,
     index: usize,
-    rotation: u8,
-    zoom: bool,
+    photo: photo::View,
+    drag: Option<(f32, f32)>,
     expand: bool,
 
     home: PathBuf,
@@ -151,8 +154,8 @@ impl Media {
             gallery: vec![],
             thumbs: vec![],
             index: 0,
-            rotation: 0,
-            zoom: false,
+            photo: Default::default(),
+            drag: None,
             expand: false,
             home,
             fonts: Fonts::load()?,
@@ -200,8 +203,8 @@ impl Media {
         self.loading = false;
         match result {
             Ok(source) => {
-                self.rotation = 0;
-                self.zoom = false;
+                self.photo = Default::default();
+                self.drag = None;
                 self.gallery.clear();
                 self.thumbs.clear();
                 self.index = 0;
@@ -328,14 +331,26 @@ impl Media {
         Some(self.duration()?.mul_f32(fraction))
     }
 
+    fn photo_area(&self) -> Option<(Area, (u32, u32))> {
+        let source = self.source.as_ref().filter(|s| s.still && !self.loading)?;
+        Some((self.layout()?.viewport(), source.original))
+    }
+
     fn action(&mut self, action: Action) {
         match action {
             Action::Rotate => {
-                self.rotation = (self.rotation + 1) % 4;
+                self.photo.rotate();
+                if let Some((stage, size)) = self.photo_area() {
+                    self.photo.clamp(stage, size);
+                }
             }
-            Action::Zoom => {
-                self.zoom = !self.zoom;
+            Action::Zoom(steps) => {
+                if let Some((stage, size)) = self.photo_area() {
+                    self.photo.zoom(stage, size, photo::center(stage), steps);
+                }
             }
+            Action::Fit => self.photo.fit(),
+            Action::Pan => {}
             Action::Expand => self.expand = true,
             Action::Next | Action::Previous | Action::At(_) => {
                 let n = self.gallery.len();
@@ -378,6 +393,15 @@ impl Media {
     }
 
     fn key(&mut self, key: Key, mods: Modifiers) {
+        if self.photo_area().is_some() && !mods.alt && !mods.logo {
+            match key {
+                Key::Text('+' | '=') => return self.action(Action::Zoom(1)),
+                Key::Text('-' | '_') => return self.action(Action::Zoom(-1)),
+                Key::Text('0') => return self.action(Action::Fit),
+                Key::Text('1') => return self.action(Action::Zoom(0)),
+                _ => {}
+            }
+        }
         match key {
             Key::Named(NamedKey::Left) if !self.video() => self.action(Action::Previous),
             Key::Named(NamedKey::Right) if !self.video() => self.action(Action::Next),
@@ -403,16 +427,35 @@ impl Media {
             Event::Settings(s) => self.settings = s,
             Event::Configure(config) => {
                 self.config = Some(config);
+                if let Some((stage, size)) = self.photo_area() {
+                    self.photo.clamp(stage, size);
+                }
             }
             Event::Focus(false) => {
                 self.pressed = None;
+                self.drag = None;
                 self.scrub = None;
             }
             Event::Focus(true) => {}
+            Event::Scroll { lines } => {
+                let Some((stage, size)) = self.photo_area() else {
+                    return false;
+                };
+                if !stage.contains(self.pointer) || lines == 0 {
+                    return false;
+                }
+                self.photo.zoom(stage, size, self.pointer, lines);
+            }
             Event::Motion { x, y } => {
                 let previous = self.hit();
                 self.pointer = (x as f32, y as f32);
-                if self.scrub.is_some() {
+                if let Some((x, y)) = self.drag {
+                    if let Some((stage, size)) = self.photo_area() {
+                        self.photo
+                            .pan(stage, size, (self.pointer.0 - x, self.pointer.1 - y));
+                        self.drag = Some(self.pointer);
+                    }
+                } else if self.scrub.is_some() {
                     self.scrub = self.seek_position();
                 } else {
                     return self.hit() != previous;
@@ -423,10 +466,14 @@ impl Media {
                 let hit = self.hit();
                 if pressed {
                     self.pressed = hit;
+                    if hit == Some(Action::Pan) {
+                        self.drag = Some(self.pointer);
+                    }
                     if hit == Some(Action::Seek) {
                         self.scrub = self.seek_position();
                     }
                 } else if let Some(action) = self.pressed.take() {
+                    self.drag = None;
                     if action == Action::Seek || hit == Some(action) {
                         self.action(action);
                     }

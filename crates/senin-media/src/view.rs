@@ -48,7 +48,7 @@ fn paint_frame(canvas: &mut Canvas<'_>, area: Area, frame: &Pixmap) {
 impl Media {
     pub(super) fn toolbar_left(&self, width: f32) -> f32 {
         let count = if self.source.as_ref().is_some_and(|s| s.still) {
-            4
+            6
         } else {
             2
         };
@@ -79,10 +79,12 @@ impl Media {
         for (action, name) in [
             (Action::Open, "open"),
             (Action::Rotate, "rotate"),
-            (Action::Zoom, if self.zoom { "fit" } else { "zoom" }),
+            (Action::Zoom(-1), "minus"),
+            (Action::Zoom(1), "plus"),
+            (Action::Fit, "fit"),
             (Action::Expand, "expand"),
         ] {
-            if matches!(action, Action::Rotate | Action::Zoom)
+            if matches!(action, Action::Rotate | Action::Zoom(_) | Action::Fit)
                 && self.source.as_ref().is_none_or(|s| !s.still)
             {
                 continue;
@@ -132,8 +134,11 @@ impl Media {
             .find(|(a, _, _)| a.contains(point))
         {
             Some(action)
-        } else if !self.video() && self.decoded.is_some() && layout.stage.contains(point) {
-            Some(Action::Zoom)
+        } else if self.photo_area().is_some()
+            && self.decoded.is_some()
+            && layout.stage.contains(point)
+        {
+            Some(Action::Pan)
         } else if self.video() && layout.toggle.contains(point) {
             Some(Action::Toggle)
         } else if self.duration().is_some() && self.video() && layout.timeline.contains(point) {
@@ -190,53 +195,13 @@ impl Media {
         if let Some(frame) = &self.decoded {
             if self.video() {
                 paint_frame(&mut canvas, layout.viewport(), frame);
-            } else {
-                let mut rotated = None;
-                if self.rotation != 0 {
-                    let (w, h) = (frame.width(), frame.height());
-                    let mut out = if self.rotation % 2 == 1 {
-                        Pixmap::new(h, w)
-                    } else {
-                        Pixmap::new(w, h)
-                    }
-                    .unwrap();
-                    let (dx, dy) = match self.rotation {
-                        1 => (h, 0),
-                        2 => (w, h),
-                        _ => (0, w),
-                    };
-                    out.draw_pixmap(
-                        0,
-                        0,
-                        frame.as_ref(),
-                        &Default::default(),
-                        tiny_skia::Transform::from_rotate(self.rotation as f32 * 90.)
-                            .post_translate(dx as f32, dy as f32),
-                        None,
-                    );
-                    rotated = Some(out);
-                }
-                let image = rotated.as_ref().unwrap_or(frame);
-                let a = layout.viewport();
-                let w = image.width() as f32;
-                let h = image.height() as f32;
-                let ratio = if self.zoom {
-                    1.
-                } else {
-                    (a.w / w).min(a.h / h).min(1.)
-                };
-                let width = (ratio * w).min(a.w);
-                let height = (ratio * h).min(a.h);
-                canvas.photo_cropped(
-                    Area::new(
-                        a.x + (a.w - width) / 2.,
-                        a.y + (a.h - height) / 2.,
-                        width,
-                        height,
-                    ),
-                    ratio,
-                    image,
-                    11.,
+            } else if let Some(source) = self.source.as_ref().filter(|s| s.still) {
+                self.photo.paint(
+                    &mut canvas.pixels,
+                    layout.viewport(),
+                    source.original,
+                    frame,
+                    self.settings.get(senin_display::Setting::LightTheme) != 0,
                 );
             }
         }
@@ -359,8 +324,26 @@ impl Media {
             if let Some(source) = self.source.as_ref().filter(|_| self.decoded.is_some()) {
                 let dimensions = format!("{} × {} px", source.original.0, source.original.1);
                 canvas.text(
-                    Area::new(19., footer.y, 125., FOOTER),
+                    Area::new(19., footer.y + 16., 112., 24.),
                     &dimensions,
+                    11.5,
+                    MUTED,
+                    false,
+                    false,
+                );
+                let percent = self
+                    .photo
+                    .geometry(layout.viewport(), source.original)
+                    .scale
+                    * 100.;
+                let zoom = if percent < 1. {
+                    format!("{percent:.2}%")
+                } else {
+                    format!("{percent:.0}%")
+                };
+                canvas.text(
+                    Area::new(19., footer.y + 36., 105., 24.),
+                    &zoom,
                     11.5,
                     MUTED,
                     false,
