@@ -179,6 +179,64 @@ fn memory(r: &mut Resource) {
         ];
     }
 }
+// The proprietary driver exposes these counters through its own utility.
+fn nvidia_stats(csv: &str) -> Option<Resource> {
+    let mut fields = csv.lines().next()?.rsplitn(5, ',').map(str::trim);
+    let read = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite());
+    let temperature = read(fields.next()?).filter(|v| (-50.0..=180.0).contains(v));
+    let total = read(fields.next()?);
+    let used = read(fields.next()?);
+    let usage = read(fields.next()?).filter(|v| (0.0..=100.0).contains(v));
+    let mut r = Resource {
+        model: fields.next()?.into(),
+        usage,
+        temperature,
+        ..Resource::default()
+    };
+    if let (Some(u), Some(t)) = (used, total) {
+        if u >= 0. && u <= t && t > 0. {
+            r.capacity("VRAM", u * 1048576., t * 1048576.);
+            r.short = bytes(u * 1048576.);
+        }
+    }
+    Some(r)
+}
+
+fn nvidia_device(dev: &Path) -> Option<Resource> {
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+    let pci = fs::canonicalize(dev).ok()?;
+    let mut child = Command::new("/usr/bin/nvidia-smi")
+        .arg("-i")
+        .arg(pci.file_name()?)
+        .args([
+            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+            "--format=csv,noheader,nounits",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                let out = child.wait_with_output().ok()?;
+                return nvidia_stats(std::str::from_utf8(&out.stdout).ok()?);
+            }
+            Ok(Some(_)) => return None,
+            Ok(None) if start.elapsed() < Duration::from_millis(650) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 fn graphics(r: &mut Resource) {
     let mut best = 0;
     r.model = "No DRM adapter detected".into();
@@ -199,12 +257,7 @@ fn graphics(r: &mut Resource) {
             .unwrap_or_else(|| "DRM".into());
         let busy = number(dev.join("gpu_busy_percent")).filter(|v| (0.0..=100.0).contains(v));
         let total = number(dev.join("mem_info_vram_total"));
-        let rank = 1 + u8::from(total.is_some()) + 2 * u8::from(busy.is_some());
-        if rank <= best {
-            continue;
-        }
-        best = rank;
-        *r = Resource {
+        let mut candidate = Resource {
             model: format!("{driver} · {card}"),
             usage: busy,
             temperature: sensor(
@@ -214,11 +267,29 @@ fn graphics(r: &mut Resource) {
             ..Resource::default()
         };
         if let (Some(used), Some(total)) = (number(dev.join("mem_info_vram_used")), total) {
-            r.capacity("VRAM", used, total);
-            r.short = bytes(used);
+            candidate.capacity("VRAM", used, total);
+            candidate.short = bytes(used);
         }
+        if driver == "nvidia" {
+            if let Some(stats) = nvidia_device(&dev) {
+                candidate.model = stats.model;
+                candidate.usage = stats.usage.or(candidate.usage);
+                candidate.temperature = stats.temperature.or(candidate.temperature);
+                if stats.capacity.is_some() {
+                    candidate.capacity = stats.capacity;
+                    candidate.short = stats.short;
+                }
+            }
+        }
+        let rank =
+            1 + u8::from(candidate.capacity.is_some()) + 2 * u8::from(candidate.usage.is_some());
+        if rank <= best {
+            continue;
+        }
+        best = rank;
+        *r = candidate;
         r.stats = vec![
-            ("GPU usage", show(busy, "%")),
+            ("GPU usage", show(r.usage, "%")),
             ("Temperature", show(r.temperature, " °C")),
             (
                 "VRAM",
@@ -369,6 +440,15 @@ mod tests {
             rates(&mut last, Some(("sdb".into(), 30, 40)), 1.),
             (None, None)
         );
+    }
+    #[test]
+    fn nvidia_mib_and_unsupported_counters() {
+        let r = nvidia_stats("GPU, 41, 128, 4096, 48").unwrap();
+        assert_eq!(r.capacity, Some(("VRAM", 134217728., 4294967296.)));
+        assert_eq!((r.usage, r.temperature), (Some(41.), Some(48.)));
+        let r = nvidia_stats("GPU, N/A, [Not Supported], 4096, N/A").unwrap();
+        assert_eq!((r.capacity, r.usage, r.temperature), (None, None, None));
+        assert!(nvidia_stats("unavailable").is_none());
     }
     #[test]
     fn missing_is_not_idle() {
