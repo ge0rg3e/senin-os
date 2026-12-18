@@ -1,7 +1,12 @@
 use std::{
     path::Path,
     sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
+    time::Instant,
 };
 
 use x11rb::{
@@ -65,10 +70,13 @@ struct Atoms {
     skip: Atom,
 }
 
+mod animation;
+
 struct Client {
     window: Window,
     frame: Window,
     applied: Option<(u16, u16, i32)>,
+    opening: Option<Instant>,
     task: Task,
     skip: bool,
     fullscreen: bool,
@@ -83,17 +91,21 @@ pub(super) struct Windows {
     pub external_frames: Vec<(Rectangle, i32)>,
 }
 
-pub(super) fn start(desktop: Window) -> Receiver<Windows> {
+pub(super) fn start(desktop: Window, reduced: Arc<AtomicBool>) -> Receiver<Windows> {
     let (updates, receiver) = mpsc::channel();
     thread::spawn(move || {
-        if let Err(error) = monitor(desktop, updates) {
+        if let Err(error) = monitor(desktop, updates, reduced) {
             tracing::debug!(%error, "X11 window shaping stopped");
         }
     });
     receiver
 }
 
-fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
+fn monitor(
+    desktop: Window,
+    updates: Sender<Windows>,
+    reduced: Arc<AtomicBool>,
+) -> Result<(), Error> {
     let (connection, screen) = x11rb::connect(None)?;
     if connection
         .extension_information(shape::X11_EXTENSION_NAME)?
@@ -127,7 +139,8 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
         EventMask::PROPERTY_CHANGE | EventMask::SUBSTRUCTURE_NOTIFY,
     )?;
     let mut clients = Vec::new();
-    sync_clients(&connection, &atoms, root, desktop, &mut clients);
+    sync_clients(&connection, &atoms, root, desktop, &mut clients, false);
+    let mut animation = animation::Effects::new(&connection, screen);
     let mut previous = Windows::default();
     let active_window = || {
         property(&connection, root, atoms.active, AtomEnum::WINDOW)
@@ -136,6 +149,8 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
     };
     let mut active = active_window();
     loop {
+        let immediate = reduced.load(Ordering::Relaxed);
+        animation.update(&connection, &clients, immediate)?;
         let mut current = Windows {
             tasks: clients
                 .iter()
@@ -152,21 +167,51 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
             ..Windows::default()
         };
         overlapping_windows(&connection, root, desktop, &clients, &mut current);
+        animation.track(&connection, &clients, active, &current, root, immediate);
+        for cl in &mut clients {
+            if Some(cl.window) == active && !current.above_desktop.is_empty() {
+                cl.opening = None;
+            }
+        }
         if current != previous {
             previous = current.clone();
             if updates.send(current).is_err() {
                 return Ok(());
             }
         }
-        let event = connection.wait_for_event()?;
+        let event = loop {
+            match animation.next_event(&connection)? {
+                Some(Event::ShapeNotify(e)) if e.shaped => {}
+                Some(e) => break e,
+                None => {}
+            }
+            animation.update(&connection, &clients, reduced.load(Ordering::Relaxed))?;
+        };
+        if let Event::UnmapNotify(unmap) = &event {
+            animation.unmapped(&connection, unmap.window, reduced.load(Ordering::Relaxed));
+        }
         match event {
             Event::PropertyNotify(event) if event.window == root && event.atom == atoms.clients => {
-                sync_clients(&connection, &atoms, root, desktop, &mut clients);
+                sync_clients(
+                    &connection,
+                    &atoms,
+                    root,
+                    desktop,
+                    &mut clients,
+                    !reduced.load(Ordering::Relaxed),
+                );
             }
             Event::ReparentNotify(event)
                 if clients.iter().any(|client| client.window == event.window) =>
             {
-                sync_clients(&connection, &atoms, root, desktop, &mut clients);
+                sync_clients(
+                    &connection,
+                    &atoms,
+                    root,
+                    desktop,
+                    &mut clients,
+                    !reduced.load(Ordering::Relaxed),
+                );
             }
             Event::PropertyNotify(event) if event.window == root && event.atom == atoms.active => {
                 active = active_window();
@@ -215,7 +260,7 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
                     }
                 }
             }
-            Event::ShapeNotify(event) if event.shape_kind == SK::BOUNDING && !event.shaped => {
+            Event::ShapeNotify(event) if event.shape_kind == SK::BOUNDING => {
                 if let Some(client) = clients
                     .iter_mut()
                     .find(|client| client.frame == event.affected_window)
@@ -295,6 +340,7 @@ fn sync_clients(
     root: Window,
     desktop: Window,
     clients: &mut Vec<Client>,
+    animate: bool,
 ) {
     let Ok(list) = property(connection, root, atoms.clients, AtomEnum::WINDOW) else {
         return;
@@ -339,6 +385,7 @@ fn sync_clients(
             window,
             frame,
             applied: None,
+            opening: animate.then(Instant::now),
             skip: false,
             fullscreen: false,
             task: Task {
@@ -528,6 +575,7 @@ fn apply(connection: &RustConnection, atoms: &Atoms, client: &mut Client) -> Res
     let expanded =
         client.fullscreen || (state.contains(&atoms.max_h) && state.contains(&atoms.max_v));
     if expanded {
+        client.opening = None;
         if client.applied.take().is_some() {
             connection
                 .shape_mask(SO::SET, SK::BOUNDING, client.frame, 0, 0, x11rb::NONE)?

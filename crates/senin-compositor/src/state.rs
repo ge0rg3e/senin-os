@@ -153,7 +153,7 @@ impl Desktop {
             || self.shell.as_ref().is_some_and(Shell::motion_active)
     }
 
-    fn reduced_motion(&self) -> bool {
+    pub fn reduced_motion(&self) -> bool {
         self.shell.as_ref().is_some_and(Shell::reduce_motion)
     }
     pub fn resizing(&self) -> bool {

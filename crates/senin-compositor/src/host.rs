@@ -48,6 +48,7 @@ pub(crate) struct Host {
     input: Option<input::Devices>,
     gpu: Option<gpu::Renderer>,
     window_updates: Option<Receiver<compat::Windows>>,
+    reduced_motion: std::sync::Arc<std::sync::atomic::AtomicBool>,
     clipboard: clipboard::Clipboard,
     keyboard_focus: bool,
     switch_grab: bool,
@@ -211,6 +212,7 @@ impl Host {
             modes: session.then(modes::Modes::default),
             gpu,
             window_updates: None,
+            reduced_motion: Default::default(),
             switch_grab: false,
             tab_code: None,
             clipboard: clipboard::Clipboard::default(),
@@ -227,7 +229,7 @@ impl Host {
         host.refresh_output();
         if x11_apps {
             host.reserve_taskbar()?;
-            host.window_updates = Some(compat::start(window));
+            host.window_updates = Some(compat::start(window, host.reduced_motion.clone()));
             if let Err(error) = host.clipboard.enable_x11(&host.connection, root) {
                 tracing::warn!(%error, "could not enable the X11 clipboard");
             }
@@ -436,6 +438,10 @@ impl Host {
     }
 
     pub fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
+        self.reduced_motion.store(
+            desktop.reduced_motion(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         // Wall time includes suspend on Linux. Repaint even if the driver sends
         // no Expose event after restoring scanout.
         let now = SystemTime::now();
