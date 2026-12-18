@@ -138,20 +138,15 @@ impl Layout {
         let clear = Area::new(side - 33.0, search.y, 23.0, search.h);
         let pages = app.pages();
         let mut nav = Vec::new();
+        let mut y = search.y + search.h + 8.;
+        let available = (height - y - 6.).max(0.);
         let pitch = if app.settings.get(Setting::Compact) != 0 {
             27.
         } else {
-            30.
+            (available / Page::ALL.len() as f32).floor().clamp(29., 30.)
         };
-        let rows = (((height - 88.) / pitch).floor().max(0.) as usize).min(
-            if app.query.is_empty() && height < 594. {
-                9
-            } else {
-                pages.len()
-            },
-        );
+        let rows = (available / pitch).floor() as usize;
         let max_scroll = pages.len().saturating_sub(rows);
-        let mut y = 88.;
         for &page in pages.iter().skip(app.scroll.min(max_scroll)).take(rows) {
             nav.push((page, Area::new(8., y, side - 16., pitch - 2.)));
             y += pitch;
