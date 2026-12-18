@@ -40,10 +40,7 @@ impl Shell {
         let percent = (fraction.clamp(0., 1.) * 100.).round() as u16;
         match action {
             Change::Volume { mic, .. } => self.quick.set_audio(*mic, percent),
-            Change::AppVolume(name) => self
-                .quick
-                .mixer
-                .change(name, mixer::Setting::Volume(percent)),
+            Change::AppVolume(name) => self.quick.change_app(name, mixer::Setting::Volume(percent)),
             _ => return,
         }
         self.quick_image = None;

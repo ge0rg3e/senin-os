@@ -148,6 +148,16 @@ impl Quick {
         self.pending_audio.push_back(action);
     }
 
+    pub(super) fn change_app(&mut self, name: &str, setting: Setting) {
+        if let Some(i) = self.mixer.apps.iter().position(|app| app.name == name) {
+            if !self.keyboard {
+                self.selected = (self.device_rows() + i) * 2
+                    + usize::from(matches!(setting, Setting::Volume(_)));
+            }
+            self.mixer.change(name, setting);
+        }
+    }
+
     pub(in crate::shell) fn adjust_app(&mut self, name: &str, up: bool) {
         if let Some(app) = self.mixer.find(name) {
             let percent = if up {
@@ -155,14 +165,14 @@ impl Quick {
             } else {
                 app.volume.saturating_sub(5)
             };
-            self.mixer.change(name, Setting::Volume(percent.min(100)));
+            self.change_app(name, Setting::Volume(percent.min(100)));
         }
     }
 
     pub fn apply(&mut self, action: Change) {
         if let Change::AppMute(name) | Change::AppVolume(name) = &action {
             if let Some(app) = self.mixer.find(name) {
-                self.mixer.change(name, Setting::Muted(!app.muted));
+                self.change_app(name, Setting::Muted(!app.muted));
             }
             return;
         }
