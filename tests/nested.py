@@ -635,7 +635,16 @@ def test_x11_window_move(runtime):
     root = re.search(rb"Window id: (0x[0-9a-f]+)", run("xwininfo", "-root"))[1].decode()
     with server(runtime, "--session", desktop=True,
                 home=home, x11_apps=True) as (desktop, address, window):
-        width, _, _ = capture(root)
+        width, height, _ = capture(root)
+
+        def mapped_taskbar():
+            children = run("xwininfo", "-root", "-children").decode(errors="replace")
+            geometry = rf"{width}x48\+0\+{height - 48}"
+            for bar in re.findall(rf"(?m)^\s*(0x[0-9a-f]+).*?{geometry}\s", children):
+                if b"Map State: IsViewable" in run("xwininfo", "-id", bar):
+                    return bar
+
+        taskbar = until(mapped_taskbar, "X11 taskbar before opening the first client")
         sample = 220 * width + 280
         before = until(lambda: capture(root)[2][sample], "desktop pixels on the X11 root")
         with subprocess.Popen(["xmessage", "-title", "Occlusion fixture",
@@ -658,7 +667,8 @@ def test_x11_window_move(runtime):
                 run("xdotool", "windowsize", "--sync", other, "550", "420")
                 run("xdotool", "windowmove", "--sync", other, str(width // 2 - 275), str(height - 420))
                 run("xdotool", "mousemove", str(width // 2), str(height - 130))
-                until(lambda: capture(root)[2][sample] == 0x111824, "taskbar visible above X11")
+                until(lambda: capture(root)[2][sample] == 0x151618, "taskbar visible above X11")
+                assert mapped_taskbar() == taskbar
                 # The external task adds a 38px button and a 6px gap to the centered dock.
                 browser = any(pathlib.Path(path).is_file() for path in
                               ("/usr/bin/brave-origin", "/usr/bin/firefox-esr"))
@@ -679,9 +689,12 @@ def test_x11_window_move(runtime):
                       "external task receives focus")
                 click_external_task()
                 until(lambda: b"Iconic" in run("xprop", "-id", other, "WM_STATE"), "external task minimized")
+                time.sleep(0.25)  # Allow the closing animation to finish.
+                assert mapped_taskbar() == taskbar, "minimizing the last external task hid the bar"
                 click_external_task()
                 until(lambda: run("xdotool", "getactivewindow").decode().strip() == other,
                       "minimized external task restored")
+                assert mapped_taskbar() == taskbar, "restoring the external task replaced the bar"
             finally:
                 client.terminate()
                 client.wait(timeout=8)
