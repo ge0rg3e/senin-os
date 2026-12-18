@@ -312,11 +312,11 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         })
     };
     let devices = app.devices();
-    let step = ((h - 106.) / devices.len() as f32).min(82.);
-    c.fill(A::new(0., 56., side, h - 92.), 0., SIDE);
+    let step = ((h - 92.) / devices.len() as f32).min(70.);
+    c.fill(A::new(0., 44., side, h - 80.), 0., SIDE);
     for (row, &i) in devices.iter().enumerate() {
         let r = &snap.resources[i];
-        let a = A::new(10., 66. + step * row as f32, side - 20., step - 4.);
+        let a = A::new(8., 50. + step * row as f32, side - 16., step - 4.);
         let target = Hit::Device(i);
         app.hits.push((a, target));
         if app.device == i {
@@ -362,13 +362,13 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     }
     let k = app.device;
     let r = &snap.resources[k];
-    let x = side + 22.;
-    let width = w - x - 24.;
+    let x = side + 16.;
+    let width = w - x - 16.;
     let tone = colors[k];
     let use_rate = k == 4 && throughput;
     label(
         c,
-        A::new(x, 65., width - 95., 29.),
+        A::new(x, 50., width - 95., 29.),
         NAMES[k],
         21.,
         TEXT,
@@ -376,14 +376,14 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     );
     label(
         c,
-        A::new(x, 96., width - 92., 21.),
+        A::new(x, 79., width - 92., 21.),
         &r.model,
         13.,
         MUTED,
         false,
     );
     c.text(
-        A::new(w - 179., 68., 160., 40.),
+        A::new(w - 172., 53., 160., 40.),
         &if use_rate {
             r.short.clone()
         } else {
@@ -395,7 +395,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         true,
     );
     let bottom = h - 56.;
-    let room = bottom - 134.;
+    let room = bottom - 116.;
     let core_h = if k == 0 {
         (room * 0.46).clamp(100., 300.)
     } else if r.capacity.is_some() {
@@ -405,7 +405,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     };
     let stats_y = bottom - core_h - 62.;
     let axis = if use_rate { 81. } else { 37. };
-    let a = A::new(x, 135., width - axis, (stats_y - 170.).max(40.));
+    let a = A::new(x, 116., width - axis, (stats_y - 151.).max(40.));
     chart(c, a, series(k), tone, true);
     for i in 0..3 {
         label(
@@ -574,7 +574,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     }
 }
 fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
-    let input = A::new(18., 65., (w - 285.).min(320.), 36.);
+    let input = A::new(12., 50., (w - 285.).min(320.), 32.);
     c.fill(input, 9., SIDE);
     c.outline_alpha(
         input,
@@ -582,7 +582,7 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         if app.searching { TEAL } else { MUTED },
         if app.searching { 180 } else { 48 },
     );
-    c.icon(36., 83., 16., "search", MUTED);
+    c.icon(30., 66., 16., "search", MUTED);
     let placeholder = app.query.is_empty() && !app.searching;
     let text = if placeholder {
         "Search by name or PID".into()
@@ -593,7 +593,7 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     };
     label(
         c,
-        A::new(51., 65., input.w - 61., 36.),
+        A::new(45., input.y, input.w - 61., input.h),
         &text,
         13.,
         if placeholder { MUTED } else { TEXT },
@@ -601,13 +601,13 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     );
     app.hits.push((input, Hit::Search));
     if !app.query.is_empty() {
-        c.icon(input.x + input.w - 17., 83., 13., "close", MUTED);
+        c.icon(input.x + input.w - 17., 66., 13., "close", MUTED);
         app.hits
-            .push((A::new(input.x + input.w - 33., 65., 33., 36.), Hit::Clear));
+            .push((A::new(input.x + input.w - 33., input.y, 33., input.h), Hit::Clear));
     }
     let selected = app.tasks.iter().find(|t| Some(t.id) == app.selected);
     let allowed = selected.is_some_and(|t| t.allowed);
-    let end = A::new(w - 150., 65., 132., 36.);
+    let end = A::new(w - 144., input.y, 132., input.h);
     c.fill(end, 8., if allowed { HOVER } else { SIDE });
     if allowed {
         app.hits.push((end, Hit::End));
@@ -626,17 +626,17 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     let cols = app.process_columns(w);
     let names = ["Name", "PID", "CPU", "Memory", "GPU", "VRAM", "Disk"];
     let first = (w * 0.265).max(130.);
-    let cell = (w - 36. - first) / (cols.len() - 1) as f32;
+    let cell = (w - 24. - first) / (cols.len() - 1) as f32;
     let column = |i: usize, y: f32, h: f32| {
         if i == 0 {
-            A::new(18., y, first, h)
+            A::new(12., y, first, h)
         } else {
-            A::new(18. + first + (i - 1) as f32 * cell, y, cell, h)
+            A::new(12. + first + (i - 1) as f32 * cell, y, cell, h)
         }
     };
-    c.fill(A::new(18., 114., w - 36., 37.), 8., SIDE);
+    c.fill(A::new(12., 92., w - 24., 32.), 8., SIDE);
     for (i, &k) in cols.iter().enumerate() {
-        let a = column(i, 114., 37.);
+        let a = column(i, 92., 32.);
         let selected = app.sort == k;
         let color = if selected { TEAL } else { MUTED };
         app.hits.push((a, Hit::Column(k)));
@@ -646,7 +646,7 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         if i == 0 {
             label(
                 c,
-                A::new(32., 114., first - 38., 37.),
+                A::new(26., 92., first - 38., 32.),
                 names[k],
                 12.,
                 color,
@@ -658,7 +658,7 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         if selected {
             c.icon(
                 a.x + a.w - 12.,
-                132.,
+                108.,
                 12.,
                 if app.desc { "chevdown" } else { "chevup" },
                 color,
@@ -666,25 +666,25 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         }
     }
     let row_h = if app.settings.get(Setting::Compact) != 0 {
-        34.
+        32.
     } else {
-        42.
+        36.
     };
-    app.rows = (((h - 232.) / row_h) as usize).max(1);
+    app.rows = (((h - 205.) / row_h) as usize).max(1);
     app.scroll = app.scroll.min(app.order.len().saturating_sub(app.rows));
     for (n, &index) in app.order.iter().skip(app.scroll).take(app.rows).enumerate() {
         let t = &app.tasks[index];
-        let y = 152. + n as f32 * row_h;
+        let y = 125. + n as f32 * row_h;
         let cy = y + row_h / 2.;
-        let bounds = A::new(18., y, w - 36., row_h);
+        let bounds = A::new(12., y, w - 24., row_h);
         app.hits.push((bounds, Hit::Row(t.id)));
         if app.selected == Some(t.id) {
             c.fill(bounds, 7., SELECT);
-            c.fill(A::new(18., y + 5., 3., row_h - 10.), 1.5, TEAL)
+            c.fill(A::new(12., y + 5., 3., row_h - 10.), 1.5, TEAL)
         } else if app.hover == Some(Hit::Row(t.id)) {
             c.fill(bounds, 7., SIDE)
         }
-        c.fill(A::new(25., y + row_h - 1., w - 50., 1.), 0., LINE);
+        c.fill(A::new(19., y + row_h - 1., w - 38., 1.), 0., LINE);
         let mark = match t.name.as_str() {
             "senin-terminal" => Some(Mark::Terminal),
             "senin-editor" => Some(Mark::Editor),
@@ -695,13 +695,13 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
             _ => None,
         };
         if let Some(mark) = mark {
-            mark.draw(&mut c.pixels.as_mut(), 29., cy - 11., 22.)
+            mark.draw(&mut c.pixels.as_mut(), 23., cy - 11., 22.)
         } else {
-            c.icon(40., cy, 17., "apps", MUTED)
+            c.icon(34., cy, 17., "apps", MUTED)
         }
         label(
             c,
-            A::new(58., y, first - 48., row_h),
+            A::new(52., y, first - 48., row_h),
             &t.name,
             12.5,
             TEXT,
@@ -746,7 +746,7 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     }
     if app.order.is_empty() {
         c.text(
-            A::new(20., 166., w - 40., 55.),
+            A::new(20., 139., w - 40., 55.),
             if app.tasks.is_empty() {
                 "Reading processes…"
             } else {
@@ -759,11 +759,11 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         );
     }
     if app.rows < app.order.len() {
-        let scale = (h - 232.) / app.order.len() as f32;
+        let scale = (h - 205.) / app.order.len() as f32;
         c.fill(
             A::new(
-                w - 12.,
-                152. + scale * app.scroll as f32,
+                w - 8.,
+                125. + scale * app.scroll as f32,
                 4.,
                 (scale * app.rows as f32).max(6.),
             ),
