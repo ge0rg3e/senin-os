@@ -16,7 +16,17 @@ fn signed_release_and_rollback() -> Result<()> {
     let temp = Command::new("mktemp").arg("-d").output()?;
     assert!(temp.status.success());
     let root = Path::new(std::str::from_utf8(&temp.stdout)?.trim());
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../distro/common");
+    // Cross-compiled tests run inside the guest, away from the build tree.
+    let repo = root.join("scripts");
+    fs::create_dir(&repo)?;
+    fs::write(
+        repo.join("desktop.sh"),
+        include_bytes!("../../../distro/common/desktop.sh"),
+    )?;
+    fs::write(
+        repo.join("package-desktop.sh"),
+        include_bytes!("../../../distro/common/package-desktop.sh"),
+    )?;
     let base = root.join("image/usr/local/lib/senin");
     let assets = root.join("release");
     let work = root.join("work");
