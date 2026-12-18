@@ -137,6 +137,16 @@ pub(super) fn status_icon(name: &str) -> Option<Vec<u8>> {
     None
 }
 
+// Dock images use premultiplied BGRA, while the Start and mixer canvases use RGBA.
+pub(super) fn tile_pixmap(image: &[u8]) -> Option<tiny_skia::Pixmap> {
+    let size = tiny_skia::IntSize::from_wh(TILE_SIZE as u32, TILE_SIZE as u32)?;
+    let mut rgba = image.to_vec();
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    tiny_skia::Pixmap::from_vec(rgba, size)
+}
+
 pub(super) fn task_icon(pixels: &mut [u8], width: i32, x: i32, y: i32, image: &[u8]) {
     let size = TILE_SIZE as u32;
     let Some(source) = tiny_skia::PixmapRef::from_bytes(image, size, size) else {
