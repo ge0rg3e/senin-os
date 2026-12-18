@@ -483,6 +483,25 @@ impl Switch {
     }
 }
 
+#[test]
+fn sidebar_fits_default_window_and_scrolls_in_short_windows() {
+    let mut app = App::new();
+    for height in [527, 360] {
+        let config = Configure {
+            width: 707,
+            height,
+            serial: 1,
+        };
+        let layout = Layout::new(&app, config);
+        assert_eq!(layout.max_scroll == 0, height == 527);
+        app.scroll = layout.max_scroll;
+        let last = Layout::new(&app, config);
+        let (page, bounds) = last.nav.last().unwrap();
+        assert!(Some(page) == Page::ALL.last());
+        assert!(bounds.y + bounds.h <= height as f32);
+    }
+}
+
 fn switch_track(row: Area) -> Area {
     Area::new(row.x + row.w - 34.0, row.y + (row.h - 19.) * 0.5, 34., 19.)
 }
