@@ -159,6 +159,25 @@ impl Shell {
                 }
                 row("Close window".into(), DockCommand::CloseWindow(id), true);
             }
+            None if self
+                .dock_bounds(size)
+                .is_some_and(|bar| bar.contains(point)) =>
+            {
+                for (app, icon, shortcut) in [
+                    (App::TaskManager, "activity", "Ctrl+Shift+Esc"),
+                    (App::Settings, "sliders", ""),
+                ] {
+                    items.push(MenuItem {
+                        action: commands.len(),
+                        label: app.name().into(),
+                        icon,
+                        shortcut,
+                        enabled: true,
+                        starts_group: false,
+                    });
+                    commands.push(DockCommand::Activate(Action::App(app)));
+                }
+            }
             _ => return false,
         }
         self.close_app_panels();
