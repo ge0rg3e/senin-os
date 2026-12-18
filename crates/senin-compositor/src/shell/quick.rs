@@ -12,7 +12,7 @@ fn slider(bounds: Rectangle) -> (i32, i32) {
 
 impl Shell {
     pub(super) fn dragging_volume(&self) -> bool {
-        matches!(self.pressed, Some(Action::Quick(Change::Volume(_))))
+        matches!(self.pressed, Some(Action::Quick(Change::Volume { .. })))
     }
 
     pub(super) fn drag_volume(&mut self, size: Size, x: f64) {
@@ -22,7 +22,7 @@ impl Shell {
         let Some(control) = self
             .quick_controls(panel.size)
             .into_iter()
-            .find(|c| matches!(c.action, Action::Quick(Change::Volume(_))))
+            .find(|c| matches!(c.action, Action::Quick(Change::Volume { .. })))
         else {
             return;
         };
@@ -71,7 +71,7 @@ impl Shell {
                 }
                 let (x, width) = match change {
                     Change::Mute(false) => (12, 42),
-                    Change::Volume(_) => (54, size.w - 66),
+                    Change::Volume { .. } => (54, size.w - 66),
                     _ => (12, size.w - 24),
                 };
                 Some(Control {
@@ -162,7 +162,7 @@ impl Shell {
                 continue;
             };
             let icon = match change {
-                Change::Volume(level) => {
+                Change::Volume { percent: level, .. } => {
                     let (left, length) = slider(bounds);
                     let x = left as f32;
                     let width = length.max(1) as f32;

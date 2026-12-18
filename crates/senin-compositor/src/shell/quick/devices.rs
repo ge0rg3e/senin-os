@@ -38,7 +38,7 @@ pub(crate) enum Change {
     Brightness(bool),
     Load,
     Refresh,
-    Volume(u16),
+    Volume { mic: bool, percent: u16 },
     Mute(bool), // true for the microphone
     Output(u32),
     Radio(bool),
@@ -254,6 +254,22 @@ fn level(mic: bool) -> Option<Level> {
 }
 
 impl Devices {
+    pub(super) fn audio(&self, mic: bool) -> Option<&Level> {
+        if mic {
+            self.microphone.as_ref()
+        } else {
+            self.speaker.as_ref()
+        }
+    }
+
+    pub(super) fn audio_mut(&mut self, mic: bool) -> &mut Option<Level> {
+        if mic {
+            &mut self.microphone
+        } else {
+            &mut self.speaker
+        }
+    }
+
     fn read(rescan: bool) -> Self {
         let speaker = level(false);
         let microphone = level(true);
@@ -317,9 +333,10 @@ impl Devices {
     pub fn update(mut self, action: Change, secret: Option<&str>) -> (Self, bool) {
         let success = self.change(&action, secret);
         match action {
-            Change::Volume(_) | Change::Mute(false) => self.speaker = level(false),
+            Change::Volume { mic, .. } | Change::Mute(mic) => {
+                *self.audio_mut(mic) = level(mic);
+            }
             Change::Brightness(_) => self.brightness = brightness(),
-            Change::Mute(true) => self.microphone = level(true),
             _ => self = Self::read(matches!(action, Change::Refresh | Change::Radio(true))),
         }
         (self, success)
@@ -357,22 +374,18 @@ impl Devices {
                 )
             }
             Change::Load | Change::Refresh => return true,
-            Change::Volume(percent) => {
+            Change::Volume { mic, percent } => {
                 let value = format!("{}%", (*percent).min(100));
-                let Some(speaker) = &self.speaker else {
+                let Some(device) = self.audio(*mic) else {
                     return false;
                 };
-                if speaker.alsa {
-                    run(ALSA, &["sset", "Master", &value])
+                if device.alsa {
+                    run(ALSA, &["sset", mixer(*mic), &value])
                 } else {
-                    run(WP, &["set-volume", target(false), &value])
+                    run(WP, &["set-volume", target(*mic), &value])
                 }
             }
-            Change::Mute(mic) => match if *mic {
-                &self.microphone
-            } else {
-                &self.speaker
-            } {
+            Change::Mute(mic) => match self.audio(*mic) {
                 Some(level) if level.alsa => run(
                     ALSA,
                     &[

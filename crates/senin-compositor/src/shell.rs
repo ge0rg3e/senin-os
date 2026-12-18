@@ -666,9 +666,16 @@ impl Shell {
             if app.name().to_lowercase().contains(&query)
                 || app.executable().contains(&query)
                 || (app == App::TaskManager
-                    && ["taskmanager", "processes", "performance", "cpu", "gpu", "ram"]
-                        .iter()
-                        .any(|keyword| keyword.contains(&query)))
+                    && [
+                        "taskmanager",
+                        "processes",
+                        "performance",
+                        "cpu",
+                        "gpu",
+                        "ram",
+                    ]
+                    .iter()
+                    .any(|keyword| keyword.contains(&query)))
                 || settings_match
             {
                 results.push((Action::App(app), app.name().into()));
@@ -1388,7 +1395,7 @@ impl Shell {
         {
             if matches!(
                 self.action_at(size, point),
-                Some(Action::Quick(quick::Change::Volume(_)))
+                Some(Action::Quick(quick::Change::Volume { .. }))
             ) {
                 self.quick.adjust_volume(amount < 0.);
                 self.invalidate();

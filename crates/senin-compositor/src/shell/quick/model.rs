@@ -106,7 +106,10 @@ impl Quick {
         if self.job.is_some() {
             self.pending_volume = Some(percent);
         } else {
-            self.apply(Change::Volume(percent))
+            self.apply(Change::Volume {
+                mic: false,
+                percent,
+            })
         }
     }
 
@@ -191,7 +194,13 @@ impl Quick {
                 Change::Mute(false),
                 if level.muted { "Unmute" } else { "Mute" }.into(),
             ));
-            rows.push((Change::Volume(level.volume), format!("{}%", level.volume)));
+            rows.push((
+                Change::Volume {
+                    mic: false,
+                    percent: level.volume,
+                },
+                format!("{}%", level.volume),
+            ));
         }
         if let Some(level) = &d.microphone {
             rows.push((
@@ -352,7 +361,7 @@ impl Quick {
             }
             Key::Named(NamedKey::Enter) | Key::Text(' ') => {
                 if let Some((action, _)) = self.rows().get(self.selected) {
-                    if matches!(action, Change::Volume(_)) {
+                    if matches!(action, Change::Volume { .. }) {
                         self.apply(Change::Mute(false))
                     } else {
                         self.apply(action.clone())
