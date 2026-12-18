@@ -18,13 +18,13 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-pub(super) fn retain_desktop(connection: &RustConnection, window: Window) -> Result<(), Error> {
+pub(super) fn retain_window(connection: &RustConnection, window: Window) -> Result<(), Error> {
     if connection
         .extension_information(composite::X11_EXTENSION_NAME)?
         .is_some()
     {
         connection.composite_query_version(0, 4)?.reply()?;
-        // Keep the latest desktop pixels available while an X11 window covers them.
+        // Keep obscured pixels ready for the next move, even for slow clients.
         connection
             .composite_redirect_window(window, Redirect::AUTOMATIC)?
             .check()?;
@@ -79,6 +79,8 @@ pub(super) struct Windows {
     pub tasks: Vec<Task>,
     pub fullscreen: bool,
     pub above_desktop: Vec<Rectangle>,
+    pub desktop_frame: Option<Window>,
+    pub external_frames: Vec<(Rectangle, i32)>,
 }
 
 pub(super) fn start(desktop: Window) -> Receiver<Windows> {
@@ -134,7 +136,7 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
     };
     let mut active = active_window();
     loop {
-        let current = Windows {
+        let mut current = Windows {
             tasks: clients
                 .iter()
                 .filter(|client| !client.skip)
@@ -147,8 +149,9 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
             fullscreen: clients
                 .iter()
                 .any(|c| active == Some(c.window) && c.fullscreen),
-            above_desktop: overlapping_windows(&connection, root, desktop, &clients),
+            ..Windows::default()
         };
+        overlapping_windows(&connection, root, desktop, &clients, &mut current);
         if current != previous {
             previous = current.clone();
             if updates.send(current).is_err() {
@@ -232,40 +235,51 @@ fn overlapping_windows(
     root: Window,
     desktop: Window,
     clients: &[Client],
-) -> Vec<Rectangle> {
-    if clients.is_empty() {
-        return Vec::new();
-    }
-    let Some(desktop) = top_level(connection, root, desktop) else {
-        return Vec::new();
+    result: &mut Windows,
+) {
+    result.desktop_frame = top_level(connection, root, desktop);
+    let Some(desktop) = result.desktop_frame.filter(|_| !clients.is_empty()) else {
+        return;
     };
     let Ok(request) = connection.query_tree(root) else {
-        return Vec::new();
+        return;
     };
-    let Ok(tree) = request.reply() else {
-        return Vec::new();
+    let Ok(tree) = request.reply() else { return };
+    let Some(index) = tree.children.iter().position(|w| *w == desktop) else {
+        return;
     };
-    tree.children
-        .into_iter()
-        .skip_while(|window| *window != desktop)
-        .skip(1)
-        .filter(|window| clients.iter().any(|client| client.frame == *window))
-        .filter_map(|window| {
-            let attributes = connection
-                .get_window_attributes(window)
-                .ok()?
-                .reply()
-                .ok()?;
-            if attributes.map_state != MapState::VIEWABLE {
-                return None;
-            }
-            let geometry = connection.get_geometry(window).ok()?.reply().ok()?;
-            Some(Rectangle::new(
-                (i32::from(geometry.x), i32::from(geometry.y)).into(),
-                (i32::from(geometry.width), i32::from(geometry.height)).into(),
-            ))
-        })
-        .collect()
+    for (i, frame) in tree.children.into_iter().enumerate() {
+        let Some(client) = clients.iter().find(|c| c.frame == frame) else {
+            continue;
+        };
+        let Some(bounds) = viewable_bounds(connection, frame) else {
+            continue;
+        };
+        if i > index {
+            result.above_desktop.push(bounds);
+        }
+        // Openbox raises the desktop before its stacking notification arrives.
+        // Keep the cutout ready on either side of the focus change.
+        result
+            .external_frames
+            .push((bounds, client.applied.map_or(0, |(_, _, radius)| radius)));
+    }
+}
+
+fn viewable_bounds(connection: &RustConnection, window: Window) -> Option<Rectangle> {
+    let attributes = connection
+        .get_window_attributes(window)
+        .ok()?
+        .reply()
+        .ok()?;
+    if attributes.map_state != MapState::VIEWABLE {
+        return None;
+    }
+    let geometry = connection.get_geometry(window).ok()?.reply().ok()?;
+    Some(Rectangle::new(
+        (i32::from(geometry.x), i32::from(geometry.y)).into(),
+        (i32::from(geometry.width), i32::from(geometry.height)).into(),
+    ))
 }
 
 fn watch(connection: &RustConnection, window: Window, mask: EventMask) -> Result<(), Error> {
@@ -314,6 +328,11 @@ fn sync_clients(
         }
         if let Ok(request) = connection.shape_select_input(frame, true) {
             let _ = request.check();
+        }
+        // Preserve the entire frame (including client-side decorations)
+        // so moving a native surface reveals valid pixels immediately.
+        if let Err(error) = retain_window(connection, frame) {
+            tracing::debug!(%error, "could not retain X11 frame pixels");
         }
         clients.retain(|client| client.window != window);
         let mut client = Client {

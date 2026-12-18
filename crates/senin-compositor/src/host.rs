@@ -177,7 +177,7 @@ impl Host {
         )?;
         let x11_apps = session && std::env::var_os("SENIN_X11_APPS").is_some();
         if x11_apps {
-            if let Err(error) = compat::retain_desktop(&connection, window) {
+            if let Err(error) = compat::retain_window(&connection, window) {
                 tracing::debug!(%error, "could not retain desktop pixels under X11 windows");
             }
         }
