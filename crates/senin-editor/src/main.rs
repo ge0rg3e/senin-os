@@ -724,3 +724,51 @@ fn closing_checks_each_dirty_document_and_cancel_keeps_text() {
     editor.action(Action::Cancel);
     assert!(editor.dirty());
 }
+
+#[test]
+fn save_on_close_requires_a_successful_selection_and_write() {
+    use std::fs;
+    let home = env::temp_dir();
+    let path = home.join(format!("senin-picker-{}.txt", std::process::id()));
+    let mut editor = Editor::new(home).unwrap();
+    editor.insert("typed");
+    let save = || FileAction::Save(Some(Next::Close));
+    editor.picked(save(), Ok(None));
+    assert!(editor.running && editor.dirty());
+    let select = |replace| {
+        Ok(Some(Selection {
+            path: path.clone(),
+            replace,
+        }))
+    };
+    fs::write(&path, "original").unwrap();
+    editor.picked(save(), select(false));
+    assert!(editor.running && editor.dirty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+    editor.picked(save(), select(true));
+    assert!(!editor.running);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "typed");
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn save_as_current_path_detects_edits_on_disk() {
+    use std::fs;
+    let home = env::temp_dir();
+    let path = home.join(format!("senin-modified-{}.txt", std::process::id()));
+    fs::write(&path, "old").unwrap();
+    let mut editor = Editor::new(home).unwrap();
+    editor.load(&path);
+    editor.insert("typed");
+    fs::write(&path, "external").unwrap();
+    editor.picked(
+        FileAction::Save(None),
+        Ok(Some(Selection {
+            path: path.clone(),
+            replace: true,
+        })),
+    );
+    assert!(editor.dirty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "external");
+    fs::remove_file(path).unwrap();
+}
