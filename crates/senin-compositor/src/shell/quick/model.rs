@@ -12,7 +12,7 @@ pub(crate) struct Quick {
     pub(super) devices: Devices,
     job: Option<JoinHandle<(Devices, bool)>>,
     failed: bool,
-    pending_volume: Option<u16>,
+    pending_audio: std::collections::VecDeque<Change>,
     pub(super) selected: usize,
     prompt: Option<(String, Zeroizing<String>)>,
 }
@@ -45,7 +45,7 @@ impl Quick {
             devices: Devices::default(),
             job: None,
             failed: false,
-            pending_volume: None,
+            pending_audio: Default::default(),
             selected: 0,
             prompt: None,
         }
@@ -80,21 +80,29 @@ impl Quick {
     }
 
     pub fn adjust_volume(&mut self, up: bool) {
-        if let Some(level) = &self.devices.speaker {
+        self.adjust_audio(false, up);
+    }
+
+    pub(in crate::shell) fn adjust_audio(&mut self, mic: bool, up: bool) {
+        if let Some(level) = self.devices.audio(mic) {
             let percent = if up {
                 level.volume.saturating_add(5)
             } else {
                 level.volume.saturating_sub(5)
             };
-            self.set_volume(percent.min(100));
+            self.set_audio(mic, percent);
         }
     }
 
     pub(super) fn set_volume(&mut self, percent: u16) {
+        self.set_audio(false, percent);
+    }
+
+    pub(super) fn set_audio(&mut self, mic: bool, percent: u16) {
         if !self.session || self.prompt.is_some() {
             return;
         }
-        let Some(level) = self.devices.speaker.as_mut() else {
+        let Some(level) = self.devices.audio_mut(mic).as_mut() else {
             return;
         };
         let percent = percent.min(100);
@@ -102,15 +110,25 @@ impl Quick {
             return;
         }
         level.volume = percent;
-        self.selected = 1;
-        if self.job.is_some() {
-            self.pending_volume = Some(percent);
-        } else {
-            self.apply(Change::Volume {
-                mic: false,
-                percent,
-            })
+        self.apply(Change::Volume { mic, percent });
+    }
+
+    // Only the most recent level for each endpoint matters. Two queued
+    // mute toggles on the same endpoint cancel each other.
+    fn queue_audio(&mut self, action: Change) {
+        match action {
+            Change::Volume { mic, .. } => self.pending_audio.retain(
+                |pending| !matches!(pending, Change::Volume { mic: other, .. } if *other == mic),
+            ),
+            Change::Mute(_) => {
+                if let Some(index) = self.pending_audio.iter().position(|a| a == &action) {
+                    self.pending_audio.remove(index);
+                    return;
+                }
+            }
+            _ => return,
         }
+        self.pending_audio.push_back(action);
     }
 
     pub fn apply(&mut self, action: Change) {
@@ -141,7 +159,11 @@ impl Quick {
                 _ => {}
             }
         }
-        if !self.session || self.job.is_some() {
+        if !self.session {
+            return;
+        }
+        if self.job.is_some() {
+            self.queue_audio(action);
             return;
         }
         if let Change::Connect(id) = &action {
@@ -159,6 +181,10 @@ impl Quick {
             self.selected = index;
         }
         let secret = self.prompt.take().map(|(_, value)| value);
+        self.start_job(action, secret);
+    }
+
+    fn start_job(&mut self, action: Change, secret: Option<Zeroizing<String>>) {
         let devices = self.devices.clone();
         self.failed = false;
         self.job = Some(thread::spawn(move || {
@@ -173,8 +199,17 @@ impl Quick {
         let (devices, success) = self.job.take().unwrap().join().unwrap_or_default();
         self.devices = devices;
         self.failed = !success;
-        if let Some(percent) = self.pending_volume.take() {
-            self.set_volume(percent);
+        // A completed worker carries an older snapshot. Keep both thumbs
+        // at their requested positions until the final writes finish.
+        for change in &self.pending_audio {
+            if let Change::Volume { mic, percent } = *change {
+                if let Some(level) = self.devices.audio_mut(mic) {
+                    level.volume = percent;
+                }
+            }
+        }
+        if let Some(change) = self.pending_audio.pop_front() {
+            self.start_job(change, None);
         }
         self.selected = self.selected.min(self.rows().len().saturating_sub(1));
         true
@@ -482,14 +517,32 @@ mod tests {
         panel.set_volume(40);
         panel.adjust_volume(true);
         panel.adjust_volume(true);
-        assert_eq!(panel.pending_volume, Some(50));
+        assert_eq!(
+            panel.pending_audio.back(),
+            Some(&Change::Volume {
+                mic: false,
+                percent: 50
+            })
+        );
         assert_eq!(panel.devices.speaker.as_ref().unwrap().volume, 50);
         assert_eq!(panel.status(true), "Connected");
         panel.set_volume(200);
-        assert_eq!(panel.pending_volume, Some(100));
+        assert_eq!(
+            panel.pending_audio.back(),
+            Some(&Change::Volume {
+                mic: false,
+                percent: 100
+            })
+        );
         panel.set_volume(0);
         panel.adjust_volume(false);
-        assert_eq!(panel.pending_volume, Some(0));
+        assert_eq!(
+            panel.pending_audio.back(),
+            Some(&Change::Volume {
+                mic: false,
+                percent: 0
+            })
+        );
     }
 
     #[test]
