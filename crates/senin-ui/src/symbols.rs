@@ -254,6 +254,14 @@ impl Canvas<'_> {
                 p.move_to(2.0, 10.0);
                 p.line_to(22.0, 10.0);
             }
+            "activity" => {
+                p.move_to(2., 12.);
+                p.line_to(6., 12.);
+                p.line_to(9., 4.);
+                p.line_to(14., 20.);
+                p.line_to(17., 12.);
+                p.line_to(22., 12.);
+            }
             "sliders" => {
                 p.move_to(3.0, 7.0);
                 p.line_to(7.0, 7.0);
