@@ -48,7 +48,11 @@ fn paint_frame(canvas: &mut Canvas<'_>, area: Area, frame: &Pixmap) {
 impl Media {
     pub(super) fn toolbar_left(&self, width: f32) -> f32 {
         let count = if self.source.as_ref().is_some_and(|s| s.still) {
-            6
+            if width < 450. {
+                5
+            } else {
+                6
+            }
         } else {
             2
         };
@@ -84,6 +88,12 @@ impl Media {
             (Action::Fit, "fit"),
             (Action::Expand, "expand"),
         ] {
+            if matches!(action, Action::Expand)
+                && l.w < 450.
+                && self.source.as_ref().is_some_and(|s| s.still)
+            {
+                continue;
+            }
             if matches!(action, Action::Rotate | Action::Zoom(_) | Action::Fit)
                 && self.source.as_ref().is_none_or(|s| !s.still)
             {
@@ -93,6 +103,13 @@ impl Media {
                 Area::new(l.open.x + 34. * items.len() as f32, 6., 32., 32.),
                 action,
                 name,
+            ));
+        }
+        if self.photo_area().is_some() && self.decoded.is_some() && self.error.is_none() {
+            items.push((
+                Area::new(12., l.h - FOOTER + 36., 68., 24.),
+                Action::Zoom(0),
+                "",
             ));
         }
         if !self.video() && !self.gallery.is_empty() && !self.loading {
@@ -224,7 +241,7 @@ impl Media {
                     canvas.outline_alpha(a.inset(-3.), 9., TEAL, 255);
                     canvas.outline_alpha(a.inset(-4.), 10., TEAL, 255);
                 }
-            } else {
+            } else if !icon.is_empty() {
                 canvas.icon(a.x + 16., a.y + 16., 17., icon, MUTED);
             }
         }
@@ -246,16 +263,18 @@ impl Media {
     fn chrome(&self, canvas: &mut Canvas<'_>, layout: &Layout) {
         canvas.fill(Area::new(0.0, 0.0, layout.w, layout.h), 0.0, BAR);
         canvas.fill(layout.stage, 0.0, BG);
-        canvas.text(
-            Area::new(45., 0., 60., HEADER),
-            "Media",
-            13.5,
-            TEXT,
-            true,
-            false,
-        );
+        if layout.open.x >= 105. {
+            canvas.text(
+                Area::new(45., 0., 60., HEADER),
+                "Media",
+                13.5,
+                TEXT,
+                true,
+                false,
+            );
+        }
         canvas.fill(Area::new(layout.w - 126., 14., 1., 17.), 0., 0x404143);
-        if let Some(source) = &self.source {
+        if let Some(source) = self.source.as_ref().filter(|_| layout.open.x > 165.) {
             canvas.fill(Area::new(108., 14., 1., 17.), 0., 0x404143);
             canvas.text(
                 Area::new(121., 0., layout.open.x - 126., HEADER),

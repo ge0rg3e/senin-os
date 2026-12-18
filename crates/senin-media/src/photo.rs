@@ -142,7 +142,8 @@ impl View {
             3 => Transform::from_row(0., -image.h / w, image.w / h, 0., x, b),
             _ => Transform::from_row(image.w / w, 0., 0., image.h / h, x, y),
         };
-        let quality = if image.w == if self.rotation % 2 == 1 { h } else { w } {
+        let native = self.dimensions((frame.width(), frame.height()));
+        let quality = if (image.w, image.h) == native {
             FilterQuality::Nearest
         } else {
             FilterQuality::Bilinear
