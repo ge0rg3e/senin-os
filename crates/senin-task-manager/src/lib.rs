@@ -15,6 +15,7 @@ pub const COLORS: [u32; 5] = [0xf7bd65, 0x71d8bf, 0xb59afa, 0x81b9ff, 0x78d1ec];
 pub struct Resource {
     pub model: String,
     pub usage: Value,
+    pub throughput: Value,
     pub temperature: Value,
     pub stats: Vec<(&'static str, String)>,
     pub capacity: Option<(&'static str, f64, f64)>,
@@ -312,10 +313,11 @@ fn network(r: &mut Resource, last: &mut Counters, dt: f64) {
     })();
     let (rx, tx) = rates(last, counts, dt);
     if let (Some(a), Some(b)) = (rx, tx) {
+        r.throughput = Some(a.max(b));
         r.usage = speed.and_then(|s| ratio(a.max(b) * 8., s * 1e6));
     }
     let rate = |n: Value| n.map_or("—".into(), |v| bytes(v) + "/s");
-    r.short = rate(rx);
+    r.short = rate(r.throughput);
     r.stats = vec![
         ("Download", rate(rx)),
         ("Upload", rate(tx)),

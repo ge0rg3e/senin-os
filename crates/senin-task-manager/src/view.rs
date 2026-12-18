@@ -244,7 +244,7 @@ fn chart(c: &mut Canvas, a: A, values: impl Iterator<Item = Value>, tone: u32, g
     for (i, value) in samples.iter().enumerate() {
         if let Some(v) = value {
             let x = a.x + 1. + i as f32 * step;
-            let y = a.y + 1. + (a.h - 2.) * (1. - (*v as f32 / 100.).clamp(0., 100.));
+            let y = a.y + 1. + (a.h - 2.) * (1. - (*v as f32 / 100.).clamp(0., 1.));
             if let Some(&(px, py)) = line.last() {
                 let mut p = tiny_skia::PathBuilder::new();
                 p.move_to(px, py);
@@ -290,6 +290,23 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     } else {
         COLORS
     };
+    // A virtual link may expose byte counters without a negotiated speed.
+    let throughput = snap.resources[4].usage.is_none() && snap.resources[4].throughput.is_some();
+    let peak = app
+        .snapshots
+        .iter()
+        .filter_map(|s| s.resources[4].throughput)
+        .fold(1000., f64::max);
+    let series = |i: usize| {
+        app.snapshots.iter().map(move |s| {
+            let r = &s.resources[i];
+            if i == 4 && throughput {
+                r.throughput.map(|n| 100. * n / peak)
+            } else {
+                r.usage
+            }
+        })
+    };
     let step = ((h - 106.) / 5.).min(82.);
     c.fill(A::new(0., 56., side, h - 92.), 0., SIDE);
     for (i, r) in snap.resources.iter().enumerate() {
@@ -308,7 +325,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         chart(
             c,
             A::new(a.x + 10., yy - 18., chart_w, 36.),
-            app.snapshots.iter().map(|s| s.resources[i].usage),
+            series(i),
             colors[i],
             false,
         );
@@ -342,6 +359,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     let x = side + 22.;
     let width = w - x - 24.;
     let tone = colors[k];
+    let use_rate = k == 4 && throughput;
     label(
         c,
         A::new(x, 65., width - 95., 29.),
@@ -359,9 +377,13 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         false,
     );
     c.text(
-        A::new(w - 113., 68., 94., 40.),
-        &show(r.usage, "%"),
-        29.,
+        A::new(w - 179., 68., 160., 40.),
+        &if use_rate {
+            r.short.clone()
+        } else {
+            show(r.usage, "%")
+        },
+        if use_rate { 21. } else { 29. },
         tone,
         false,
         true,
@@ -376,29 +398,33 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         0.
     };
     let stats_y = bottom - core_h - 62.;
-    let a = A::new(x, 135., width - 37., (stats_y - 170.).max(40.));
-    chart(
-        c,
-        a,
-        app.snapshots.iter().map(|s| s.resources[k].usage),
-        tone,
-        true,
-    );
+    let axis = if use_rate { 81. } else { 37. };
+    let a = A::new(x, 135., width - axis, (stats_y - 170.).max(40.));
+    chart(c, a, series(k), tone, true);
     for i in 0..3 {
         label(
             c,
-            A::new(a.x + a.w + 6., a.y + a.h * i as f32 / 2. - 9., 34., 18.),
-            ["100%", "50%", "0%"][i],
+            A::new(
+                a.x + a.w + 6.,
+                a.y + a.h * i as f32 / 2. - 9.,
+                axis - 3.,
+                18.,
+            ),
+            &if use_rate {
+                bytes(peak * (2 - i) as f64 / 2.) + "/s"
+            } else {
+                ["100%", "50%", "0%"][i].into()
+            },
             10.,
             MUTED,
             false,
         );
     }
-    if r.usage.is_none() {
+    if r.usage.is_none() && !use_rate {
         let msg = if app.snapshots.len() < 2 && k == 0 {
             "Collecting usage…"
         } else if k == 4 {
-            "Link speed unavailable"
+            "Waiting for network traffic data"
         } else {
             "Usage unavailable from driver"
         };
