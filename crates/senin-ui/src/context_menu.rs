@@ -43,6 +43,34 @@ impl<A: Copy> ContextMenu<A> {
         }
     }
 
+    pub fn map_actions<B: Copy>(self, map: impl Fn(A) -> B) -> ContextMenu<B> {
+        ContextMenu {
+            items: self
+                .items
+                .into_iter()
+                .map(|item| MenuItem {
+                    action: map(item.action),
+                    label: item.label,
+                    icon: item.icon,
+                    shortcut: item.shortcut,
+                    enabled: item.enabled,
+                    starts_group: item.starts_group,
+                })
+                .collect(),
+            selected: self.selected,
+            first: self.first,
+            anchor: self.anchor,
+        }
+    }
+
+    pub fn push(&mut self, item: MenuItem<A>) {
+        self.items.push(item);
+    }
+
+    pub fn selected_action(&self) -> Option<A> {
+        self.items.get(self.selected?).map(|i| i.action)
+    }
+
     pub fn bounds(&self, viewport: Area) -> Area {
         let w = WIDTH.min(viewport.w);
         let h = (PAD * 2.0
