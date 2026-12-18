@@ -1,4 +1,5 @@
 use super::devices::{Change, Devices};
+use super::mixer::Mixer;
 use senin_display::{Key, NamedKey};
 use std::thread::{self, JoinHandle};
 use zeroize::Zeroizing;
@@ -10,6 +11,7 @@ pub(crate) struct Quick {
     pub lock_requested: bool,
     session: bool,
     pub(super) devices: Devices,
+    pub(super) mixer: Mixer,
     job: Option<JoinHandle<(Devices, bool)>>,
     failed: bool,
     pending_audio: std::collections::VecDeque<Change>,
@@ -47,6 +49,7 @@ impl Quick {
             lock_requested: false,
             session,
             devices: Devices::default(),
+            mixer: Mixer::default(),
             job: None,
             failed: false,
             pending_audio: Default::default(),
@@ -198,8 +201,14 @@ impl Quick {
     }
 
     pub fn poll(&mut self) -> bool {
+        let changed = self
+            .mixer
+            .poll(self.open && self.session && self.prompt.is_none());
+        if changed {
+            self.selected = self.selected.min(self.rows().len().saturating_sub(1));
+        }
         if !self.job.as_ref().is_some_and(JoinHandle::is_finished) {
-            return false;
+            return changed;
         }
         let (devices, success) = self.job.take().unwrap().join().unwrap_or_default();
         self.devices = devices;

@@ -1,4 +1,5 @@
 mod devices;
+mod mixer;
 use super::{Action, Control, Image, Point, Rectangle, Shell, Size, INSET};
 pub(crate) use devices::Change;
 mod model;
