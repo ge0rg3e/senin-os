@@ -79,6 +79,11 @@ impl Mark {
     }
 
     pub fn draw(self, target: &mut PixmapMut<'_>, x: f32, y: f32, size: f32) {
+        // The fine lines in the 64px artwork are thinner than a pixel here.
+        if (20.0..=26.0).contains(&size) && matches!(self, Self::Terminal | Self::TaskManager) {
+            self.draw_compact(target, x, y, size);
+            return;
+        }
         let icon = if size <= 32. {
             self.small()
         } else {
@@ -94,6 +99,82 @@ impl Mark {
                 ..Default::default()
             },
             Transform::from_scale(scale, scale).post_translate(x, y),
+            None,
+        );
+    }
+}
+
+impl Mark {
+    fn draw_compact(self, target: &mut PixmapMut<'_>, x: f32, y: f32, size: f32) {
+        use tiny_skia::{
+            Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, PathBuilder,
+            Point, SpreadMode, Stroke,
+        };
+        let terminal = matches!(self, Self::Terminal);
+        let transform =
+            Transform::from_scale(size / 24., size / 24.).post_translate(x.round(), y.round());
+        let (top, bottom, edge) = if terminal {
+            ((56, 56, 58), (35, 35, 37), 0xb9b9ba)
+        } else {
+            ((6, 220, 232), (0, 103, 163), 0x78edfb)
+        };
+        let face = crate::rounded_path(crate::Area::new(1.5, 1.5, 21., 21.), 5.).unwrap();
+        let gradient = LinearGradient::new(
+            Point::from_xy(0., 1.),
+            Point::from_xy(0., 23.),
+            vec![
+                GradientStop::new(0., Color::from_rgba8(top.0, top.1, top.2, 255)),
+                GradientStop::new(1., Color::from_rgba8(bottom.0, bottom.1, bottom.2, 255)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        )
+        .unwrap();
+        target.fill_path(
+            &face,
+            &Paint {
+                shader: gradient,
+                ..Paint::default()
+            },
+            FillRule::Winding,
+            transform,
+            None,
+        );
+        let mut stroke = Stroke {
+            width: if terminal { 1.2 } else { 0.65 },
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        target.stroke_path(
+            &face,
+            &crate::paint_alpha(edge, if terminal { 255 } else { 150 }),
+            &stroke,
+            transform,
+            None,
+        );
+        let mut symbol = PathBuilder::new();
+        if terminal {
+            symbol.move_to(6., 7.);
+            symbol.line_to(10., 10.);
+            symbol.line_to(6., 13.);
+            symbol.move_to(12., 14.5);
+            symbol.line_to(17., 14.5);
+        } else {
+            symbol.move_to(4., 14.5);
+            symbol.line_to(7., 14.5);
+            symbol.line_to(10., 7.);
+            symbol.line_to(13.5, 16.);
+            symbol.line_to(16., 11.);
+            symbol.line_to(18., 14.5);
+            symbol.line_to(20., 14.5);
+        }
+        stroke.width = 1.55;
+        target.stroke_path(
+            &symbol.finish().unwrap(),
+            &crate::paint(0xffffff),
+            &stroke,
+            transform,
             None,
         );
     }
