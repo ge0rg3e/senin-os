@@ -133,32 +133,32 @@ def test_taskbar(runtime):
         run("xdotool", "type", "settings")
         run("xdotool", "key", "Return")
         w, h, _ = capture(window)
-        x, y = (w-707)*3//5, (h-48-527)//3
+        x, y = (w-707)*3//5, (h-44-527)//3
         until(lambda: capture(window)[2][(y+250)*w+x+480] == 0x1C1D1F, "Settings")
-        mouse(window, x+556, y+211, "click", "1")
+        mouse(window, x+564, y+199, "click", "1")
         path = runtime / ".config/senin/appearance.conf"
         until(lambda: path.exists() and "accent=1" in path.read_text(), "accent preference")
         run("xdotool", "key", "super+ctrl+Left")
         until(lambda: capture(window)[2][(h//2+12)*w+w//2-57] == 0x76D4B8, "green desktop indicator")
-        mouse(window, x+651, y+346, "click", "1")
+        mouse(window, x+658, y+334, "click", "1")
         until(lambda: "large_text=1" in path.read_text(), "larger labels")
-        mouse(window, x+558, y+301, "click", "1")
+        mouse(window, x+565, y+289, "click", "1")
         until(lambda: "compact=1" in path.read_text(), "compact spacing")
-        mouse(window, x+664, y+436, "click", "1")
+        mouse(window, x+671, y+424, "click", "1")
         until(lambda: "disable_shadows=1" in path.read_text(), "disable shadows")
         mouse(window, 20, 20)
         assert capture(window)[2][(h-15)*w+90] == 0x151618, "fixed taskbar"
         run("xdotool", "key", "ctrl+f")
         run("xdotool", "type", "regional")
         run("xdotool", "key", "Return")
-        mouse(window, x+650, y+234, "click", "1")
+        mouse(window, x+657, y+222, "click", "1")
         until(lambda: "date_format=1" in path.read_text(), "Romanian date format")
-        mouse(window, x+650, y+120, "click", "1")
+        mouse(window, x+657, y+110, "click", "1")
         until(lambda: "clock_24_hour=false" in path.read_text(), "12-hour taskbar clock")
         run("xdotool", "key", "ctrl+f")
         run("xdotool", "type", "shortcuts")
         run("xdotool", "key", "Return")
-        mouse(window, x+651,y+178,"click","1")
+        mouse(window, x+658,y+166,"click","1")
         run("xdotool", "key", "Down", "Return")
         until(lambda: "shortcut_notifications=1" in path.read_text(), "shortcut saved")
         baseline = capture(window)[2][(h-92)*w+w-60]
@@ -172,8 +172,8 @@ def test_taskbar(runtime):
             run("xdotool", "key", "Return")
             def badge_visible():
                 pixels = capture(window)[2]
-                return any(0x76D4B8 in pixels[row*w+x+236:row*w+x+276]
-                           for row in range(y+112, y+152))
+                return any(0x76D4B8 in pixels[row*w+x+229:row*w+x+269]
+                           for row in range(y+100, y+140))
             until(badge_visible, query)
         mouse(window, x+679, y+22, "click", "1")
         until(lambda: capture(window)[2][(y+250)*w+x+480] != 0x1C1D1F, "Settings closed")
