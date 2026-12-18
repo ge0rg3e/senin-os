@@ -783,9 +783,9 @@ impl Files {
         self.paint(&mut view, width, height);
         self.sidebar_scroll = self.paint_sidebar(&mut view, sidebar(width), height);
         let compact = self.settings.get(senin_display::Setting::Compact) != 0;
-        let content_top = if compact { 102. } else { 116. };
+        let content_top = HEADER_HEIGHT + 40. + if compact { 2. } else { 8. };
         let side = sidebar(width);
-        let content = width - side - 59.0;
+        let content = width - side - 24.0;
         self.columns = if self.list_view {
             1
         } else {
@@ -829,7 +829,7 @@ impl Files {
             .take(visible)
             .enumerate()
         {
-            let x = side + 18.0 + (cell % self.columns) as f32 * tile_width;
+            let x = side + 12.0 + (cell % self.columns) as f32 * tile_width;
             let y = content_top + (cell / self.columns) as f32 * tile_height;
             let tile = Area::new(x, y, tile_width - 15.0, tile_height - 10.0);
             let selected = self.selected == Some(index);
@@ -1067,24 +1067,25 @@ impl Files {
             c.icon(plus + 15., HEADER_HEIGHT / 2., 16., "plus", MUTED);
             view.targets.push((a, Action::NewTab));
         }
-        let end = w - 18.;
+        let end = w - 12.;
+        let middle = HEADER_HEIGHT + 20.;
         for (x, name, action, on, enabled) in [
             (
-                side + 18.,
+                side + 12.,
                 "left",
                 Action::Back,
                 false,
                 self.history_index > 0,
             ),
             (
-                side + 50.,
+                side + 44.,
                 "right",
                 Action::Forward,
                 false,
                 self.history_index + 1 < self.history.len(),
             ),
             (
-                side + 82.,
+                side + 76.,
                 "up",
                 Action::Up,
                 false,
@@ -1105,13 +1106,13 @@ impl Files {
                 !self.list_view,
             ),
         ] {
-            let a = Area::new(x, 63., 30., 30.);
+            let a = Area::new(x, middle - 15., 30., 30.);
             if on || enabled && a.contains(self.pointer) {
                 c.fill(a, 9., HOVER);
             }
             c.icon(
                 x + 15.,
-                78.,
+                middle,
                 16.,
                 name,
                 if on {
@@ -1127,8 +1128,8 @@ impl Files {
             }
         }
         let sw = (w - side - 360.).clamp(31., 148.);
-        let search = Area::new(end - 70. - sw, 62., sw, 31.);
-        let path = Area::new(side + 120., 62., search.x - side - 128., 31.);
+        let search = Area::new(end - 70. - sw, middle - 15., sw, 30.);
+        let path = Area::new(side + 114., middle - 15., search.x - side - 122., 30.);
         for (a, action, symbol) in [
             (
                 path,
@@ -1152,14 +1153,14 @@ impl Files {
                 if value.is_some() { TEAL } else { 0xffffff },
                 if value.is_some() { 200 } else { 20 },
             );
-            c.icon(a.x + 18., 78., 16., symbol, MUTED);
+            c.icon(a.x + 18., middle, 16., symbol, MUTED);
             let label = if matches!(action, Action::Search) {
                 format!("Search {title}")
             } else {
                 if value.is_none() {
                     let end = a.x + 35. + c.label_width(title, 12.5);
                     if end + 24. < a.x + a.w {
-                        c.icon(end + 14., 78., 13., "right", MUTED);
+                        c.icon(end + 14., middle, 13., "right", MUTED);
                     }
                 }
                 title.to_string()
@@ -1195,7 +1196,7 @@ impl Files {
             }
         }
         c.text(
-            Area::new(side + 21., h - 32., w - side - 40., 32.),
+            Area::new(side + 12., h - 32., w - side - 24., 32.),
             &status,
             12.,
             MUTED,
@@ -1249,23 +1250,23 @@ impl Files {
                 self.showing_trash(),
             ));
         }
-        let limit = ((h - 70.) / 34.).max(1.) as usize;
+        let limit = ((h - HEADER_HEIGHT - 16.) / 30.).max(1.) as usize;
         let offset = self.sidebar_scroll.min(rows.len().saturating_sub(limit));
         let c = &mut view.canvas;
-        let mut y = 54.;
+        let mut y = HEADER_HEIGHT;
         for (name, icon, action, active) in rows.into_iter().skip(offset).take(limit) {
             if name == "Devices" {
                 c.fill(Area::new(19., y + 10., side - 38., 1.), 0., 0x343537);
                 y += 15.;
             }
-            let a = Area::new(11., y, side - 21., 32.);
+            let a = Area::new(8., y, side - 16., 28.);
             if let Some(action) = action {
                 if active || a.contains(self.pointer) {
                     c.fill(a, 9., if active { SELECT } else { HOVER });
                 }
-                c.icon(30., y + 16., 16., icon, if active { TEAL } else { MUTED });
+                c.icon(24., y + 14., 16., icon, if active { TEAL } else { MUTED });
                 c.text(
-                    Area::new(49., y, side - 60., 32.),
+                    Area::new(41., y, side - 50., 28.),
                     &name,
                     12.5,
                     if active { TEAL } else { TEXT },
@@ -1275,7 +1276,7 @@ impl Files {
                 view.targets.push((a, action));
             } else {
                 c.text(
-                    Area::new(23., y, side - 35., 32.),
+                    Area::new(18., y, side - 28., 28.),
                     &name,
                     12.,
                     MUTED,
@@ -1283,7 +1284,7 @@ impl Files {
                     false,
                 );
             }
-            y += 34.;
+            y += 30.;
         }
         offset
     }
