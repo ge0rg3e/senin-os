@@ -97,6 +97,57 @@ impl Default for App {
     }
 }
 impl App {
+    fn has_gpu(&self) -> bool {
+        self.snapshots.back().is_some_and(|s| {
+            let gpu = &s.resources[1];
+            gpu.usage.is_some() || gpu.capacity.is_some() || gpu.temperature.is_some()
+        })
+    }
+
+    fn devices(&self) -> &'static [usize] {
+        if self.has_gpu() {
+            &[0, 1, 2, 3, 4]
+        } else {
+            &[0, 2, 3, 4]
+        }
+    }
+
+    fn process_columns(&self, width: f32) -> &'static [usize] {
+        if width < 670. {
+            &[0, 1, 2, 3]
+        } else if !self.has_gpu() {
+            &[0, 1, 2, 3, 6]
+        } else if width < 785. {
+            &[0, 1, 2, 3, 4, 6]
+        } else {
+            &[0, 1, 2, 3, 4, 5, 6]
+        }
+    }
+
+    fn sample(&mut self, snapshot: Snapshot, tasks: Vec<Task>) {
+        self.snapshots.push_back(snapshot);
+        if self.snapshots.len() > 60 {
+            self.snapshots.pop_front();
+        }
+        let mut resort = !tasks.is_empty();
+        if !self.has_gpu() {
+            if self.device == 1 {
+                self.device = 0;
+            }
+            if matches!(self.sort, 4 | 5) {
+                self.sort = 2;
+                self.desc = true;
+                resort = true;
+            }
+        }
+        if !tasks.is_empty() {
+            self.tasks = tasks;
+        }
+        if resort {
+            self.sorted();
+        }
+    }
+
     fn sorted(&mut self) {
         let q = self.query.to_lowercase();
         self.order = self
@@ -272,8 +323,17 @@ impl App {
             }
         } else {
             match key {
-                Key::Named(K::Up) => self.activate(Hit::Device(self.device.saturating_sub(1))),
-                Key::Named(K::Down) => self.activate(Hit::Device((self.device + 1).min(4))),
+                Key::Named(K::Up | K::Down) => {
+                    let devices = self.devices();
+                    let row = devices
+                        .iter()
+                        .position(|&id| id == self.device)
+                        .unwrap_or(0);
+                    let delta = if key == Key::Named(K::Up) { -1 } else { 1 };
+                    if let Some(&next) = devices.get(row.saturating_add_signed(delta)) {
+                        self.activate(Hit::Device(next));
+                    }
+                }
                 Key::Text(' ') => self.activate(Hit::Pause),
                 _ => {}
             }
@@ -437,14 +497,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Message::Sample(s, tasks) => {
                     pending = false;
                     if !app.paused || app.snapshots.is_empty() {
-                        if !tasks.is_empty() {
-                            app.tasks = tasks;
-                            app.sorted();
-                        }
-                        app.snapshots.push_back(*s);
-                        if app.snapshots.len() > 60 {
-                            app.snapshots.pop_front();
-                        }
+                        app.sample(*s, tasks);
                         dirty = true;
                     }
                 }
@@ -456,4 +509,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_gpu_is_skipped_in_both_tabs() {
+        let mut app = App::default();
+        let mut vm = Snapshot::default();
+        vm.resources[1].model = "virtio_gpu".into();
+        app.sample(vm, vec![]);
+        assert_eq!(app.devices(), &[0, 2, 3, 4]);
+        for w in [700., 1024.] {
+            assert_eq!(app.process_columns(w), &[0, 1, 2, 3, 6]);
+        }
+        app.key(Key::Named(K::Down), false);
+        assert_eq!(app.device, 2);
+        app.key(Key::Named(K::Up), false);
+        assert_eq!(app.device, 0);
+    }
+
+    #[test]
+    fn idle_gpu_is_visible_and_disconnect_resets_selection_and_sort() {
+        let mut app = App::default();
+        let mut idle = Snapshot::default();
+        idle.resources[1].usage = Some(0.);
+        app.sample(idle, vec![]);
+        app.key(Key::Named(K::Down), false);
+        assert_eq!(app.device, 1);
+        assert_eq!(app.process_columns(1024.), &[0, 1, 2, 3, 4, 5, 6]);
+        app.activate(Hit::Column(5));
+        assert_eq!(app.sort, 5);
+        app.sample(Snapshot::default(), vec![]);
+        assert_eq!((app.device, app.sort, app.desc), (0, 2, true));
+    }
 }

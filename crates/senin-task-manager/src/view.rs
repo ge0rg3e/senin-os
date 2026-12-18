@@ -311,10 +311,12 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
             }
         })
     };
-    let step = ((h - 106.) / 5.).min(82.);
+    let devices = app.devices();
+    let step = ((h - 106.) / devices.len() as f32).min(82.);
     c.fill(A::new(0., 56., side, h - 92.), 0., SIDE);
-    for (i, r) in snap.resources.iter().enumerate() {
-        let a = A::new(10., 66. + step * i as f32, side - 20., step - 4.);
+    for (row, &i) in devices.iter().enumerate() {
+        let r = &snap.resources[i];
+        let a = A::new(10., 66. + step * row as f32, side - 20., step - 4.);
         let target = Hit::Device(i);
         app.hits.push((a, target));
         if app.device == i {
@@ -621,13 +623,7 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         true,
         true,
     );
-    let cols = if w < 670. {
-        vec![0, 1, 2, 3]
-    } else if w < 785. {
-        vec![0, 1, 2, 3, 4, 6]
-    } else {
-        (0..7).collect()
-    };
+    let cols = app.process_columns(w);
     let names = ["Name", "PID", "CPU", "Memory", "GPU", "VRAM", "Disk"];
     let first = (w * 0.265).max(130.);
     let cell = (w - 36. - first) / (cols.len() - 1) as f32;

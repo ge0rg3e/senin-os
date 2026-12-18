@@ -9,7 +9,7 @@ Open **Task Manager** from Start. On the X11 desktop, **Ctrl+Shift+Esc** opens i
 - **Storage** shows space on the root filesystem available to ordinary users and the backing device's read and write rates when accessible. Sizes use decimal units.
 - **GPU** selects one DRM adapter, favoring devices with utilization and memory counters. NVIDIA cards can also supply readings through the installed `/usr/bin/nvidia-smi`. Process GPU usage shows the busiest reported DRM engine. Individual processes may lack accessible counters.
 - **Network** shows the busier direction on the active interface, preferring the default IPv4 route. The chart uses bytes per second when link speed is unknown.
-- A dash means no reading. Drivers, hardware sensors and access permissions determine which metrics are available. QEMU reports guest resources. Virtio graphics may expose neither GPU utilization nor VRAM.
+- A dash means no reading. Drivers, hardware sensors and access permissions determine which metrics are available. QEMU reports guest resources. Task Manager hides the GPU page and GPU and VRAM columns when no utilization, memory or temperature readings are available. An idle GPU reporting 0% remains visible.
 
 ## Processes
 
