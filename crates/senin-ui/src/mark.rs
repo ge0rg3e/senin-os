@@ -79,6 +79,10 @@ impl Mark {
     }
 
     pub fn draw(self, target: &mut PixmapMut<'_>, x: f32, y: f32, size: f32) {
+        if matches!(self, Self::Settings) && (20.0..=32.0).contains(&size) {
+            draw_settings(target, x, y, size);
+            return;
+        }
         // The fine lines in the 64px artwork are thinner than a pixel here.
         if (20.0..=26.0).contains(&size) && matches!(self, Self::Terminal | Self::TaskManager) {
             self.draw_compact(target, x, y, size);
@@ -177,5 +181,30 @@ impl Mark {
             transform,
             None,
         );
+    }
+}
+
+fn draw_settings(target: &mut PixmapMut<'_>, x: f32, y: f32, size: f32) {
+    use tiny_skia::{FillRule, LineCap, PathBuilder, Stroke};
+    let t = Transform::from_scale(size / 24., size / 24.).post_translate(x.round(), y.round());
+    let face = PathBuilder::from_circle(12., 12., 11.).unwrap();
+    target.fill_path(&face, &crate::paint(0x696b76), FillRule::Winding, t, None);
+    let mut gear = PathBuilder::new();
+    for i in 0..12 {
+        let (s, c) = (i as f32 * std::f32::consts::TAU / 12.).sin_cos();
+        gear.move_to(12. + c * 6.5, 12. + s * 6.5);
+        gear.line_to(12. + c * 8., 12. + s * 8.);
+    }
+    let ink = crate::paint(0xf6f7fb);
+    let mut stroke = Stroke {
+        width: 1.8,
+        line_cap: LineCap::Round,
+        ..Stroke::default()
+    };
+    target.stroke_path(&gear.finish().unwrap(), &ink, &stroke, t, None);
+    for radius in [6.4, 2.45] {
+        let circle = PathBuilder::from_circle(12., 12., radius).unwrap();
+        stroke.width = 1.6;
+        target.stroke_path(&circle, &ink, &stroke, t, None);
     }
 }
