@@ -5,6 +5,8 @@ use tiny_skia::{
 };
 mod context_menu;
 mod mark;
+mod picker;
+pub use picker::{FilePicker, Pick, Selection};
 mod symbols;
 mod window;
 pub use context_menu::{ContextMenu, MenuInput, MenuItem};
