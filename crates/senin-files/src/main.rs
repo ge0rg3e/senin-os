@@ -1,4 +1,6 @@
 mod disk;
+mod picker;
+use picker::{Mode, Picker};
 mod volumes;
 
 use std::{
@@ -49,6 +51,10 @@ enum Message {
 
 #[derive(Clone)]
 enum Action {
+    Choose,
+    EditSaveName,
+    Filter,
+    CancelPicker,
     Open(PathBuf),
     Back,
     Forward,
@@ -95,6 +101,7 @@ impl Input {
 }
 
 struct Files {
+    picker: Picker,
     finished: bool,
     settings: senin_display::Settings,
     home: PathBuf,
@@ -194,6 +201,7 @@ impl Files {
             }
         });
         Self {
+            picker: Picker::default(),
             finished: false,
             settings: Default::default(),
             tabs: vec![(vec![], 0)],
@@ -273,6 +281,21 @@ impl Files {
     }
 
     fn open_file(&mut self, path: PathBuf) {
+        if self.picker.active() {
+            if self.picker.mode == Mode::Save {
+                self.picker.name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                self.choose();
+            } else if path.is_absolute() && self.picker.accepts(&path) && path.is_file() {
+                self.accept(vec![path]);
+            } else {
+                self.status = Some("Choose a supported file".into());
+            }
+            return;
+        }
         if media_file(&path) {
             self.launch_app("senin-media", "Media", &path);
         } else {
@@ -293,6 +316,18 @@ impl Files {
 
     fn step(&mut self, action: Action) {
         match action {
+            Action::Choose => self.choose(),
+            Action::EditSaveName => {
+                self.picker.editing = true;
+                self.picker.replace = true;
+                self.input = None;
+            }
+            Action::Filter => {
+                self.picker.filter = !self.picker.filter;
+                self.selected = None;
+                self.request(self.directory().clone(), Visit::Refresh);
+            }
+            Action::CancelPicker => self.finished = true,
             Action::Tab(i) | Action::CloseTab(i) if i >= self.tabs.len() => (),
             Action::NewTab => {
                 self.tabs.push((vec![self.home.clone()], 0));
@@ -365,6 +400,10 @@ impl Files {
                     previous == index && when.elapsed() < Duration::from_millis(380)
                 });
                 self.last_click = (!double).then(|| (index, Instant::now()));
+                if self.picker.active() {
+                    self.pick_entry(index, double);
+                    return;
+                }
                 if double {
                     self.open_entry(index);
                 }
@@ -417,7 +456,11 @@ impl Files {
                 } else {
                     self.directory().join(path)
                 };
-                self.show(path);
+                if self.picker.active() && path.is_file() {
+                    self.open_file(path);
+                } else {
+                    self.show(path);
+                }
             }
             Some(input @ Input::Name { .. }) => {
                 let Input::Name {
@@ -514,7 +557,18 @@ impl Files {
             return;
         }
 
+        if self.picker.active() && self.picker_key(key, mods) {
+            return;
+        }
+        if self.picker.active() && matches!(key, Key::Named(NamedKey::Escape)) {
+            self.finished = true;
+            return;
+        }
         if let Some(command) = senin_files::shortcut(key, mods) {
+            if self.picker.active() && !matches!(command, FileCommand::Open | FileCommand::Refresh)
+            {
+                return;
+            }
             let target = self
                 .selected
                 .and_then(|index| self.entries.get(index))
@@ -805,7 +859,8 @@ impl Files {
         } else {
             109.
         };
-        self.visible_rows = ((height - content_top - 37.0) / tile_height)
+        let footer = if self.picker.active() { 52. } else { 37. };
+        self.visible_rows = ((height - content_top - footer) / tile_height)
             .floor()
             .max(1.0) as usize;
         let rows = self.entries.len().div_ceil(self.columns);
@@ -832,7 +887,11 @@ impl Files {
             let x = side + 12.0 + (cell % self.columns) as f32 * tile_width;
             let y = content_top + (cell / self.columns) as f32 * tile_height;
             let tile = Area::new(x, y, tile_width - 15.0, tile_height - 10.0);
-            let selected = self.selected == Some(index);
+            let selected = if self.picker.multiple {
+                self.picker.marked.contains(&entry.path)
+            } else {
+                self.selected == Some(index)
+            };
             if selected || tile.contains(self.pointer) {
                 view.canvas
                     .fill(tile, 12.0, if selected { 0x906c39 } else { LINE });
@@ -1025,7 +1084,7 @@ impl Files {
         c.fill(Area::new(side, 0., 1., h), 0., 0x343537);
         c.text(
             Area::new(45., 0., side - 48., HEADER_HEIGHT),
-            "Files",
+            self.picker.title(),
             14.,
             TEXT,
             true,
@@ -1177,6 +1236,10 @@ impl Files {
                 );
             }
             view.targets.push((a, action));
+        }
+        if self.picker.active() {
+            self.paint_picker(view, side, w, h);
+            return;
         }
         c.fill(Area::new(side, h - 33., w - side, 1.), 0., LINE);
         let count = self.entries.len();
@@ -1370,7 +1433,12 @@ impl Files {
                 }
             }
             Message::Directory(request, result) if request.id == self.request_id => match result {
-                Ok(entries) => {
+                Ok(mut entries) => {
+                    if self.picker.active() {
+                        entries.retain(|e| e.folder || self.picker.accepts(&e.path));
+                        self.picker.marked.clear();
+                        self.picker.overwrite = None;
+                    }
                     let selected_path = if matches!(request.visit, Visit::Refresh) {
                         self.selected
                             .and_then(|index| self.entries.get(index))
@@ -1452,6 +1520,11 @@ impl Files {
                     menu.hover(menu.bounds(viewport), self.pointer);
                 }
             }
+            Message::Display(Ok(Event::ContextMenu { .. } | Event::FileDrop { .. }))
+                if self.picker.active() =>
+            {
+                return Ok(false)
+            }
             Message::Display(Ok(Event::ContextMenu { x, y })) => {
                 self.open_menu((x as f32, y as f32))
             }
@@ -1505,6 +1578,11 @@ impl Files {
                 }
                 let hit = self.target_at(self.pointer);
                 if pressed {
+                    if self.picker.active() && !matches!(hit, Some(Action::Choose)) {
+                        self.picker.editing = false;
+                        self.picker.overwrite = None;
+                        self.status = None;
+                    }
                     if let Some((menu, _)) = &self.menu {
                         self.menu_input(
                             menu.click(menu.bounds(self.menu_viewport()), self.pointer),
@@ -1520,7 +1598,7 @@ impl Files {
                     }
                 } else if let Some((path, start)) = self.drag.take() {
                     let moved = (start.0 - self.pointer.0).hypot(start.1 - self.pointer.1) >= 8.0;
-                    if moved && !self.showing_trash() {
+                    if moved && !self.picker.active() && !self.showing_trash() {
                         let destination = match hit {
                             Some(Action::Entry(index)) => self
                                 .entries
@@ -1591,27 +1669,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var_os(DISPLAY_ENV).ok_or("start Senin Files from a Senin desktop session")?;
     let mut args = env::args_os().skip(1);
     let first = args.next();
+    let picker = Picker::parse(first.as_deref(), &mut args);
+    let picking = picker.active();
     let prompt = match first.as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--new-file") => Some(FileCommand::NewFile),
         Some("--new-folder") => Some(FileCommand::NewFolder),
         Some("--rename") => Some(FileCommand::Rename),
         _ => None,
     };
-    let initial_path = if prompt.is_some() { args.next() } else { first }
-        .map(PathBuf::from)
-        .map(|path| {
-            if path.is_absolute() {
-                Ok(path)
-            } else {
-                env::current_dir().map(|cwd| cwd.join(path))
-            }
-        })
-        .transpose()?;
-    let initial_file = initial_path.as_deref().filter(|path| match prompt {
-        Some(FileCommand::Rename) => true,
-        None => !path.is_dir(),
-        _ => false,
-    });
+    let initial_path = if prompt.is_some() || picking {
+        args.next()
+    } else {
+        first
+    }
+    .map(PathBuf::from)
+    .map(|path| {
+        if path.is_absolute() {
+            Ok(path)
+        } else {
+            env::current_dir().map(|cwd| cwd.join(path))
+        }
+    })
+    .transpose()?;
+    let initial_file = initial_path
+        .as_deref()
+        .filter(|_| !picking)
+        .filter(|path| match prompt {
+            Some(FileCommand::Rename) => true,
+            None => !path.is_dir(),
+            _ => false,
+        });
     if let Some(path) = initial_file.filter(|path| prompt.is_none() && media_file(path)) {
         return Err(Command::new(bundled_program("senin-media"))
             .arg(path)
@@ -1636,6 +1723,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or(env::current_dir()?);
     let mut files = Files::new(home, address.into(), updates, Fonts::load()?);
+    files.picker = picker;
     let initial_directory = if let Some(path) = initial_file {
         path.parent()
     } else {
@@ -1685,6 +1773,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if files.finished {
+            use std::io::Write;
+            let mut out = io::stdout().lock();
+            for (i, path) in files.picker.chosen.iter().enumerate() {
+                if i != 0 {
+                    out.write_all(&[0])?;
+                }
+                out.write_all(path.as_os_str().as_encoded_bytes())?;
+            }
             return Ok(());
         }
         speech.update(&mut stream, || files.spoken_focus())?;
