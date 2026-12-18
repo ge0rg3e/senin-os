@@ -211,6 +211,10 @@ impl Decode {
         }
         command.args(["-f", "rawvideo", "pipe:1"]);
         if audio {
+            command.env(
+                "PIPEWIRE_PROPS",
+                "{ application.name = Media node.name = senin-media }",
+            );
             command.args([
                 "-map",
                 "0:a:0",
