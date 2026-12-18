@@ -1304,3 +1304,44 @@ fn desktop_size_round_trips_and_invalid_values_use_the_original_grid() {
     assert_eq!(IconSize::load(&path), IconSize::default());
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn desktop_sizes_keep_artwork_inside_the_correct_hit_target() {
+    for size in IconSize::ALL {
+        let tile = size.tile();
+        let preview = size.preview();
+        let origin = size.origin(GRID_ORIGIN, 7, 5);
+        assert_eq!(origin, GRID_ORIGIN + (tile.w, 2 * tile.h).into());
+        let target = size.entry_bounds(GRID_ORIGIN, 7, 5);
+        let x = (tile.w - preview.w) / 2;
+        assert!(target.contains(origin + (x, 8).into()));
+        assert!(target.contains(origin + (x + preview.w - 1, 7 + preview.h).into()));
+        assert!(target.contains(origin + (tile.w / 2, tile.h - 16).into()));
+        assert!(!target.contains(origin + (tile.w / 2, tile.h).into()));
+    }
+}
+
+#[test]
+fn desktop_size_menu_keeps_active_choice_and_all_rows_at_screen_edge() {
+    let area = Area::new(6., 6., 788., 542.);
+    for size in IconSize::ALL {
+        let menu = size.menu((799., 599.));
+        assert!(
+            matches!(menu.selected_action(), Some(DesktopAction::Resize(active)) if active == size)
+        );
+        let bounds = menu.bounds(area);
+        assert!(bounds.x + bounds.w <= area.x + area.w);
+        assert!(bounds.y + bounds.h <= area.y + area.h);
+        let mut choices = Vec::new();
+        for y in 0..bounds.h as i32 {
+            if let MenuInput::Activate(DesktopAction::Resize(hit)) =
+                menu.click(bounds, (bounds.x + 45., bounds.y + y as f32))
+            {
+                if choices.last() != Some(&hit) {
+                    choices.push(hit);
+                }
+            }
+        }
+        assert_eq!(choices, IconSize::ALL);
+    }
+}
