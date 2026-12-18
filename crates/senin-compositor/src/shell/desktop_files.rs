@@ -39,6 +39,14 @@ impl IconSize {
         [32, 40, 48, 64][self as usize]
     }
 
+    fn load(config: &Path) -> Self {
+        fs::read_to_string(config)
+            .ok()
+            .and_then(|value| value.trim().parse::<i32>().ok())
+            .and_then(|pixels| Self::ALL.into_iter().find(|size| size.pixels() == pixels))
+            .unwrap_or_default()
+    }
+
     fn tile(self) -> Size {
         let w = [92, 100, 108, 132][self as usize];
         (w, self.pixels() + 40).into()
@@ -160,7 +168,10 @@ impl DesktopFiles {
             visible: true,
             selected: Vec::new(),
             selection_box: None,
-            icon_size: IconSize::default(),
+            icon_size: desktop_config("desktop-icon-size")
+                .as_deref()
+                .map(IconSize::load)
+                .unwrap_or_default(),
             positions,
             name: None,
             name_after_create: None,
@@ -651,7 +662,7 @@ impl DesktopFiles {
     }
 
     fn remember_positions(&mut self) {
-        let Some(config) = position_file() else {
+        let Some(config) = desktop_config("desktop-positions") else {
             return;
         };
         let mut data = Vec::new();
@@ -662,14 +673,8 @@ impl DesktopFiles {
                 data.push(0);
             }
         }
-        let temporary = config.with_extension(format!("tmp-{}", std::process::id()));
-        if let Some(parent) = config.parent() {
-            if let Err(error) = fs::create_dir_all(parent)
-                .and_then(|()| fs::write(&temporary, data))
-                .and_then(|()| fs::rename(temporary, config))
-            {
-                self.notify(error.to_string());
-            }
+        if let Err(error) = save_config(&config, &data) {
+            self.notify(error.to_string());
         }
     }
 
@@ -815,16 +820,25 @@ fn menu_viewport(size: Size) -> Area {
     )
 }
 
-fn position_file() -> Option<PathBuf> {
+fn save_config(config: &Path, data: &[u8]) -> io::Result<()> {
+    let temporary = config.with_extension(format!("tmp-{}", std::process::id()));
+    if let Some(parent) = config.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&temporary, data)?;
+    fs::rename(temporary, config)
+}
+
+fn desktop_config(name: &str) -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|config| config.join("senin/desktop-positions"))
+        .map(|config| config.join("senin").join(name))
 }
 
 fn load_positions(directory: &Path) -> BTreeMap<PathBuf, (usize, usize)> {
-    let Some(config) = position_file() else {
+    let Some(config) = desktop_config("desktop-positions") else {
         return BTreeMap::new();
     };
     if !config
@@ -1179,4 +1193,17 @@ fn read_entries(directory: &Path) -> Vec<Entry> {
             .then_with(|| a.path.cmp(&b.path))
     });
     entries
+}
+
+#[test]
+fn desktop_size_round_trips_and_invalid_values_use_the_original_grid() {
+    let path = env::temp_dir().join(format!("senin-icon-size-{}", std::process::id()));
+    assert_eq!(IconSize::load(&path).tile(), (108, 88).into());
+    for size in IconSize::ALL {
+        save_config(&path, size.pixels().to_string().as_bytes()).unwrap();
+        assert_eq!(IconSize::load(&path), size);
+    }
+    save_config(&path, b"99999").unwrap();
+    assert_eq!(IconSize::load(&path), IconSize::default());
+    fs::remove_file(path).unwrap();
 }
