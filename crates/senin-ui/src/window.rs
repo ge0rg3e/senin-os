@@ -115,7 +115,7 @@ impl WindowControls {
         let Some(mut target) = PixmapMut::from_bytes(bytes, width, height) else {
             return;
         };
-        mark.draw(&mut target, 18., 18., 20.);
+        mark.draw(&mut target, 16., 16., 24.);
         let mut paint = Paint::default();
         let stroke = Stroke {
             width: 1.05,

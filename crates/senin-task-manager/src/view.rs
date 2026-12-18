@@ -695,7 +695,7 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
             _ => None,
         };
         if let Some(mark) = mark {
-            c.photo(A::new(29., cy - 11., 22., 22.), mark.image())
+            mark.draw(&mut c.pixels.as_mut(), 29., cy - 11., 22.)
         } else {
             c.icon(40., cy, 17., "apps", MUTED)
         }

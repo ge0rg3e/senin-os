@@ -56,15 +56,41 @@ impl Mark {
             }
         }
     }
+    // Prefilter the bundled 64px images before drawing small marks. A single
+    // bilinear lookup can skip entire strokes of the terminal prompt.
+    fn small(self) -> &'static Pixmap {
+        static SMALL: [OnceLock<Pixmap>; 6] = [const { OnceLock::new() }; 6];
+        SMALL[self as usize].get_or_init(|| {
+            let icon = self.image();
+            let mut half = Pixmap::new(icon.width() / 2, icon.height() / 2).unwrap();
+            half.draw_pixmap(
+                0,
+                0,
+                icon.as_ref(),
+                &PixmapPaint {
+                    quality: FilterQuality::Bilinear,
+                    ..Default::default()
+                },
+                Transform::from_scale(0.5, 0.5),
+                None,
+            );
+            half
+        })
+    }
+
     pub fn draw(self, target: &mut PixmapMut<'_>, x: f32, y: f32, size: f32) {
-        let icon = self.image();
+        let icon = if size <= 32. {
+            self.small()
+        } else {
+            self.image()
+        };
         let scale = size / icon.width() as f32;
         target.draw_pixmap(
             0,
             0,
             icon.as_ref(),
             &PixmapPaint {
-                quality: FilterQuality::Bilinear,
+                quality: FilterQuality::Bicubic,
                 ..Default::default()
             },
             Transform::from_scale(scale, scale).post_translate(x, y),
