@@ -50,8 +50,8 @@ impl Default for Preferences {
             clock_24_hour: true,
             hide_desktop_items: false,
             external_pins: Vec::new(),
-            unpinned_apps: 1 << App::Browser as u8,
-            dock_order: [1, 0, 2, 3, 5, 4],
+            unpinned_apps: (1 << App::Browser as u8) | (1 << App::TaskManager as u8),
+            dock_order: [1, 0, 2, 3, 5, 4, 6],
         }
     }
 }
@@ -93,7 +93,7 @@ impl Preferences {
 
     fn parse(text: &str) -> Self {
         let mut settings = Self::default();
-        let mut legacy_order = false;
+        let mut added_pins = 0;
         let mut pins = settings.unpinned_apps;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
@@ -153,16 +153,20 @@ impl Preferences {
                 else {
                     continue;
                 };
-                let legacy = order.len() == App::ALL.len() - 1;
-                if legacy {
-                    order.push(App::Settings as u8);
+                // Extend saved orders without pinning newly introduced apps.
+                let mut missing = 0;
+                for app in [App::Settings, App::TaskManager] {
+                    if order.len() == app as usize {
+                        order.push(app as u8);
+                        missing |= 1 << app as u8;
+                    }
                 }
                 if let Ok(order) = <[u8; App::ALL.len()]>::try_from(order) {
                     let mut sorted = order;
                     sorted.sort_unstable();
                     if sorted == App::ALL.map(|app| app as u8) {
                         settings.dock_order = order;
-                        legacy_order = legacy;
+                        added_pins = missing;
                     }
                 }
                 continue;
@@ -194,12 +198,7 @@ impl Preferences {
                 _ => {}
             }
         }
-        settings.unpinned_apps = pins
-            | if legacy_order {
-                1 << App::Settings as u8
-            } else {
-                0
-            };
+        settings.unpinned_apps = pins | added_pins;
         settings
     }
 
@@ -441,6 +440,17 @@ fn load(path: &Path) -> io::Result<Preferences> {
     let mut text = String::new();
     File::open(path)?.take(32768).read_to_string(&mut text)?;
     Ok(Preferences::parse(&text))
+}
+
+#[cfg(test)]
+#[test]
+fn older_dock_orders_keep_their_pins() {
+    for old in ["1,0,2,3,4", "1,0,2,3,4,5"] {
+        let prefs = Preferences::parse(&format!("unpinned_apps=0\ndock_order={old}"));
+        assert!(!prefs.pinned(App::TaskManager));
+        assert_eq!(prefs.pinned(App::Settings), old.ends_with('5'));
+        assert_eq!(prefs.dock_order().count(), 7);
+    }
 }
 
 #[cfg(test)]

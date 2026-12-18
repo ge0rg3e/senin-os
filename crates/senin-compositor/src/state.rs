@@ -707,15 +707,15 @@ impl Desktop {
             self.activate_desktop = true;
         }
         match action {
-            Action::App(App::Settings) => {
+            Action::App(app @ (App::Settings | App::TaskManager)) => {
                 if let Some(window) = self.windows.iter().rev().find(|window| {
                     window.space == self.space
-                        && window.peer.app == Some(App::Settings)
+                        && window.peer.app == Some(app)
                         && window.peer.frame.is_some()
                 }) {
                     self.focus(Some(window.id));
                 } else {
-                    App::Settings.launch(self.socket.as_os_str(), None);
+                    app.launch(self.socket.as_os_str(), None);
                 }
             }
             Action::App(app) => app.launch(self.socket.as_os_str(), None),

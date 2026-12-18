@@ -70,6 +70,7 @@ pub(crate) enum App {
     Media,
     Browser,
     Settings,
+    TaskManager,
 }
 
 pub(crate) struct Browser {
@@ -98,13 +99,14 @@ pub(crate) static BROWSER: std::sync::LazyLock<Browser> = std::sync::LazyLock::n
 });
 
 impl App {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Files,
         Self::Terminal,
         Self::Editor,
         Self::Media,
         Self::Browser,
         Self::Settings,
+        Self::TaskManager,
     ];
 
     fn desktop_id(self) -> &'static std::ffi::CStr {
@@ -115,6 +117,7 @@ impl App {
             Self::Media => c"senin-media.desktop",
             Self::Browser => BROWSER.desktop,
             Self::Settings => c"senin-settings.desktop",
+            Self::TaskManager => c"senin-task-manager.desktop",
         }
     }
 
@@ -126,6 +129,7 @@ impl App {
             Self::Media => "Media",
             Self::Browser => BROWSER.name,
             Self::Settings => "Settings",
+            Self::TaskManager => "Task Manager",
         }
     }
 
@@ -137,6 +141,7 @@ impl App {
             Self::Media => "senin-media",
             Self::Browser => BROWSER.executable,
             Self::Settings => "senin-settings",
+            Self::TaskManager => "senin-task-manager",
         }
     }
 
@@ -660,6 +665,10 @@ impl Shell {
                 .any(|keyword| keyword.contains(&query));
             if app.name().to_lowercase().contains(&query)
                 || app.executable().contains(&query)
+                || (app == App::TaskManager
+                    && ["taskmanager", "processes", "performance", "cpu", "gpu", "ram"]
+                        .iter()
+                        .any(|keyword| keyword.contains(&query)))
                 || settings_match
             {
                 results.push((Action::App(app), app.name().into()));
