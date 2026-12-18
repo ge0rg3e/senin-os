@@ -1,0 +1,759 @@
+use super::{App, Hit};
+use senin_display::{Configure, Setting};
+use senin_task_manager::{bytes, show, Value, COLORS, NAMES};
+use senin_ui::{
+    Area as A, Canvas, Fonts, Mark, Pixmap, BG, HOVER, LINE, MUTED, SELECT, SIDE, TEAL, TEXT,
+};
+use std::io;
+
+fn label(c: &mut Canvas, a: A, s: &str, size: f32, color: u32, bold: bool) {
+    c.text(a, s, size, color, bold, false)
+}
+fn button(c: &mut Canvas, app: &mut App, hit: Hit, a: A, text: &str, active: bool) {
+    app.hits.push((a, hit));
+    if active || app.hover == Some(hit) {
+        c.fill(a, 8., if active { HOVER } else { SIDE });
+    }
+    c.text(
+        a,
+        text,
+        13.,
+        if active { TEXT } else { MUTED },
+        active,
+        true,
+    );
+}
+pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> {
+    let (w, h) = (cfg.width as f32, cfg.height as f32);
+    let mut c = Canvas::new(
+        Pixmap::new(cfg.width, cfg.height).ok_or(io::ErrorKind::InvalidInput)?,
+        1.,
+        fonts,
+    );
+    c.appearance(app.settings);
+    app.hits.clear();
+    c.fill(A::new(0., 0., w, h), 0., BG);
+    if w >= 680. {
+        label(
+            &mut c,
+            A::new(48., 0., 155., 56.),
+            "Task Manager",
+            14.,
+            TEXT,
+            true,
+        )
+    }
+    let left = if w >= 680. { w / 2. - 131. } else { 46. };
+    for (i, (p, s)) in [(false, "Performance"), (true, "Processes")]
+        .into_iter()
+        .enumerate()
+    {
+        let a = A::new(left + 134. * i as f32, 11., 131., 34.);
+        button(&mut c, app, Hit::Page(p), a, "", app.processes == p);
+        let color = if app.processes == p { TEAL } else { MUTED };
+        if p {
+            c.icon(a.x + 21., 28., 15., "list", color)
+        } else {
+            let x = a.x + 13.;
+            c.stroke(
+                &[(x, 31.), (x + 5., 26.), (x + 9., 29.), (x + 15., 22.)],
+                color,
+            );
+        }
+        label(
+            &mut c,
+            A::new(a.x + 36., 11., 94., 34.),
+            s,
+            12.5,
+            if app.processes == p { TEXT } else { MUTED },
+            app.processes == p,
+        );
+    }
+    let x = w - 146.;
+    button(
+        &mut c,
+        app,
+        Hit::Pause,
+        A::new(x - 17., 11., 34., 34.),
+        "",
+        app.paused,
+    );
+    if app.paused {
+        c.stroke(
+            &[(x - 4., 22.), (x + 5., 28.), (x - 4., 34.), (x - 4., 22.)],
+            TEAL,
+        )
+    } else {
+        for d in [-3., 3.] {
+            c.stroke(&[(x + d, 23.), (x + d, 33.)], MUTED)
+        }
+    }
+    c.fill(A::new(w - 123., 20., 1., 16.), 0., LINE);
+    if w < 500. || h < 380. {
+        label(
+            &mut c,
+            A::new(12., 60., w - 24., 32.),
+            "Enlarge the window to view usage",
+            13.,
+            MUTED,
+            false,
+        )
+    } else if app.processes {
+        processes(&mut c, app, w, h)
+    } else if !app.snapshots.is_empty() {
+        performance(&mut c, app, w, h)
+    }
+    c.fill(A::new(0., h - 36., w, 1.), 0., LINE);
+    c.fill(
+        A::new(19., h - 20., 6., 6.),
+        3.,
+        if app.paused { TEAL } else { 0x79d5b6 },
+    );
+    let status = if app.paused {
+        "Paused".into()
+    } else if app.processes {
+        format!("{} processes", app.order.len())
+    } else {
+        "Live".into()
+    };
+    label(
+        &mut c,
+        A::new(33., h - 35., 110., 34.),
+        &status,
+        12.,
+        MUTED,
+        false,
+    );
+    label(
+        &mut c,
+        A::new(148., h - 35., w - 320., 34.),
+        "Senin OS",
+        12.,
+        MUTED,
+        false,
+    );
+    button(
+        &mut c,
+        app,
+        Hit::Interval,
+        A::new(w - 165., h - 33., 154., 30.),
+        &format!("Update every   {} s", app.interval),
+        app.popup,
+    );
+    c.icon(w - 24., h - 18., 12., "chevdown", MUTED);
+    app.chrome.paint(
+        c.pixels.data_mut(),
+        cfg.width,
+        cfg.height,
+        Mark::TaskManager,
+    );
+    if app.popup {
+        let a = A::new(w - 142., h - 150., 123., 110.);
+        c.fill(a, 12., SIDE);
+        c.outline_alpha(a, 12., MUTED, 60);
+        for (i, n) in [1, 2, 5].into_iter().enumerate() {
+            button(
+                &mut c,
+                app,
+                Hit::Rate(n),
+                A::new(a.x + 5., a.y + 5. + i as f32 * 34., 113., 32.),
+                if n == 1 {
+                    "1 second"
+                } else if n == 2 {
+                    "2 seconds"
+                } else {
+                    "5 seconds"
+                },
+                app.interval == n,
+            );
+        }
+    }
+    if let Some(t) = &app.confirm {
+        c.dim(135);
+        app.hits.clear();
+        let a = A::new(w / 2. - 194., h / 2. - 84., 388., 168.);
+        c.fill(a, 15., SIDE);
+        c.outline_alpha(a, 15., MUTED, 56);
+        label(
+            &mut c,
+            A::new(a.x + 20., a.y + 12., 348., 34.),
+            &format!("End {}?", t.name),
+            17.,
+            TEXT,
+            true,
+        );
+        label(
+            &mut c,
+            A::new(a.x + 20., a.y + 46., 348., 27.),
+            &format!("PID {} · {}", t.id.pid, t.path),
+            12.,
+            MUTED,
+            false,
+        );
+        label(
+            &mut c,
+            A::new(a.x + 20., a.y + 73., 348., 24.),
+            "Unsaved changes may be lost.",
+            13.,
+            TEXT,
+            false,
+        );
+        button(
+            &mut c,
+            app,
+            Hit::Cancel,
+            A::new(a.x + 145., a.y + 113., 87., 35.),
+            "Cancel",
+            true,
+        );
+        let end = A::new(a.x + 240., a.y + 113., 130., 35.);
+        app.hits.push((end, Hit::Confirm));
+        c.fill(
+            end,
+            8.,
+            if app.hover == Some(Hit::Confirm) {
+                0xff9b90
+            } else {
+                0xe58277
+            },
+        );
+        c.text(end, "End process", 13., 0x231515, true, true);
+    }
+    Ok(c.pixels)
+}
+fn chart(c: &mut Canvas, a: A, values: impl Iterator<Item = Value>, tone: u32, grid: bool) {
+    if grid {
+        for i in 0..=6 {
+            c.fill(
+                A::new(a.x + (a.w - 1.) * i as f32 / 6., a.y, 1., a.h),
+                0.,
+                LINE,
+            )
+        }
+        for i in 0..=4 {
+            c.fill(
+                A::new(a.x, a.y + (a.h - 1.) * i as f32 / 4., a.w, 1.),
+                0.,
+                LINE,
+            )
+        }
+    }
+    let samples: Vec<_> = values.collect();
+    let step = (a.w - 2.) / (samples.len().max(2) - 1) as f32;
+    let mut line = vec![];
+    for (i, value) in samples.iter().enumerate() {
+        if let Some(v) = value {
+            let x = a.x + 1. + i as f32 * step;
+            let y = a.y + 1. + (a.h - 2.) * (1. - (*v as f32 / 100.).clamp(0., 100.));
+            if let Some(&(px, py)) = line.last() {
+                let mut p = tiny_skia::PathBuilder::new();
+                p.move_to(px, py);
+                p.line_to(x, y);
+                p.line_to(x, a.y + a.h);
+                p.line_to(px, a.y + a.h);
+                p.close();
+                if let Some(path) = p.finish() {
+                    let mut paint = tiny_skia::Paint {
+                        anti_alias: false,
+                        ..Default::default()
+                    };
+                    paint.set_color_rgba8((tone >> 16) as u8, (tone >> 8) as u8, tone as u8, 30);
+                    c.pixels.fill_path(
+                        &path,
+                        &paint,
+                        tiny_skia::FillRule::Winding,
+                        tiny_skia::Transform::identity(),
+                        None,
+                    );
+                }
+            }
+            line.push((x, y));
+        } else {
+            if line.len() > 1 {
+                c.stroke(&line, tone)
+            }
+            line.clear();
+        }
+    }
+    if line.len() > 1 {
+        c.stroke(&line, tone)
+    } else if let Some(&(x, y)) = line.first() {
+        c.fill(A::new(x - 1., y - 1., 3., 3.), 1.5, tone)
+    }
+}
+fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
+    let snap = app.snapshots.back().unwrap();
+    let side = (w * 0.23).clamp(145., 235.);
+    let light = app.settings.get(Setting::LightTheme) != 0;
+    let colors = if light {
+        [0xaa6100, 0x13816f, 0x7652b3, 0x2669ac, 0x087a9a]
+    } else {
+        COLORS
+    };
+    let step = ((h - 106.) / 5.).min(82.);
+    c.fill(A::new(0., 56., side, h - 92.), 0., SIDE);
+    for (i, r) in snap.resources.iter().enumerate() {
+        let a = A::new(10., 66. + step * i as f32, side - 20., step - 4.);
+        let target = Hit::Device(i);
+        app.hits.push((a, target));
+        if app.device == i {
+            c.fill(a, 10., HOVER)
+        } else if app.hover == Some(target) {
+            c.fill_alpha(a, 10., TEXT, 12)
+        }
+        let chart_w = (side * 0.3).floor();
+        let x = a.x + chart_w + 22.;
+        let yy = a.y + a.h / 2.;
+        let width = side - x - 13.;
+        chart(
+            c,
+            A::new(a.x + 10., yy - 18., chart_w, 36.),
+            app.snapshots.iter().map(|s| s.resources[i].usage),
+            colors[i],
+            false,
+        );
+        label(
+            c,
+            A::new(x, yy - 21., width, 22.),
+            NAMES[i],
+            13.5,
+            TEXT,
+            true,
+        );
+        let mut value = show(r.usage, "%");
+        if !r.short.is_empty() && (width > 98. || r.usage.is_none()) {
+            value = if r.usage.is_some() {
+                format!("{value} · {}", r.short)
+            } else {
+                r.short.clone()
+            };
+        }
+        label(
+            c,
+            A::new(x, yy + 1., width, 20.),
+            &value,
+            11.5,
+            MUTED,
+            false,
+        );
+    }
+    let k = app.device;
+    let r = &snap.resources[k];
+    let x = side + 22.;
+    let width = w - x - 24.;
+    let tone = colors[k];
+    label(
+        c,
+        A::new(x, 65., width - 95., 29.),
+        NAMES[k],
+        21.,
+        TEXT,
+        true,
+    );
+    label(
+        c,
+        A::new(x, 96., width - 92., 21.),
+        &r.model,
+        13.,
+        MUTED,
+        false,
+    );
+    c.text(
+        A::new(w - 113., 68., 94., 40.),
+        &show(r.usage, "%"),
+        29.,
+        tone,
+        false,
+        true,
+    );
+    let bottom = h - 56.;
+    let room = bottom - 134.;
+    let core_h = if k == 0 {
+        (room * 0.46).clamp(100., 300.)
+    } else if r.capacity.is_some() {
+        63.
+    } else {
+        0.
+    };
+    let stats_y = bottom - core_h - 62.;
+    let a = A::new(x, 135., width - 37., (stats_y - 170.).max(40.));
+    chart(
+        c,
+        a,
+        app.snapshots.iter().map(|s| s.resources[k].usage),
+        tone,
+        true,
+    );
+    for i in 0..3 {
+        label(
+            c,
+            A::new(a.x + a.w + 6., a.y + a.h * i as f32 / 2. - 9., 34., 18.),
+            ["100%", "50%", "0%"][i],
+            10.,
+            MUTED,
+            false,
+        );
+    }
+    if r.usage.is_none() {
+        let msg = if app.snapshots.len() < 2 && k == 0 {
+            "Collecting usage…"
+        } else if k == 4 {
+            "Link speed unavailable"
+        } else {
+            "Usage unavailable from driver"
+        };
+        c.text(a, msg, 13., MUTED, false, true);
+    }
+    let range = (app.snapshots.len() - 1) as u64 * app.interval;
+    label(
+        c,
+        A::new(x, a.y + a.h + 3., 160., 18.),
+        &format!("{range} seconds"),
+        11.,
+        MUTED,
+        false,
+    );
+    label(
+        c,
+        A::new(a.x + a.w - 25., a.y + a.h + 3., 30., 18.),
+        "Now",
+        11.,
+        MUTED,
+        false,
+    );
+    for (i, (s, v)) in r.stats.iter().enumerate() {
+        let col = width / 4.;
+        let x = x + i as f32 * col;
+        label(c, A::new(x, stats_y, col - 3., 19.), s, 11.5, MUTED, false);
+        label(
+            c,
+            A::new(x, stats_y + 20., col - 3., 27.),
+            v,
+            if col >= 125. { 17. } else { 13. },
+            TEXT,
+            true,
+        );
+    }
+    if k == 0 {
+        let y = bottom - core_h;
+        let cols = ((width / 119.) as usize)
+            .clamp(2, 8)
+            .min(snap.cores.len().max(1));
+        let row_count = snap.cores.len().div_ceil(cols).max(1);
+        let rows = ((core_h - 30.) / 57.).floor().max(1.) as usize;
+        let rows = rows.min(row_count);
+        app.cols = cols;
+        app.visible_cores = rows * cols;
+        app.core_scroll = app.core_scroll.min((row_count - rows) * cols);
+        label(c, A::new(x, y, width, 24.), "Core usage", 14., TEXT, true);
+        if rows < row_count {
+            label(
+                c,
+                A::new(x + width - 148., y, 148., 24.),
+                &format!(
+                    "Scroll · {}–{} of {}",
+                    app.core_scroll + 1,
+                    (app.core_scroll + app.visible_cores).min(snap.cores.len()),
+                    snap.cores.len()
+                ),
+                11.,
+                MUTED,
+                false,
+            );
+        }
+        let mut ids: Vec<_> = snap.cores.keys().collect();
+        ids.sort_by_key(|s| s.parse::<usize>().unwrap_or_default());
+        let cw = (width + 10.) / cols as f32;
+        let ch = ((core_h - 20.) / rows as f32).min(122.);
+        for (i, id) in ids
+            .into_iter()
+            .skip(app.core_scroll)
+            .take(app.visible_cores)
+            .enumerate()
+        {
+            let a = A::new(
+                x + (i % cols) as f32 * cw,
+                y + 30. + (i / cols) as f32 * ch,
+                cw - 10.,
+                ch - 10.,
+            );
+            c.fill(a, 9., SIDE);
+            label(
+                c,
+                A::new(a.x + 9., a.y + 4., a.w - 59., 21.),
+                &format!("CPU {id}"),
+                11.5,
+                MUTED,
+                false,
+            );
+            c.text(
+                A::new(a.x + a.w - 49., a.y + 4., 46., 21.),
+                &show(snap.cores[id], "%"),
+                11.5,
+                TEXT,
+                true,
+                true,
+            );
+            chart(
+                c,
+                A::new(a.x + 3., a.y + 26., a.w - 6., a.h - 30.),
+                app.snapshots
+                    .iter()
+                    .map(|s| s.cores.get(id).copied().flatten()),
+                tone,
+                false,
+            );
+        }
+    } else if let Some((name, used, total)) = r.capacity {
+        label(
+            c,
+            A::new(x, bottom - 53., width - 118., 28.),
+            &format!("{name}    {} of {} used", bytes(used), bytes(total)),
+            13.,
+            TEXT,
+            true,
+        );
+        label(
+            c,
+            A::new(x + width - 112., bottom - 53., 112., 28.),
+            &format!("{} free", bytes(total - used)),
+            12.,
+            MUTED,
+            false,
+        );
+        let bar = A::new(x, bottom - 16., width, 7.);
+        c.fill(bar, 3.5, HOVER);
+        c.fill(
+            A {
+                w: width * (used / total) as f32,
+                ..bar
+            },
+            3.5,
+            tone,
+        );
+    }
+}
+fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
+    let input = A::new(18., 65., (w - 285.).min(320.), 36.);
+    c.fill(input, 9., SIDE);
+    c.outline_alpha(
+        input,
+        9.,
+        if app.searching { TEAL } else { MUTED },
+        if app.searching { 180 } else { 48 },
+    );
+    c.icon(36., 83., 16., "search", MUTED);
+    let placeholder = app.query.is_empty() && !app.searching;
+    let text = if placeholder {
+        "Search by name or PID".into()
+    } else if app.searching {
+        format!("{}│", app.query)
+    } else {
+        app.query.clone()
+    };
+    label(
+        c,
+        A::new(51., 65., input.w - 61., 36.),
+        &text,
+        13.,
+        if placeholder { MUTED } else { TEXT },
+        false,
+    );
+    app.hits.push((input, Hit::Search));
+    if !app.query.is_empty() {
+        c.icon(input.x + input.w - 17., 83., 13., "close", MUTED);
+        app.hits
+            .push((A::new(input.x + input.w - 33., 65., 33., 36.), Hit::Clear));
+    }
+    let selected = app.tasks.iter().find(|t| Some(t.id) == app.selected);
+    let allowed = selected.is_some_and(|t| t.allowed);
+    let end = A::new(w - 150., 65., 132., 36.);
+    c.fill(end, 8., if allowed { HOVER } else { SIDE });
+    if allowed {
+        app.hits.push((end, Hit::End));
+        if app.hover == Some(Hit::End) {
+            c.fill_alpha(end, 8., 0xff8877, 35)
+        }
+    }
+    c.text(
+        end,
+        "End process",
+        13.,
+        if allowed { TEXT } else { MUTED },
+        true,
+        true,
+    );
+    let cols = if w < 670. {
+        vec![0, 1, 2, 3]
+    } else if w < 785. {
+        vec![0, 1, 2, 3, 4, 6]
+    } else {
+        (0..7).collect()
+    };
+    let names = ["Name", "PID", "CPU", "Memory", "GPU", "VRAM", "Disk"];
+    let first = (w * 0.265).max(130.);
+    let cell = (w - 36. - first) / (cols.len() - 1) as f32;
+    let column = |i: usize, y: f32, h: f32| {
+        if i == 0 {
+            A::new(18., y, first, h)
+        } else {
+            A::new(18. + first + (i - 1) as f32 * cell, y, cell, h)
+        }
+    };
+    c.fill(A::new(18., 114., w - 36., 37.), 8., SIDE);
+    for (i, &k) in cols.iter().enumerate() {
+        let a = column(i, 114., 37.);
+        let selected = app.sort == k;
+        let color = if selected { TEAL } else { MUTED };
+        app.hits.push((a, Hit::Column(k)));
+        if app.hover == Some(Hit::Column(k)) {
+            c.fill(a, 8., HOVER)
+        }
+        if i == 0 {
+            label(
+                c,
+                A::new(32., 114., first - 38., 37.),
+                names[k],
+                12.,
+                color,
+                true,
+            )
+        } else {
+            c.text(A { w: a.w - 10., ..a }, names[k], 12., color, true, true);
+        }
+        if selected {
+            c.icon(
+                a.x + a.w - 12.,
+                132.,
+                12.,
+                if app.desc { "chevdown" } else { "chevup" },
+                color,
+            )
+        }
+    }
+    let row_h = if app.settings.get(Setting::Compact) != 0 {
+        34.
+    } else {
+        42.
+    };
+    app.rows = (((h - 232.) / row_h) as usize).max(1);
+    app.scroll = app.scroll.min(app.order.len().saturating_sub(app.rows));
+    for (n, &index) in app.order.iter().skip(app.scroll).take(app.rows).enumerate() {
+        let t = &app.tasks[index];
+        let y = 152. + n as f32 * row_h;
+        let cy = y + row_h / 2.;
+        let bounds = A::new(18., y, w - 36., row_h);
+        app.hits.push((bounds, Hit::Row(t.id)));
+        if app.selected == Some(t.id) {
+            c.fill(bounds, 7., SELECT);
+            c.fill(A::new(18., y + 5., 3., row_h - 10.), 1.5, TEAL)
+        } else if app.hover == Some(Hit::Row(t.id)) {
+            c.fill(bounds, 7., SIDE)
+        }
+        c.fill(A::new(25., y + row_h - 1., w - 50., 1.), 0., LINE);
+        let mark = match t.name.as_str() {
+            "senin-terminal" => Some(Mark::Terminal),
+            "senin-editor" => Some(Mark::Editor),
+            "senin-files" => Some(Mark::Files),
+            "senin-media" => Some(Mark::Media),
+            "senin-settings" => Some(Mark::Settings),
+            "senin-task-manager" => Some(Mark::TaskManager),
+            _ => None,
+        };
+        if let Some(mark) = mark {
+            c.photo(A::new(29., cy - 11., 22., 22.), mark.image())
+        } else {
+            c.icon(40., cy, 17., "apps", MUTED)
+        }
+        label(
+            c,
+            A::new(58., y, first - 48., row_h),
+            &t.name,
+            12.5,
+            TEXT,
+            true,
+        );
+        for (i, &k) in cols.iter().enumerate().skip(1) {
+            let a = column(i, y, row_h);
+            let v = if k == 1 {
+                t.id.pid.to_string()
+            } else if let Some(value) = t.usage[k - 2] {
+                match k {
+                    2 | 4 => format!("{value:.1}%"),
+                    6 => bytes(value) + "/s",
+                    _ => bytes(value),
+                }
+            } else {
+                "—".into()
+            };
+            c.text(
+                A { w: a.w - 8., ..a },
+                &v,
+                12.,
+                if k == 1 || v == "—" { MUTED } else { TEXT },
+                false,
+                true,
+            );
+            if k == 2 || k == 4 {
+                if let Some(value) = t.usage[k - 2] {
+                    c.fill(
+                        A::new(
+                            a.x + 8.,
+                            y + row_h - 5.,
+                            (a.w - 22.) * value as f32 / 100.,
+                            2.,
+                        ),
+                        1.,
+                        COLORS[(k - 2) / 2],
+                    );
+                }
+            }
+        }
+    }
+    if app.order.is_empty() {
+        c.text(
+            A::new(20., 166., w - 40., 55.),
+            if app.tasks.is_empty() {
+                "Reading processes…"
+            } else {
+                "No matching processes"
+            },
+            14.,
+            MUTED,
+            false,
+            true,
+        );
+    }
+    if app.rows < app.order.len() {
+        let scale = (h - 232.) / app.order.len() as f32;
+        c.fill(
+            A::new(
+                w - 12.,
+                152. + scale * app.scroll as f32,
+                4.,
+                (scale * app.rows as f32).max(6.),
+            ),
+            2.,
+            MUTED,
+        );
+    }
+    let msg = if let Some(t) = selected {
+        format!(
+            "{}{}",
+            if t.allowed { "" } else { "Protected  ·  " },
+            if t.path.is_empty() { &t.name } else { &t.path }
+        )
+    } else if !app.notice.is_empty() {
+        app.notice.clone()
+    } else {
+        "Select a process to see its executable path".into()
+    };
+    label(
+        c,
+        A::new(20., h - 76., w - 40., 34.),
+        &msg,
+        12.,
+        MUTED,
+        false,
+    );
+}
