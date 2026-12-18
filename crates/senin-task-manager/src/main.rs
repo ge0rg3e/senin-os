@@ -158,7 +158,10 @@ impl App {
             Hit::Rate(rate) => {
                 if rate != self.interval {
                     self.interval = rate;
-                    self.snapshots.clear();
+                    if let Some(latest) = self.snapshots.pop_back() {
+                        self.snapshots.clear();
+                        self.snapshots.push_back(latest);
+                    }
                 }
             }
             Hit::Column(k) => {

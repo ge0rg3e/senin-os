@@ -34,6 +34,7 @@ impl Resource {
 }
 #[derive(Default)]
 pub struct Snapshot {
+    pub at: Option<Instant>,
     pub resources: [Resource; 5],
     pub cores: BTreeMap<String, Value>,
 }
@@ -335,7 +336,10 @@ impl Sampler {
             .last
             .replace(now)
             .map_or(0., |t| now.duration_since(t).as_secs_f64());
-        let mut out = Snapshot::default();
+        let mut out = Snapshot {
+            at: Some(now),
+            ..Snapshot::default()
+        };
         processor(&mut out, &mut self.cpu);
         graphics(&mut out.resources[1]);
         memory(&mut out.resources[2]);

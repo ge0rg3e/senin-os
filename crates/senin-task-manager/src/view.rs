@@ -430,11 +430,20 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         };
         c.text(a, msg, 13., MUTED, false, true);
     }
-    let range = (app.snapshots.len() - 1) as u64 * app.interval;
+    let range = snap
+        .at
+        .zip(app.snapshots.front().and_then(|s| s.at))
+        .map_or(0, |(now, start)| {
+            now.duration_since(start).as_secs_f64().round() as u64
+        });
     label(
         c,
         A::new(x, a.y + a.h + 3., 160., 18.),
-        &format!("{range} seconds"),
+        &if range == 1 {
+            "1 second".into()
+        } else {
+            format!("{range} seconds")
+        },
         11.,
         MUTED,
         false,
