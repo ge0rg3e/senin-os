@@ -572,6 +572,58 @@ mod tests {
     }
 
     #[test]
+    fn input_changes_do_not_unmute_or_replace_pending_output() {
+        let mut panel = Quick::new(true);
+        panel.devices.speaker = super::super::devices::pipewire("Volume: 0.73");
+        panel.devices.microphone = super::super::devices::pipewire("Volume: 0.30 [MUTED]");
+        let devices = panel.devices.clone();
+        panel.job = Some(thread::spawn(move || (devices, true)));
+        panel.set_audio(true, 60);
+        panel.set_audio(false, 80);
+        panel.selected = 3;
+        assert!(panel.spoken_control().contains("Microphone volume"));
+        panel.key(Key::Named(NamedKey::Right), false);
+        assert_eq!(panel.pending_audio.len(), 2);
+        assert_eq!(
+            panel.pending_audio[0],
+            Change::Volume {
+                mic: false,
+                percent: 80
+            }
+        );
+        assert_eq!(
+            panel.pending_audio[1],
+            Change::Volume {
+                mic: true,
+                percent: 65
+            }
+        );
+        assert!(panel.devices.microphone.as_ref().unwrap().muted);
+        panel.key(Key::Text(' '), false);
+        assert_eq!(panel.pending_audio.back(), Some(&Change::Mute(true)));
+        panel.key(Key::Text(' '), false);
+        assert_eq!(panel.pending_audio.len(), 2);
+    }
+
+    #[test]
+    fn microphone_only_uses_the_first_row() {
+        let mut panel = Quick::new(true);
+        panel.devices.microphone = super::super::devices::pipewire("Volume: 0.42");
+        assert_eq!(panel.row_index(0), 0);
+        assert_eq!(panel.row_index(1), 0);
+        assert_eq!(panel.row_index(2), 1);
+        assert_eq!(
+            panel.rows()[1].0,
+            Change::Volume {
+                mic: true,
+                percent: 42
+            }
+        );
+        panel.set_audio(false, 22);
+        assert!(panel.job.is_none());
+    }
+
+    #[test]
     fn volume_buttons_share_one_row() {
         let mut panel = Quick::new(true);
         panel.devices.speaker = super::super::devices::pipewire("Volume: 0.75");
