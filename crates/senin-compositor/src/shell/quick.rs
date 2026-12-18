@@ -150,7 +150,8 @@ impl Shell {
             );
             let cy = a.y + 20.;
             let focus = item.active && self.quick.keyboard;
-            if focus || self.hover.as_ref() == Some(&item.action) {
+            let highlighted = focus || self.hover.as_ref() == Some(&item.action);
+            if highlighted {
                 c.fill(a, 10., HOVER);
             }
             if focus {
@@ -173,7 +174,12 @@ impl Shell {
                     } else {
                         TEAL
                     };
-                    c.fill(Area::new(x, cy - 2.5, width, 5.), 2.5, HOVER);
+                    let track = Area::new(x, cy - 2.5, width, 5.);
+                    if highlighted {
+                        c.fill_alpha(track, 2.5, TEXT, 42);
+                    } else {
+                        c.fill(track, 2.5, HOVER);
+                    }
                     if fill > 0. {
                         c.fill(Area::new(x, cy - 2.5, fill, 5.), 2.5, ink);
                     }
