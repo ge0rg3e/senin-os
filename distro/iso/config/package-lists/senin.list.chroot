@@ -24,6 +24,8 @@ lvm2
 network-manager
 openbox
 pipewire-audio
+pipewire-bin
+wireplumber
 plymouth
 polkitd
 sudo
