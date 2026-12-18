@@ -51,6 +51,15 @@ fn paint_frame(canvas: &mut Canvas<'_>, area: Area, frame: &Pixmap) {
 }
 
 impl Media {
+    pub(super) fn toolbar_left(&self, width: f32) -> f32 {
+        let count = if self.source.as_ref().is_some_and(|s| s.still) {
+            4
+        } else {
+            2
+        };
+        width - WINDOW_GUTTER - 18. - 34. * count as f32
+    }
+
     pub(super) fn layout(&self) -> Option<Layout> {
         let config = self.config?;
         let (w, h) = (config.width as f32, config.height as f32);
@@ -66,7 +75,7 @@ impl Media {
                 (w - 24.).max(1.),
                 (footer - HEADER - 1.).max(0.0),
             ),
-            open: Area::new(w - WINDOW_GUTTER - 154., 6., 32., 32.),
+            open: Area::new(self.toolbar_left(w), 6., 32., 32.),
             toggle: Area::new(16.0, footer + 11.0, 84.0, 41.0),
             timeline: Area::new(110.0, footer + 9.0, (w - 210.0).max(1.0), 45.0),
             dialog,
@@ -77,22 +86,19 @@ impl Media {
 
     fn tools(&self, l: &Layout) -> Vec<(Area, Action, &'static str)> {
         let mut items = Vec::new();
-        for (i, (action, name)) in [
+        for (action, name) in [
             (Action::Open, "open"),
             (Action::Rotate, "rotate"),
             (Action::Zoom, if self.zoom { "fit" } else { "zoom" }),
             (Action::Expand, "expand"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ] {
             if matches!(action, Action::Rotate | Action::Zoom)
                 && self.source.as_ref().is_none_or(|s| !s.still)
             {
                 continue;
             }
             items.push((
-                Area::new(l.open.x + 34. * i as f32, 6., 32., 32.),
+                Area::new(l.open.x + 34. * items.len() as f32, 6., 32., 32.),
                 action,
                 name,
             ));

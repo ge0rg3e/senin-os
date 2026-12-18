@@ -12,7 +12,7 @@ use std::{
 
 use decode::{Decode, Frame, Source, FRAME_TIME};
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, DISPLAY_ENV};
-use senin_ui::{Area, Fonts, WindowControls, HEADER_HEIGHT, WINDOW_GUTTER};
+use senin_ui::{Area, Fonts, WindowControls, HEADER_HEIGHT};
 use tiny_skia::Pixmap;
 
 type Error = Box<dyn std::error::Error>;
@@ -512,7 +512,7 @@ fn run(stream: &mut UnixStream, media: &mut Media, receiver: Receiver<Update>) -
                 Update::Display(event) => {
                     let event = event?;
                     let width = media.config.map_or(900.0, |config| config.width as f32);
-                    let title = Area::new(0.0, 0.0, width - WINDOW_GUTTER - 155.0, HEADER_HEIGHT);
+                    let title = Area::new(0.0, 0.0, media.toolbar_left(width) - 1., HEADER_HEIGHT);
                     match media.chrome.input(stream, &event, title, width)? {
                         Some(repaint) => repaint,
                         None => media.event(event),
