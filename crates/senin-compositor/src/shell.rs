@@ -1641,6 +1641,14 @@ impl Shell {
         self.custom.as_ref().unwrap_or(&self.wallpaper)
     }
 
+    pub fn taskbar(&self, size: Size) -> Option<Panel<'_>> {
+        Some(Panel {
+            bounds: self.dock_bounds(size)?,
+            image: self.dock.as_ref()?,
+            opacity: 255,
+        })
+    }
+
     pub fn panels(&mut self, size: Size<i32>) -> Vec<Panel<'_>> {
         if self.size != size {
             self.size = size;

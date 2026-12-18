@@ -33,16 +33,26 @@ impl Host {
         let mut overlays = std::mem::take(&mut self.shell_overlays);
         let result = (|| {
             let mut used = 0;
-            if desktop.external_dock_blocked() || desktop.external_active() {
-                for panel in desktop.panels(None).into_iter().filter(|panel| {
-                    panel.opacity > 0 && panel.bounds.intersection(output).is_some()
-                }) {
-                    if used == overlays.len() {
-                        overlays.push(self.new_overlay()?);
-                    }
-                    self.place_overlay(&mut overlays[used], panel)?;
-                    used += 1;
+            // EGL swaps and X11 map/unmap events can land on different refreshes.
+            // Keep the opaque taskbar mapped throughout the X11 session, even
+            // when the last external window is minimized. Native-only popups
+            // still use the desktop renderer for translucent animations.
+            let panels = if desktop.external_dock_blocked() || desktop.external_active() {
+                desktop.panels(None)
+            } else if self.window_updates.is_some() {
+                desktop.taskbar().into_iter().collect()
+            } else {
+                Vec::new()
+            };
+            for panel in panels
+                .into_iter()
+                .filter(|panel| panel.opacity > 0 && panel.bounds.intersection(output).is_some())
+            {
+                if used == overlays.len() {
+                    overlays.push(self.new_overlay()?);
                 }
+                self.place_overlay(&mut overlays[used], panel)?;
+                used += 1;
             }
             for overlay in &mut overlays[used..] {
                 if overlay.bounds.take().is_some() {

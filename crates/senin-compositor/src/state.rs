@@ -236,6 +236,13 @@ impl Desktop {
         Some(layer)
     }
 
+    pub fn taskbar(&self) -> Option<Panel<'_>> {
+        if self.greeter.is_some() || self.reveal.is_some() || !self.shell_visible() {
+            return None;
+        }
+        self.shell.as_ref()?.taskbar(self.output)
+    }
+
     pub fn panels(&mut self, area: Option<Rectangle>) -> Vec<Panel<'_>> {
         let visible = self.shell_visible();
         self.shell
