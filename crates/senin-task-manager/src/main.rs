@@ -356,7 +356,7 @@ impl App {
         if let Some(cfg) = self.config.filter(|_| self.confirm.is_none()) {
             let w = cfg.width as f32;
             let drag = if hit.is_none() {
-                Area::new(0., 0., w, 56.)
+                Area::new(0., 0., w, senin_ui::HEADER_HEIGHT)
             } else {
                 Area::new(0., 0., 0., 0.)
             };

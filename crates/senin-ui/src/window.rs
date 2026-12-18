@@ -5,7 +5,7 @@ use tiny_skia::{Paint, PathBuilder, PixmapMut, Stroke, Transform};
 
 use crate::Area;
 
-pub const HEADER_HEIGHT: f32 = 56.0;
+pub const HEADER_HEIGHT: f32 = 44.0;
 pub const WINDOW_GUTTER: f32 = BUTTON_STEP * 3.0 + 10.0;
 const ACTIONS: [WindowAction; 3] = [
     WindowAction::Close,
@@ -115,7 +115,7 @@ impl WindowControls {
         let Some(mut target) = PixmapMut::from_bytes(bytes, width, height) else {
             return;
         };
-        mark.draw(&mut target, 16., 16., 24.);
+        mark.draw(&mut target, 12., (HEADER_HEIGHT - 24.) / 2., 24.);
         let mut paint = Paint::default();
         let stroke = Stroke {
             width: 1.05,

@@ -477,7 +477,7 @@ pub fn tabs(
         .map(|i| {
             (
                 first + i,
-                Area::new(start + i as f32 * step, 13., step - 5., 32.),
+                Area::new(start + i as f32 * step, 8., step - 5., 28.),
             )
         })
         .collect()

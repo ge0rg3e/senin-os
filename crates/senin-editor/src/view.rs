@@ -40,8 +40,8 @@ impl Editor {
         );
         let width = (w - 24.0).clamp(1.0, 430.0);
         let modal = Area::new((w - width) / 2.0, (h - 174.0) / 2.0, width, 174.0);
-        let save = Area::new(w - WINDOW_GUTTER - 87., 13., 32., 32.);
-        let open = Area::new(save.x - 34., 13., 32., 32.);
+        let save = Area::new(w - WINDOW_GUTTER - 87., 6., 32., 32.);
+        let open = Area::new(save.x - 34., 6., 32., 32.);
         Layout {
             w,
             h,
@@ -82,7 +82,7 @@ impl Editor {
                     button(layout.open, "open", Action::Open, false),
                     button(layout.save, "save", Action::Save, self.dirty()),
                     button(
-                        Area::new(layout.save.x + 34., 13., 32., 32.),
+                        Area::new(layout.save.x + 34., 6., 32., 32.),
                         "search",
                         Action::Find,
                         false,
@@ -103,7 +103,7 @@ impl Editor {
                 }
                 if x + 30. < layout.open.x {
                     items.push(button(
-                        Area::new(x, 13., 30., 32.),
+                        Area::new(x, 8., 30., 28.),
                         "plus",
                         Action::NewTab,
                         false,
@@ -148,15 +148,15 @@ impl Editor {
         canvas.appearance(self.settings);
         canvas.fill(Area::new(0.0, 0.0, layout.w, layout.h), 0.0, BG);
         canvas.text(
-            Area::new(49., 0., 60., 56.),
+            Area::new(45., 0., 60., HEADER_HEIGHT),
             "Editor",
             13.5,
             TEXT,
             true,
             false,
         );
-        canvas.fill(Area::new(layout.w - 126., 21., 1., 17.), 0., 0x404143);
-        canvas.fill(Area::new(51., 64., 1., layout.h - 108.), 0., LINE);
+        canvas.fill(Area::new(layout.w - 126., 14., 1., 17.), 0., 0x404143);
+        canvas.fill(Area::new(51., 52., 1., layout.h - 96.), 0., LINE);
         let status_y = layout.h - STATUS;
         canvas.fill(Area::new(0.0, status_y, layout.w, STATUS), 0.0, BAR);
         canvas.fill(Area::new(0.0, status_y, layout.w, 1.0), 0.0, LINE);
@@ -287,7 +287,7 @@ impl Editor {
                         }
                         canvas.icon(
                             a.x + a.w / 2.,
-                            29.,
+                            HEADER_HEIGHT / 2.,
                             17.,
                             button.label,
                             if button.primary { TEAL } else { MUTED },

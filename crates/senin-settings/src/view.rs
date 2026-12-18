@@ -360,7 +360,7 @@ impl Layout {
     }
 
     pub fn titlebar(&self) -> Area {
-        Area::new(0.0, 0.0, self.width, 56.0)
+        Area::new(0.0, 0.0, self.width, senin_ui::HEADER_HEIGHT)
     }
 
     pub fn pane_region(&self) -> Region {
@@ -561,7 +561,7 @@ pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -
     );
     canvas.fill(Area::new(layout.side, 0., 1., layout.height), 0., 0x343537);
     canvas.text(
-        Area::new(49., 0., layout.side - 52., 56.),
+        Area::new(45., 0., layout.side - 48., senin_ui::HEADER_HEIGHT),
         "Settings",
         14.,
         palette.text,
@@ -693,7 +693,7 @@ fn pane(
     canvas.text(
         Area::new(
             card.x,
-            15.0,
+            8.5,
             layout.width - card.x - senin_ui::WINDOW_GUTTER,
             27.0,
         ),

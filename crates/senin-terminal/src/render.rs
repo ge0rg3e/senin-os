@@ -16,7 +16,7 @@ const FOREGROUND: Rgb = [241, 240, 235];
 const SELECTION: Rgb = [90, 70, 44];
 const CELL_WIDTH: usize = 9;
 const CELL_HEIGHT: usize = 23;
-const INSET: usize = 24;
+const INSET: usize = 12;
 const TOP: usize = 6;
 const FONT_SIZE: f32 = 15.0;
 const HEADER: usize = HEADER_HEIGHT as usize;
@@ -198,7 +198,7 @@ impl Renderer {
             BG,
         );
         header.text(
-            Area::new(49., 0., 73., HEADER_HEIGHT),
+            Area::new(45., 0., 73., HEADER_HEIGHT),
             "Terminal",
             13.5,
             TEXT,
@@ -206,7 +206,7 @@ impl Renderer {
             false,
         );
         header.fill(
-            Area::new(config.width as f32 - 126., 21., 1., 17.),
+            Area::new(config.width as f32 - 126., 14., 1., 17.),
             0.,
             0x404143,
         );
@@ -222,7 +222,7 @@ impl Renderer {
                 Tool::Close(_) => {}
                 _ => header.icon(
                     a.x + 16.,
-                    29.,
+                    HEADER_HEIGHT / 2.,
                     17.,
                     match tool {
                         Tool::Copy => "copy",
@@ -234,7 +234,7 @@ impl Renderer {
             }
         }
         if let Some(q) = &terminal.search {
-            let a = Area::new(123., 12., (config.width as f32 - 333.).max(40.), 34.);
+            let a = Area::new(123., 8., (config.width as f32 - 333.).max(40.), 28.);
             header.fill(a, 9., senin_ui::HOVER);
             header.outline_alpha(a, 9., TEAL, 220);
             header.text(a, &format!("  Find  {q}|"), 13., TEXT, false, false);

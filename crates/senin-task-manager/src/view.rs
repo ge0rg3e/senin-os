@@ -36,7 +36,7 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
     if w >= 680. {
         label(
             &mut c,
-            A::new(48., 0., 155., 56.),
+            A::new(45., 0., 155., senin_ui::HEADER_HEIGHT),
             "Task Manager",
             14.,
             TEXT,
@@ -48,21 +48,21 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
         .into_iter()
         .enumerate()
     {
-        let a = A::new(left + 134. * i as f32, 11., 131., 34.);
+        let a = A::new(left + 134. * i as f32, 8., 131., 28.);
         button(&mut c, app, Hit::Page(p), a, "", app.processes == p);
         let color = if app.processes == p { TEAL } else { MUTED };
         if p {
-            c.icon(a.x + 21., 28., 15., "list", color)
+            c.icon(a.x + 21., 22., 15., "list", color)
         } else {
             let x = a.x + 13.;
             c.stroke(
-                &[(x, 31.), (x + 5., 26.), (x + 9., 29.), (x + 15., 22.)],
+                &[(x, 25.), (x + 5., 20.), (x + 9., 23.), (x + 15., 16.)],
                 color,
             );
         }
         label(
             &mut c,
-            A::new(a.x + 36., 11., 94., 34.),
+            A::new(a.x + 36., 8., 94., 28.),
             s,
             12.5,
             if app.processes == p { TEXT } else { MUTED },
@@ -74,21 +74,21 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
         &mut c,
         app,
         Hit::Pause,
-        A::new(x - 17., 11., 34., 34.),
+        A::new(x - 17., 8., 34., 28.),
         "",
         app.paused,
     );
     if app.paused {
         c.stroke(
-            &[(x - 4., 22.), (x + 5., 28.), (x - 4., 34.), (x - 4., 22.)],
+            &[(x - 4., 16.), (x + 5., 22.), (x - 4., 28.), (x - 4., 16.)],
             TEAL,
         )
     } else {
         for d in [-3., 3.] {
-            c.stroke(&[(x + d, 23.), (x + d, 33.)], MUTED)
+            c.stroke(&[(x + d, 17.), (x + d, 27.)], MUTED)
         }
     }
-    c.fill(A::new(w - 123., 20., 1., 16.), 0., LINE);
+    c.fill(A::new(w - 123., 14., 1., 16.), 0., LINE);
     if w < 500. || h < 380. {
         label(
             &mut c,

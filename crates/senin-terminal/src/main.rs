@@ -81,8 +81,8 @@ impl Terminal {
     fn tools(&self) -> Vec<(Area, Tool)> {
         let w = self.config.width as f32;
         let mut items = vec![
-            (Area::new(w - 202., 13., 32., 32.), Tool::Search),
-            (Area::new(w - 168., 13., 32., 32.), Tool::Copy),
+            (Area::new(w - 202., 6., 32., 32.), Tool::Search),
+            (Area::new(w - 168., 6., 32., 32.), Tool::Copy),
         ];
         let mut x = 123.;
         for (i, a) in senin_ui::tabs(x, w - 206., self.sessions.len(), self.active, 136.) {
@@ -91,7 +91,7 @@ impl Terminal {
             x = a.x + a.w + 5.;
         }
         if x + 30. < w - 202. {
-            items.push((Area::new(x, 13., 30., 32.), Tool::New));
+            items.push((Area::new(x, 8., 30., 28.), Tool::New));
         }
         items
     }

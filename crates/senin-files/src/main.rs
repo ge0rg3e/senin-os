@@ -1023,14 +1023,14 @@ impl Files {
         c.fill(Area::new(0., 0., side, h), 0., SIDE);
         c.fill(Area::new(side, 0., 1., h), 0., 0x343537);
         c.text(
-            Area::new(49., 0., side - 52., HEADER_HEIGHT),
+            Area::new(45., 0., side - 48., HEADER_HEIGHT),
             "Files",
             14.,
             TEXT,
             true,
             false,
         );
-        let mut plus = side + 18.;
+        let mut plus = side + 12.;
         for (i, a) in senin_ui::tabs(plus, w - WINDOW_GUTTER, self.tabs.len(), self.active, 139.) {
             let path = if i == self.active {
                 self.directory()
@@ -1062,9 +1062,9 @@ impl Files {
             ));
             plus = a.x + a.w + 5.;
         }
-        let a = Area::new(plus, 13., 30., 32.);
+        let a = Area::new(plus, 8., 30., 28.);
         if plus + 30. < w - WINDOW_GUTTER {
-            c.icon(plus + 15., 29., 16., "plus", MUTED);
+            c.icon(plus + 15., HEADER_HEIGHT / 2., 16., "plus", MUTED);
             view.targets.push((a, Action::NewTab));
         }
         let end = w - 18.;

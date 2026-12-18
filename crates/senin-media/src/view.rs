@@ -61,12 +61,12 @@ impl Media {
             w,
             h,
             stage: Area::new(
-                14.,
+                12.,
                 HEADER + 1.,
-                (w - 28.).max(1.),
+                (w - 24.).max(1.),
                 (footer - HEADER - 1.).max(0.0),
             ),
-            open: Area::new(w - WINDOW_GUTTER - 154., 13., 32., 32.),
+            open: Area::new(w - WINDOW_GUTTER - 154., 6., 32., 32.),
             toggle: Area::new(16.0, footer + 11.0, 84.0, 41.0),
             timeline: Area::new(110.0, footer + 9.0, (w - 210.0).max(1.0), 45.0),
             dialog,
@@ -92,7 +92,7 @@ impl Media {
                 continue;
             }
             items.push((
-                Area::new(l.open.x + 34. * i as f32, 13., 32., 32.),
+                Area::new(l.open.x + 34. * i as f32, 6., 32., 32.),
                 action,
                 name,
             ));
@@ -301,16 +301,16 @@ impl Media {
             if self.source.is_none() { BG } else { STAGE },
         );
         canvas.text(
-            Area::new(49., 0., 60., HEADER),
+            Area::new(45., 0., 60., HEADER),
             "Media",
             13.5,
             TEXT,
             true,
             false,
         );
-        canvas.fill(Area::new(layout.w - 126., 21., 1., 17.), 0., 0x404143);
+        canvas.fill(Area::new(layout.w - 126., 14., 1., 17.), 0., 0x404143);
         if let Some(source) = &self.source {
-            canvas.fill(Area::new(108., 21., 1., 17.), 0., 0x404143);
+            canvas.fill(Area::new(108., 14., 1., 17.), 0., 0x404143);
             canvas.text(
                 Area::new(121., 0., layout.open.x - 126., HEADER),
                 &source.name(),
