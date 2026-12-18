@@ -253,7 +253,7 @@ impl Shell {
             if let Some(Action::Quick(Change::AppMute(name) | Change::AppVolume(name))) = active {
                 if let Some(app) = self.quick.mixer.find(name) {
                     let level = if app.muted {
-                        format!("Muted ? {}%", app.volume)
+                        format!("Muted ({}%)", app.volume)
                     } else {
                         format!("{}%", app.volume)
                     };
