@@ -350,7 +350,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var_os(senin_display::DISPLAY_ENV).ok_or("Start Task Manager from Senin")?,
     )?;
     let fonts = Fonts::load()?;
-    senin_display::hello_idle(&mut stream)?;
+    senin_display::hello_appearance(&mut stream)?;
     senin_display::title(&mut stream, "Task Manager")?;
     let mut reader = stream.try_clone()?;
     let (tx, rx) = mpsc::sync_channel(64);
