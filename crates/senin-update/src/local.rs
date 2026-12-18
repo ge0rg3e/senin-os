@@ -102,5 +102,5 @@ pub(super) fn install(base: &Path, work: &Path, mut stream: impl Read) -> Result
     }
     File::open(&staging)?.sync_all()?;
     fs::rename(staging, base.join(&next))?;
-    activate(base, &current, &next)
+    activate(base, &current, &next, false)
 }

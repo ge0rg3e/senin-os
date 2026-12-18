@@ -83,8 +83,21 @@ fn installed(base: &Path, link: &str) -> Result<String> {
 }
 
 fn validate(directory: &Path) -> Result<()> {
+    validate_apps(directory, false)
+}
+
+fn validate_apps(directory: &Path, allow_legacy: bool) -> Result<()> {
     for app in APPS {
-        let file = directory.join(app).symlink_metadata()?;
+        let file = match directory.join(app).symlink_metadata() {
+            Err(e)
+                if allow_legacy
+                    && *app == "senin-task-manager"
+                    && e.kind() == std::io::ErrorKind::NotFound =>
+            {
+                continue
+            }
+            result => result?,
+        };
         if !file.is_file() || file.len() == 0 || file.permissions().mode() & 0o111 != 0o111 {
             return Err(format!("invalid executable {app}").into());
         }
@@ -92,8 +105,8 @@ fn validate(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn activate(base: &Path, current: &str, next: &str) -> Result<()> {
-    validate(&base.join(next))?;
+fn activate(base: &Path, current: &str, next: &str, allow_legacy: bool) -> Result<()> {
+    validate_apps(&base.join(next), allow_legacy)?;
     for (link, target) in [("previous", current), ("current", next)] {
         let temp = base.join(".link");
         if temp.is_symlink() {
@@ -124,11 +137,11 @@ fn update(
         if stable == current {
             return Ok(());
         }
-        return activate(base, &current, stable);
+        return activate(base, &current, stable, true);
     }
     if action == "rollback" {
         let previous = installed(base, "previous").map_err(|_| "no previous desktop available")?;
-        return activate(base, &current, &previous);
+        return activate(base, &current, &previous, true);
     }
     let key = base.join("public.pem");
     if !key.is_file() {
@@ -191,7 +204,7 @@ fn update(
         File::open(&staging)?.sync_all()?;
         fs::rename(staging, destination)?;
     }
-    activate(base, &current, next)
+    activate(base, &current, next, false)
 }
 
 fn main() -> Result<()> {
