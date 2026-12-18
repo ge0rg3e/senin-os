@@ -112,7 +112,11 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
     let status = if app.paused {
         "Paused".into()
     } else if app.processes {
-        format!("{} processes", app.order.len())
+        if app.order.len() == 1 {
+            "1 process".into()
+        } else {
+            format!("{} processes", app.order.len())
+        }
     } else {
         "Live".into()
     };
@@ -471,15 +475,14 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     }
     if k == 0 {
         let y = bottom - core_h;
-        let cols = ((width / 119.) as usize)
-            .clamp(2, 8)
-            .min(snap.cores.len().max(1));
-        let row_count = snap.cores.len().div_ceil(cols).max(1);
+        let count = snap.cores.len().max(1);
+        let row_count = count.div_ceil(((width / 119.) as usize).clamp(2, 8));
+        let cols = count.div_ceil(row_count);
         let rows = ((core_h - 30.) / 57.).floor().max(1.) as usize;
         let rows = rows.min(row_count);
         app.cols = cols;
         app.visible_cores = rows * cols;
-        app.core_scroll = app.core_scroll.min((row_count - rows) * cols);
+        app.core_scroll = (app.core_scroll / cols).min(row_count - rows) * cols;
         label(c, A::new(x, y, width, 24.), "Core usage", 14., TEXT, true);
         if rows < row_count {
             label(
