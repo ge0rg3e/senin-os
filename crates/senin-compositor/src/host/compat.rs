@@ -35,12 +35,21 @@ pub(super) fn retain_desktop(connection: &RustConnection, window: Window) -> Res
 use crate::{
     geometry::Rectangle,
     shell::{argb_icon, App, Task, TaskId, TILE_SIZE},
-    windows::{window_regions, CLIENT_RADIUS},
+    windows::window_regions,
     Error,
 };
 
+// A client that draws its own tabs or controls needs more room at the corners.
+fn frame_radius(extents: &[u32]) -> i32 {
+    match extents {
+        [_, _, top, _] if *top >= 28 => 12,
+        _ => 8,
+    }
+}
+
 struct Atoms {
     clients: Atom,
+    extents: Atom,
     kind: Atom,
     normal: Atom,
     dialog: Atom,
@@ -59,7 +68,7 @@ struct Atoms {
 struct Client {
     window: Window,
     frame: Window,
-    applied: Option<(u16, u16)>,
+    applied: Option<(u16, u16, i32)>,
     task: Task,
     skip: bool,
     fullscreen: bool,
@@ -95,6 +104,7 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
         |name| -> Result<Atom, Error> { Ok(connection.intern_atom(false, name)?.reply()?.atom) };
     let atoms = Atoms {
         clients: atom(b"_NET_CLIENT_LIST")?,
+        extents: atom(b"_NET_FRAME_EXTENTS")?,
         kind: atom(b"_NET_WM_WINDOW_TYPE")?,
         normal: atom(b"_NET_WM_WINDOW_TYPE_NORMAL")?,
         dialog: atom(b"_NET_WM_WINDOW_TYPE_DIALOG")?,
@@ -182,7 +192,9 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
                     client.task.class = window_class(&connection, event.window);
                 }
             }
-            Event::PropertyNotify(event) if event.atom == atoms.state => {
+            Event::PropertyNotify(event)
+                if event.atom == atoms.state || event.atom == atoms.extents =>
+            {
                 if let Some(client) = clients
                     .iter_mut()
                     .find(|client| client.window == event.window)
@@ -195,7 +207,7 @@ fn monitor(desktop: Window, updates: Sender<Windows>) -> Result<(), Error> {
                     .iter_mut()
                     .find(|client| client.frame == event.window)
                 {
-                    if client.applied != Some((event.width, event.height)) {
+                    if client.applied.map(|(w, h, _)| (w, h)) != Some((event.width, event.height)) {
                         let _ = apply(&connection, &atoms, client);
                     }
                 }
@@ -505,12 +517,32 @@ fn apply(connection: &RustConnection, atoms: &Atoms, client: &mut Client) -> Res
         return Ok(());
     }
     let geometry = connection.get_geometry(client.frame)?.reply()?;
-    let size = (geometry.width, geometry.height);
+    let extents = property(connection, client.window, atoms.extents, AtomEnum::CARDINAL)?;
+    let radius = frame_radius(&extents);
+    let size = (geometry.width, geometry.height, radius);
     if client.applied == Some(size) {
         return Ok(());
     }
-    let bounds = Rectangle::from_size((i32::from(size.0), i32::from(size.1)).into());
-    let rectangles: Vec<_> = window_regions(bounds, CLIENT_RADIUS)
+    client.applied = Some(size);
+    if let Err(error) = set_shape(
+        connection,
+        client.frame,
+        Rectangle::from_size((i32::from(size.0), i32::from(size.1)).into()),
+        radius,
+    ) {
+        client.applied = None;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn set_shape(
+    connection: &RustConnection,
+    frame: Window,
+    bounds: Rectangle,
+    radius: i32,
+) -> Result<(), Error> {
+    let rectangles: Vec<_> = window_regions(bounds, radius)
         .into_iter()
         .map(|rect| XRect {
             x: rect.loc.x as i16,
@@ -524,12 +556,11 @@ fn apply(connection: &RustConnection, atoms: &Atoms, client: &mut Client) -> Res
             SO::SET,
             SK::BOUNDING,
             ClipOrdering::UNSORTED,
-            client.frame,
+            frame,
             0,
             0,
             &rectangles,
         )?
         .check()?;
-    client.applied = Some(size);
     Ok(())
 }
