@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Editor</title>
+  <defs>
+    <linearGradient id="face" x2="0" y2="1">
+      <stop stop-color="#ffc461"/>
+      <stop offset=".58" stop-color="#f68a29"/>
+      <stop offset="1" stop-color="#dc571f"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".65"/>
+      <stop offset=".46" stop-color="#fff" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#18142b" stop-opacity=".26"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="3" y="3" width="58" height="58" rx="14"/></clipPath>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#face)"/>
+  <path d="M3 47Q18 38 36 42T61 33V61H3Z" fill="#c84b18" opacity=".17" clip-path="url(#tile)"/>
+  <g fill="#fff" transform="rotate(45 32 32)">
+    <path d="M26.5 18v-3a4 4 0 0 1 4-4h3a4 4 0 0 1 4 4v3Z"/>
+    <path d="M26.5 21h11v22h-11Z"/>
+    <path d="M27 45.5h10l-4.1 7a1 1 0 0 1-1.8 0Z"/>
+  </g>
+  <path d="M33 48h15" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+  <rect x="3.75" y="3.75" width="56.5" height="56.5" rx="13.25" fill="none" stroke="url(#edge)" stroke-width="1.5"/>
+</svg>
