@@ -4,7 +4,7 @@ mod view;
 use std::{
     env, io,
     os::unix::net::UnixStream,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
     time::{Duration, Instant},
@@ -12,7 +12,7 @@ use std::{
 
 use decode::{Decode, Frame, Source, FRAME_TIME};
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, DISPLAY_ENV};
-use senin_ui::{Area, Fonts, WindowControls, HEADER_HEIGHT};
+use senin_ui::{Area, FilePicker, Fonts, Pick, WindowControls, HEADER_HEIGHT};
 use tiny_skia::Pixmap;
 
 type Error = Box<dyn std::error::Error>;
@@ -36,8 +36,6 @@ enum Action {
     Open,
     Toggle,
     Seek,
-    Cancel,
-    Submit,
 }
 
 struct Playback {
@@ -68,7 +66,7 @@ struct Media {
     open_id: u64,
     loading: bool,
     error: Option<String>,
-    dialog: Option<String>,
+    picker: Option<FilePicker>,
     pointer: (f32, f32),
     pressed: Option<Action>,
     scrub: Option<Duration>,
@@ -167,7 +165,7 @@ impl Media {
             open_id: 0,
             loading: false,
             error: None,
-            dialog: None,
+            picker: None,
             pointer: (-1.0, -1.0),
             pressed: None,
             scrub: None,
@@ -364,31 +362,19 @@ impl Media {
                 }
             }
             Action::Open => {
-                if self.playing() {
-                    self.toggle();
+                if self.picker.is_none() {
+                    let directory = self
+                        .source
+                        .as_ref()
+                        .and_then(|s| s.path.parent())
+                        .unwrap_or(&self.home);
+                    match FilePicker::launch(Pick::Media, directory) {
+                        Ok(picker) => self.picker = Some(picker),
+                        Err(error) => self.error = Some(format!("Could not open Files. {error}")),
+                    }
                 }
-                self.error = None;
-                self.dialog = Some(String::new());
             }
             Action::Toggle => self.toggle(),
-            Action::Cancel => self.dialog = None,
-            Action::Submit => {
-                if let Some(value) = self
-                    .dialog
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let path = Path::new(value);
-                    let path = if path.is_absolute() {
-                        path.to_path_buf()
-                    } else {
-                        self.home.join(path)
-                    };
-                    self.dialog = None;
-                    self.open(path);
-                }
-            }
             Action::Seek => {
                 self.scrub = None;
                 if self.pointer != (-1.0, -1.0) {
@@ -401,21 +387,6 @@ impl Media {
     }
 
     fn key(&mut self, key: Key, mods: Modifiers) {
-        if let Some(path) = &mut self.dialog {
-            match key {
-                Key::Named(NamedKey::Escape) => self.action(Action::Cancel),
-                Key::Named(NamedKey::Enter) => self.action(Action::Submit),
-                Key::Named(NamedKey::Backspace) => {
-                    path.pop();
-                }
-                Key::Text('a' | 'A') if mods.ctrl => path.clear(),
-                Key::Text(ch) if !mods.ctrl && !mods.alt && !mods.logo && path.len() < 4096 => {
-                    path.push(ch)
-                }
-                _ => {}
-            }
-            return;
-        }
         match key {
             Key::Named(NamedKey::Left) if !self.video() => self.action(Action::Previous),
             Key::Named(NamedKey::Right) if !self.video() => self.action(Action::Next),
@@ -496,7 +467,14 @@ fn run(stream: &mut UnixStream, media: &mut Media, receiver: Receiver<Update>) -
     loop {
         let wait = if let Some(playback) = &media.playback {
             let until = playback.due.saturating_duration_since(Instant::now());
-            receiver.recv_timeout(if until.is_zero() { DECODER_POLL } else { until })
+            let timeout = if until.is_zero() { DECODER_POLL } else { until };
+            receiver.recv_timeout(if media.picker.is_some() {
+                timeout.min(FilePicker::POLL)
+            } else {
+                timeout
+            })
+        } else if media.picker.is_some() {
+            receiver.recv_timeout(FilePicker::POLL)
         } else {
             receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
@@ -534,6 +512,15 @@ fn run(stream: &mut UnixStream, media: &mut Media, receiver: Receiver<Update>) -
                 Update::Gallery(..) | Update::Thumb(..) => false,
                 Update::Opened(id, result) => media.opened(id, result),
             };
+        }
+        if let Some(result) = media.picker.as_mut().and_then(FilePicker::poll) {
+            media.picker = None;
+            match result {
+                Ok(Some(selection)) => media.open(selection.path),
+                Ok(None) => (),
+                Err(error) => media.error = Some(error.to_string()),
+            }
+            redraw = true;
         }
         if std::mem::take(&mut media.expand) {
             senin_display::window_action(stream, senin_display::WindowAction::Maximize)?;

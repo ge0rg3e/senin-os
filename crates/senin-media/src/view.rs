@@ -1,8 +1,7 @@
 use std::{io, os::unix::net::UnixStream, time::Duration};
 
 use senin_ui::{
-    Area, Canvas, BAR, BG, HEADER_HEIGHT, HOVER, LINE, MUTED, SELECT, TEAL, TEXT, WELL,
-    WINDOW_GUTTER,
+    Area, Canvas, BAR, BG, HEADER_HEIGHT, HOVER, MUTED, SELECT, TEAL, TEXT, WELL, WINDOW_GUTTER,
 };
 use tiny_skia::Pixmap;
 
@@ -19,9 +18,6 @@ pub(super) struct Layout {
     open: Area,
     toggle: Area,
     pub timeline: Area,
-    dialog: Area,
-    submit: Area,
-    cancel: Area,
 }
 
 impl Layout {
@@ -64,8 +60,6 @@ impl Media {
         let config = self.config?;
         let (w, h) = (config.width as f32, config.height as f32);
         let footer = h - FOOTER;
-        let dialog_w = (w - 24.0).clamp(180.0, 460.0);
-        let dialog = Area::new((w - dialog_w) * 0.5, (h - 160.0) * 0.5, dialog_w, 160.0);
         Some(Layout {
             w,
             h,
@@ -78,9 +72,6 @@ impl Media {
             open: Area::new(self.toolbar_left(w), 6., 32., 32.),
             toggle: Area::new(16.0, footer + 11.0, 84.0, 41.0),
             timeline: Area::new(110.0, footer + 9.0, (w - 210.0).max(1.0), 45.0),
-            dialog,
-            submit: Area::new(dialog.x + dialog.w - 99.0, dialog.y + 110.0, 81.0, 34.0),
-            cancel: Area::new(dialog.x + 18.0, dialog.y + 110.0, 81.0, 34.0),
         })
     }
 
@@ -136,15 +127,6 @@ impl Media {
     pub(super) fn hit(&self) -> Option<Action> {
         let layout = self.layout()?;
         let point = self.pointer;
-        if self.dialog.is_some() {
-            if layout.submit.contains(point) {
-                return Some(Action::Submit);
-            }
-            if layout.cancel.contains(point) {
-                return Some(Action::Cancel);
-            }
-            return None;
-        }
         if let Some((_, action, _)) = self
             .tools(&layout)
             .into_iter()
@@ -283,9 +265,6 @@ impl Media {
             }
         }
         self.controls(&mut canvas, &layout);
-        if let Some(path) = &self.dialog {
-            self.path_dialog(&mut canvas, &layout, path);
-        }
         if repaint {
             self.chrome.paint(
                 canvas.pixels.data_mut(),
@@ -439,37 +418,6 @@ impl Media {
             false,
             true,
         );
-    }
-
-    fn path_dialog(&self, canvas: &mut Canvas<'_>, layout: &Layout, path: &str) {
-        canvas.dim(130);
-        let panel = layout.dialog;
-        canvas.fill(panel, 13.0, LINE);
-        canvas.fill(panel.inset(1.0), 12.0, BG);
-        canvas.text(
-            Area::new(panel.x + 18.0, panel.y + 13.0, panel.w - 36.0, 27.0),
-            "Open media",
-            14.0,
-            TEXT,
-            true,
-            false,
-        );
-        let input = Area::new(panel.x + 18.0, panel.y + 53.0, panel.w - 36.0, 37.0);
-        canvas.fill(input, 7.0, SELECT);
-        canvas.fill(input.inset(1.0), 6.0, STAGE);
-        let tail = path
-            .char_indices()
-            .rev()
-            .nth(((input.w - 18.0) / 8.0).max(1.0) as usize);
-        let path = tail.map_or(path, |(start, _)| &path[start..]);
-        let (value, color) = if path.is_empty() {
-            ("Path to a photo or clip", MUTED)
-        } else {
-            (path, TEXT)
-        };
-        canvas.text(input.inset(8.0), value, 14.0, color, false, false);
-        self.button(canvas, layout.cancel, Action::Cancel, "Cancel", false);
-        self.button(canvas, layout.submit, Action::Submit, "Open", true);
     }
 }
 
