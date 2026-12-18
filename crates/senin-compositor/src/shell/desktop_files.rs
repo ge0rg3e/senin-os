@@ -20,10 +20,53 @@ use senin_ui::{Area, Canvas, ContextMenu, Fonts, MenuInput};
 pub(super) mod thumbnails;
 
 const INSET: i32 = 20;
-const TILE_WIDTH: i32 = 108;
-const TILE_HEIGHT: i32 = 88;
 const GRID_ORIGIN: Point = Point { x: INSET, y: 50 };
 type GridCell = (usize, usize);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum IconSize {
+    Small,
+    Medium,
+    #[default]
+    Large,
+    ExtraLarge,
+}
+
+impl IconSize {
+    const ALL: [Self; 4] = [Self::Small, Self::Medium, Self::Large, Self::ExtraLarge];
+
+    fn pixels(self) -> i32 {
+        [32, 40, 48, 64][self as usize]
+    }
+
+    fn tile(self) -> Size {
+        let w = [92, 100, 108, 132][self as usize];
+        (w, self.pixels() + 40).into()
+    }
+
+    fn preview(self) -> Size {
+        let h = self.pixels();
+        ((h * 19 / 24) * 2, h).into()
+    }
+
+    fn origin(self, origin: Point, index: usize, rows: usize) -> Point {
+        let tile = self.tile();
+        origin
+            + (
+                (index / rows) as i32 * tile.w,
+                (index % rows) as i32 * tile.h,
+            )
+                .into()
+    }
+
+    fn entry_bounds(self, origin: Point, index: usize, rows: usize) -> Rectangle {
+        let tile = self.tile();
+        Rectangle::new(
+            self.origin(origin, index, rows) + (8, 8).into(),
+            (tile.w - 16, tile.h - 14).into(),
+        )
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct Entry {
@@ -67,6 +110,7 @@ pub(crate) struct DesktopFiles {
     visible: bool,
     selected: Vec<PathBuf>,
     selection_box: Option<Rectangle>,
+    icon_size: IconSize,
     positions: BTreeMap<PathBuf, GridCell>,
     name: Option<NameEdit>,
     name_after_create: Option<PathBuf>,
@@ -116,6 +160,7 @@ impl DesktopFiles {
             visible: true,
             selected: Vec::new(),
             selection_box: None,
+            icon_size: IconSize::default(),
             positions,
             name: None,
             name_after_create: None,
@@ -458,15 +503,17 @@ impl DesktopFiles {
         })
     }
 
-    fn grid(size: Size) -> (usize, usize) {
+    fn grid(&self, size: Size) -> (usize, usize) {
+        let tile = self.icon_size.tile();
         let area = Shell::work_area(size);
-        let rows = ((area.loc.y + area.size.h - GRID_ORIGIN.y) / TILE_HEIGHT).max(0) as usize;
-        let columns = ((area.loc.x + area.size.w - GRID_ORIGIN.x) / TILE_WIDTH).max(0) as usize;
+        let rows = ((area.loc.y + area.size.h - GRID_ORIGIN.y) / tile.h).max(0) as usize;
+        let columns = ((area.loc.x + area.size.w - GRID_ORIGIN.x) / tile.w).max(0) as usize;
         (rows, columns)
     }
 
     fn layout(&self, size: Size) -> Option<(Rectangle, usize, Vec<Option<usize>>)> {
-        let (rows, columns) = Self::grid(size);
+        let (rows, columns) = self.grid(size);
+        let tile = self.icon_size.tile();
         let capacity = rows * columns;
         if !self.visible || capacity == 0 || self.entries.is_empty() {
             return None;
@@ -496,7 +543,7 @@ impl DesktopFiles {
             .max()? as i32;
         let bounds = Rectangle::new(
             GRID_ORIGIN,
-            (used_columns * TILE_WIDTH, used_rows * TILE_HEIGHT).into(),
+            (used_columns * tile.w, used_rows * tile.h).into(),
         );
         Some((bounds, rows, slots))
     }
@@ -522,9 +569,14 @@ impl DesktopFiles {
         if !bounds.contains(point) {
             return None;
         }
+        let tile = self.icon_size.tile();
         let local = point - bounds.loc;
-        let index = (local.x / TILE_WIDTH) as usize * rows + (local.y / TILE_HEIGHT) as usize;
-        if !entry_bounds(bounds.loc, index, rows).contains(point) {
+        let index = (local.x / tile.w) as usize * rows + (local.y / tile.h) as usize;
+        if !self
+            .icon_size
+            .entry_bounds(bounds.loc, index, rows)
+            .contains(point)
+        {
             return None;
         }
         Some(self.entries[(*slots.get(index)?)?].path.as_path())
@@ -548,11 +600,12 @@ impl DesktopFiles {
             return None;
         }
         let (_, rows, slots) = self.layout(size)?;
-        let (_, columns) = Self::grid(size);
+        let (_, columns) = self.grid(size);
+        let tile = self.icon_size.tile();
         let local = point - GRID_ORIGIN;
         let (column, row) = (
-            (local.x / TILE_WIDTH).clamp(0, columns as i32 - 1),
-            (local.y / TILE_HEIGHT).clamp(0, rows as i32 - 1),
+            (local.x / tile.w).clamp(0, columns as i32 - 1),
+            (local.y / tile.h).clamp(0, rows as i32 - 1),
         );
         let anchor = slots
             .iter()
@@ -670,7 +723,8 @@ impl DesktopFiles {
                     .into_iter()
                     .enumerate()
                     .filter(|(index, _)| {
-                        entry_bounds(bounds.loc, *index, rows)
+                        self.icon_size
+                            .entry_bounds(bounds.loc, *index, rows)
                             .intersection(selection)
                             .is_some()
                     })
@@ -702,7 +756,7 @@ impl DesktopFiles {
         if !bounds.contains(point) {
             return false;
         }
-        let (_, columns) = Self::grid(size);
+        let (_, columns) = self.grid(size);
         let last = self.entries.len().saturating_sub(rows * columns);
         let step = (lines.unsigned_abs() as usize).div_ceil(3) * rows;
         let next = if lines < 0 {
@@ -717,22 +771,6 @@ impl DesktopFiles {
         self.image = None;
         true
     }
-}
-
-fn entry_bounds(origin: Point, index: usize, rows: usize) -> Rectangle {
-    Rectangle::new(
-        slot_origin(origin, index, rows) + (8, 10).into(),
-        (92, 72).into(),
-    )
-}
-
-fn slot_origin(origin: Point, index: usize, rows: usize) -> Point {
-    origin
-        + (
-            (index / rows) as i32 * TILE_WIDTH,
-            (index % rows) as i32 * TILE_HEIGHT,
-        )
-            .into()
 }
 
 pub(super) fn context_panel<'a, A: Copy>(
@@ -813,12 +851,16 @@ fn load_positions(directory: &Path) -> BTreeMap<PathBuf, (usize, usize)> {
 }
 
 // Shared by stationary and dragged tiles. Store premultiplied BGRA once per icon.
-fn desktop_icon(entry: &Entry) -> &'static [u8] {
+fn desktop_icon(entry: &Entry, size: IconSize) -> &'static [u8] {
     use std::sync::OnceLock;
-    static FOLDER: OnceLock<Vec<u8>> = OnceLock::new();
-    static DOCUMENT: OnceLock<Vec<u8>> = OnceLock::new();
-    static PACKAGE: OnceLock<Vec<u8>> = OnceLock::new();
-    static MEDIA: OnceLock<Vec<u8>> = OnceLock::new();
+    type Cache = [OnceLock<Vec<u8>>; IconSize::ALL.len()];
+    const fn empty() -> Cache {
+        [const { OnceLock::new() }; IconSize::ALL.len()]
+    }
+    static FOLDER: Cache = empty();
+    static DOCUMENT: Cache = empty();
+    static PACKAGE: Cache = empty();
+    static MEDIA: Cache = empty();
     let (cache, icon) = if entry.folder {
         (&FOLDER, Some(senin_ui::Mark::Files.image()))
     } else if entry
@@ -832,8 +874,9 @@ fn desktop_icon(entry: &Entry) -> &'static [u8] {
     } else {
         (&DOCUMENT, Some(super::assets::file_image(false)))
     };
-    cache.get_or_init(|| {
-        let mut image = tiny_skia::Pixmap::new(48, 48).unwrap();
+    cache[size as usize].get_or_init(|| {
+        let side = size.pixels() as u32;
+        let mut image = tiny_skia::Pixmap::new(side, side).unwrap();
         if let Some(icon) = icon {
             let scale = image.width() as f32 / icon.width() as f32;
             image.draw_pixmap(
@@ -860,6 +903,7 @@ fn desktop_icon(entry: &Entry) -> &'static [u8] {
 
 fn draw_package(image: &mut tiny_skia::Pixmap) {
     use tiny_skia::{FillRule, Paint, PathBuilder, Transform};
+    let scale = image.width() as f32 / 48.;
     let mut face = |points: [(f32, f32); 4], color: [u8; 3]| {
         let mut path = PathBuilder::new();
         path.move_to(points[0].0, points[0].1);
@@ -873,7 +917,7 @@ fn draw_package(image: &mut tiny_skia::Pixmap) {
             &path.finish().unwrap(),
             &paint,
             FillRule::Winding,
-            Transform::identity(),
+            Transform::from_scale(scale, scale),
             None,
         );
     };
@@ -904,8 +948,8 @@ impl Shell {
         let Some((bounds, rows, slots)) = self.desktop_files.layout(size) else {
             return false;
         };
-        let tile_size: Size = (TILE_WIDTH, TILE_HEIGHT).into();
-        let image_bytes = (TILE_WIDTH * TILE_HEIGHT * 4) as usize;
+        let tile = self.desktop_files.icon_size.tile();
+        let image_bytes = (tile.w * tile.h * 4) as usize;
         let items: Vec<_> = slots
             .into_iter()
             .enumerate()
@@ -915,16 +959,12 @@ impl Shell {
                     return None;
                 }
                 let mut bgra = vec![0; image_bytes];
-                self.draw_desktop_entry(
-                    &mut bgra,
-                    TILE_WIDTH,
-                    Point::default(),
-                    entry,
-                    None,
-                    false,
+                self.draw_desktop_entry(&mut bgra, tile.w, Point::default(), entry, None, false);
+                let at = Rectangle::new(
+                    self.desktop_files.icon_size.origin(bounds.loc, slot, rows),
+                    tile,
                 );
-                let at = Rectangle::new(slot_origin(bounds.loc, slot, rows), tile_size);
-                Some((at, Image::new(tile_size, bgra)))
+                Some((at, Image::new(tile, bgra)))
             })
             .collect();
         if items.is_empty() {
@@ -971,7 +1011,9 @@ impl Shell {
                 self.draw_desktop_entry(
                     &mut bgra,
                     width,
-                    slot_origin(Point::default(), index, rows),
+                    self.desktop_files
+                        .icon_size
+                        .origin(Point::default(), index, rows),
                     entry,
                     edit,
                     selected,
@@ -994,6 +1036,9 @@ impl Shell {
         edit: Option<&NameEdit>,
         selected: bool,
     ) {
+        let icon = self.desktop_files.icon_size;
+        let size = icon.pixels();
+        let cell = icon.tile();
         let Point { x, y } = origin;
         let mut tile = |left, top, w, h, r, color| {
             rounded(
@@ -1005,24 +1050,31 @@ impl Shell {
             );
         };
         if selected {
-            tile(4, 2, 100, 82, 12, self.material([42, 70, 102, 210]));
+            tile(
+                4,
+                2,
+                cell.w - 8,
+                cell.h - 6,
+                12,
+                self.material([42, 70, 102, 210]),
+            );
         }
         let preview = self.desktop_files.previews.get(entry);
         let mut label = entry.label.as_str();
         let edited;
         let mut caret = None;
-        let label_bounds = Rectangle::new((x + 9, y + 61).into(), (90, 20).into());
+        let label_bounds = Rectangle::new((x + 9, y + size + 13).into(), (cell.w - 18, 20).into());
         let label_style = LabelStyle {
             size: 12.0,
             color: [244, 247, 251, 255],
             centered: true,
         };
         if let Some(edit) = edit {
-            tile(4, 59, 100, 25, 6, [143, 191, 247, 255]);
+            tile(4, size + 11, cell.w - 8, 25, 6, [143, 191, 247, 255]);
             tile(
                 5,
-                60,
-                98,
+                size + 12,
+                cell.w - 10,
                 23,
                 5,
                 if edit.all_selected {
@@ -1070,16 +1122,23 @@ impl Shell {
             );
         }
         if let Some(preview) = preview {
-            preview.draw(bgra, width, origin);
+            preview.draw(bgra, width, origin, icon);
         } else {
-            super::assets::draw(bgra, width, x + 30, y + 10, 48, desktop_icon(entry));
+            super::assets::draw(
+                bgra,
+                width,
+                x + (cell.w - size) / 2,
+                y + 10,
+                size,
+                desktop_icon(entry, icon),
+            );
         }
         self.draw_text(bgra, width, label_bounds, label, label_style);
         if let Some(caret) = caret {
             rounded(
                 bgra,
                 width,
-                Rectangle::new((x + 9 + caret, y + 65).into(), (1, 13).into()),
+                Rectangle::new(label_bounds.loc + (caret, 4).into(), (1, 13).into()),
                 0,
                 [225, 238, 255, 255],
             );

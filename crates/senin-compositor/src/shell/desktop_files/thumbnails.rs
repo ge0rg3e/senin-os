@@ -1,4 +1,4 @@
-use super::{Entry, Point, Rectangle};
+use super::{Entry, IconSize, Point, Rectangle};
 use crate::shell::{assets, corner_coverage, rounded};
 use senin_files::{media_kind, MediaKind};
 use std::{
@@ -9,9 +9,6 @@ use std::{
     sync::mpsc::{self, Receiver},
     thread,
 };
-
-const WIDTH: i32 = 76;
-const HEIGHT: i32 = 48;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Source {
@@ -78,7 +75,7 @@ impl Previews {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         thread::spawn(move || {
-            let image = Preview::decode(&path, source.kind);
+            let image = Preview::decode(&path, source.kind, IconSize::ExtraLarge);
             let _ = tx.send((path, source, image));
         });
     }
@@ -106,30 +103,26 @@ impl Previews {
 }
 
 pub(in crate::shell) struct Preview {
-    pixels: Vec<u8>,
+    image: tiny_skia::Pixmap,
     video: bool,
 }
 
 impl Preview {
     pub(in crate::shell) fn thumbnail(path: &Path) -> Option<tiny_skia::Pixmap> {
-        let mut data = Self::decode(path, media_kind(path)?)?.pixels;
-        for px in data.chunks_exact_mut(4) {
+        let mut image = Self::decode(path, media_kind(path)?, IconSize::default())?.image;
+        for px in image.data_mut().chunks_exact_mut(4) {
             px.swap(0, 2);
         }
-        tiny_skia::Pixmap::from_vec(
-            data,
-            tiny_skia::IntSize::from_wh(WIDTH as u32, HEIGHT as u32)?,
-        )
+        Some(image)
     }
-    fn decode(path: &Path, kind: MediaKind) -> Option<Self> {
-        let mut pixels = senin_ui::thumbnail(path, WIDTH as u32, HEIGHT as u32)?.take();
-        for p in pixels.chunks_exact_mut(4) {
-            p.swap(0, 2);
-        }
-        for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-            let x = i as i32 % WIDTH;
-            let y = i as i32 / WIDTH;
-            let coverage = corner_coverage(5, 5 - x.min(WIDTH - 1 - x), 5 - y.min(HEIGHT - 1 - y));
+    fn decode(path: &Path, kind: MediaKind, size: IconSize) -> Option<Self> {
+        let super::Size { w, h } = size.preview();
+        let mut image = senin_ui::thumbnail(path, w as u32, h as u32)?;
+        for (i, pixel) in image.data_mut().chunks_exact_mut(4).enumerate() {
+            pixel.swap(0, 2);
+            let x = i as i32 % w;
+            let y = i as i32 / w;
+            let coverage = corner_coverage(5, 5 - x.min(w - 1 - x), 5 - y.min(h - 1 - y));
             let alpha = u16::from(pixel[3]) * coverage / 255;
             for value in &mut pixel[..3] {
                 *value = (u16::from(*value) * alpha / 255) as u8;
@@ -137,34 +130,58 @@ impl Preview {
             pixel[3] = alpha as u8;
         }
         Some(Self {
-            pixels,
+            image,
             video: kind == MediaKind::Video,
         })
     }
 
-    pub(super) fn draw(&self, pixels: &mut [u8], stride: i32, origin: Point) {
-        let x = origin.x + 16;
+    pub(super) fn draw(&self, pixels: &mut [u8], stride: i32, origin: Point, size: IconSize) {
+        let super::Size { w, h } = size.preview();
+        let x = origin.x + (size.tile().w - w) / 2;
         let y = origin.y + 8;
         rounded(
             pixels,
             stride,
-            Rectangle::new((x - 1, y - 1).into(), (WIDTH + 2, HEIGHT + 2).into()),
+            Rectangle::new((x - 1, y - 1).into(), (w + 2, h + 2).into()),
             6,
             [175, 185, 196, 255],
         );
         rounded(
             pixels,
             stride,
-            Rectangle::new((x, y).into(), (WIDTH, HEIGHT).into()),
+            Rectangle::new((x, y).into(), (w, h).into()),
             5,
             [28, 32, 39, 255],
         );
-        assets::draw(pixels, stride, x, y, WIDTH, &self.pixels);
+        // Resize the cached frame, so switching sizes never restarts FFmpeg.
+        let scaled;
+        let image = if self.image.height() == h as u32 {
+            &self.image
+        } else {
+            let mut image = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+            image.draw_pixmap(
+                0,
+                0,
+                self.image.as_ref(),
+                &tiny_skia::PixmapPaint {
+                    quality: tiny_skia::FilterQuality::Bicubic,
+                    ..Default::default()
+                },
+                tiny_skia::Transform::from_scale(
+                    w as f32 / self.image.width() as f32,
+                    h as f32 / self.image.height() as f32,
+                ),
+                None,
+            );
+            scaled = image;
+            &scaled
+        };
+        assets::draw(pixels, stride, x, y, w, image.data());
         if self.video {
             rounded(
                 pixels,
                 stride,
-                Rectangle::new((x + WIDTH - 19, y + HEIGHT - 19).into(), (16, 16).into()),
+                Rectangle::new((x + w - 19, y + h - 19).into(), (16, 16).into()),
                 8,
                 [16, 20, 27, 255],
             );
@@ -174,7 +191,7 @@ impl Preview {
                     pixels,
                     stride,
                     Rectangle::new(
-                        (x + WIDTH - 13 + dx, y + HEIGHT - 11 - half).into(),
+                        (x + w - 13 + dx, y + h - 11 - half).into(),
                         (1, 2 * half + 1).into(),
                     ),
                     0,
