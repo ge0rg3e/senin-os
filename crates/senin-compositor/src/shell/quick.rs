@@ -7,8 +7,9 @@ pub(super) use model::Quick;
 const ROW: i32 = 44;
 const HEADER: i32 = 89;
 
-fn volume_bounds(width: i32, y: i32) -> Rectangle {
-    Rectangle::new((54, y).into(), (width - 66, ROW - 4).into())
+fn volume_bounds(width: i32, y: i32, app: bool) -> Rectangle {
+    let x = if app { (width / 3).min(134) } else { 54 };
+    Rectangle::new((x, y).into(), (width - x - 12, ROW - 4).into())
 }
 
 fn slider(bounds: Rectangle) -> (i32, i32) {
@@ -17,20 +18,34 @@ fn slider(bounds: Rectangle) -> (i32, i32) {
 
 impl Shell {
     pub(super) fn dragging_volume(&self) -> bool {
-        matches!(self.pressed, Some(Action::Quick(Change::Volume { .. })))
+        matches!(
+            self.pressed,
+            Some(Action::Quick(Change::Volume { .. } | Change::AppVolume(_)))
+        )
     }
 
     pub(super) fn drag_volume(&mut self, size: Size, x: f64) {
         let Some(panel) = self.quick_bounds(size) else {
             return;
         };
-        let Some(Action::Quick(Change::Volume { mic, .. })) = self.pressed else {
+        let Some(Action::Quick(action)) = &self.pressed else {
             return;
         };
-        let (left, length) = slider(volume_bounds(panel.size.w, 0));
+        let (left, length) = slider(volume_bounds(
+            panel.size.w,
+            0,
+            matches!(action, Change::AppVolume(_)),
+        ));
         let fraction = (x - f64::from(panel.loc.x + left)) / f64::from(length);
-        self.quick
-            .set_audio(mic, (fraction.clamp(0., 1.) * 100.).round() as u16);
+        let percent = (fraction.clamp(0., 1.) * 100.).round() as u16;
+        match action {
+            Change::Volume { mic, .. } => self.quick.set_audio(*mic, percent),
+            Change::AppVolume(name) => self
+                .quick
+                .mixer
+                .change(name, mixer::Setting::Volume(percent)),
+            _ => return,
+        }
         self.quick_image = None;
     }
 
@@ -73,7 +88,12 @@ impl Shell {
                 let y = HEADER + (row - start) as i32 * ROW;
                 let bounds = match change {
                     Change::Mute(_) => Rectangle::new((12, y).into(), (42, ROW - 4).into()),
-                    Change::Volume { .. } => volume_bounds(size.w, y),
+                    Change::Volume { .. } => volume_bounds(size.w, y, false),
+                    Change::AppVolume(_) => volume_bounds(size.w, y, true),
+                    Change::AppMute(_) => Rectangle::new(
+                        (12, y).into(),
+                        (volume_bounds(size.w, y, true).loc.x - 12, ROW - 4).into(),
+                    ),
                     _ => Rectangle::new((12, y).into(), (size.w - 24, ROW - 4).into()),
                 };
                 Some(Control {
@@ -162,19 +182,23 @@ impl Shell {
                 continue;
             };
             let icon = match change {
-                Change::Volume {
-                    mic,
-                    percent: level,
-                } => {
+                Change::Volume { .. } | Change::AppVolume(_) => {
+                    let (level, muted) = match &change {
+                        Change::Volume { mic, percent } => (
+                            *percent,
+                            self.quick.devices.audio(*mic).is_some_and(|l| l.muted),
+                        ),
+                        Change::AppVolume(name) => {
+                            let app = self.quick.mixer.find(name)?;
+                            (app.volume, app.muted)
+                        }
+                        _ => unreachable!(),
+                    };
                     let (left, length) = slider(bounds);
                     let x = left as f32;
                     let width = length.max(1) as f32;
                     let fill = width * level.min(100) as f32 / 100.;
-                    let ink = if self.quick.devices.audio(mic).is_some_and(|l| l.muted) {
-                        MUTED
-                    } else {
-                        TEAL
-                    };
+                    let ink = if muted { MUTED } else { TEAL };
                     let track = Area::new(x, cy - 2.5, width, 5.);
                     if highlighted {
                         c.fill_alpha(track, 2.5, TEXT, 42);
@@ -192,6 +216,26 @@ impl Shell {
                         TEXT,
                         false,
                         true,
+                    );
+                    continue;
+                }
+                Change::AppMute(ref name) => {
+                    let app = self.quick.mixer.find(name)?;
+                    let color = if app.muted { MUTED } else { TEXT };
+                    if self.quick.mixer.apps.first() == Some(app) && a.y > HEADER as f32 {
+                        c.fill(Area::new(20., a.y - 2., w - 40., 1.), 0., LINE);
+                    }
+                    c.icon(31., cy, 16., "vol", color);
+                    if app.muted {
+                        c.icon(39., cy, 11., "close", TEXT);
+                    }
+                    c.text(
+                        Area::new(49., a.y, a.w - 39., a.h),
+                        name,
+                        12.,
+                        color,
+                        false,
+                        false,
                     );
                     continue;
                 }

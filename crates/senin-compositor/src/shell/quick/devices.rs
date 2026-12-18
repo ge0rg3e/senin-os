@@ -40,6 +40,8 @@ pub(crate) enum Change {
     Refresh,
     Volume { mic: bool, percent: u16 },
     Mute(bool), // true for the microphone
+    AppVolume(String),
+    AppMute(String),
     Output(u32),
     Radio(bool),
     Connect(String),
@@ -373,6 +375,7 @@ impl Devices {
                     ],
                 )
             }
+            Change::AppVolume(_) | Change::AppMute(_) => return false,
             Change::Load | Change::Refresh => return true,
             Change::Volume { mic, percent } => {
                 let value = format!("{}%", (*percent).min(100));

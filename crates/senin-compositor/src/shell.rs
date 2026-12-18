@@ -1393,13 +1393,16 @@ impl Shell {
             .quick_bounds(size)
             .is_some_and(|b| b.to_f64().contains(point))
         {
-            if let Some(Action::Quick(quick::Change::Volume { mic, .. })) =
-                self.action_at(size, point)
-            {
-                self.quick.adjust_audio(mic, amount < 0.);
-                self.invalidate();
-            } else {
-                self.quick_scroll(amount);
+            match self.action_at(size, point) {
+                Some(Action::Quick(quick::Change::Volume { mic, .. })) => {
+                    self.quick.adjust_audio(mic, amount < 0.);
+                    self.invalidate();
+                }
+                Some(Action::Quick(quick::Change::AppVolume(name))) => {
+                    self.quick.adjust_app(&name, amount < 0.);
+                    self.invalidate();
+                }
+                _ => self.quick_scroll(amount),
             }
             return true;
         }

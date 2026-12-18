@@ -1,5 +1,5 @@
 use super::devices::{Change, Devices};
-use super::mixer::Mixer;
+use super::mixer::{Mixer, Setting};
 use senin_display::{Key, NamedKey};
 use std::thread::{self, JoinHandle};
 use zeroize::Zeroizing;
@@ -36,6 +36,15 @@ impl Quick {
             |(action, label)| match action {
                 Change::Volume { mic: true, .. } => format!("Microphone volume. {label}"),
                 Change::Volume { mic: false, .. } => format!("Speaker volume. {label}"),
+                Change::AppVolume(name) => format!("{name} volume. {label}"),
+                Change::AppMute(name) => format!(
+                    "{} {name}",
+                    if self.mixer.find(name).is_some_and(|app| app.muted) {
+                        "Unmute"
+                    } else {
+                        "Mute"
+                    }
+                ),
                 _ => format!("Sound & network. {label}"),
             },
         )
@@ -139,7 +148,24 @@ impl Quick {
         self.pending_audio.push_back(action);
     }
 
+    pub(in crate::shell) fn adjust_app(&mut self, name: &str, up: bool) {
+        if let Some(app) = self.mixer.find(name) {
+            let percent = if up {
+                app.volume.saturating_add(5)
+            } else {
+                app.volume.saturating_sub(5)
+            };
+            self.mixer.change(name, Setting::Volume(percent.min(100)));
+        }
+    }
+
     pub fn apply(&mut self, action: Change) {
+        if let Change::AppMute(name) | Change::AppVolume(name) = &action {
+            if let Some(app) = self.mixer.find(name) {
+                self.mixer.change(name, Setting::Muted(!app.muted));
+            }
+            return;
+        }
         if let Some((lock, sleep)) = self.timers.as_mut() {
             let next = |value: u8| match value {
                 0 => 1,
@@ -201,10 +227,21 @@ impl Quick {
     }
 
     pub fn poll(&mut self) -> bool {
+        let selected = self
+            .mixer
+            .apps
+            .get(self.selected.saturating_sub(self.device_rows() * 2) / 2)
+            .filter(|_| self.selected >= self.device_rows() * 2)
+            .map(|app| app.name.clone());
         let changed = self
             .mixer
             .poll(self.open && self.session && self.prompt.is_none());
         if changed {
+            if let Some(name) = selected {
+                let index = self.mixer.apps.iter().position(|app| app.name == name);
+                self.selected =
+                    index.map_or(0, |i| 2 * (self.device_rows() + i) + self.selected % 2);
+            }
             self.selected = self.selected.min(self.rows().len().saturating_sub(1));
         }
         if !self.job.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -255,6 +292,13 @@ impl Quick {
                     percent: level.volume,
                 },
                 format!("{}%", level.volume),
+            ));
+        }
+        for app in &self.mixer.apps {
+            rows.push((Change::AppMute(app.name.clone()), app.name.clone()));
+            rows.push((
+                Change::AppVolume(app.name.clone()),
+                format!("{}%", app.volume),
             ));
         }
         if d.outputs.len() > 1 {
@@ -318,11 +362,19 @@ impl Quick {
         rows
     }
 
-    fn audio_rows(&self) -> usize {
+    pub(super) fn device_rows(&self) -> usize {
         if self.prompt.is_some() {
             return 0;
         }
         usize::from(self.devices.speaker.is_some()) + usize::from(self.devices.microphone.is_some())
+    }
+
+    fn audio_rows(&self) -> usize {
+        if self.prompt.is_some() {
+            0
+        } else {
+            self.device_rows() + self.mixer.apps.len()
+        }
     }
 
     pub(super) fn row_index(&self, index: usize) -> usize {
@@ -406,13 +458,14 @@ impl Quick {
             Key::Named(NamedKey::Down) => self.step(true),
             Key::Named(NamedKey::Left | NamedKey::Right) => {
                 let up = key == Key::Named(NamedKey::Right);
-                if matches!(
-                    self.rows().get(self.selected),
-                    Some((Change::Volume { mic: true, .. } | Change::Mute(true), _))
-                ) {
-                    self.adjust_audio(true, up);
-                } else {
-                    self.adjust_volume(up);
+                match self.rows().get(self.selected) {
+                    Some((Change::AppVolume(name) | Change::AppMute(name), _)) => {
+                        self.adjust_app(name, up)
+                    }
+                    Some((Change::Volume { mic: true, .. } | Change::Mute(true), _)) => {
+                        self.adjust_audio(true, up)
+                    }
+                    _ => self.adjust_volume(up),
                 }
             }
             Key::Named(NamedKey::Enter) | Key::Text(' ') => {
