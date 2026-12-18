@@ -1,4 +1,5 @@
 use std::{
+    os::unix::net::UnixDatagram,
     path::Path,
     sync::mpsc::{self, Receiver, Sender},
     sync::{
@@ -91,20 +92,27 @@ pub(super) struct Windows {
     pub external_frames: Vec<(Rectangle, i32)>,
 }
 
-pub(super) fn start(desktop: Window, reduced: Arc<AtomicBool>) -> Receiver<Windows> {
+pub(super) fn start(
+    desktop: Window,
+    reduced: Arc<AtomicBool>,
+) -> Result<(Receiver<Windows>, UnixDatagram), Error> {
+    let (commands, requests) = UnixDatagram::pair()?;
+    commands.set_nonblocking(true)?;
+    requests.set_nonblocking(true)?;
     let (updates, receiver) = mpsc::channel();
     thread::spawn(move || {
-        if let Err(error) = monitor(desktop, updates, reduced) {
+        if let Err(error) = monitor(desktop, updates, reduced, requests) {
             tracing::debug!(%error, "X11 window shaping stopped");
         }
     });
-    receiver
+    Ok((receiver, commands))
 }
 
 fn monitor(
     desktop: Window,
     updates: Sender<Windows>,
     reduced: Arc<AtomicBool>,
+    requests: UnixDatagram,
 ) -> Result<(), Error> {
     let (connection, screen) = x11rb::connect(None)?;
     if connection
@@ -180,7 +188,19 @@ fn monitor(
             }
         }
         let event = loop {
-            match animation.next_event(&connection)? {
+            // Prepare the transition on the same connection that requests
+            // minimization so Openbox cannot hide the frame first.
+            let mut id = [0; 4];
+            if let Ok(4) = requests.recv(&mut id) {
+                let window = u32::from_ne_bytes(id);
+                if !reduced.load(Ordering::Relaxed) {
+                    animation.prepare_minimize(&connection, &clients, window);
+                }
+                if let Err(error) = minimize(&connection, root, window) {
+                    tracing::debug!(%error, "could not minimize X11 window");
+                }
+            }
+            match animation.next_event(&connection, &requests)? {
                 Some(Event::ShapeNotify(e)) if e.shaped => {}
                 Some(e) => break e,
                 None => {}

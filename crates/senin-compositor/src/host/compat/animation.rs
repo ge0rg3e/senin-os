@@ -314,6 +314,25 @@ impl Effects {
         let _ = c.flush();
     }
 
+    pub fn prepare_minimize(&mut self, c: &RustConnection, clients: &[Client], window: Window) {
+        let Some(layer) = self.backing.as_ref().filter(|b| b.client == window) else {
+            return;
+        };
+        if viewable_bounds(c, layer.frame) != Some(layer.bounds) || layer.place(c).is_err() {
+            return;
+        }
+        let mut layer = self.backing.take().unwrap();
+        if let Some((old, _)) = self.closing.take() {
+            old.destroy(c);
+        }
+        if layer.opening.take().is_some() {
+            let _ = restore(c, clients, layer.frame);
+        }
+        let _ = c.map_window(layer.window);
+        let _ = layer.paint(c, 0.);
+        self.closing = Some((layer, Instant::now()));
+    }
+
     fn retire(&mut self, c: &RustConnection, mut layer: Layer) {
         if let Some((old, _)) = self.closing.take() {
             old.destroy(c);
@@ -392,22 +411,28 @@ impl Effects {
         Ok(())
     }
 
-    pub fn next_event(&self, c: &RustConnection) -> Result<Option<Event>, Error> {
-        if self.closing.is_none() && self.backing.as_ref().is_none_or(|b| b.opening.is_none()) {
-            return Ok(Some(c.wait_for_event()?));
-        }
+    pub fn next_event(
+        &self,
+        c: &RustConnection,
+        requests: &std::os::unix::net::UnixDatagram,
+    ) -> Result<Option<Event>, Error> {
+        let animating =
+            self.closing.is_some() || self.backing.as_ref().is_some_and(|b| b.opening.is_some());
         if let Some(event) = c.poll_for_event()? {
             return Ok(Some(event));
         }
         let remaining = self
             .last
             .map_or(INTERVAL, |last| INTERVAL.saturating_sub(last.elapsed()));
-        let mut fds = [PollFd::new(c.stream(), PollFlags::IN)];
+        let mut fds = [
+            PollFd::new(c.stream(), PollFlags::IN),
+            PollFd::new(requests, PollFlags::IN),
+        ];
         let timeout = Timespec {
             tv_sec: 0,
             tv_nsec: remaining.as_nanos() as _,
         };
-        if let Err(e) = poll(&mut fds, Some(&timeout)) {
+        if let Err(e) = poll(&mut fds, animating.then_some(&timeout)) {
             if e != rustix::io::Errno::INTR {
                 return Err(e.into());
             }
