@@ -603,8 +603,10 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     app.hits.push((input, Hit::Search));
     if !app.query.is_empty() {
         c.icon(input.x + input.w - 17., 66., 13., "close", MUTED);
-        app.hits
-            .push((A::new(input.x + input.w - 33., input.y, 33., input.h), Hit::Clear));
+        app.hits.push((
+            A::new(input.x + input.w - 33., input.y, 33., input.h),
+            Hit::Clear,
+        ));
     }
     let selected = app.tasks.iter().find(|t| Some(t.id) == app.selected);
     let allowed = selected.is_some_and(|t| t.allowed);
