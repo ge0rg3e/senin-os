@@ -19,6 +19,7 @@ pub(super) struct Picker {
     pub chosen: Vec<PathBuf>,
     pub multiple: bool,
     pub marked: Vec<PathBuf>,
+    pub loading: bool,
     pub filter: bool,
     pub document: bool,
     media: bool,
@@ -145,6 +146,9 @@ impl Picker {
 
 impl Files {
     pub(super) fn pick_entry(&mut self, i: usize, double: bool) {
+        if self.picker.loading {
+            return;
+        }
         let Some(e) = self.entries.get(i) else { return };
         if e.folder && double {
             self.show(e.path.clone());
@@ -182,6 +186,9 @@ impl Files {
     }
 
     pub(super) fn choose(&mut self) {
+        if self.picker.loading {
+            return;
+        }
         if self.picker.multiple && !self.picker.marked.is_empty() {
             let paths = self.picker.marked.clone();
             if paths.iter().all(|p| {
@@ -301,12 +308,13 @@ impl Files {
         let p = &self.picker;
         let selected = self.selected.and_then(|i| self.entries.get(i));
         let folder = selected.is_some_and(|e| e.folder);
-        let enabled = match p.mode {
-            Mode::Save => !p.name.is_empty() || folder,
-            Mode::Folder => true,
-            _ if p.multiple => !p.marked.is_empty() || folder,
-            _ => selected.is_some(),
-        };
+        let enabled = !p.loading
+            && match p.mode {
+                Mode::Save => !p.name.is_empty() || folder,
+                Mode::Folder => true,
+                _ if p.multiple => !p.marked.is_empty() || folder,
+                _ => selected.is_some(),
+            };
         let label = match p.mode {
             Mode::Folder if p.batch.is_some() => "Save",
             Mode::Folder => "Select",

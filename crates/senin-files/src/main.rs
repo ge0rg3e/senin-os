@@ -248,6 +248,10 @@ impl Files {
     fn request(&mut self, path: PathBuf, visit: Visit) {
         self.menu = None;
         self.drag = None;
+        if self.picker.active() {
+            self.picker.loading = true;
+            self.picker.overwrite = None;
+        }
         self.request_id += 1;
         self.preview_request += 1;
         self.status = Some("Loading…".into());
@@ -258,6 +262,7 @@ impl Files {
             visit,
         };
         if self.requests.send(request).is_err() {
+            self.picker.loading = false;
             self.status = Some("Could not read the folder".into());
         }
     }
@@ -283,12 +288,14 @@ impl Files {
     fn open_file(&mut self, path: PathBuf) {
         if self.picker.active() {
             if self.picker.mode == Mode::Save {
-                self.picker.name = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                self.choose();
+                if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                    self.picker.name = name.to_string_lossy().into_owned();
+                    self.picker.editing = true;
+                    self.picker.replace = true;
+                    self.picker.overwrite = None;
+                    self.selected = None;
+                    self.show(parent.to_path_buf());
+                }
             } else if path.is_absolute() && self.picker.accepts(&path) && path.is_file() {
                 self.accept(vec![path]);
             } else {
@@ -1432,43 +1439,50 @@ impl Files {
                     self.request(self.home.clone(), Visit::New);
                 }
             }
-            Message::Directory(request, result) if request.id == self.request_id => match result {
-                Ok(mut entries) => {
-                    if self.picker.active() {
-                        entries.retain(|e| e.folder || self.picker.accepts(&e.path));
-                        self.picker.marked.clear();
-                        self.picker.overwrite = None;
-                    }
-                    let selected_path = if matches!(request.visit, Visit::Refresh) {
-                        self.selected
-                            .and_then(|index| self.entries.get(index))
-                            .map(|entry| &entry.path)
-                    } else {
-                        None
-                    };
-                    self.selected = selected_path
-                        .and_then(|path| entries.iter().position(|entry| &entry.path == path));
-                    match request.visit {
-                        Visit::New => {
-                            self.history.truncate(self.history_index + 1);
-                            self.history.push(request.path);
-                            self.history_index += 1;
+            Message::Directory(request, result) if request.id == self.request_id => {
+                self.picker.loading = false;
+                match result {
+                    Ok(mut entries) => {
+                        if self.picker.active() {
+                            entries.retain(|e| e.folder || self.picker.accepts(&e.path));
+                            self.picker.marked.clear();
+                            self.picker.overwrite = None;
                         }
-                        Visit::History(index) => self.history_index = index,
-                        Visit::Refresh => {}
+                        let selected_path = if matches!(request.visit, Visit::Refresh) {
+                            self.selected
+                                .and_then(|index| self.entries.get(index))
+                                .map(|entry| &entry.path)
+                        } else {
+                            None
+                        };
+                        self.selected = selected_path
+                            .and_then(|path| entries.iter().position(|entry| &entry.path == path));
+                        match request.visit {
+                            Visit::New => {
+                                self.history.truncate(self.history_index + 1);
+                                self.history.push(request.path);
+                                self.history_index += 1;
+                            }
+                            Visit::History(index) => self.history_index = index,
+                            Visit::Refresh => {}
+                        }
+                        if self.picker.mode == Mode::Save && !self.picker.editing {
+                            self.picker.editing = true;
+                            self.picker.replace = true;
+                        }
+                        self.entries = entries;
+                        self.last_click = None;
+                        self.scroll = 0;
+                        self.status = None;
+                        let name = self
+                            .directory()
+                            .file_name()
+                            .map_or_else(|| "/".into(), |name| name.to_string_lossy());
+                        senin_display::title(stream, &format!("{name} — Senin Files"))?;
                     }
-                    self.entries = entries;
-                    self.last_click = None;
-                    self.scroll = 0;
-                    self.status = None;
-                    let name = self
-                        .directory()
-                        .file_name()
-                        .map_or_else(|| "/".into(), |name| name.to_string_lossy());
-                    senin_display::title(stream, &format!("{name} — Senin Files"))?;
+                    Err(error) => self.status = Some(format!("Could not open folder: {error}")),
                 }
-                Err(error) => self.status = Some(format!("Could not open folder: {error}")),
-            },
+            }
             Message::Preview(id, path, name, result) if id == self.preview_request => {
                 match result {
                     Ok(None) => self.status = None,
@@ -1767,6 +1781,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             match files.update(message, &mut stream) {
+                Ok(_) if files.finished => break,
                 Ok(changed) => redraw |= changed,
                 Err(error) if disconnected(&error) => return Ok(()),
                 Err(error) => return Err(error.into()),
