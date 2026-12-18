@@ -7,13 +7,60 @@ pub(super) use model::Quick;
 const ROW: i32 = 44;
 const HEADER: i32 = 89;
 
-fn volume_bounds(width: i32, y: i32, app: bool) -> Rectangle {
-    let x = if app { (width / 3).min(134) } else { 54 };
-    Rectangle::new((x, y).into(), (width - x - 12, ROW - 4).into())
+const APP_ROW: i32 = 36;
+const APP_HEADER: i32 = 32;
+const FOOTER: i32 = 12;
+
+struct Layout {
+    start: usize,
+    end: usize,
+    apps: std::ops::Range<usize>,
 }
 
-fn slider(bounds: Rectangle) -> (i32, i32) {
-    (bounds.loc.x + 18, bounds.size.w - 80)
+impl Layout {
+    fn new(total: usize, selected: usize, apps: std::ops::Range<usize>, available: i32) -> Self {
+        // Reserve room for the sticky section title even when scrolling past the first app.
+        let reserve = if apps.is_empty() { 0 } else { APP_HEADER };
+        let count = ((available - HEADER - FOOTER - reserve) / ROW).clamp(1, 8) as usize;
+        let start = (selected + 1).saturating_sub(count);
+        Self {
+            start,
+            end: total.min(start + count),
+            apps,
+        }
+    }
+
+    fn title(&self) -> Option<i32> {
+        let first = self.apps.start.max(self.start);
+        (first < self.apps.end.min(self.end)).then_some(HEADER + (first - self.start) as i32 * ROW)
+    }
+
+    fn y(&self, row: usize) -> i32 {
+        let apps = row
+            .min(self.apps.end)
+            .saturating_sub(self.start.max(self.apps.start));
+        HEADER
+            + (row - self.start) as i32 * ROW
+            + if apps > 0 || self.apps.contains(&row) && row < self.end {
+                APP_HEADER
+            } else {
+                0
+            }
+            - apps as i32 * (ROW - APP_ROW)
+    }
+}
+
+fn volume_bounds(width: i32, y: i32, app: bool) -> Rectangle {
+    let h = if app { APP_ROW } else { ROW };
+    Rectangle::new((54, y).into(), (width - 66, h - 4).into())
+}
+
+fn slider(bounds: Rectangle, app: bool) -> (i32, i32) {
+    if app {
+        (bounds.loc.x + 10, bounds.size.w - 28)
+    } else {
+        (bounds.loc.x + 18, bounds.size.w - 80)
+    }
 }
 
 impl Shell {
@@ -60,11 +107,8 @@ impl Shell {
         let Some(Action::Quick(action)) = &self.pressed else {
             return;
         };
-        let (left, length) = slider(volume_bounds(
-            panel.size.w,
-            0,
-            matches!(action, Change::AppVolume(_)),
-        ));
+        let app = matches!(action, Change::AppVolume(_));
+        let (left, length) = slider(volume_bounds(panel.size.w, 0, app), app);
         let fraction = (x - f64::from(panel.loc.x + left)) / f64::from(length);
         let percent = (fraction.clamp(0., 1.) * 100.).round() as u16;
         match action {
@@ -75,15 +119,24 @@ impl Shell {
         self.quick_image = None;
     }
 
+    fn quick_layout(&self, height: i32) -> Layout {
+        Layout::new(
+            self.quick.row_count(),
+            self.quick.row_index(self.quick.selected),
+            self.quick.device_rows()..self.quick.audio_rows(),
+            height - super::HEIGHT - 22,
+        )
+    }
+
     pub(super) fn quick_bounds(&self, size: Size) -> Option<Rectangle> {
         if !self.quick.open {
             return None;
         }
         let dock = self.dock_bounds(size)?;
         let w = 390.min(size.w - 2 * INSET);
-        let capacity = ((dock.loc.y - 22 - HEADER - 12) / ROW).min(8);
-        let h = HEADER + ROW * (self.quick.row_count() as i32).min(capacity) + 12;
-        if capacity < 1 {
+        let layout = self.quick_layout(size.h);
+        let h = layout.y(layout.end) + FOOTER;
+        if h > dock.loc.y - 22 {
             return None;
         }
         Some(Rectangle::new(
@@ -98,28 +151,20 @@ impl Shell {
 
     fn quick_controls(&self, size: Size) -> Vec<Control> {
         let rows = self.quick.rows();
-        let count = ((size.h - HEADER - 12) / ROW) as usize;
-        let start = self
-            .quick
-            .row_index(self.quick.selected)
-            .saturating_add(1)
-            .saturating_sub(count);
+        let layout = self.quick_layout(self.size.h);
         rows.into_iter()
             .enumerate()
             .filter_map(|(index, (change, label))| {
                 let row = self.quick.row_index(index);
-                if row < start || row >= start + count {
+                if row < layout.start || row >= layout.end {
                     return None;
                 }
-                let y = HEADER + (row - start) as i32 * ROW;
+                let y = layout.y(row);
                 let bounds = match change {
                     Change::Mute(_) => Rectangle::new((12, y).into(), (42, ROW - 4).into()),
                     Change::Volume { .. } => volume_bounds(size.w, y, false),
                     Change::AppVolume(_) => volume_bounds(size.w, y, true),
-                    Change::AppMute(_) => Rectangle::new(
-                        (12, y).into(),
-                        (volume_bounds(size.w, y, true).loc.x - 12, ROW - 4).into(),
-                    ),
+                    Change::AppMute(_) => Rectangle::new((12, y).into(), (42, APP_ROW - 4).into()),
                     _ => Rectangle::new((12, y).into(), (size.w - 24, ROW - 4).into()),
                 };
                 Some(Control {
@@ -140,10 +185,8 @@ impl Shell {
     }
 
     pub(super) fn quick_scroll(&mut self, amount: f64) {
-        if let Some(bounds) = self.quick_bounds(self.size) {
-            self.quick
-                .scroll(amount > 0., ((bounds.size.h - HEADER - 12) / ROW) as usize);
-        }
+        let layout = self.quick_layout(self.size.h);
+        self.quick.scroll(amount > 0., layout.end - layout.start);
         self.invalidate();
     }
 
@@ -187,7 +230,56 @@ impl Shell {
             false,
         );
         c.fill(Area::new(20., 78., w - 40., 1.), 0., LINE);
-        for item in self.quick_controls(size) {
+        let controls = self.quick_controls(size);
+        if let Some(y) = self.quick_layout(self.size.h).title() {
+            let y = y as f32;
+            c.fill(Area::new(20., y, w - 40., 1.), 0., LINE);
+            c.text(
+                Area::new(21., y + 4., w - 42., 27.),
+                "Applications",
+                13.,
+                TEXT,
+                true,
+                false,
+            );
+            let active = if self.quick.keyboard {
+                controls
+                    .iter()
+                    .find(|item| item.active)
+                    .map(|item| &item.action)
+            } else {
+                self.pressed.as_ref().or(self.hover.as_ref())
+            };
+            if let Some(Action::Quick(Change::AppMute(name) | Change::AppVolume(name))) = active {
+                if let Some(app) = self.quick.mixer.find(name) {
+                    let level = if app.muted {
+                        format!("Muted ? {}%", app.volume)
+                    } else {
+                        format!("{}%", app.volume)
+                    };
+                    let amount = c.label_width(&level, 12.).ceil() + 2.;
+                    let right = w - 21. - amount;
+                    c.text(
+                        Area::new(right, y + 4., amount, 27.),
+                        &level,
+                        12.,
+                        MUTED,
+                        false,
+                        false,
+                    );
+                    let width = (c.label_width(name, 12.).ceil() + 2.).min(right - 140.);
+                    c.text(
+                        Area::new(right - 10. - width, y + 4., width, 27.),
+                        name,
+                        12.,
+                        MUTED,
+                        false,
+                        false,
+                    );
+                }
+            }
+        }
+        for item in controls {
             let bounds = item.bounds;
             let a = Area::new(
                 bounds.loc.x as f32,
@@ -195,10 +287,10 @@ impl Shell {
                 bounds.size.w as f32,
                 bounds.size.h as f32,
             );
-            let cy = a.y + 20.;
+            let cy = a.y + a.h / 2.;
             let focus = item.active && self.quick.keyboard;
             let highlighted = focus || self.hover.as_ref() == Some(&item.action);
-            if highlighted {
+            if highlighted && !matches!(item.action, Action::Quick(Change::AppVolume(_))) {
                 c.fill(a, 10., HOVER);
             }
             if focus {
@@ -220,11 +312,33 @@ impl Shell {
                         }
                         _ => unreachable!(),
                     };
-                    let (left, length) = slider(bounds);
+                    let app = matches!(change, Change::AppVolume(_));
+                    let (left, length) = slider(bounds, app);
                     let x = left as f32;
                     let width = length.max(1) as f32;
                     let fill = width * level.min(100) as f32 / 100.;
                     let ink = if muted { MUTED } else { TEAL };
+                    if app {
+                        c.fill_alpha(
+                            Area::new(x, cy - 2., width, 4.),
+                            2.,
+                            TEXT,
+                            if highlighted { 58 } else { 36 },
+                        );
+                        if fill > 0. {
+                            c.fill(Area::new(x, cy - 2., fill, 4.), 2., ink);
+                        }
+                        let r = if highlighted { 6. } else { 5. };
+                        c.fill(Area::new(x + fill - 10., cy - 10., 20., 20.), 10., SIDE);
+                        c.outline_alpha(
+                            Area::new(x + fill - 10., cy - 10., 20., 20.),
+                            10.,
+                            TEXT,
+                            30,
+                        );
+                        c.fill(Area::new(x + fill - r, cy - r, r * 2., r * 2.), r, ink);
+                        continue;
+                    }
                     let track = Area::new(x, cy - 2.5, width, 5.);
                     if highlighted {
                         c.fill_alpha(track, 2.5, TEXT, 42);
@@ -247,10 +361,6 @@ impl Shell {
                 }
                 Change::AppMute(ref name) => {
                     let app = self.quick.mixer.find(name)?;
-                    let color = if app.muted { MUTED } else { TEXT };
-                    if self.quick.mixer.apps.first() == Some(app) && a.y > HEADER as f32 {
-                        c.fill(Area::new(20., a.y - 2., w - 40., 1.), 0., LINE);
-                    }
                     if let Some(icon) = self.playback_icon(name) {
                         c.photo(Area::new(21., cy - 12., 24., 24.), &icon);
                     } else {
@@ -274,14 +384,6 @@ impl Shell {
                         c.fill(Area::new(35., cy + 1., 14., 14.), 7., BG);
                         c.icon(42., cy + 8., 11., "close", TEXT);
                     }
-                    c.text(
-                        Area::new(49., a.y, a.w - 39., a.h),
-                        name,
-                        12.,
-                        color,
-                        false,
-                        false,
-                    );
                     continue;
                 }
                 Change::Mute(mic) => {
