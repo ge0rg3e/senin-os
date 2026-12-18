@@ -50,7 +50,10 @@ impl Default for Preferences {
             clock_24_hour: true,
             hide_desktop_items: false,
             external_pins: Vec::new(),
-            unpinned_apps: (1 << App::Browser as u8) | (1 << App::TaskManager as u8),
+            unpinned_apps: (1 << App::Browser as u8)
+                | (1 << App::TaskManager as u8)
+                | (1 << App::Editor as u8)
+                | (1 << App::Media as u8),
             dock_order: [1, 0, 2, 3, 5, 4, 6],
         }
     }
@@ -440,6 +443,19 @@ fn load(path: &Path) -> io::Result<Preferences> {
     let mut text = String::new();
     File::open(path)?.take(32768).read_to_string(&mut text)?;
     Ok(Preferences::parse(&text))
+}
+
+#[cfg(test)]
+#[test]
+fn editor_and_media_are_optional_taskbar_pins() {
+    let defaults = Preferences::parse("");
+    let custom = Preferences::parse("unpinned_apps=0");
+    for app in [App::Editor, App::Media] {
+        assert!(!defaults.pinned(app));
+        assert!(custom.pinned(app));
+    }
+    assert!(defaults.pinned(App::Files));
+    assert!(defaults.pinned(App::Terminal));
 }
 
 #[cfg(test)]
