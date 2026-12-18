@@ -20,6 +20,8 @@ pub(super) struct Picker {
     pub multiple: bool,
     pub marked: Vec<PathBuf>,
     pub filter: bool,
+    pub document: bool,
+    media: bool,
     patterns: Vec<String>,
     pub name: String,
     pub editing: bool,
@@ -33,6 +35,11 @@ impl Picker {
         let mut p = Self::default();
         p.mode = match arg.and_then(OsStr::to_str) {
             Some("--pick-image") => Mode::Picture,
+            Some("--pick-media") => {
+                p.media = true;
+                p.filter = true;
+                Mode::Open
+            }
             Some("--pick-file" | "--pick-files") => {
                 p.patterns = env::var("SENIN_PICK_FILTERS")
                     .unwrap_or_default()
@@ -48,7 +55,8 @@ impl Picker {
                 p.batch = args.next().and_then(|n| n.to_str()?.parse().ok());
                 Mode::Folder
             }
-            Some("--save-file") => {
+            Some("--save-file" | "--save-document") => {
+                p.document = arg == Some(OsStr::new("--save-document"));
                 p.name = args
                     .next()
                     .unwrap_or_default()
@@ -72,6 +80,7 @@ impl Picker {
     pub fn title(&self) -> &'static str {
         match self.mode {
             Mode::Picture => "Choose picture",
+            Mode::Open if self.media => "Open media",
             Mode::Open if self.multiple => "Open files",
             Mode::Open => "Open file",
             Mode::Folder if self.batch.is_some() => "Save files",
@@ -85,6 +94,7 @@ impl Picker {
         match self.mode {
             Mode::Folder => false,
             Mode::Picture => senin_files::wallpaper::supported(path),
+            Mode::Open if self.filter && self.media => senin_files::media_kind(path).is_some(),
             Mode::Open if self.filter => {
                 let name = path
                     .file_name()
@@ -308,10 +318,16 @@ impl Files {
         view.canvas
             .fill(Area::new(side, h - 48., w - side, 1.), 0., LINE);
         let mut left = side + 14.;
-        if !p.patterns.is_empty() && w - side > 400. {
+        if (p.media || !p.patterns.is_empty()) && w - side > 400. {
             view.button(
                 Area::new(left, y, 100., 30.),
-                if p.filter { "Matching" } else { "All files" },
+                if !p.filter {
+                    "All files"
+                } else if p.media {
+                    "Media"
+                } else {
+                    "Matching"
+                },
                 Action::Filter,
                 p.filter,
                 true,
@@ -403,6 +419,18 @@ mod tests {
         }
         assert!(!p.accepts(Path::new("not.jpg.txt")));
         assert!(!p.accepts(Path::new("clip.mp4")));
+    }
+
+    #[test]
+    fn native_modes_keep_portal_output_unchanged() {
+        let mut p = picker(&["--pick-media"]);
+        assert!(p.accepts(Path::new("IMG.TIF")));
+        assert!(p.accepts(Path::new("clip.mkv")));
+        assert!(!p.accepts(Path::new("notes.txt")));
+        p.filter = false;
+        assert!(p.accepts(Path::new("notes.txt")));
+        assert!(picker(&["--save-document", "note.txt"]).document);
+        assert!(!picker(&["--save-file", "note.txt"]).document);
     }
 
     #[test]

@@ -1780,6 +1780,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     out.write_all(&[0])?;
                 }
                 out.write_all(path.as_os_str().as_encoded_bytes())?;
+                // Only the native editor opts in to a trailing NUL for confirmed replacement.
+                if files.picker.document && files.picker.overwrite.as_ref() == Some(path) {
+                    out.write_all(&[0])?;
+                }
             }
             return Ok(());
         }
