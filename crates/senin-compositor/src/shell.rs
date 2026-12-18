@@ -40,9 +40,9 @@ use motion::Slide;
 use palette::{icon, Icon};
 use preferences::Store;
 
-const HEIGHT: i32 = 48;
+const HEIGHT: i32 = 44;
 const INSET: i32 = 10;
-const BUTTON_HEIGHT: i32 = 40;
+const BUTTON_HEIGHT: i32 = 38;
 const APP_SLOT: i32 = 38;
 const START_WIDTH: i32 = APP_SLOT + GAP;
 const TASK_GAP: i32 = GAP;
@@ -1919,7 +1919,10 @@ impl Shell {
                     rounded(
                         &mut pixels,
                         width,
-                        Rectangle::new((left, 4).into(), (len, 40).into()),
+                        Rectangle::new(
+                            (left, (HEIGHT - BUTTON_HEIGHT) / 2).into(),
+                            (len, BUTTON_HEIGHT).into(),
+                        ),
                         10,
                         color,
                     );
