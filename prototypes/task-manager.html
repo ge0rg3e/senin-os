@@ -36,7 +36,7 @@ svg{display:block;flex-shrink:0}
 .tabs{gap:3px}
 .tabs button{height:34px;padding:0 15px;color:#c2c3c6;font-size:13px;font-weight:500;gap:8px}
 .tabs .icon{width:16px;height:16px}
-.tabs button[aria-pressed=true]{background:var(--tab);color:var(--text);box-shadow:inset 0 1px #fff1,0 1px 3px #0002}
+.tabs button[aria-pressed=true],.tabs button[aria-pressed=true]:hover:not(:disabled){background:var(--tab);color:var(--text);box-shadow:inset 0 1px #fff1,0 1px 3px #0002}
 .tabs button[aria-pressed=true] svg{color:var(--gold)}
 .tools{justify-self:end;gap:0}
 .tools button{width:36px;height:32px;padding:0}
@@ -264,7 +264,7 @@ th:nth-child(1),td:nth-child(1){text-align:left;width:26%}
 th:nth-child(1) button{justify-content:start;padding-left:14px}
 th:nth-child(2){width:8%}
 th:nth-child(n+3){width:11%}
-td{padding:8px 12px;height:43px;white-space:nowrap;border-bottom:1px solid #ffffff0b}
+td{padding:8px 12px;height:42px;white-space:nowrap;border-bottom:1px solid #ffffff0b}
 td:nth-child(2){color:var(--muted)}
 td:first-child{border-radius:7px 0 0 7px}
 td:last-child{border-radius:0 7px 7px 0}
@@ -272,7 +272,7 @@ tbody tr{cursor:default}
 tbody tr:hover{background:#ffffff09}
 tbody tr[aria-selected=true]{background:#f7bd6519}
 tbody tr[aria-selected=true] td:first-child{box-shadow:inset 3px 0 var(--gold)}
-td.usage{background:linear-gradient(to left,var(--wash) var(--fill),transparent var(--fill)) no-repeat center/100% 72%}
+td.usage{background:linear-gradient(to right,var(--wash) var(--fill),transparent var(--fill)) no-repeat center bottom 4px / calc(100% - 24px) 2px}
 .proc-name .icon{height:16px;width:16px}
 .proc-name{gap:10px;font-weight:500}
 .proc-img{width:22px;height:22px;display:grid;place-items:center;flex-shrink:0;border-radius:6px;color:white}
@@ -354,12 +354,16 @@ function sample(){
   historyData.disk.push(61.2);
   historyData.net.push(clamp(4+random()**3*40+spike));
   for(const series of Object.values(historyData))if(series.length>60)series.shift();
+  raw=Object.fromEntries(Object.entries(historyData).map(([k,arr])=>[k,arr.at(-1)]));
+  baseVram=2.8+raw.gpu*.049;
+  baseIO=8+random()**2*149;
+  recalculate();
 }
-for(let i=0;i<60;i++)sample();
+
 const val=k=>historyData[k].at(-1);
 const percent=k=>Math.round(val(k))+'%';
 const ramGB=()=>32*val('ram')/100;
-const vram=()=>2.8+val('gpu')*.049;
+const vram=()=>baseVram*share(5);
 const temp=k=>devices[k][3]===null?null:Math.round(devices[k][3]+(val(k)-(k==='disk'?61:30))*.16);
 const live=(name,fn)=>`<span data-value="${name}">${fn()}</span>`;
 const readings={
@@ -367,7 +371,7 @@ const readings={
  vramUsed:()=>vram().toFixed(1)+' GB',vramFree:()=>(12-vram()).toFixed(1)+' GB',
  vramPct:()=>Math.round(vram()/12*100)+'%',clock:()=>(4.08+val('cpu')*.013).toFixed(2)+' GHz',
  download:()=>val('net').toFixed(1)+' Mbps',upload:()=>(val('net')*.15).toFixed(1)+' Mbps',
- read:()=> (val('net')*2.7).toFixed(1)+' MB/s',write:()=> (val('net')*.86).toFixed(1)+' MB/s'
+ read:()=> (baseIO*share(6)*.76).toFixed(1)+' MB/s',write:()=> (baseIO*share(6)*.24).toFixed(1)+' MB/s'
 };
 for(const k in historyData) readings[k]=()=>percent(k);
 for(const k of keys)readings[k+'Temp']=()=>temp(k)===null?'Unavailable':temp(k)+' °C';
@@ -661,6 +665,25 @@ const tasks=[
  ['WirePlumber',986,1,42,0,0,0,0,'/usr/bin/wireplumber','system',true]
 ];
 const ended=new Set();
+let baseVram=0,baseIO=0;
+const total=col=>tasks.reduce((sum,t)=>sum+t[col],0);
+const weights=[0,0,...[2,3,4,5,6,7].map(total)];
+function share(col){
+ return 1-tasks.reduce((sum,t)=>sum+(ended.has(t[1])?t[col]:0),0)/weights[col];
+}
+// A process change affects only the newest point. Keep previous history intact.
+let raw={};
+function recalculate(){
+ const factor=share(2);
+ for(let i=0;i<8;i++)historyData['c'+i][historyData.cpu.length-1]=raw['c'+i]*factor;
+ const latest={
+  cpu:raw.cpu*factor,gpu:raw.gpu*share(4),net:raw.net*share(7),
+  ram:raw.ram-weights[3]*(1-share(3))/320
+ };
+ for(const [k,v] of Object.entries(latest))historyData[k][historyData[k].length-1]=v;
+}
+for(let i=0;i<60;i++)sample();
+
 let selected=null,filter='',sortKey=2,descending=true,message='';
 const headers=['Name','PID','CPU','Memory','GPU','VRAM','Disk','Network'];
 function taskIcon(name){
@@ -674,7 +697,7 @@ function taskIcon(name){
 const running=()=>tasks.filter(t=>!ended.has(t[1]));
 function values(t){
  const [name,pid,cpu,ram,gpu,vr,disk,net]=t;
- return [name,pid,val('cpu')*cpu/108,ram,val('gpu')*gpu/100,vram()*1000*vr/100,val('net')*3.56*disk/100,val('net')*net/100];
+ return [name,pid,raw.cpu*cpu/weights[2],ram,raw.gpu*gpu/weights[4],baseVram*1000*vr/weights[5],baseIO*disk/weights[6],raw.net*net/weights[7]];
 }
 function format(n,i){
  if(i<2)return n;
@@ -726,7 +749,7 @@ function updateCells(){
   row.querySelectorAll('[data-cell]').forEach((cell,j)=>{
    const n=vals[j+2];
    cell.textContent=format(n,j+2);
-   cell.style.setProperty('--wash',devices[hues[j]][2]+'1d');
+   cell.style.setProperty('--wash',devices[hues[j]][2]+'a8');
    cell.style.setProperty('--fill',Math.min(100,n/[20,2500,20,1500,100,50][j]*100)+'%');
   });
  });
@@ -745,18 +768,18 @@ function requestEnd(){
  modal.showModal();
 }
 stage.addEventListener('input',e=>{
- if(e.target.type==='search'){filter=e.target.value;message='';processRows()}
+ if(e.target.type==='search'){$('.tablewrap').scrollTop=0;filter=e.target.value;message='';processRows()}
 });
 stage.addEventListener('click',e=>{
  const sort=e.target.closest('[data-sort]'),row=e.target.closest('tr[data-pid]');
  if(sort){
   const k=Number(sort.dataset.sort);
   descending=k===sortKey?!descending:k>=2;
-  sortKey=k;processRows();
+  sortKey=k;$('.tablewrap').scrollTop=0;processRows();
  }
  if(row){selected=Number(row.dataset.pid);message='';processRows()}
  if(e.target.closest('.end'))requestEnd();
- if(e.target.closest('.reset')){ended.clear();selected=null;message='';filter='';preparePage()}
+ if(e.target.closest('.reset')){ended.clear();recalculate();selected=null;message='';filter='';preparePage()}
 });
 stage.addEventListener('keydown',e=>{
  const row=e.target.closest('tr[data-pid]');
@@ -770,7 +793,7 @@ $('dialog').addEventListener('close',e=>{
  e.target.returnValue='';
  const t=running().find(t=>t[1]===selected);
  if(!t||t[10])return;
- ended.add(selected);
+ ended.add(selected);recalculate();
  message=t[0]+' (PID '+selected+') ended in the demo.';
  selected=null;filter='';preparePage();
 });
