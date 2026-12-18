@@ -18,6 +18,7 @@ const APPS: &[&str] = &[
     "senin-editor",
     "senin-media",
     "senin-settings",
+    "senin-task-manager",
     "senin-update",
 ];
 

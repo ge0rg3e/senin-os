@@ -12,7 +12,7 @@ binary_dir=$(realpath "$1")
 output=$(realpath -m "$2")
 iso_dir=$(realpath "$(dirname "$0")")
 repo=$(realpath "$iso_dir/../..")
-applications=(senin-compositor senin-files senin-terminal senin-editor senin-media senin-settings senin-update)
+applications=(senin-compositor senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-update)
 for app in "${applications[@]}"; do
     if [[ ! -x "$binary_dir/$app" ]] || ! readelf -h "$binary_dir/$app" | grep -q 'X86-64'; then
         echo "Expected a Linux amd64 executable at $binary_dir/$app" >&2
