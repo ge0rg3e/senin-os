@@ -31,7 +31,11 @@ impl Quick {
         }
         self.rows().get(self.selected).map_or_else(
             || "Sound & network".into(),
-            |(_, label)| format!("Sound & network. {label}"),
+            |(action, label)| match action {
+                Change::Volume { mic: true, .. } => format!("Microphone volume. {label}"),
+                Change::Volume { mic: false, .. } => format!("Speaker volume. {label}"),
+                _ => format!("Sound & network. {label}"),
+            },
         )
     }
 
@@ -94,6 +98,7 @@ impl Quick {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn set_volume(&mut self, percent: u16) {
         self.set_audio(false, percent);
     }
@@ -224,28 +229,23 @@ impl Quick {
             return vec![(Change::Connect(id.clone()), "Connect".into())];
         }
         let mut rows = Vec::new();
-        if let Some(level) = &d.speaker {
+        for mic in [false, true] {
+            let Some(level) = d.audio(mic) else { continue };
+            let toggle = if level.muted { "Unmute" } else { "Mute" };
             rows.push((
-                Change::Mute(false),
-                if level.muted { "Unmute" } else { "Mute" }.into(),
+                Change::Mute(mic),
+                if mic {
+                    format!("{toggle} microphone")
+                } else {
+                    toggle.into()
+                },
             ));
             rows.push((
                 Change::Volume {
-                    mic: false,
+                    mic,
                     percent: level.volume,
                 },
                 format!("{}%", level.volume),
-            ));
-        }
-        if let Some(level) = &d.microphone {
-            rows.push((
-                Change::Mute(true),
-                if level.muted {
-                    "Unmute microphone"
-                } else {
-                    "Mute microphone"
-                }
-                .into(),
             ));
         }
         if d.outputs.len() > 1 {
@@ -309,11 +309,20 @@ impl Quick {
         rows
     }
 
+    fn audio_rows(&self) -> usize {
+        if self.prompt.is_some() {
+            return 0;
+        }
+        usize::from(self.devices.speaker.is_some()) + usize::from(self.devices.microphone.is_some())
+    }
+
     pub(super) fn row_index(&self, index: usize) -> usize {
-        if self.devices.speaker.is_some() && self.prompt.is_none() {
-            index.saturating_sub(1)
+        // Each audio row contains two focusable controls, mute and volume.
+        let audio = self.audio_rows();
+        if index < 2 * audio {
+            index / 2
         } else {
-            index
+            index - audio
         }
     }
 
@@ -328,8 +337,7 @@ impl Quick {
         let d = &self.devices;
         1 + 3 * usize::from(self.timers.is_some())
             + 2 * usize::from(d.brightness.is_some())
-            + usize::from(d.speaker.is_some())
-            + usize::from(d.microphone.is_some())
+            + self.audio_rows()
             + if d.outputs.len() > 1 {
                 d.outputs.len()
             } else {
@@ -350,11 +358,7 @@ impl Quick {
         } else {
             current.saturating_sub(1)
         };
-        self.selected = if row > 0 && self.devices.speaker.is_some() {
-            row + 1
-        } else {
-            row
-        };
+        self.selected = row + row.min(self.audio_rows());
     }
 
     fn step(&mut self, forward: bool) {
@@ -391,13 +395,21 @@ impl Quick {
             Key::Named(NamedKey::Tab) => self.step(!shift),
             Key::Named(NamedKey::Up) => self.step(false),
             Key::Named(NamedKey::Down) => self.step(true),
-            Key::Named(NamedKey::Left | NamedKey::Right) if self.devices.speaker.is_some() => {
-                self.adjust_volume(key == Key::Named(NamedKey::Right))
+            Key::Named(NamedKey::Left | NamedKey::Right) => {
+                let up = key == Key::Named(NamedKey::Right);
+                if matches!(
+                    self.rows().get(self.selected),
+                    Some((Change::Volume { mic: true, .. } | Change::Mute(true), _))
+                ) {
+                    self.adjust_audio(true, up);
+                } else {
+                    self.adjust_volume(up);
+                }
             }
             Key::Named(NamedKey::Enter) | Key::Text(' ') => {
                 if let Some((action, _)) = self.rows().get(self.selected) {
-                    if matches!(action, Change::Volume { .. }) {
-                        self.apply(Change::Mute(false))
+                    if let Change::Volume { mic, .. } = action {
+                        self.apply(Change::Mute(*mic))
                     } else {
                         self.apply(action.clone())
                     }
@@ -566,12 +578,14 @@ mod tests {
         panel.devices.microphone = super::super::devices::pipewire("Volume: 0.30 [MUTED]");
         panel.devices.wifi = Some(false);
         let controls = panel.rows();
-        assert_eq!(controls.len(), 5);
+        assert_eq!(controls.len(), 6);
         assert_eq!(panel.row_count(), 4);
         assert_eq!(panel.row_index(controls.len() - 1), 3);
         assert_eq!(controls[2].1, "Unmute microphone");
-        assert_eq!(controls[3].0, Change::Radio(true));
+        assert_eq!(controls[3].1, "30%");
+        assert_eq!(panel.row_index(3), 1);
+        assert_eq!(controls[4].0, Change::Radio(true));
         panel.scroll(true, 3);
-        assert_eq!(panel.selected, 4);
+        assert_eq!(panel.selected, 5);
     }
 }
