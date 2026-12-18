@@ -812,6 +812,83 @@ fn load_positions(directory: &Path) -> BTreeMap<PathBuf, (usize, usize)> {
         .collect()
 }
 
+// Shared by stationary and dragged tiles. Store premultiplied BGRA once per icon.
+fn desktop_icon(entry: &Entry) -> &'static [u8] {
+    use senin_ui::Mark;
+    use std::sync::OnceLock;
+    static FOLDER: OnceLock<Vec<u8>> = OnceLock::new();
+    static DOCUMENT: OnceLock<Vec<u8>> = OnceLock::new();
+    static PACKAGE: OnceLock<Vec<u8>> = OnceLock::new();
+    static MEDIA: OnceLock<Vec<u8>> = OnceLock::new();
+    let (cache, mark) = if entry.folder {
+        (&FOLDER, Some(Mark::Files))
+    } else if entry
+        .path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("deb"))
+    {
+        (&PACKAGE, None)
+    } else if entry.media.is_some() {
+        (&MEDIA, Some(Mark::Media))
+    } else {
+        (&DOCUMENT, Some(Mark::Editor))
+    };
+    cache.get_or_init(|| {
+        let mut image = tiny_skia::Pixmap::new(48, 48).unwrap();
+        if let Some(mark) = mark {
+            mark.draw(&mut image.as_mut(), 0., 0., 48.);
+        } else {
+            draw_package(&mut image);
+        }
+        let mut pixels = image.take();
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        pixels
+    })
+}
+
+fn draw_package(image: &mut tiny_skia::Pixmap) {
+    use tiny_skia::{FillRule, Paint, PathBuilder, Transform};
+    let mut face = |points: [(f32, f32); 4], color: [u8; 3]| {
+        let mut path = PathBuilder::new();
+        path.move_to(points[0].0, points[0].1);
+        for (x, y) in &points[1..] {
+            path.line_to(*x, *y);
+        }
+        path.close();
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(color[0], color[1], color[2], 255);
+        image.fill_path(
+            &path.finish().unwrap(),
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    };
+    let top = (24., 2.);
+    let left = (4., 11.);
+    let right = (44., 11.);
+    let middle = (24., 20.);
+    let bottom = (24., 46.);
+    face([left, middle, bottom, (4., 36.)], [228, 163, 91]);
+    face([middle, right, (44., 36.), bottom], [185, 115, 64]);
+    face([top, right, middle, left], [255, 206, 147]);
+    face(
+        [(11., 7.85), (17., 5.15), (37., 14.15), (31., 16.85)],
+        [255, 234, 195],
+    );
+    face(
+        [(31., 16.85), (37., 14.15), (37., 22.), (31., 24.7)],
+        [250, 195, 126],
+    );
+    face(
+        [(8., 26.), (17., 30.5), (17., 36.), (8., 31.5)],
+        [255, 239, 211],
+    );
+}
+
 impl Shell {
     pub(crate) fn begin_desktop_drag(&mut self, size: Size) -> bool {
         let Some((bounds, rows, slots)) = self.desktop_files.layout(size) else {
@@ -921,15 +998,6 @@ impl Shell {
             tile(4, 2, 100, 82, 12, self.material([42, 70, 102, 210]));
         }
         let preview = self.desktop_files.previews.get(entry);
-        if entry.folder {
-            tile(31, 14, 23, 12, 4, [66, 131, 171, 255]);
-            tile(31, 20, 46, 34, 5, [88, 161, 197, 255]);
-            tile(35, 25, 38, 2, 1, [150, 203, 224, 255]);
-        } else if preview.is_none() {
-            tile(36, 12, 36, 43, 5, [108, 146, 174, 255]);
-            tile(43, 25, 22, 2, 1, [217, 234, 244, 255]);
-            tile(43, 32, 17, 2, 1, [192, 220, 237, 255]);
-        }
         let mut label = entry.label.as_str();
         let edited;
         let mut caret = None;
@@ -993,6 +1061,8 @@ impl Shell {
         }
         if let Some(preview) = preview {
             preview.draw(bgra, width, origin);
+        } else {
+            super::assets::draw(bgra, width, x + 30, y + 10, 48, desktop_icon(entry));
         }
         self.draw_text(bgra, width, label_bounds, label, label_style);
         if let Some(caret) = caret {
