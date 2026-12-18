@@ -134,16 +134,16 @@ impl Layout {
         let width = config.width as f32;
         let height = config.height as f32;
         let side = (width * 0.34).clamp(128.0, 194.0).min(width * 0.5);
-        let search = Area::new(12.0, 57.0, side - 23.0, 31.0);
+        let search = Area::new(12.0, 48.0, side - 24.0, 30.0);
         let clear = Area::new(side - 33.0, search.y, 23.0, search.h);
         let pages = app.pages();
         let mut nav = Vec::new();
         let pitch = if app.settings.get(Setting::Compact) != 0 {
-            30.
+            27.
         } else {
-            34.
+            30.
         };
-        let rows = (((height - 101.) / pitch).floor().max(0.) as usize).min(
+        let rows = (((height - 88.) / pitch).floor().max(0.) as usize).min(
             if app.query.is_empty() && height < 594. {
                 9
             } else {
@@ -151,12 +151,12 @@ impl Layout {
             },
         );
         let max_scroll = pages.len().saturating_sub(rows);
-        let mut y = 103.;
+        let mut y = 88.;
         for &page in pages.iter().skip(app.scroll.min(max_scroll)).take(rows) {
-            nav.push((page, Area::new(11., y, side - 21., pitch - 2.)));
+            nav.push((page, Area::new(8., y, side - 16., pitch - 2.)));
             y += pitch;
         }
-        let inset = if width >= 600.0 { 25.0 } else { 14.0 };
+        let inset = if width >= 600.0 { 18.0 } else { 12.0 };
         let x = side + inset + 1.;
         let w = width - x - inset;
         let input = app.settings.input.unwrap_or_default();
@@ -188,9 +188,9 @@ impl Layout {
         let card = Area::new(
             x,
             if app.page == Page::Appearance {
-                63.
+                51.
             } else {
-                94.
+                82.
             },
             w,
             h,
@@ -258,8 +258,8 @@ impl Layout {
                     }
                 }
                 Page::Appearance => {
-                    let scale = ((height - 56.) / 471.).clamp(0.55, 1.);
-                    let cy = |v: f32| 56. + (v - 56.) * scale;
+                    let scale = ((height - senin_ui::HEADER_HEIGHT) / 471.).clamp(0.55, 1.);
+                    let cy = |v: f32| senin_ui::HEADER_HEIGHT + (v - 56.) * scale;
                     toggle(Setting::DisableShadows, cy(414.), 44. * scale);
                     toggle(Setting::ReducedMotion, cy(458.), 44. * scale);
                     let spacing = (w / 9.).clamp(16., 29.);
@@ -655,14 +655,14 @@ fn sidebar(
         };
         let on = page == app.page;
         canvas.icon(
-            30.,
+            24.,
             bounds.y + bounds.h / 2.,
             16.,
             icon,
             if on { palette.blue } else { palette.muted },
         );
         canvas.text(
-            Area::new(49., bounds.y, bounds.w - 41., bounds.h),
+            Area::new(41., bounds.y, bounds.w - 35., bounds.h),
             page.title(),
             12.5,
             if on { palette.blue } else { palette.text },
@@ -672,7 +672,7 @@ fn sidebar(
     }
     if layout.nav.is_empty() && populated {
         canvas.text(
-            Area::new(15.0, 77.0, layout.side - 30.0, 21.0),
+            Area::new(15.0, 88.0, layout.side - 30.0, 21.0),
             "No matches",
             12.0,
             palette.muted,
@@ -722,7 +722,7 @@ fn pane(
         };
         let inset = canvas.label_width(heading, 12.5) + 18.;
         canvas.text(
-            Area::new(card.x, 62., card.w, 24.),
+            Area::new(card.x, 50., card.w, 24.),
             heading,
             12.5,
             palette.text,
@@ -731,7 +731,7 @@ fn pane(
         );
         if card.w > inset {
             canvas.fill(
-                Area::new(card.x + inset, 74., card.w - inset, 1.),
+                Area::new(card.x + inset, 62., card.w - inset, 1.),
                 0.,
                 palette.line,
             );
@@ -744,7 +744,7 @@ fn pane(
     let row = |top, height| Area::new(card.x, card.y + top, card.w, height);
     match app.page {
         Page::Appearance => {
-            let scale = ((layout.height - 56.) / 471.).clamp(0.55, 1.);
+            let scale = ((layout.height - senin_ui::HEADER_HEIGHT) / 471.).clamp(0.55, 1.);
             for (label, y, heading, reserve) in [
                 ("Theme", 75., true, 52.),
                 ("Accent color", 211., false, 176.),
@@ -755,7 +755,7 @@ fn pane(
                 ("Window shadows", 436., false, 40.),
                 ("Reduce motion", 480., false, 40.),
             ] {
-                let y = 56. + (y - 56.) * scale;
+                let y = senin_ui::HEADER_HEIGHT + (y - 56.) * scale;
                 if heading {
                     canvas.fill(
                         Area::new(card.x + reserve, y - 1., card.w - reserve, 1.),
