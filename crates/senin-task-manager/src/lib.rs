@@ -6,6 +6,8 @@ use std::{
     time::Instant,
 };
 
+pub mod process;
+
 pub type Value = Option<f64>;
 pub const NAMES: [&str; 5] = ["CPU", "GPU", "Memory", "Storage", "Network"];
 pub const COLORS: [u32; 5] = [0xf7bd65, 0x71d8bf, 0xb59afa, 0x81b9ff, 0x78d1ec];
@@ -322,6 +324,9 @@ fn network(r: &mut Resource, last: &mut Counters, dt: f64) {
     ];
 }
 impl Sampler {
+    pub fn cpu_ticks(&self) -> u64 {
+        self.cpu.get("").map_or(0, |v| v.0)
+    }
     pub fn read(&mut self) -> Snapshot {
         let now = Instant::now();
         let dt = self
