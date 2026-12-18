@@ -6,6 +6,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub fn supported(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["jpg", "jpeg", "png"]
+            .iter()
+            .any(|kind| ext.eq_ignore_ascii_case(kind))
+    })
+}
+
 pub fn location() -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

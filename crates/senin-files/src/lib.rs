@@ -67,16 +67,7 @@ pub fn context_menu(
         commands(target)
     };
     let mut items = items.to_vec();
-    if !trash
-        && path
-            .and_then(Path::extension)
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("jpg")
-                    || ext.eq_ignore_ascii_case("jpeg")
-                    || ext.eq_ignore_ascii_case("png")
-            })
-    {
+    if !trash && path.is_some_and(wallpaper::supported) {
         items.push(Command::Wallpaper);
     } else if desktop && !target && wallpaper::location().is_some_and(|p| p.is_file()) {
         items.push(Command::ResetWallpaper);
