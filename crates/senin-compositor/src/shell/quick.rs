@@ -22,7 +22,7 @@ impl Layout {
         // Reserve room for the sticky section title even when scrolling past the first app.
         let reserve = if apps.is_empty() { 0 } else { APP_HEADER };
         let count = ((available - HEADER - FOOTER - reserve) / ROW).clamp(1, 8) as usize;
-        let start = (selected + 1).saturating_sub(count);
+        let start = selected.saturating_add(1).min(total).saturating_sub(count);
         Self {
             start,
             end: total.min(start + count),
@@ -459,5 +459,46 @@ impl Shell {
             );
         }
         Some(super::start::image(size, c))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn applications_header_only_takes_space_above_visible_streams() {
+        let layout = Layout::new(5, 0, 2..4, 800);
+        assert_eq!(layout.title(), Some(HEADER + 2 * ROW));
+        assert_eq!(layout.y(2), HEADER + 2 * ROW + APP_HEADER);
+        assert_eq!(layout.y(4), layout.y(2) + 2 * APP_ROW);
+        assert_eq!(layout.y(layout.end), layout.y(4) + ROW);
+        let empty = Layout::new(2, 9, 2..2, 800);
+        assert_eq!(empty.title(), None);
+        assert_eq!(empty.y(empty.end), HEADER + 2 * ROW);
+    }
+
+    #[test]
+    fn heading_follows_scrolled_apps_and_leaves_network_rows_alone() {
+        let available = HEADER + APP_HEADER + FOOTER + 3 * ROW;
+        let apps = Layout::new(11, 7, 2..8, available);
+        assert_eq!(apps.start, 5);
+        assert_eq!(apps.title(), Some(HEADER));
+        assert_eq!(apps.y(apps.start), HEADER + APP_HEADER);
+        assert_eq!(apps.y(apps.end), HEADER + APP_HEADER + 3 * APP_ROW);
+        let network = Layout::new(11, 10, 2..8, available);
+        assert_eq!(network.title(), None);
+        assert_eq!(network.y(network.end), HEADER + 3 * ROW);
+    }
+
+    #[test]
+    fn app_slider_keeps_both_endpoints_inside_the_hit_area() {
+        for width in [280, 390] {
+            let bounds = volume_bounds(width, HEADER, true);
+            let (x, length) = slider(bounds, true);
+            assert!(x - 10 >= bounds.loc.x);
+            assert!(x + length + 10 <= bounds.loc.x + bounds.size.w);
+            assert!(length > slider(volume_bounds(width, HEADER, false), false).1);
+        }
     }
 }
