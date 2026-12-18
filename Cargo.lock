@@ -571,6 +571,7 @@ dependencies = [
  "senin-display",
  "senin-files",
  "senin-ui",
+ "serde_json",
  "signal-hook",
  "tiny-skia",
  "tracing",
