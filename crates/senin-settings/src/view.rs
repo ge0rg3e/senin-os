@@ -576,6 +576,7 @@ pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -
         width,
         height,
         senin_ui::Mark::Settings,
+        app.settings.get(senin_display::Setting::LightTheme) != 0,
     );
     if let Some(menu) = &app.menu {
         canvas.appearance(app.settings);

@@ -150,6 +150,7 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
         cfg.width,
         cfg.height,
         Mark::TaskManager,
+        app.settings.get(senin_display::Setting::LightTheme) != 0,
     );
     if app.popup {
         let a = A::new(w - 142., h - 150., 123., 110.);

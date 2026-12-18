@@ -247,6 +247,7 @@ impl Renderer {
             config.width,
             config.height,
             senin_ui::Mark::Terminal,
+            light,
         );
         bytemuck::cast_slice(&self.frame.pixels)
     }

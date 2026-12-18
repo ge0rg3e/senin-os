@@ -286,6 +286,7 @@ impl Media {
                 config.width,
                 config.height,
                 senin_ui::Mark::Media,
+                self.settings.get(senin_display::Setting::LightTheme) != 0,
             );
         }
         senin_display::present(stream, config, canvas.pixels.data())?;

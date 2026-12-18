@@ -997,6 +997,7 @@ impl Files {
             config.width,
             config.height,
             senin_ui::Mark::Files,
+            self.settings.get(senin_display::Setting::LightTheme) != 0,
         );
         senin_display::present(stream, config, canvas.pixels.data())?;
         self.frame = Some(canvas.pixels);

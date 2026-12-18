@@ -111,14 +111,14 @@ impl WindowControls {
         })
     }
 
-    pub fn paint(&self, bytes: &mut [u8], width: u32, height: u32, mark: crate::Mark) {
+    pub fn paint(&self, bytes: &mut [u8], width: u32, height: u32, mark: crate::Mark, light: bool) {
         let Some(mut target) = PixmapMut::from_bytes(bytes, width, height) else {
             return;
         };
         mark.draw(&mut target, 12., (HEADER_HEIGHT - 24.) / 2., 24.);
         let mut paint = Paint::default();
         let stroke = Stroke {
-            width: 1.05,
+            width: 1.2,
             ..Stroke::default()
         };
         for (index, action) in ACTIONS.into_iter().enumerate() {
@@ -133,7 +133,7 @@ impl WindowControls {
                     (_, true) => 0x253246,
                     _ => crate::HOVER,
                 };
-                let area = Area::new(x - 16.5, y - 16., 33., 32.);
+                let area = Area::new(x - 16.5, y - 14., 33., 28.);
                 if let Some(path) = crate::rounded_path(area, 9.) {
                     target.fill_path(
                         &path,
@@ -146,10 +146,16 @@ impl WindowControls {
             }
             let ink = if hovered {
                 245
+            } else if light {
+                if self.focused {
+                    49
+                } else {
+                    86
+                }
             } else if self.focused {
-                181
+                220
             } else {
-                144
+                181
             };
             paint.set_color_rgba8(ink, ink, ink, 255);
             let mut glyph = PathBuilder::new();
