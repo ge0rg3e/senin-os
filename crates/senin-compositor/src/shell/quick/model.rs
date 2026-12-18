@@ -379,7 +379,7 @@ impl Quick {
         usize::from(self.devices.speaker.is_some()) + usize::from(self.devices.microphone.is_some())
     }
 
-    fn audio_rows(&self) -> usize {
+    pub(super) fn audio_rows(&self) -> usize {
         if self.prompt.is_some() {
             0
         } else {
