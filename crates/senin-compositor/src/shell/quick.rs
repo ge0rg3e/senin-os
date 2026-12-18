@@ -17,6 +17,35 @@ fn slider(bounds: Rectangle) -> (i32, i32) {
 }
 
 impl Shell {
+    fn playback_icon(&self, name: &str) -> Option<senin_ui::Pixmap> {
+        use super::{assets, App, BROWSER};
+        let matches = |id: &str| id.eq_ignore_ascii_case(name);
+        let builtin = App::ALL.into_iter().find(|app| {
+            matches(app.name())
+                || (*app == App::Browser
+                    && BROWSER.name.split_whitespace().next().is_some_and(matches))
+        });
+        let tile = builtin
+            .and_then(|app| assets::tile(&Action::App(app), self.browser_icon.as_deref()))
+            .or_else(|| {
+                self.installed
+                    .iter()
+                    .find(|app| {
+                        matches(&app.name)
+                            || matches(&app.id)
+                            || app.class.as_deref().is_some_and(matches)
+                    })
+                    .and_then(|app| app.icon.as_deref())
+            })
+            .or_else(|| {
+                self.tasks
+                    .iter()
+                    .find(|task| task.class.as_deref().is_some_and(matches))
+                    .and_then(|task| task.icon.as_deref())
+            })?;
+        assets::tile_pixmap(tile)
+    }
+
     pub(super) fn dragging_volume(&self) -> bool {
         matches!(
             self.pressed,
@@ -222,9 +251,28 @@ impl Shell {
                     if self.quick.mixer.apps.first() == Some(app) && a.y > HEADER as f32 {
                         c.fill(Area::new(20., a.y - 2., w - 40., 1.), 0., LINE);
                     }
-                    c.icon(31., cy, 16., "vol", color);
+                    if let Some(icon) = self.playback_icon(name) {
+                        c.photo(Area::new(21., cy - 12., 24., 24.), &icon);
+                    } else {
+                        c.fill_alpha(Area::new(22., cy - 11., 22., 22.), 7., TEAL, 38);
+                        let initial = name
+                            .chars()
+                            .next()
+                            .unwrap_or('?')
+                            .to_uppercase()
+                            .to_string();
+                        c.text(
+                            Area::new(22., cy - 11., 22., 22.),
+                            &initial,
+                            12.,
+                            TEAL,
+                            true,
+                            true,
+                        );
+                    }
                     if app.muted {
-                        c.icon(39., cy, 11., "close", TEXT);
+                        c.fill(Area::new(35., cy + 1., 14., 14.), 7., BG);
+                        c.icon(42., cy + 8., 11., "close", TEXT);
                     }
                     c.text(
                         Area::new(49., a.y, a.w - 39., a.h),
