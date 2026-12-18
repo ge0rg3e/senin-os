@@ -7,7 +7,6 @@ use tiny_skia::Pixmap;
 
 use super::{Action, Media};
 
-pub(super) const STAGE: u32 = BG;
 const HEADER: f32 = HEADER_HEIGHT;
 const FOOTER: f32 = 78.0;
 
@@ -224,7 +223,7 @@ impl Media {
                 let ratio = if self.zoom {
                     1.
                 } else {
-                    (a.w / w).min(a.h / h)
+                    (a.w / w).min(a.h / h).min(1.)
                 };
                 let width = (ratio * w).min(a.w);
                 let height = (ratio * h).min(a.h);
@@ -281,11 +280,7 @@ impl Media {
 
     fn chrome(&self, canvas: &mut Canvas<'_>, layout: &Layout) {
         canvas.fill(Area::new(0.0, 0.0, layout.w, layout.h), 0.0, BAR);
-        canvas.fill(
-            layout.stage,
-            0.0,
-            if self.source.is_none() { BG } else { STAGE },
-        );
+        canvas.fill(layout.stage, 0.0, BG);
         canvas.text(
             Area::new(45., 0., 60., HEADER),
             "Media",

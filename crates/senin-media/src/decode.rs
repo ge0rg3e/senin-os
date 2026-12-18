@@ -10,8 +10,6 @@ use std::{
 
 use tiny_skia::{IntSize, Pixmap};
 
-use super::view::STAGE;
-
 pub const FPS: u32 = 24;
 pub const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / FPS as u64);
 
@@ -78,13 +76,14 @@ impl Source {
             })
             .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
             .unwrap_or(1.0);
-        let original = (dimension("width")?, dimension("height")?);
+        let mut original = (dimension("width")?, dimension("height")?);
         let (mut width, mut height) = (f64::from(original.0) * aspect, f64::from(original.1));
         if field(video, "rotation")
             .and_then(|value| value.parse::<i32>().ok())
             .is_some_and(|angle| angle.rem_euclid(180) == 90)
         {
             std::mem::swap(&mut width, &mut height);
+            original = (original.1, original.0);
         }
         let format = output
             .split_once("[FORMAT]")
@@ -117,11 +116,10 @@ impl Source {
     }
 
     pub fn fit(&self, width: f32, height: f32) -> IntSize {
-        let (max_width, max_height) = if self.still {
-            (1920.0, 1440.0)
-        } else {
-            (960.0, 540.0)
-        };
+        if self.still {
+            return still_size(self.original);
+        }
+        let (max_width, max_height) = (960.0, 540.0);
         let width = f64::from(width).floor().clamp(1.0, max_width);
         let height = f64::from(height).floor().clamp(1.0, max_height);
         let height = height.min(width / self.aspect);
@@ -130,6 +128,31 @@ impl Source {
             height.round().max(1.0) as u32,
         )
         .expect("bounded viewport size")
+    }
+}
+
+// Keep source pixels for zoom. Bound still frames to 128 MiB and limit extreme panoramas.
+fn still_size((w, h): (u32, u32)) -> IntSize {
+    let (w, h) = (f64::from(w), f64::from(h));
+    let scale = 1.0_f64
+        .min(32768. / w.max(h))
+        .min((33_554_432. / (w * h)).sqrt());
+    IntSize::from_wh(
+        (w * scale).floor().max(1.) as u32,
+        (h * scale).floor().max(1.) as u32,
+    )
+    .unwrap()
+}
+
+// FFmpeg emits straight RGBA. Pixmap expects premultiplied channels.
+fn premultiply(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = u16::from(pixel[3]);
+        if alpha != 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
     }
 }
 
@@ -248,19 +271,7 @@ impl Decode {
                     break;
                 }
                 if still {
-                    let backdrop = [(STAGE >> 16) as u8, (STAGE >> 8) as u8, STAGE as u8];
-                    for pixel in rgba.chunks_exact_mut(4) {
-                        let alpha = u16::from(pixel[3]);
-                        if alpha < 255 {
-                            for (channel, background) in pixel[..3].iter_mut().zip(backdrop) {
-                                *channel = ((u16::from(*channel) * alpha
-                                    + u16::from(background) * (255 - alpha)
-                                    + 127)
-                                    / 255) as u8;
-                            }
-                            pixel[3] = 255;
-                        }
-                    }
+                    premultiply(&mut rgba);
                 }
                 let frame = Pixmap::from_vec(rgba, size).expect("validated frame size");
                 decoded.lock().expect("frame queue").latest = Some((index, frame));

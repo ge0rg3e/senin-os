@@ -228,14 +228,7 @@ impl Media {
         let stage = self.layout().map(|layout| layout.viewport());
         let size = stage.map_or_else(
             || source.fit(874.0, 447.0),
-            |area| {
-                let zoom = if self.zoom { 2. } else { 1. };
-                if self.rotation % 2 == 1 {
-                    source.fit(area.h * zoom, area.w * zoom)
-                } else {
-                    source.fit(area.w * zoom, area.h * zoom)
-                }
-            },
+            |area| source.fit(area.w, area.h),
         );
         match Decode::start(
             source,
@@ -339,11 +332,9 @@ impl Media {
         match action {
             Action::Rotate => {
                 self.rotation = (self.rotation + 1) % 4;
-                self.start(self.position, false);
             }
             Action::Zoom => {
                 self.zoom = !self.zoom;
-                self.start(self.position, false);
             }
             Action::Expand => self.expand = true,
             Action::Next | Action::Previous | Action::At(_) => {
@@ -412,9 +403,6 @@ impl Media {
             Event::Settings(s) => self.settings = s,
             Event::Configure(config) => {
                 self.config = Some(config);
-                if self.source.as_ref().is_some_and(|s| s.still) {
-                    self.start(self.position, false);
-                }
             }
             Event::Focus(false) => {
                 self.pressed = None;
