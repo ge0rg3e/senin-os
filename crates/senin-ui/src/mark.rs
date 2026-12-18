@@ -7,6 +7,7 @@ pub enum Mark {
     Editor,
     Media,
     Settings,
+    TaskManager,
 }
 impl Mark {
     pub fn image(self) -> &'static Pixmap {
@@ -36,6 +37,13 @@ impl Mark {
                 static ICON: OnceLock<Pixmap> = OnceLock::new();
                 ICON.get_or_init(|| {
                     Pixmap::decode_png(include_bytes!("../../../icons/senin-media.png"))
+                        .expect("bundled icon")
+                })
+            }
+            Self::TaskManager => {
+                static ICON: OnceLock<Pixmap> = OnceLock::new();
+                ICON.get_or_init(|| {
+                    Pixmap::decode_png(include_bytes!("../../../icons/senin-task-manager.png"))
                         .expect("bundled icon")
                 })
             }
