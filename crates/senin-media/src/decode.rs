@@ -313,3 +313,27 @@ pub fn has_output() -> bool {
         })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn still_decode_keeps_native_pixels_within_memory_budget() {
+        for size in [(246, 138), (1, 1), (3840, 2160), (3200, 4800)] {
+            let frame = still_size(size);
+            assert_eq!((frame.width(), frame.height()), size);
+        }
+        for size in [(65535, 65535), (1, 1000000)] {
+            let frame = still_size(size);
+            assert!(frame.width() * frame.height() <= 33_554_432);
+            assert!(frame.height() <= 32768);
+        }
+    }
+
+    #[test]
+    fn preserve_rgba_for_compositing() {
+        let mut pixels = [27, 90, 110, 255, 255, 100, 0, 128, 255, 255, 255, 0];
+        premultiply(&mut pixels);
+        assert_eq!(pixels, [27, 90, 110, 255, 128, 50, 0, 128, 0, 0, 0, 0]);
+    }
+}

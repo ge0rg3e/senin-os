@@ -162,3 +162,75 @@ fn checker(light: bool) -> Pixmap {
     }
     tile
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const STAGE: Area = Area::new(12., 45., 754., 480.);
+    #[test]
+    fn fit_shrinks_but_never_enlarges() {
+        let mut view = View::default();
+        let small = view.geometry(STAGE, (246, 138));
+        assert_eq!(small.scale, 1.);
+        assert_eq!((small.bounds.w, small.bounds.h), (246., 138.));
+        assert_eq!(center(small.bounds), center(STAGE));
+        assert_eq!(view.geometry(STAGE, (2400, 1500)).scale, 754. / 2400.);
+        view.rotate();
+        assert_eq!(view.geometry(STAGE, (2400, 1500)).scale, 480. / 2400.);
+    }
+
+    #[test]
+    fn zoom_preserves_pointer_and_pan_stops_at_edges() {
+        let mut view = View::default();
+        let size = (2400, 1500);
+        let cursor = (517., 325.);
+        view.zoom(STAGE, size, cursor, 0);
+        let before = view.geometry(STAGE, size).bounds;
+        view.zoom(STAGE, size, cursor, 1);
+        let zoomed = view.geometry(STAGE, size);
+        assert_eq!(zoomed.scale, 1.25);
+        assert!(((cursor.0 - zoomed.bounds.x) / 1.25 - (cursor.0 - before.x)).abs() < 0.5);
+        assert!(((cursor.1 - zoomed.bounds.y) / 1.25 - (cursor.1 - before.y)).abs() < 0.5);
+        view.pan(STAGE, size, (1e6, -1e6));
+        let panned = view.geometry(STAGE, size).bounds;
+        assert_eq!(panned.x, STAGE.x);
+        assert_eq!(panned.y + panned.h, STAGE.y + STAGE.h);
+        view.fit();
+        assert_eq!(view.geometry(STAGE, size).pan, (0., 0.));
+    }
+
+    #[test]
+    fn checker_is_visible_only_inside_transparent_pixels() {
+        let mut image = Pixmap::new(24, 12).unwrap();
+        image.data_mut()[..4].copy_from_slice(&[200, 30, 20, 255]);
+        let mut out = Pixmap::new(28, 16).unwrap();
+        View::default().paint(
+            &mut out,
+            Area::new(0., 0., 28., 16.),
+            (24, 12),
+            &image,
+            false,
+        );
+        assert_eq!(out.pixel(0, 0).unwrap().alpha(), 0);
+        assert_eq!(out.pixel(2, 2).unwrap().red(), 200);
+        assert_eq!(out.pixel(3, 2).unwrap().red(), 64);
+        assert_eq!(out.pixel(13, 2).unwrap().red(), 87);
+        assert_eq!(out.pixel(13, 12).unwrap().red(), 64);
+    }
+
+    #[test]
+    fn rotate_pixels_without_interpolation_or_bleeding_into_chrome() {
+        let mut view = View::default();
+        let mut image = Pixmap::new(3, 2).unwrap();
+        image.data_mut()[..4].copy_from_slice(&[255, 0, 0, 255]);
+        let mut out = Pixmap::new(6, 7).unwrap();
+        view.rotate();
+        let area = Area::new(2., 2., 2., 3.);
+        view.paint(&mut out, area, (3, 2), &image, false);
+        assert_eq!(out.pixel(3, 2).unwrap().red(), 255);
+        view.zoom(area, (3, 2), center(area), 12);
+        view.paint(&mut out, area, (3, 2), &image, false);
+        assert_eq!(out.pixel(1, 2).unwrap().alpha(), 0);
+        assert_eq!(out.pixel(3, 5).unwrap().alpha(), 0);
+    }
+}
