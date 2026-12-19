@@ -336,7 +336,9 @@ impl Wizard {
         } else if self.question().is_some() {
             self.form(&mut c, x, width, footer);
             let q = self.question().unwrap();
-            if q.dangerous() && q.value == "true" {
+            if q.network_failure() {
+                action = Some("Continue offline");
+            } else if q.dangerous() && q.value == "true" {
                 action = Some("Write changes");
             }
             if self.back || self.index > 0 {
@@ -390,7 +392,11 @@ impl Wizard {
         }
         c.fill(A::new(x, footer, width, 1.), 0., LINE);
         if let Some(label) = action {
-            let bw = if label == "Write changes" { 132. } else { 102. };
+            let bw = match label {
+                "Write changes" => 132.,
+                "Continue offline" => 156.,
+                _ => 102.,
+            };
             self.button(
                 &mut c,
                 Button::Continue,

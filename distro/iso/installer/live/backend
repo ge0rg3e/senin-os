@@ -14,6 +14,13 @@ test -S "$socket"
 unset DISPLAY
 export DEBIAN_FRONTEND=noninteractive
 . /usr/share/debian-installer-launcher/plugins/live
+# The live desktop uses NetworkManager, while Debian Installer's netcfg
+# starts its own DHCP client. Release the live lease before netcfg probes the
+# physical interface, otherwise the two DHCP clients can conflict.
+if command -v nmcli >/dev/null 2>&1; then
+    nmcli networking off || true
+fi
+systemctl stop NetworkManager.service || true
 live_prepare
 trap live_cleanup EXIT
 cd /run/live/installer

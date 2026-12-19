@@ -71,12 +71,12 @@ impl Question {
     pub fn dangerous(&self) -> bool {
         self.tag.starts_with("partman") && self.kind == "boolean"
     }
+    pub fn network_failure(&self) -> bool {
+        let text = format!("{} {} {}", self.tag, self.label, self.detail).to_ascii_lowercase();
+        text.contains("dhcp") || text.contains("network autoconfiguration failed")
+    }
     fn prepare(&mut self) {
-        let network_failure = {
-            let text = format!("{} {}", self.tag, self.detail).to_ascii_lowercase();
-            text.contains("dhcp") || text.contains("network autoconfiguration failed")
-        };
-        if network_failure && (self.kind == "error" || self.choices.is_empty()) {
+        if self.network_failure() && (self.kind == "error" || self.choices.is_empty()) {
             self.label = "Network unavailable".into();
             self.detail = "No DHCP server responded. You can continue without network access in the live session.".into();
         }

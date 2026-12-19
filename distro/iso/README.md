@@ -16,6 +16,17 @@ The ISO uses Debian's signed boot components for UEFI Secure Boot and supports l
 
 The [QEMU test commands](BUILD.md#5-test-the-installer) show how to install on an empty virtual disk and reboot into the installed system.
 
+## Ethernet troubleshooting
+
+The live installer can install from the ISO without a network connection. If
+DHCP fails, continue past the network warning, decline the network mirror, and
+keep the installation source on the ISO. After the first boot, NetworkManager
+can configure the Ethernet connection in the installed desktop.
+
+If the live desktop also has no link, check the cable and router first. The
+next ISO build includes Debian's common Ethernet firmware packages so that
+Realtek, Broadcom and miscellaneous controllers are available during boot.
+
 ## Build the ISO
 
 Follow the [local build tutorial](BUILD.md) to prepare a Debian builder, compile the Senin apps, assemble the ISO, verify its checksum, and test the installer in QEMU.

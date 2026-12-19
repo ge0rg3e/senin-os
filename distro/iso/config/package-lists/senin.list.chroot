@@ -20,6 +20,10 @@ libgl1-mesa-dri
 libgles2
 libglib2.0-0t64
 locales
+firmware-linux-free
+firmware-bnx2
+firmware-misc-nonfree
+firmware-realtek
 lvm2
 network-manager
 openbox

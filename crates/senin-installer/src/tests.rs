@@ -49,6 +49,18 @@ fn confirmation_needs_deliberate_choice() {
 }
 
 #[test]
+fn network_failure_is_detected_for_offline_fallback() {
+    let q = Question {
+        tag: "netcfg/dhcp_failed".into(),
+        label: "Network autoconfiguration failed".into(),
+        detail: "No DHCP server responded".into(),
+        kind: "error".into(),
+        ..Default::default()
+    };
+    assert!(q.network_failure());
+}
+
+#[test]
 fn backend_roundtrip() {
     let (a, b) = UnixStream::pair().unwrap();
     let (tx, rx) = mpsc::channel();
