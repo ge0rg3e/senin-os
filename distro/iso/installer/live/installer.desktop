@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Install Senin OS
-Exec=/usr/local/libexec/senin-live/senin-installer
-TryExec=/usr/local/libexec/senin-live/senin-installer
-Icon=/usr/local/libexec/senin-live/installer.png
+Name=Install Debian
+Comment=Install Senin OS with Debian Installer
+Exec=su-to-root -X -c /usr/sbin/debian-installer-launcher
+Icon=debian-installer-launcher
 Terminal=false
 Categories=System;

@@ -16,6 +16,10 @@ The ISO uses Debian's signed boot components for UEFI Secure Boot and supports l
 
 The [QEMU test commands](BUILD.md#5-test-the-installer) show how to install on an empty virtual disk and reboot into the installed system.
 
+The live-session install icon currently launches Debian Installer. The Senin
+installer remains in the image for later re-enabling after the Debian install
+path has been validated.
+
 ## Ethernet troubleshooting
 
 The live installer can install from the ISO without a network connection. If
