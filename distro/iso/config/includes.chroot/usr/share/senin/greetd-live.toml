@@ -2,5 +2,5 @@
 vt = 7
 
 [default_session]
-command = "/usr/bin/env SENIN_LIVE_INSTALLER=1 /usr/local/bin/senin-session"
+command = "/usr/local/bin/senin-session"
 user = "senin"
