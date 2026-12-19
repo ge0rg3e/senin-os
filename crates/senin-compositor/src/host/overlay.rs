@@ -11,24 +11,76 @@ use x11rb::{
 };
 
 use crate::{
-    geometry::{Point, Rectangle},
+    geometry::{Point, Rectangle, Size},
     render::Canvas,
     shell::Panel,
     state::Desktop,
+    windows::{window_regions, WindowId},
     Error,
 };
 
 use super::Host;
 
+pub(super) struct DragOverlay {
+    pub(super) id: WindowId,
+    window: u32,
+    revision: u64,
+    size: Size,
+    pub(super) retiring: bool,
+    radius: i32,
+}
+
 pub(super) struct Overlay {
     window: u32,
     backing: Option<u32>,
     bounds: Option<Rectangle>,
-    appearance: (u64, u8),
+    appearance: u64,
 }
 
 impl Host {
-    pub(super) fn present_overlays(&mut self, desktop: &mut Desktop) -> Result<(), Error> {
+    pub(super) fn present_overlays(
+        &mut self,
+        desktop: &mut Desktop,
+        omit: Option<WindowId>,
+    ) -> Result<(), Error> {
+        if self.login_background && desktop.reveal.is_none() {
+            // Release both startup pixmaps once the desktop covers them.
+            for window in [self.window, self.root] {
+                self.connection.change_window_attributes(
+                    window,
+                    &ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE),
+                )?;
+            }
+            self.login_background = false;
+        }
+
+        // Xorg exposes the root at the previous client location before the
+        // change in geometry reaches us. Keep the wallpaper behind cutouts.
+        if !self.external_frames.is_empty() && desktop.reveal.is_none() {
+            if let Some(image) = desktop.wallpaper() {
+                let key = (image.id, self.logical, self.size);
+                if self.root_wallpaper != Some(key) {
+                    let mut wallpaper = Canvas::new(self.logical);
+                    wallpaper.wallpaper(image);
+                    self.retain_background(&wallpaper)?;
+                    self.root_wallpaper = Some(key);
+                }
+            }
+        }
+        if omit.is_none() {
+            self.shape_desktop(desktop, None)?;
+        }
+        if let Some(layer) = self.drag_overlay.as_mut().filter(|_| omit.is_none()) {
+            // EGL can queue the swap. Leave the final drag pixels covering the
+            // handoff until the desktop has presented at the new location.
+            if layer.retiring || self.gpu.is_none() {
+                self.connection.destroy_window(layer.window)?;
+                self.drag_overlay = None;
+            } else {
+                layer.retiring = true;
+                desktop.redraw = true;
+            }
+        }
         let output = Rectangle::from_size(self.logical);
         let mut overlays = std::mem::take(&mut self.shell_overlays);
         let result = (|| {
@@ -37,7 +89,7 @@ impl Host {
             // Keep the opaque taskbar mapped throughout the X11 session, even
             // when the last external window is minimized. Native-only popups
             // still use the desktop renderer for translucent animations.
-            let panels = if desktop.external_dock_blocked() || desktop.external_active() {
+            let panels = if !self.external_frames.is_empty() {
                 desktop.panels(None)
             } else if self.window_updates.is_some() {
                 desktop.taskbar().into_iter().collect()
@@ -67,6 +119,156 @@ impl Host {
         Ok(())
     }
 
+    // Openbox raises the shared Senin surface as a single X11 window. Cut out
+    // external frames underneath, then add native windows back. Shell
+    // panels are separate override-redirect windows above both layers.
+    // A bounding shape clips both pixels and pointer delivery.
+    pub(super) fn shape_desktop(
+        &mut self,
+        desktop: &mut Desktop,
+        omit: Option<WindowId>,
+    ) -> Result<(), Error> {
+        // Clip the undecorated Openbox frame, leaving the full Senin drawable
+        // backed by Composite. Reshaping that drawable during a drag exposes
+        // its cleared background between the shape change and the next swap.
+        let Some(frame) = self.desktop_frame else {
+            return Ok(());
+        };
+        if self.external_frames.is_empty() {
+            if !self.desktop_shape.is_empty() {
+                self.connection
+                    .shape_mask(SO::SET, SK::BOUNDING, frame, 0, 0, x11rb::NONE)?;
+                self.desktop_shape.clear();
+            }
+            return Ok(());
+        }
+        let output = Rectangle::from_size(self.size);
+        let mut regions = vec![output];
+        for &(bounds, radius) in &self.external_frames {
+            for cut in crate::windows::window_regions(bounds, radius) {
+                subtract(&mut regions, cut);
+            }
+        }
+        let physical = |r: Rectangle| r.map_output(self.logical, self.size).intersection(output);
+        regions.extend(desktop.native_regions(omit).filter_map(physical));
+        if regions == self.desktop_shape {
+            return Ok(());
+        }
+        let rectangles: Vec<_> = regions.iter().copied().map(xrect).collect();
+        self.connection.shape_rectangles(
+            SO::SET,
+            SK::BOUNDING,
+            ClipOrdering::UNSORTED,
+            frame,
+            0,
+            0,
+            &rectangles,
+        )?;
+        self.desktop_shape = regions;
+        Ok(())
+    }
+
+    // A swap and a SHAPE request use independent X connections. Moving the
+    // bitmap and its rounded mask together avoids showing the previous crop.
+    pub(super) fn move_drag_overlay(
+        &mut self,
+        desktop: &Desktop,
+    ) -> Result<Option<WindowId>, Error> {
+        let Some((id, bounds, radius)) = desktop
+            .drag_window()
+            .filter(|_| !self.external_frames.is_empty())
+        else {
+            return Ok(None);
+        };
+        let revision = desktop.drag_revision().unwrap_or_default();
+        let physical = bounds.map_output(self.logical, self.size);
+        let size = physical.size;
+        let c = &self.connection;
+        if let Some(layer) = &mut self.drag_overlay {
+            layer.retiring = false;
+            if (layer.id, layer.size, layer.radius, layer.revision) == (id, size, radius, revision)
+            {
+                c.configure_window(
+                    layer.window,
+                    &ConfigureWindowAux::new()
+                        .x(physical.loc.x)
+                        .y(physical.loc.y),
+                )?;
+                return Ok(Some(id));
+            }
+        }
+        let mut pixels = desktop.drag_layer(id).ok_or("lost drag surface")?;
+        if pixels.size != size {
+            let mut scaled = Canvas::new(size);
+            scaled.scale_from(&pixels);
+            pixels = scaled;
+        }
+        let pixmap = c.generate_id()?;
+        c.create_pixmap(self.depth, pixmap, self.root, size.w as u16, size.h as u16)?;
+        self.upload(pixmap, &pixels, Point::default())?;
+        let window = c.generate_id()?;
+        c.create_window(
+            self.depth,
+            window,
+            self.root,
+            physical.loc.x as i16,
+            physical.loc.y as i16,
+            size.w as u16,
+            size.h as u16,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            COPY_FROM_PARENT,
+            &CreateWindowAux::new()
+                .override_redirect(1)
+                .background_pixmap(pixmap),
+        )?;
+        c.free_pixmap(pixmap)?;
+        let rows: Vec<_> = window_regions(Rectangle::from_size(bounds.size), radius)
+            .into_iter()
+            .map(|r| r.map_output(bounds.size, size))
+            .map(xrect)
+            .collect();
+        c.shape_rectangles(
+            SO::SET,
+            SK::BOUNDING,
+            ClipOrdering::UNSORTED,
+            window,
+            0,
+            0,
+            &rows,
+        )?;
+        c.shape_rectangles(
+            SO::SET,
+            SK::INPUT,
+            ClipOrdering::UNSORTED,
+            window,
+            0,
+            0,
+            &[],
+        )?;
+        c.map_window(window)?;
+        // A newly mapped drag surface starts above even the persistent taskbar.
+        for overlay in &self.shell_overlays {
+            if overlay.bounds.is_some() {
+                c.configure_window(
+                    overlay.window,
+                    &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+                )?;
+            }
+        }
+        if let Some(old) = self.drag_overlay.replace(DragOverlay {
+            retiring: false,
+            id,
+            window,
+            revision,
+            size,
+            radius,
+        }) {
+            c.destroy_window(old.window)?;
+        }
+        Ok(Some(id))
+    }
+
     fn new_overlay(&self) -> Result<Overlay, Error> {
         let window = self.connection.generate_id()?;
         self.connection
@@ -94,7 +296,7 @@ impl Host {
             window,
             backing: None,
             bounds: None,
-            appearance: (0, 0),
+            appearance: 0,
         })
     }
 
@@ -102,7 +304,9 @@ impl Host {
         let bounds = panel.bounds.map_output(self.logical, self.size);
         let size = bounds.size;
         let resize = overlay.bounds.is_none_or(|old| old.size != size);
-        let appearance = (panel.image.id, panel.opacity);
+        // X11 shapes have binary coverage. Slide the opaque image instead of
+        // blending its opacity with an unrelated solid color or wallpaper.
+        let appearance = panel.image.id;
         if resize {
             if let Some(old) = overlay.backing.take() {
                 self.connection.free_pixmap(old)?;
@@ -132,7 +336,7 @@ impl Host {
             let drawing = Rectangle::from_size(panel.bounds.size);
             let mut canvas = Canvas::new(panel.bounds.size);
             canvas.fill(drawing, 0x121825);
-            canvas.overlay(drawing, panel.image, panel.opacity);
+            canvas.overlay(drawing, panel.image, 255);
             if size != canvas.size {
                 let mut scaled = Canvas::new(size);
                 scaled.scale_from(&canvas);
@@ -146,9 +350,7 @@ impl Host {
                 overlay.window,
                 &ChangeWindowAttributesAux::new().background_pixmap(pixmap),
             )?;
-            if resize || overlay.appearance.0 != appearance.0 {
-                self.shape_overlay(overlay.window, &panel)?;
-            }
+            self.shape_overlay(overlay.window, &panel)?;
             self.connection
                 .clear_area(false, overlay.window, 0, 0, 0, 0)?;
         }
@@ -168,31 +370,8 @@ impl Host {
         {
             return Ok(());
         }
-        let width = panel.image.size.w as usize;
-        let rows: Vec<_> = panel
-            .image
-            .bgra
-            .chunks_exact(width * 4)
-            .enumerate()
-            .filter_map(|(y, row)| {
-                let first = row.chunks_exact(4).position(|pixel| pixel[3] >= 96)?;
-                let last = row.chunks_exact(4).rposition(|pixel| pixel[3] >= 96)?;
-                let row = Rectangle::new(
-                    (first as i32, y as i32).into(),
-                    ((last - first + 1) as i32, 1).into(),
-                )
-                .map_output(
-                    panel.image.size,
-                    panel.bounds.map_output(self.logical, self.size).size,
-                );
-                Some(XRect {
-                    x: row.loc.x as i16,
-                    y: row.loc.y as i16,
-                    width: row.size.w as u16,
-                    height: row.size.h as u16,
-                })
-            })
-            .collect();
+        let size = panel.bounds.map_output(self.logical, self.size).size;
+        let rows: Vec<_> = panel_shape(panel, size).into_iter().map(xrect).collect();
         self.connection.shape_rectangles(
             SO::SET,
             SK::BOUNDING,
@@ -203,5 +382,116 @@ impl Host {
             &rows,
         )?;
         Ok(())
+    }
+}
+
+fn xrect(r: Rectangle) -> XRect {
+    XRect {
+        x: r.loc.x as i16,
+        y: r.loc.y as i16,
+        width: r.size.w as u16,
+        height: r.size.h as u16,
+    }
+}
+
+// Use the same silhouette above and below the desktop. Transparent corners
+// must leave the external client visible and clickable. Coalesce equal rows.
+fn panel_shape(panel: &Panel<'_>, size: Size) -> Vec<Rectangle> {
+    let image = panel.image;
+    let mut strips: Vec<Rectangle> = Vec::new();
+    for (y, row) in image
+        .bgra
+        .chunks_exact(image.size.w as usize * 4)
+        .enumerate()
+    {
+        let visible = |p: &[u8]| p[3] >= 96;
+        let Some(first) = row.chunks_exact(4).position(visible) else {
+            continue;
+        };
+        let last = row.chunks_exact(4).rposition(visible).unwrap();
+        let strip = Rectangle::new(
+            (first as i32, y as i32).into(),
+            ((last - first + 1) as i32, 1).into(),
+        )
+        .map_output(image.size, size);
+        if strip.size.w == 0 || strip.size.h == 0 {
+            continue;
+        }
+        if let Some(prev) = strips.last_mut() {
+            if prev.loc.x == strip.loc.x
+                && prev.size.w == strip.size.w
+                && prev.loc.y + prev.size.h == strip.loc.y
+            {
+                prev.size.h += strip.size.h;
+                continue;
+            }
+        }
+        strips.push(strip);
+    }
+    strips
+}
+
+fn subtract(regions: &mut Vec<Rectangle>, cut: Rectangle) {
+    for i in (0..regions.len()).rev() {
+        let r = regions[i];
+        let Some(hole) = r.intersection(cut) else {
+            continue;
+        };
+        regions.swap_remove(i);
+        let (x, y) = (r.loc.x, r.loc.y);
+        let (left, top) = (hole.loc.x, hole.loc.y);
+        let (right, bottom) = (left + hole.size.w, top + hole.size.h);
+        for (x, y, w, h) in [
+            (x, y, r.size.w, top - y),
+            (x, bottom, r.size.w, y + r.size.h - bottom),
+            (x, top, left - x, hole.size.h),
+            (right, top, x + r.size.w - right, hole.size.h),
+        ] {
+            if w > 0 && h > 0 {
+                regions.push(Rectangle::new((x, y).into(), (w, h).into()));
+            }
+        }
+    }
+}
+
+#[test]
+fn scaled_menu_corners_leave_external_pixels_visible() {
+    let size = (5, 4).into();
+    let mut pixels = vec![255; 5 * 4 * 4];
+    for i in [0, 4, 15, 19] {
+        pixels[i * 4 + 3] = 0;
+    }
+    let image = crate::render::Image::new(size, pixels);
+    let menu = Panel {
+        bounds: Rectangle::from_size(size),
+        image: &image,
+        opacity: 255,
+    };
+    let strips = panel_shape(&menu, (10, 8).into());
+    assert_eq!(strips.len(), 3);
+    for y in 0..8 {
+        for x in 0..10 {
+            let corner = !(2..8).contains(&x) && !(2..6).contains(&y);
+            assert_eq!(strips.iter().any(|r| r.contains((x, y))), !corner);
+        }
+    }
+}
+
+#[test]
+fn overlapping_external_frames_leave_only_uncovered_pixels() {
+    let output = Rectangle::from_size((24, 16).into());
+    let cuts = [
+        Rectangle::new((-3, 2).into(), (14, 9).into()),
+        Rectangle::new((7, 6).into(), (20, 18).into()),
+    ];
+    let mut regions = vec![output];
+    for cut in cuts {
+        subtract(&mut regions, cut);
+    }
+    for x in 0..24 {
+        for y in 0..16 {
+            let count = regions.iter().filter(|r| r.contains((x, y))).count();
+            assert_eq!(count, usize::from(!cuts.iter().any(|r| r.contains((x, y)))));
+        }
     }
 }

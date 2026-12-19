@@ -16,6 +16,7 @@ mod desktop_actions;
 mod desktop_files;
 mod dock_menu;
 mod hud;
+pub(crate) mod installer;
 mod keyboard;
 mod launcher;
 mod start;
@@ -29,7 +30,10 @@ mod preferences;
 mod quick;
 mod speech;
 mod tray;
-pub(crate) use power::Power;
+pub(crate) use desktop::network_connected;
+pub(crate) use power::{Power, PowerMenu};
+pub(crate) use quick::{Change as AudioChange, Quick};
+pub(crate) use start::image as ui_image;
 
 pub(crate) use desktop::Clock;
 pub(crate) use desktop_actions::launch as launch_desktop_action;
@@ -47,8 +51,8 @@ const APP_SLOT: i32 = 38;
 const START_WIDTH: i32 = APP_SLOT + GAP;
 const TASK_GAP: i32 = GAP;
 const GAP: i32 = 6;
-const CLOCK_WIDTH: i32 = 76;
-const NETWORK_WIDTH: i32 = 48;
+const CLOCK_WIDTH: i32 = 72;
+const NETWORK_WIDTH: i32 = 52;
 const QUICK_WIDTH: i32 = NETWORK_WIDTH + CLOCK_WIDTH;
 const TRAY_WIDTH: i32 = GAP + QUICK_WIDTH;
 const MENU_HEADER: i32 = 68;
@@ -72,6 +76,7 @@ pub(crate) enum App {
     Settings,
     TaskManager,
     Software,
+    Installer,
 }
 
 pub(crate) struct Browser {
@@ -120,6 +125,7 @@ impl App {
             Self::Browser => BROWSER.desktop,
             Self::Settings => c"senin-settings.desktop",
             Self::Software => c"senin-software.desktop",
+            Self::Installer => c"debian-installer-launcher.desktop",
             Self::TaskManager => c"senin-task-manager.desktop",
         }
     }
@@ -133,6 +139,7 @@ impl App {
             Self::Browser => BROWSER.name,
             Self::Settings => "Settings",
             Self::Software => "Software",
+            Self::Installer => "Senin Installer",
             Self::TaskManager => "Task Manager",
         }
     }
@@ -146,11 +153,15 @@ impl App {
             Self::Browser => BROWSER.executable,
             Self::Settings => "senin-settings",
             Self::Software => "senin-software",
+            Self::Installer => "senin-installer",
             Self::TaskManager => "senin-task-manager",
         }
     }
 
     pub(crate) fn from_native_executable(executable: &std::ffi::OsStr) -> Option<Self> {
+        if executable == "senin-installer" {
+            return Some(Self::Installer);
+        }
         Self::ALL
             .into_iter()
             .find(|app| *app != Self::Browser && executable == app.executable())
@@ -280,10 +291,11 @@ pub struct Shell {
     dock_drag: Option<DockDrag>,
     clock: Option<Clock>,
     clock_check: Instant,
-    network_connected: bool,
+    network: desktop::Network,
     menu: Option<Image>,
     size: Size<i32>,
     tasks: Vec<Task>,
+    starting: Vec<(Action, Instant)>,
     task_buttons: Vec<(Action, String)>,
     keyboard: keyboard::Keyboard,
     hud: Option<hud::Hud>,
@@ -327,26 +339,30 @@ impl Shell {
         let font = Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?;
         let wallpaper = load_wallpaper(wallpaper)?;
         let (sender, backgrounds) = std::sync::mpsc::sync_channel(1);
+        let mut custom = None;
         if let Some(path) = senin_files::wallpaper::location()
             .filter(|_| std::env::var_os("SENIN_SAFE_MODE").is_none())
         {
-            std::thread::spawn(move || {
-                use std::os::unix::fs::MetadataExt;
-                let mut previous = None;
-                loop {
-                    let current = path
-                        .metadata()
-                        .ok()
-                        .map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
-                    if current != previous {
-                        previous = current;
-                        let image = current.and_then(|_| load_wallpaper(&path).ok());
-                        if sender.send(image).is_err() {
-                            break;
-                        }
+            use std::os::unix::fs::MetadataExt;
+            let stamp = |path: &Path| {
+                path.metadata()
+                    .ok()
+                    .map(|m| (m.ino(), m.mtime(), m.mtime_nsec()))
+            };
+            let mut previous = stamp(&path);
+            if previous.is_some() {
+                custom = load_wallpaper(&path).ok();
+            }
+            std::thread::spawn(move || loop {
+                let current = stamp(&path);
+                if current != previous {
+                    previous = current;
+                    let image = current.and_then(|_| load_wallpaper(&path).ok());
+                    if sender.send(image).is_err() {
+                        break;
                     }
-                    std::thread::sleep(std::time::Duration::from_secs(1));
                 }
+                std::thread::sleep(std::time::Duration::from_millis(350));
             });
         }
         let browser_available =
@@ -365,7 +381,7 @@ impl Shell {
             font,
             wallpaper,
             backgrounds,
-            custom: None,
+            custom,
             dock: None,
             desktop_files,
             menu_fonts: None,
@@ -373,10 +389,11 @@ impl Shell {
             dock_drag: None,
             clock: Clock::now(),
             clock_check: Instant::now(),
-            network_connected: desktop::network_connected(),
+            network: desktop::network(),
             menu: None,
             size: (0, 0).into(),
             tasks: Vec::new(),
+            starting: Vec::new(),
             task_buttons: Vec::new(),
             keyboard: Default::default(),
             hud: None,
@@ -427,6 +444,29 @@ impl Shell {
         self.menu = None;
     }
 
+    fn running(&self, action: &Action) -> bool {
+        self.tasks.iter().any(|task| match action {
+            Action::DockApp(app) => task.app == Some(*app),
+            Action::External(path) => self
+                .installed_for(task)
+                .is_some_and(|app| app.path == *path),
+            _ => false,
+        })
+    }
+
+    pub fn mark_starting(&mut self, action: &Action) {
+        let button = match action {
+            Action::App(App::Browser) => Action::DockApp(App::Browser),
+            Action::External(_) => action.clone(),
+            _ => return,
+        };
+        if !self.running(&button) && !self.starting.iter().any(|(a, _)| *a == button) {
+            self.starting.push((button, Instant::now()));
+            self.update_task_buttons();
+            self.dock = None;
+        }
+    }
+
     pub fn update_tasks(&mut self, tasks: Vec<Task>) {
         // Preserve the order of task buttons as windows move through the stacking order.
         let mut tasks = tasks;
@@ -451,6 +491,9 @@ impl Shell {
                 }
             }
             self.tasks = tasks;
+            let mut starting = std::mem::take(&mut self.starting);
+            starting.retain(|(action, _)| !self.running(action));
+            self.starting = starting;
             self.update_task_buttons();
             self.invalidate();
         }
@@ -493,6 +536,10 @@ impl Shell {
                 let apps = App::ALL.map(|app| {
                     (app != App::Browser || self.browser_available)
                         && (self.preferences.current.pinned(app)
+                            || self
+                                .starting
+                                .iter()
+                                .any(|(a, _)| *a == Action::DockApp(app))
                             || self.tasks.iter().any(|task| task.app == Some(app)))
                 });
                 move |app| apps[*app as usize]
@@ -554,6 +601,15 @@ impl Shell {
                 items.push((Action::External(app.path.clone()), app.name.clone()));
             }
         }
+        for (action, _) in &self.starting {
+            if let Action::External(path) = action {
+                if let Some(app) = self.installed.iter().find(|app| app.path == *path) {
+                    if !items.iter().any(|(a, _)| a == action) {
+                        items.push((action.clone(), app.name.clone()));
+                    }
+                }
+            }
+        }
         items.extend(
             remaining
                 .into_iter()
@@ -572,6 +628,28 @@ impl Shell {
         let width = buttons as i32 * (APP_SLOT + GAP) - GAP;
         let right = size.w - INSET - QUICK_WIDTH - self.tray.width(size) - GAP;
         ((size.w - width) / 2).min(right - width).max(INSET)
+    }
+
+    fn artwork(&self, action: &Action) -> Option<&[u8]> {
+        match action {
+            Action::External(path) => self
+                .installed
+                .iter()
+                .find(|app| &app.path == path)
+                .and_then(|app| app.icon.as_deref()),
+            Action::ToggleWindow(id) => {
+                self.tasks
+                    .iter()
+                    .find(|task| task.window == *id)
+                    .and_then(|task| {
+                        // Electron splash windows can advertise a generic X11 icon.
+                        self.installed_for(task)
+                            .and_then(|app| app.icon.as_deref())
+                            .or(task.icon.as_deref())
+                    })
+            }
+            _ => assets::tile(action, self.browser_icon.as_deref()),
+        }
     }
 
     fn dock_controls(&self, size: Size) -> Vec<Control> {
@@ -834,32 +912,25 @@ impl Shell {
         match locker::Locker::start(self, wallpaper) {
             Ok(locker) => {
                 self.locker = Some(locker);
-                let current = &self.preferences.current;
-                self.quick.timers = Some((current.lock_minutes, current.sleep_minutes));
             }
             Err(error) => tracing::warn!(%error,"screen locking is unavailable"),
         }
     }
 
     fn poll_lock(&mut self) -> bool {
-        let (Some(locker), Some((lock, sleep))) = (&mut self.locker, self.quick.timers) else {
+        let Some(locker) = &mut self.locker else {
             return false;
         };
         if !locker.active() {
             self.locker = None;
-            self.quick.timers = None;
+
             self.desktop_files
                 .notify("Screen locking is unavailable".into());
             self.invalidate();
             return true;
         }
-        let current = &mut self.preferences.current;
-        if (lock, sleep) != (current.lock_minutes, current.sleep_minutes) {
-            current.lock_minutes = lock;
-            current.sleep_minutes = sleep;
-            self.preferences.enqueue_save();
-        }
-        match locker.poll(std::mem::take(&mut self.quick.lock_requested), lock, sleep) {
+        let current = &self.preferences.current;
+        match locker.poll(current.lock_minutes, current.sleep_minutes) {
             Ok((manual, suspend)) => {
                 if manual || suspend {
                     self.close_panels();
@@ -904,6 +975,15 @@ impl Shell {
             changed = true;
         }
         let now = Instant::now();
+        // Some launchers hand off to another process or never create a window.
+        let pending = self.starting.len();
+        self.starting
+            .retain(|(_, since)| now.duration_since(*since).as_secs() < 30);
+        if self.starting.len() != pending {
+            self.update_task_buttons();
+            self.dock = None;
+            changed = true;
+        }
         if now >= self.clock_check {
             self.clock_check = now + std::time::Duration::from_secs(2);
             if self.quick.refresh_battery() {
@@ -911,12 +991,12 @@ impl Shell {
                 changed = true;
             }
             let clock = Clock::now();
-            let connected = desktop::network_connected();
-            if self.clock != clock || self.network_connected != connected {
+            let network = desktop::network();
+            if self.clock != clock || self.network != network {
                 self.clock = clock;
                 self.center.image = None;
                 self.menu = None;
-                self.network_connected = connected;
+                self.network = network;
                 self.quick_image = None;
                 self.dock = None;
                 changed = true;
@@ -951,10 +1031,17 @@ impl Shell {
     }
 
     pub fn settings(&self) -> senin_display::Settings {
-        self.preferences.settings()
+        let mut settings = self.preferences.settings();
+        if self.locker.is_none() {
+            settings.idle = None;
+        }
+        settings
     }
 
     pub fn change_setting(&mut self, setting: senin_display::Setting, value: u8) {
+        if setting.idle_index().is_some() && self.locker.is_none() {
+            return;
+        }
         if setting == senin_display::Setting::ScreenReader && value != 0 && !speech::available() {
             self.desktop_files
                 .notify("Install espeak-ng to use Screen Reader".into());
@@ -1163,7 +1250,10 @@ impl Shell {
         }
         let notice_changed = self.center.hover(size, point);
         let hover = self.action_at(size, point);
-        if self.hover == hover {
+        if self.launcher.navigating && hover.is_some() {
+            self.launcher.navigating = false;
+            self.menu = None;
+        } else if self.hover == hover {
             return notice_changed;
         }
         if matches!(
@@ -1263,6 +1353,7 @@ impl Shell {
                 self.launcher.navigating = false;
                 self.launcher.selected = 0;
                 self.launcher.offset = 0;
+                self.launcher.list_offset = 0;
                 self.invalidate();
                 None
             }
@@ -1424,12 +1515,8 @@ impl Shell {
         }
         if self.start_panel(size) {
             if !self.start_home(size) {
-                self.launcher.selected = self
-                    .launcher
-                    .selected
-                    .saturating_add_signed(if amount > 0. { 1 } else { -1 })
-                    .min(self.results().len().saturating_sub(1));
-                self.launcher.navigating = true;
+                self.launcher.scroll_list(self.results().len(), amount > 0.);
+                self.hover = self.action_at(size, point);
                 self.invalidate();
             }
             return true;
@@ -1615,6 +1702,9 @@ impl Shell {
             key,
             Key::Named(NamedKey::Left | NamedKey::Right | NamedKey::Up | NamedKey::Down)
         );
+        if self.launcher.navigating {
+            self.hover = None;
+        }
         if self.start_panel(self.size) && !self.start_home(self.size) && self.launcher.navigating {
             let delta = if matches!(key, Key::Named(NamedKey::Up | NamedKey::Left)) {
                 -1
@@ -1662,6 +1752,10 @@ impl Shell {
             return true;
         }
         false
+    }
+
+    pub fn login_wallpaper(&self) -> &Image {
+        &self.wallpaper
     }
 
     pub fn wallpaper(&self) -> &Image {
@@ -1930,7 +2024,7 @@ impl Shell {
                     Action::Clock,
                     self.center.open,
                     status_x + NETWORK_WIDTH + 2,
-                    CLOCK_WIDTH + 4,
+                    CLOCK_WIDTH - 2,
                 ),
             ] {
                 if let Some(color) = self.task_hover(&action, active) {
@@ -1948,7 +2042,7 @@ impl Shell {
             }
             if let Some(clock) = self.clock {
                 let line_height = 16;
-                let x = status_x + NETWORK_WIDTH + 14;
+                let x = status_x + NETWORK_WIDTH + 1;
                 let top = size.h / 2 - line_height;
                 for (line, label) in clock
                     .taskbar(
@@ -1964,10 +2058,7 @@ impl Shell {
                     self.draw_text(
                         &mut pixels,
                         width,
-                        Rectangle::new(
-                            (if label.chars().count() > 6 { x - 14 } else { x }, y).into(),
-                            (CLOCK_WIDTH, line_height).into(),
-                        ),
+                        Rectangle::new((x, y).into(), (CLOCK_WIDTH, line_height).into()),
                         label,
                         LabelStyle {
                             size: 12.0,
@@ -1980,14 +2071,14 @@ impl Shell {
             icon(
                 &mut pixels,
                 width,
-                (status_x + 4, (size.h - 18) / 2),
-                Icon::Network(self.network_connected),
+                (status_x + 5, (size.h - 18) / 2),
+                Icon::Network(self.network),
                 self.dock_ink([240, 240, 240, 255]),
             );
             icon(
                 &mut pixels,
                 width,
-                (status_x + 28, (size.h - 18) / 2),
+                (status_x + 27, (size.h - 18) / 2),
                 Icon::Speaker(self.quick.muted()),
                 self.dock_ink([240, 240, 240, 255]),
             );
@@ -2049,23 +2140,7 @@ impl Shell {
             } else if let Some(fill) = self.task_hover(&item.action, focused) {
                 rounded(&mut pixels, width, bounds, 10, fill);
             }
-            let artwork = match &item.action {
-                Action::External(path) => self
-                    .installed
-                    .iter()
-                    .find(|app| &app.path == path)
-                    .and_then(|app| app.icon.as_deref()),
-                Action::ToggleWindow(id) => self
-                    .tasks
-                    .iter()
-                    .find(|task| task.window == *id)
-                    .and_then(|task| {
-                        task.icon
-                            .as_deref()
-                            .or_else(|| self.installed_for(task)?.icon.as_deref())
-                    }),
-                _ => assets::tile(&item.action, self.browser_icon.as_deref()),
-            };
+            let artwork = self.artwork(&item.action);
             if let Action::Power(action) = item.action {
                 let show_icon = action != Power::Suspend
                     && w >= 140
@@ -2192,7 +2267,17 @@ impl Shell {
                         [175, 202, 186, 255],
                     );
                 }
-                if item.active
+                if self.starting.iter().any(|(a, _)| *a == item.action) {
+                    for dx in [-5, 0, 5] {
+                        rounded(
+                            &mut pixels,
+                            width,
+                            Rectangle::new((x + w / 2 + dx - 1, size.h - 6).into(), (3, 3).into()),
+                            1,
+                            self.accent(),
+                        );
+                    }
+                } else if item.active
                     && matches!(item.action, Action::DockApp(_) | Action::ToggleWindow(_))
                 {
                     rounded(
@@ -2289,8 +2374,9 @@ impl Shell {
                 .chars()
                 .map(|ch| self.font.metrics(ch, size).advance_width)
                 .sum();
-            if width > available {
-                size *= (available - 1.) / width;
+            let padded = available;
+            if width > padded {
+                size *= (padded - 1.) / width;
             }
         }
         let advance = |ch| self.font.metrics(ch, size).advance_width;

@@ -13,16 +13,23 @@ printf 'senin:%s\n' "$password" | chroot "$root" chpasswd
 install -m 755 "$files/senin-session" "$files/senin-xclient" "$files/../common/senin-dev" "$root/usr/local/bin/"
 chroot "$root" ffmpeg -v error -y -i /usr/local/share/senin/wallpaper.png \
     -vf scale=1920:-2 -frames:v 1 -threads 1 -q:v 3 /usr/local/share/senin/wallpaper-session.jpg
+for variant in Lagoon:305 Sunset:135; do
+    chroot "$root" ffmpeg -v error -y -i /usr/local/share/senin/wallpaper-session.jpg \
+        -vf "hue=h=${variant#*:}" -frames:v 1 -threads 1 -q:v 3 \
+        "/usr/local/share/senin/wallpapers/${variant%:*}.jpg"
+done
 
+sh "$files/senin-install-display" "$root"
 install -m 644 "$files/greetd.toml" "$root/etc/greetd/config.toml"
 systemctl --root="$root" set-default graphical.target
 systemctl --root="$root" enable greetd.service
 
 theme="$root/usr/share/plymouth/themes/senin"
 install -d "$theme"
-install -m 644 "$files/boot/senin.plymouth" "$files/boot/senin.script" "$theme/"
+install -m 644 "$files/boot/"* "$theme/"
 install -m 644 "$files/../../icons/logo.png" "$theme/logo.png"
 chroot "$root" plymouth-set-default-theme senin
+printf 'ShowDelay=0\n' >> "$root/etc/plymouth/plymouthd.conf"
 if ! grep -Fxq virtio_gpu "$root/etc/initramfs-tools/modules"; then
     printf '\nvirtio_gpu\n' >> "$root/etc/initramfs-tools/modules"
 fi

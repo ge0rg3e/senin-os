@@ -3,7 +3,7 @@ mod mixer;
 use super::{Action, Control, Image, Point, Rectangle, Shell, Size, INSET};
 pub(crate) use devices::Change;
 mod model;
-pub(super) use model::Quick;
+pub(crate) use model::Quick;
 const ROW: i32 = 44;
 const HEADER: i32 = 89;
 
@@ -223,7 +223,9 @@ impl Shell {
         );
         c.text(
             Area::new(49., 43., w - 65., 28.),
-            &self.quick.status(self.network_connected),
+            &self
+                .quick
+                .status(self.network != super::desktop::Network::Offline),
             12.,
             MUTED,
             false,
@@ -403,9 +405,6 @@ impl Shell {
                 Change::Output(_) => "vol",
                 Change::Brightness(_) => "sun",
                 Change::Radio(_) | Change::Connect(_) => "wifi",
-                Change::Lock => "lock",
-                Change::LockTimeout => "time",
-                Change::SleepTimeout => "moon",
                 Change::Refresh | Change::Load => "restart",
             };
             c.icon(33., cy, 18., icon, MUTED);

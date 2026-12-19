@@ -21,6 +21,7 @@ use crate::{
 
 mod clipboard;
 mod compat;
+pub(crate) mod cursor;
 mod egl;
 mod gpu;
 mod input;
@@ -52,10 +53,17 @@ pub(crate) struct Host {
     reduced_motion: std::sync::Arc<std::sync::atomic::AtomicBool>,
     clipboard: clipboard::Clipboard,
     keyboard_focus: bool,
+    login_background: bool,
+    root_wallpaper: Option<(u64, Size, Size)>,
+    login_cursor: Option<cursor::LoginCursor>,
     switch_grab: bool,
     tab_code: Option<u8>,
     manager_code: Option<u8>,
     shell_overlays: Vec<overlay::Overlay>,
+    drag_overlay: Option<overlay::DragOverlay>,
+    desktop_frame: Option<u32>,
+    external_frames: Vec<(Rectangle, i32)>,
+    desktop_shape: Vec<Rectangle>,
     last_poll: SystemTime,
     pub frame_interval: Duration,
     pub refresh_hz: u16,
@@ -184,6 +192,28 @@ impl Host {
                 tracing::debug!(%error, "could not retain desktop pixels under X11 windows");
             }
         }
+        let login_background = x11_apps && std::env::var_os("SENIN_LOGIN_DISPLAY").is_some();
+        if login_background {
+            // Paint exposed regions with the sign-in image until the first swap.
+            let background = connection.generate_id()?;
+            connection.create_pixmap(depth, background, window, size.w as u16, size.h as u16)?;
+            connection.copy_area(
+                screen.root,
+                background,
+                gc,
+                0,
+                0,
+                0,
+                0,
+                size.w as u16,
+                size.h as u16,
+            )?;
+            connection.change_window_attributes(
+                window,
+                &ChangeWindowAttributesAux::new().background_pixmap(background),
+            )?;
+            connection.free_pixmap(background)?;
+        }
         connection.map_window(window)?.check()?;
         let renderer = std::env::var("SENIN_RENDERER");
         let gpu = match renderer.as_deref() {
@@ -221,7 +251,14 @@ impl Host {
             manager_code: None,
             clipboard: clipboard::Clipboard::default(),
             keyboard_focus: false,
+            login_background,
+            root_wallpaper: None,
+            login_cursor: None,
             shell_overlays: Vec::new(),
+            drag_overlay: None,
+            desktop_frame: None,
+            external_frames: Vec::new(),
+            desktop_shape: Vec::new(),
             last_poll: SystemTime::now(),
             frame_interval: Duration::from_secs_f64(1.0 / DEFAULT_HZ),
             refresh_hz: 0,
@@ -308,7 +345,48 @@ impl Host {
         self.connection.stream().as_fd()
     }
 
-    pub fn focus_greeter(&self) -> Result<(), Error> {
+    pub fn retain_background(&self, frame: &crate::render::Canvas) -> Result<(), Error> {
+        // Xorg holds a reference to the background after the client disconnects.
+        let mut scaled;
+        let frame = if frame.size == self.size {
+            frame
+        } else {
+            scaled = crate::render::Canvas::new(self.size);
+            scaled.scale_from(frame);
+            &scaled
+        };
+        let c = &self.connection;
+        let pixmap = c.generate_id()?;
+        c.create_pixmap(
+            self.depth,
+            pixmap,
+            self.root,
+            frame.size.w as u16,
+            frame.size.h as u16,
+        )?
+        .check()?;
+        self.upload(pixmap, frame, Point::default())?;
+        c.change_window_attributes(
+            self.root,
+            &ChangeWindowAttributesAux::new().background_pixmap(pixmap),
+        )?
+        .check()?;
+        c.free_pixmap(pixmap)?.check()?;
+        Ok(())
+    }
+
+    pub fn focus_greeter(&mut self) -> Result<(), Error> {
+        match cursor::LoginCursor::new(&self.connection, self.window, self.depth) {
+            Ok(mut cursor) => {
+                let q = self.connection.query_pointer(self.window)?.reply()?;
+                cursor.move_to(
+                    &self.connection,
+                    (i32::from(q.win_x), i32::from(q.win_y)).into(),
+                )?;
+                self.login_cursor = Some(cursor);
+            }
+            Err(error) => tracing::warn!(%error,"using the X11 cursor at login"),
+        }
         self.connection
             .set_input_focus(InputFocus::PARENT, self.window, x11rb::CURRENT_TIME)?
             .check()?;
@@ -496,6 +574,25 @@ impl Host {
             }
             self.refresh_keys()?;
         }
+        if let Some(greeter) = &mut desktop.greeter {
+            if !greeter.layout_known() {
+                greeter.report_layout(input::current_layout(&self.connection, self.root));
+            }
+            if let Some(value) = greeter.take_layout_request() {
+                let result = input::Devices::default().apply(
+                    &self.connection,
+                    senin_display::Setting::Layout,
+                    value,
+                );
+                if result.is_ok() {
+                    self.refresh_keys()?;
+                }
+                if let Some(greeter) = &mut desktop.greeter {
+                    greeter.report_layout(input::current_layout(&self.connection, self.root));
+                    desktop.redraw = true;
+                }
+            }
+        }
         if self.modes.is_some() && desktop.input_shell().is_some() {
             let input = self.input.get_or_insert_with(input::Devices::default);
             if input.update(&self.connection, self.root, desktop) {
@@ -507,9 +604,16 @@ impl Host {
             .as_ref()
             .and_then(|updates| updates.try_iter().last())
         {
+            if self.desktop_frame != windows.desktop_frame {
+                self.desktop_frame = windows.desktop_frame;
+                self.desktop_shape.clear();
+            }
+            self.external_frames = windows.external_frames;
+            desktop.has_external_frames = !self.external_frames.is_empty();
             desktop.set_external_tasks(windows.tasks);
             desktop.set_external_windows(windows.above_desktop, windows.fullscreen);
         }
+        let mut login_position = None;
         let mut motion: Option<Point> = None;
         let mut drained = false;
         let mut output_changed = resumed;
@@ -518,6 +622,15 @@ impl Host {
                 drained = true;
                 break;
             };
+            if self.login_cursor.is_some() {
+                let at = |x: i16, y: i16| Some(Point::from((i32::from(x), i32::from(y))));
+                login_position = match &event {
+                    Event::MotionNotify(e) => at(e.event_x, e.event_y),
+                    Event::EnterNotify(e) => at(e.event_x, e.event_y),
+                    Event::ButtonPress(e) | Event::ButtonRelease(e) => at(e.event_x, e.event_y),
+                    _ => login_position,
+                };
+            }
             if let Event::MotionNotify(event) = event {
                 if event.event == self.window
                     && (desktop.drag_window().is_some()
@@ -582,6 +695,7 @@ impl Host {
                 Event::LeaveNotify(event)
                     if event.mode != NotifyMode::GRAB
                         && event.event == self.window
+                        && desktop.drag_window().is_none()
                         && !desktop.switching() =>
                 {
                     desktop.leave()
@@ -690,6 +804,9 @@ impl Host {
             }
             desktop.resize(self.logical);
             self.refresh_output();
+        }
+        if let (Some(cursor), Some(position)) = (&mut self.login_cursor, login_position) {
+            cursor.move_to(&self.connection, position)?;
         }
         if self.window_updates.is_some() && desktop.switching() {
             // The passive Tab grab ends when Tab goes up. Keep the switcher active

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Called by senin-live-session.service on the live overlay only.
+set -eu
+cd /run/live/medium/senin
+install -d -m755 /usr/local/libexec/senin-live
+install -m755 launch backend senin-installer 39senin-media 15senin-media /usr/local/libexec/senin-live/
+install -m644 passthrough.so /usr/local/libexec/senin-live/
+install -m644 installer.png /usr/local/libexec/senin-live/
+install -m644 installer.desktop /usr/share/applications/debian-installer-launcher.desktop

@@ -104,6 +104,7 @@ impl IconSize {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Entry {
+    installer: bool,
     path: PathBuf,
     label: String,
     folder: bool,
@@ -972,7 +973,17 @@ fn desktop_icon(entry: &Entry, size: IconSize) -> &'static [u8] {
     static DOCUMENT: Cache = empty();
     static PACKAGE: Cache = empty();
     static MEDIA: Cache = empty();
-    let (cache, icon) = if entry.folder {
+    static INSTALLER: Cache = empty();
+    let (cache, icon) = if entry.installer {
+        static LOGO: OnceLock<tiny_skia::Pixmap> = OnceLock::new();
+        (
+            &INSTALLER,
+            Some(LOGO.get_or_init(|| {
+                tiny_skia::Pixmap::load_png("/usr/local/libexec/senin-live/installer.png")
+                    .unwrap_or_else(|_| senin_ui::Mark::Software.image().clone())
+            })),
+        )
+    } else if entry.folder {
         (&FOLDER, Some(senin_ui::Mark::Files.image()))
     } else if entry
         .path
@@ -1220,7 +1231,7 @@ impl Shell {
             }
             edited = visible.iter().collect::<String>();
             label = &edited;
-        } else {
+        } else if !entry.installer {
             self.draw_text(
                 bgra,
                 width,
@@ -1244,7 +1255,27 @@ impl Shell {
                 desktop_icon(entry, icon),
             );
         }
-        self.draw_text(bgra, width, label_bounds, label, label_style);
+        if entry.installer && edit.is_none() {
+            for (row, text) in ["Install", "Senin OS"].iter().enumerate() {
+                let area = Rectangle::new(
+                    (x + 4, y + size + 9 + row as i32 * 14).into(),
+                    (cell.w - 8, 16).into(),
+                );
+                self.draw_text(
+                    bgra,
+                    width,
+                    area,
+                    text,
+                    LabelStyle {
+                        size: 12.,
+                        color: [244, 247, 251, 255],
+                        centered: true,
+                    },
+                );
+            }
+        } else {
+            self.draw_text(bgra, width, label_bounds, label, label_style);
+        }
         if let Some(caret) = caret {
             rounded(
                 bgra,
@@ -1272,6 +1303,7 @@ fn read_entries(directory: &Path) -> Vec<Entry> {
             let path = item.path();
             let folder = kind.is_dir() || (kind.is_symlink() && path.is_dir());
             (folder || kind.is_file() || kind.is_symlink()).then_some(Entry {
+                installer: kind.is_symlink() && super::installer::shortcut(&path),
                 media: if kind.is_file() {
                     thumbnails::Source::new(&path)
                 } else {
@@ -1284,8 +1316,9 @@ fn read_entries(directory: &Path) -> Vec<Entry> {
         })
         .collect();
     entries.sort_by(|a, b| {
-        b.folder
-            .cmp(&a.folder)
+        b.installer
+            .cmp(&a.installer)
+            .then_with(|| b.folder.cmp(&a.folder))
             .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
             .then_with(|| a.path.cmp(&b.path))
     });

@@ -2,6 +2,7 @@ mod frame;
 mod select;
 mod services;
 mod view;
+mod wallpaper;
 
 use std::{
     env, fs, io,
@@ -62,6 +63,7 @@ impl Account {
 }
 
 struct App {
+    wallpaper: wallpaper::Gallery,
     menu: Option<select::Menu>,
     services: services::Services,
     account: Account,
@@ -91,6 +93,7 @@ impl App {
         }
 
         match self.focus {
+            Some(Target::Wallpaper(action)) => self.wallpaper.label(action),
             Some(Target::Search) => format!("Search. {} results", self.pages().len()),
             Some(Target::Clear) => "Clear search".into(),
             Some(Target::Page(page)) => format!("{} page", page.title()),
@@ -196,6 +199,7 @@ impl App {
 
     fn new() -> Self {
         Self {
+            wallpaper: Default::default(),
             services: Default::default(),
             menu: None,
             account: Account::current(),
@@ -231,6 +235,9 @@ impl App {
 
     fn show(&mut self, page: Page) {
         if self.page != page {
+            if page == Page::Wallpaper {
+                self.wallpaper.refresh();
+            }
             self.services = Default::default();
             if page.service() {
                 self.services.activate(page, None);
@@ -252,6 +259,10 @@ impl App {
         pointer: bool,
     ) -> io::Result<()> {
         match target {
+            Target::Wallpaper(action) => {
+                self.wallpaper.activate(action);
+                self.focus = None;
+            }
             Target::Service(index) => {
                 self.services.activate(self.page, index);
                 self.focus = Some(target);
@@ -592,7 +603,7 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
-    senin_display::hello_appearance(&mut stream)?;
+    senin_display::hello_idle(&mut stream)?;
     let mut speech = senin_display::FocusLabel::default();
     senin_display::title(&mut stream, "Settings")?;
     let mut reader = stream.try_clone()?;
@@ -608,7 +619,7 @@ fn main() -> Result<(), Error> {
     let mut frames = Frames::default();
     let mut next_frame = Instant::now();
     'display: loop {
-        let first = if frames.animating() || app.services.busy() {
+        let first = if frames.animating() || app.services.busy() || app.wallpaper.busy() {
             let wait = if frames.animating() {
                 next_frame.saturating_duration_since(Instant::now())
             } else {
@@ -636,6 +647,7 @@ fn main() -> Result<(), Error> {
                 app.focus = Some(Target::Page(app.page));
             }
         }
+        dirty |= app.wallpaper.poll() && app.page == Page::Wallpaper;
         for event in first.into_iter().chain(events.try_iter()).take(32) {
             match event {
                 Ok(Event::Close) => break 'display,

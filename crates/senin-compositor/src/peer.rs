@@ -37,10 +37,13 @@ pub(crate) struct Peer {
     sent: usize,
     dropped: bool,
     pub title: String,
+    pub portal_picker: bool,
     pub focus_label: String,
     accessible: bool,
     appearance: bool,
+    idle: bool,
     pub app: Option<App>,
+    pub installer: bool,
     pub decorated: bool,
     pub context_input: bool,
     pub file_drop: bool,
@@ -69,13 +72,20 @@ impl Peer {
 
     pub fn new(stream: UnixStream) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
-        let app = rustix::net::sockopt::socket_peercred(&stream)
-            .ok()
-            .and_then(|peer| {
-                let executable =
-                    std::fs::read_link(format!("/proc/{}/exe", peer.pid.as_raw_pid())).ok()?;
-                App::from_native_executable(executable.file_name()?)
-            });
+        let credentials = rustix::net::sockopt::socket_peercred(&stream).ok();
+        let portal_picker = credentials
+            .as_ref()
+            .is_some_and(|p| crate::portal::is_picker(p.pid.as_raw_pid() as u32));
+        let executable = credentials.and_then(|peer| {
+            std::fs::read_link(format!("/proc/{}/exe", peer.pid.as_raw_pid())).ok()
+        });
+        let app = executable
+            .as_ref()
+            .and_then(|p| App::from_native_executable(p.file_name()?));
+        let installer = executable.as_deref()
+            == Some(std::path::Path::new(
+                "/usr/local/libexec/senin-live/senin-installer",
+            ));
         Ok(Self {
             stream,
             reader: RequestReader::default(),
@@ -84,10 +94,13 @@ impl Peer {
             sent: 0,
             dropped: false,
             title: "Application".into(),
+            portal_picker,
             focus_label: String::new(),
             accessible: false,
             appearance: false,
+            idle: false,
             app,
+            installer,
             decorated: false,
             context_input: false,
             file_drop: false,
@@ -139,6 +152,9 @@ impl Peer {
     }
 
     pub fn update_settings(&mut self, mut settings: Settings) {
+        if !self.idle {
+            settings.idle = None;
+        }
         if !self.appearance {
             settings.appearance = None;
             for (key, max) in [
@@ -205,10 +221,12 @@ impl Peer {
                         | senin_display::INPUT_VERSION
                         | senin_display::DESKTOP_VERSION
                         | senin_display::ACCESSIBILITY_VERSION
+                        | senin_display::IDLE_VERSION
                         | senin_display::APPEARANCE_VERSION),
                     ),
                 ) => {
                     self.decorated = true;
+                    self.idle = version >= senin_display::IDLE_VERSION;
                     self.appearance = version >= senin_display::APPEARANCE_VERSION;
                     self.accessible = version >= senin_display::ACCESSIBILITY_VERSION;
                     self.context_input = version >= CONTEXT_MENU_VERSION;
@@ -302,6 +320,7 @@ impl Peer {
                 }
                 (Some(_), Request::ChangeSetting(setting, value))
                     if self.settings_client
+                        && (self.idle || setting.idle_index().is_none())
                         && (self.appearance || setting.appearance_index().is_none())
                         && (self.accessible || setting != Setting::ScreenReader)
                         && (self.desktop_settings || setting.desktop_index().is_none())

@@ -654,6 +654,16 @@ def test_x11_window_move(runtime):
                                           "--name", "^Occlusion fixture$").decode().split()[0],
                               "external X11 window")
                 until(lambda: capture(root)[2][sample] != before, "X11 window covers the desktop")
+                external_pixel = capture(root)[2][sample]
+                run("xdotool", "windowactivate", "--sync", window)
+                until(lambda: capture(root)[2][sample] == external_pixel,
+                      "raising the native desktop preserves uncovered X11 pixels")
+                # Changing the Senin drawable's own shape clears exposed pixels
+                # mid-drag. Only the enclosing Openbox frame should be clipped.
+                assert b"No window shape defined" in run("xwininfo", "-id", window, "-shape")
+                run("xdotool", "mousemove", "280", "220", "click", "1")
+                until(lambda: run("xdotool", "getactivewindow").decode().strip() == other,
+                      "clicking the exposed X11 window restores focus")
                 # The uncovered pixels must already be available when Senin has yet to repaint.
                 desktop.send_signal(signal.SIGSTOP)
                 try:

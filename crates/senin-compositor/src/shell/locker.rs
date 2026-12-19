@@ -83,13 +83,8 @@ impl Locker {
         matches!(self.watcher.try_wait(), Ok(None))
     }
 
-    pub fn poll(
-        &mut self,
-        manual: bool,
-        lock: u8,
-        sleep: u8,
-    ) -> Result<(bool, bool), crate::Error> {
-        let mut requested = manual;
+    pub fn poll(&mut self, lock: u8, sleep: u8) -> Result<(bool, bool), crate::Error> {
+        let mut requested = false;
         while let Some(event) = self.connection.poll_for_event()? {
             if matches!(event, Event::KeyPress(_)) {
                 requested = true;

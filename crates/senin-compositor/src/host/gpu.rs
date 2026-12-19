@@ -174,7 +174,11 @@ impl Renderer {
         }
     }
 
-    pub fn present(&mut self, desktop: &mut Desktop) -> Result<(), Error> {
+    pub fn present(
+        &mut self,
+        desktop: &mut Desktop,
+        omit: Option<crate::windows::WindowId>,
+    ) -> Result<(), Error> {
         self.output = desktop.output;
         self.frame += 1;
         let surface = self.egl.size()?;
@@ -191,7 +195,7 @@ impl Renderer {
         if let Some(image) = desktop.wallpaper() {
             self.wallpaper(image);
         }
-        desktop.render_layers(self, None);
+        desktop.render_layers(self, omit);
         self.textures.retain(|_, texture| {
             let keep = texture.touched == self.frame;
             if !keep {
@@ -364,7 +368,14 @@ impl Scene for Renderer {
         );
     }
 
-    fn surface(&mut self, window: u64, bounds: Rectangle, surface: &Surface, clip: Rectangle) {
+    fn surface(
+        &mut self,
+        window: u64,
+        bounds: Rectangle,
+        surface: &Surface,
+        clip: Rectangle,
+        opacity: u8,
+    ) {
         let Some(region) = bounds.intersection(clip) else {
             return;
         };
@@ -386,7 +397,7 @@ impl Scene for Renderer {
                     region.size.w as f32 / w,
                     region.size.h as f32 / h,
                 ],
-                [1.0; 4],
+                [f32::from(opacity) / 255.0; 4],
                 true,
             );
         }

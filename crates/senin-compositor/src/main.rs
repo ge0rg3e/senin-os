@@ -1,9 +1,11 @@
 mod backend;
 mod geometry;
+mod gio;
 mod host;
 mod icon_image;
 mod login;
 mod peer;
+mod portal;
 mod render;
 mod shell;
 mod state;
@@ -115,7 +117,14 @@ fn main() -> Result<(), Error> {
     let reveal = !greeter && args.next_if(|flag| flag == "--login-transition").is_some();
     let wallpaper = if args.next_if(|flag| flag == "--desktop").is_some() {
         Some(PathBuf::from(
-            args.next().ok_or("missing wallpaper after --desktop")?,
+            args.next_if(|arg| arg != "--").unwrap_or_else(|| {
+                let path = PathBuf::from(senin_files::wallpaper::DEFAULT);
+                if path.is_file() {
+                    path.into_os_string()
+                } else {
+                    path.with_file_name("wallpaper.png").into_os_string()
+                }
+            }),
         ))
     } else {
         None
@@ -124,7 +133,7 @@ fn main() -> Result<(), Error> {
         Some(flag) if flag == "--" => Some(args.next().ok_or("missing client program after --")?),
         None => None,
         _ => return Err(
-            "usage: senin-compositor [--drm] [--session] [--greeter|--login-transition] [--desktop WALLPAPER.jpg] [-- PROGRAM [ARG ...]]"
+            "usage: senin-compositor [--drm] [--session] [--greeter|--login-transition] [--desktop [WALLPAPER]] [-- PROGRAM [ARG ...]]"
                 .into(),
         ),
     };
@@ -166,7 +175,8 @@ fn main() -> Result<(), Error> {
     if !direct
         && session
         && !greeter
-        && std::env::var("USER").is_ok_and(|user| user != "senin-live")
+        && !std::fs::read_to_string("/proc/cmdline")
+            .is_ok_and(|args| args.split_ascii_whitespace().any(|arg| arg == "boot=live"))
     {
         if let (Some(shell), Some(path)) = (&mut shell, wallpaper.as_deref()) {
             shell.enable_lock(path);
@@ -174,6 +184,9 @@ fn main() -> Result<(), Error> {
     }
     socket.report_renderer(host.renderer_name());
     let mut desktop = Desktop::new(socket.path.clone(), shell, host.size())?;
+    if session && !greeter && wallpaper.is_some() {
+        portal::start(socket.path.clone());
+    }
     if greeter {
         host.focus_greeter()?;
         desktop.greeter = Some(login::Greeter::new()?);
@@ -188,6 +201,10 @@ fn main() -> Result<(), Error> {
     }
 
     let child_exited = Arc::new(AtomicBool::new(false));
+    // Closing the live welcome window must never end the desktop session.
+    if session && !greeter && wallpaper.is_some() && child.is_none() {
+        shell::installer::start_session(socket.path.as_os_str());
+    }
     if let Some(program) = child {
         let mut command = Command::new(program);
         let mut child = native_client(command.args(args), socket.path.as_os_str()).spawn()?;
@@ -209,6 +226,13 @@ fn main() -> Result<(), Error> {
         let clipboard = desktop.poll(&socket.listener)?;
         host.update_clipboard(&mut desktop, clipboard);
         if !desktop.running {
+            if greeter && std::env::var_os("SENIN_LOGIN_DISPLAY").is_some() {
+                if let Some(frame) = desktop.login_background() {
+                    if let Err(error) = host.retain_login(&frame) {
+                        tracing::warn!(%error, "could not retain sign-in background");
+                    }
+                }
+            }
             break;
         }
         let frame_start = Instant::now();
@@ -216,8 +240,22 @@ fn main() -> Result<(), Error> {
             let damage = desktop.advance_shell(frame_start);
             let used_egl = host.uses_egl();
             host.paint(&mut desktop, &mut scene, damage)?;
+            if let Some(reveal) = &mut desktop.reveal {
+                reveal.presented();
+            }
             if let Some(ready) = startup.take() {
                 let _ = ready.send(());
+                if greeter {
+                    // Optional, write-only QEMU channel. Never block sign-in on the host.
+                    use std::os::unix::fs::OpenOptionsExt;
+                    if let Ok(mut port) = std::fs::OpenOptions::new()
+                        .write(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open("/dev/virtio-ports/org.senin.boot")
+                    {
+                        let _ = port.write_all(b"ready\n");
+                    }
+                }
                 tracing::info!(
                     greeter,
                     renderer = host.renderer_name(),

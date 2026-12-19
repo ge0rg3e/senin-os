@@ -49,9 +49,28 @@ impl Host {
         scene: &mut Canvas,
         motion_damage: Option<Rectangle>,
     ) -> Result<(), Error> {
+        let previous = self
+            .drag_overlay
+            .as_ref()
+            .filter(|layer| !layer.retiring)
+            .map(|layer| layer.id);
+        let omit = self.move_drag_overlay(desktop)?;
+        if omit.is_some() && (previous != omit || desktop.redraw || motion_damage.is_some()) {
+            // Queue the old cutout removal with the drag window map. The GPU
+            // can then repaint the scene behind it without exposing wallpaper.
+            self.shape_desktop(desktop, omit)?;
+            self.connection.flush()?;
+        }
+        if previous != omit {
+            desktop.redraw = true;
+        } else if omit.is_some() && !desktop.redraw && motion_damage.is_none() {
+            desktop.drag_moved = false;
+            self.connection.flush()?;
+            return Ok(());
+        }
         if let Some(renderer) = &mut self.gpu {
-            match renderer.present(desktop) {
-                Ok(()) => return self.present_overlays(desktop),
+            match renderer.present(desktop, omit) {
+                Ok(()) => return self.present_overlays(desktop, omit),
                 Err(error) => {
                     tracing::warn!(%error, "EGL presentation failed, switching to the CPU desktop renderer");
                     self.gpu = None;
@@ -61,20 +80,25 @@ impl Host {
         }
         let target = self.back_buffer()?;
         let output = Rectangle::from_size(self.size);
-        if desktop.output != self.size {
+        if desktop.output != self.size || omit.is_some() {
             self.clear_drag()?;
             if scene.size != desktop.output {
                 *scene = Canvas::new(desktop.output);
             }
-            desktop.render(scene, None);
+            desktop.render(scene, omit);
             desktop.drag_moved = false;
+            if desktop.output == self.size {
+                self.upload(target, scene, output.loc)?;
+                self.copy(target, self.window, output, output.loc)?;
+                return self.present_overlays(desktop, omit);
+            }
             if self.presentation.patch.size != self.size {
                 self.presentation.patch = Canvas::new(self.size);
             }
             self.presentation.patch.scale_from(scene);
             self.upload(target, &self.presentation.patch, output.loc)?;
             self.copy(target, self.window, output, output.loc)?;
-            return self.present_overlays(desktop);
+            return self.present_overlays(desktop, omit);
         }
         let partial = !desktop.redraw && !desktop.drag_moved && scene.size == self.size;
         if scene.size != self.size {
@@ -201,7 +225,7 @@ impl Host {
                 self.copy(target, self.window, output, output.loc)?;
             }
         }
-        self.present_overlays(desktop)
+        self.present_overlays(desktop, omit)
     }
 
     fn back_buffer(&mut self) -> Result<u32, Error> {

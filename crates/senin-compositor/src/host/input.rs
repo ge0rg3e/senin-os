@@ -95,7 +95,7 @@ fn pointers(c: &RustConnection) -> Result<Vec<Property>, Error> {
     Ok(props)
 }
 
-fn current_layout(c: &RustConnection, root: u32) -> Option<u8> {
+pub(super) fn current_layout(c: &RustConnection, root: u32) -> Option<u8> {
     let atom = c
         .intern_atom(true, b"_XKB_RULES_NAMES")
         .ok()?
@@ -120,7 +120,12 @@ fn current_layout(c: &RustConnection, root: u32) -> Option<u8> {
 }
 
 impl Devices {
-    fn apply(&mut self, c: &RustConnection, setting: Setting, value: u8) -> Result<(), Error> {
+    pub(super) fn apply(
+        &mut self,
+        c: &RustConnection,
+        setting: Setting,
+        value: u8,
+    ) -> Result<(), Error> {
         match setting {
             Setting::Layout => {
                 let (_, layout, variant) = LAYOUTS[usize::from(value)];

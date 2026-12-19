@@ -55,7 +55,7 @@ fn available(mut allowed: impl FnMut(&str) -> bool) -> Vec<Power> {
     options
 }
 
-pub(super) struct PowerMenu {
+pub(crate) struct PowerMenu {
     pub options: Vec<Power>,
     pub focus: Option<Power>,
     pub confirmation: Option<Power>,

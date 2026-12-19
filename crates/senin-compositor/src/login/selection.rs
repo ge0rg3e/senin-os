@@ -130,7 +130,7 @@ pub(super) fn highlight(
                 right - left,
                 height,
             ),
-            0x396bb2,
+            0x805a32,
         );
     }
 }

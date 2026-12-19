@@ -25,7 +25,7 @@ truncate -s 6G "$disk"
 mkfs.ext4 -q -L senin-root "$disk"
 mount -o loop "$disk" "$root"
 packages=linux-image-amd64,initramfs-tools,systemd-sysv,libpam-systemd,polkitd,sudo,adduser,passwd,udisks2,bluez,cups,cups-client,libglib2.0-bin,desktop-file-utils,xss-lock,xsecurelock,dbus-user-session,espeak-ng,xserver-xorg-core,xserver-xorg-input-libinput,xdotool,xinit,xauth,x11-xkb-utils,xkb-data,xdg-user-dirs,fonts-dejavu-core,iproute2,systemd-resolved,ca-certificates,ffmpeg,alsa-utils,pipewire-audio,pipewire-bin,wireplumber,libegl1,libegl-mesa0,libgles2,libgl1-mesa-dri,libglib2.0-0t64,greetd,plymouth,plymouth-themes
-packages+=,curl,openssl
+packages+=,curl,openssl,e2fsprogs
 debootstrap --variant=minbase --include=ca-certificates trixie "$root" https://deb.debian.org/debian
 mount -t proc proc "$root/proc"
 mount -t sysfs -o ro sysfs "$root/sys"
@@ -42,11 +42,17 @@ SENIN_COMPOSITOR="$binary" bash "$assets/distro/common/desktop.sh" "$binary_dir"
 install -Dm644 "$assets/distro/common/senin-refresh.service" "$root/usr/lib/systemd/system/senin-refresh.service"
 install -Dm644 "$assets/distro/common/50-senin-refresh.rules" "$root/usr/share/polkit-1/rules.d/50-senin-refresh.rules"
 install -Dm 644 "$assets/wallpaper.png" "$root/usr/local/share/senin/wallpaper.png"
+install -Dm 644 "$assets/wallpapers/Classic.jpg" "$root/usr/local/share/senin/wallpapers/Classic.jpg"
 install -Dm 644 "$assets/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 bash "$(dirname "$0")/senin-install-login" "$root"
 sh "$assets/distro/common/senin-system-identity" "$root"
 umount "$root/sys" "$root/proc"
 printf 'senin-preview\n' > "$root/etc/hostname"
+printf '127.0.1.1\tsenin-preview\n' >> "$root/etc/hosts"
+# Make the Bluetooth D-Bus service activatable even without a USB adapter.
+install -d "$root/etc/modules-load.d"
+printf 'bluetooth\n' > "$root/etc/modules-load.d/senin-bluetooth.conf"
+install -Dm755 "$(dirname "$0")/senin-preview-cache" "$root/usr/local/libexec/senin-preview-cache"
 printf 'LABEL=senin-root / ext4 defaults 0 1\n' > "$root/etc/fstab"
 mkdir -p "$root/etc/systemd/network"
 printf '[Match]\nName=en* eth*\n[Network]\nDHCP=yes\n' > "$root/etc/systemd/network/20-wired.network"
@@ -71,4 +77,5 @@ for app in "${applications[@]}"; do cmp "$binary_dir/$app" "$root/usr/local/bin/
 umount "$root"
 e2fsck -fn "$disk"
 qemu-img convert -c -O qcow2 "$disk" "$out/senin.qcow2"
-(cd "$out" && sha256sum vmlinuz initrd.img senin.qcow2 > SHA256SUMS)
+touch "$out/senin-boot-v1"
+(cd "$out" && sha256sum vmlinuz initrd.img senin.qcow2 senin-boot-v1 > SHA256SUMS)

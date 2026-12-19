@@ -37,7 +37,14 @@ pub(crate) trait Scene {
     fn opaque_image(&mut self, bounds: Rectangle, image: &Image) {
         self.overlay(bounds, image, 255);
     }
-    fn surface(&mut self, window: u64, bounds: Rectangle, surface: &Surface, clip: Rectangle);
+    fn surface(
+        &mut self,
+        window: u64,
+        bounds: Rectangle,
+        surface: &Surface,
+        clip: Rectangle,
+        opacity: u8,
+    );
     fn label(&mut self, font: &Font, bounds: Rectangle, text: &str, color: u32, size: f32);
 }
 
@@ -51,7 +58,7 @@ impl Scene for Canvas {
     fn magnify(&mut self, source: Rectangle, target: Rectangle) {
         let mut patch = Canvas::new(Size::default());
         patch.copy_region_from(self, source);
-        self.resample(target, target, source.size, &patch.pixels);
+        self.resample(target, target, source.size, &patch.pixels, 255);
     }
 
     fn fill(&mut self, bounds: Rectangle, color: u32) {
@@ -91,11 +98,18 @@ impl Scene for Canvas {
         self.overlay(bounds, image, 255);
     }
 
-    fn surface(&mut self, _: u64, bounds: Rectangle, surface: &Surface, clip: Rectangle) {
-        if bounds.size == surface.size {
+    fn surface(
+        &mut self,
+        _: u64,
+        bounds: Rectangle,
+        surface: &Surface,
+        clip: Rectangle,
+        opacity: u8,
+    ) {
+        if opacity == 255 && bounds.size == surface.size {
             self.surface_clipped(bounds, surface.size, &surface.pixels, clip);
         } else {
-            self.resample(bounds, clip, surface.size, &surface.pixels);
+            self.resample(bounds, clip, surface.size, &surface.pixels, opacity);
         }
     }
 
@@ -116,10 +130,17 @@ impl Canvas {
     /// Resample opaque XRGB pixels at pixel centers for software output.
     pub fn scale_from(&mut self, source: &Self) {
         let bounds = Rectangle::from_size(self.size);
-        self.resample(bounds, bounds, source.size, &source.pixels);
+        self.resample(bounds, bounds, source.size, &source.pixels, 255);
     }
 
-    fn resample(&mut self, bounds: Rectangle, clip: Rectangle, size: Size, pixels: &[u32]) {
+    fn resample(
+        &mut self,
+        bounds: Rectangle,
+        clip: Rectangle,
+        size: Size,
+        pixels: &[u32],
+        opacity: u8,
+    ) {
         let Some(region) = bounds.intersection(clip) else {
             return;
         };
@@ -150,7 +171,12 @@ impl Canvas {
             let start = (y * self.size.w + left) as usize;
             let row = &mut self.pixels[start..start + xs.len()];
             for (dst, &(l, r, u)) in row.iter_mut().zip(&xs) {
-                *dst = blend(blend(a[l], a[r], u), blend(b[l], b[r], u), v);
+                let rgb = blend(blend(a[l], a[r], u), blend(b[l], b[r], u), v);
+                *dst = if opacity == 255 {
+                    rgb
+                } else {
+                    blend(*dst, rgb, u32::from(opacity))
+                };
             }
         }
     }

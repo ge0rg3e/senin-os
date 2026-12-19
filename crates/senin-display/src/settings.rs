@@ -175,9 +175,20 @@ pub enum Setting {
     ScreenReader,
     Compact,
     DisableShadows,
+    LockMinutes,
+    SleepMinutes,
 }
 
 impl Setting {
+    pub const IDLE_MINUTES: [u8; 7] = [0, 1, 5, 10, 15, 30, 60];
+    pub fn idle_index(self) -> Option<usize> {
+        match self {
+            Self::LockMinutes => Some(0),
+            Self::SleepMinutes => Some(1),
+            _ => None,
+        }
+    }
+
     pub const INPUT: [Self; 5] = [
         Self::Layout,
         Self::KeyRepeat,
@@ -227,6 +238,12 @@ impl Setting {
             .filter(|i| *i < Self::INPUT.len())
     }
     pub(crate) fn decode(value: u8) -> Option<Self> {
+        if value == Self::LockMinutes as u8 {
+            return Some(Self::LockMinutes);
+        }
+        if value == Self::SleepMinutes as u8 {
+            return Some(Self::SleepMinutes);
+        }
         if value == Self::Compact as u8 {
             return Some(Self::Compact);
         }
@@ -263,6 +280,7 @@ impl Setting {
             Self::Accent => value < 6,
             Self::LargeText => value <= 2,
             Self::DateFormat => value < 5,
+            Self::LockMinutes | Self::SleepMinutes => Self::IDLE_MINUTES.contains(&value),
             Self::QuickShortcut
             | Self::NoticeShortcut
             | Self::KeyboardShortcut
@@ -289,6 +307,7 @@ pub struct Settings {
     pub input: Option<InputSettings>,
     pub desktop: Option<[u8; 8]>,
     pub appearance: Option<[u8; 2]>,
+    pub idle: Option<[u8; 2]>,
     pub available: bool,
     pub save_error: bool,
 }
@@ -315,6 +334,9 @@ impl Settings {
     }
 
     pub fn get(self, setting: Setting) -> u8 {
+        if let Some(i) = setting.idle_index() {
+            return self.idle.unwrap_or_default()[i];
+        }
         if let Some(i) = setting.appearance_index() {
             return self.appearance.unwrap_or_default()[i];
         }
@@ -329,6 +351,12 @@ impl Settings {
 
     pub fn set(&mut self, setting: Setting, value: u8) {
         if !setting.accepts(value) {
+            return;
+        }
+        if let Some(i) = setting.idle_index() {
+            self.desktop.get_or_insert_with(Default::default);
+            self.appearance.get_or_insert_with(Default::default);
+            self.idle.get_or_insert_with(Default::default)[i] = value;
             return;
         }
         if let Some(i) = setting.appearance_index() {
@@ -374,6 +402,9 @@ impl Settings {
                 bytes.extend(values);
                 if let Some(extra) = self.appearance {
                     bytes.extend(extra);
+                    if let Some(idle) = self.idle {
+                        bytes.extend(idle);
+                    }
                 }
             }
         }
@@ -388,7 +419,18 @@ impl Settings {
         }
         Ok(Self {
             flags: flags & !64,
-            appearance: if bytes.len() == 25 {
+            idle: if bytes.len() == 27 {
+                if !bytes[25..]
+                    .iter()
+                    .all(|n| Setting::IDLE_MINUTES.contains(n))
+                {
+                    return Err(invalid());
+                }
+                Some([bytes[25], bytes[26]])
+            } else {
+                None
+            },
+            appearance: if bytes.len() >= 25 {
                 if bytes[23] > 1 || bytes[24] > 1 {
                     return Err(invalid());
                 }
@@ -490,6 +532,22 @@ mod tests {
         assert!(snapshot.display.failed);
         assert_eq!(snapshot.get(Setting::ScreenReader), 0);
         assert_eq!(Setting::decode(21), Some(Setting::ScreenReader));
+    }
+
+    #[test]
+    fn idle_timers_are_optional_and_validated() {
+        let mut settings = Settings::default();
+        settings.set(Setting::LockMinutes, 10);
+        settings.set(Setting::SleepMinutes, 60);
+        let mut event = Event::Settings(settings).encode();
+        let Event::Settings(s) = Event::read_from(&mut event.as_slice()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(s.idle, Some([10, 60]));
+        assert_eq!(Setting::decode(24), Some(Setting::LockMinutes));
+        assert_eq!(Setting::decode(25), Some(Setting::SleepMinutes));
+        *event.last_mut().unwrap() = 7;
+        assert!(Event::read_from(&mut event.as_slice()).is_err());
     }
 
     #[test]

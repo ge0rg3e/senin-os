@@ -37,7 +37,10 @@ pub(crate) trait Backend {
     fn wait_timeout(&self) -> Duration {
         Duration::MAX
     }
-    fn focus_greeter(&self) -> Result<(), Error> {
+    fn retain_login(&self, _: &Canvas) -> Result<(), Error> {
+        Ok(())
+    }
+    fn focus_greeter(&mut self) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -85,7 +88,10 @@ impl Backend for Host {
     fn uses_egl(&self) -> bool {
         self.uses_egl()
     }
-    fn focus_greeter(&self) -> Result<(), Error> {
+    fn retain_login(&self, frame: &Canvas) -> Result<(), Error> {
+        self.retain_background(frame)
+    }
+    fn focus_greeter(&mut self) -> Result<(), Error> {
         self.focus_greeter()
     }
 }

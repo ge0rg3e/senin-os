@@ -1,7 +1,82 @@
-Window.SetBackgroundTopColor(0.035, 0.051, 0.095);
-Window.SetBackgroundBottomColor(0.035, 0.051, 0.095);
+# Senin startup. All coordinates are relative to the visible display.
+Window.SetBackgroundTopColor(0.078, 0.082, 0.098);
+Window.SetBackgroundBottomColor(0.078, 0.082, 0.098);
+cx = Window.GetX() + Math.Int(Window.GetWidth() / 2);
+cy = Window.GetY() + Math.Int(Window.GetHeight() / 2);
+logo = Sprite(Image("logo.png").Scale(104, 104));
+logo.SetPosition(cx - 52, cy - 103, 1);
 
-image = Image("logo.png").Scale(88, 88);
-logo = Sprite(image);
-logo.SetX(Window.GetX() + (Window.GetWidth() - image.GetWidth()) / 2);
-logo.SetY(Window.GetY() + (Window.GetHeight() - image.GetHeight()) / 2);
+track = Sprite(Image("track.png"));
+track.SetPosition(cx - 104, cy + 40, 1);
+accent = Image("progress.png");
+bar = Sprite();
+bar.SetPosition(cx - 104, cy + 40, 2);
+label = Sprite();
+label.SetZ(3);
+target = 0.05;
+shown = 0.0;
+prompting = 0;
+
+fun caption(text) {
+    local.img = Image.Text(text, 0.82, 0.83, 0.86, 1, "DejaVu Sans 10");
+    label.SetImage(local.img);
+    label.SetX(cx - Math.Int(local.img.GetWidth() / 2));
+    label.SetY(cy + 61);
+}
+
+fun progress(elapsed, fraction) {
+    local.estimate = 0.9 * elapsed / (elapsed + 5);
+    if (fraction > target) global.target = fraction;
+    if (local.estimate > target) global.target = local.estimate;
+}
+
+fun refresh() {
+    global.shown = shown + (target - shown) * 0.09;
+    local.width = Math.Int(208 * shown);
+    if (local.width < 4) local.width = 4;
+    if (local.width > 208) local.width = 208;
+    if (local.width != global.last_width) {
+        bar.SetImage(accent.Scale(local.width, 4));
+        global.last_width = local.width;
+    }
+}
+
+fun starting() {
+    global.prompting = 0;
+    if (Plymouth.GetMode() == "shutdown") caption("Shutting down...");
+    else if (Plymouth.GetMode() == "reboot") caption("Restarting...");
+    else caption("Starting...");
+}
+
+fun message(text) {
+    if (text == "Welcome") global.target = 1;
+    if (prompting == 0 && text != "") caption(text);
+}
+
+fun password(prompt, count) {
+    global.prompting = 1;
+    local.mask = "";
+    for (local.i = 0; local.i < count; local.i++) local.mask = local.mask + "*";
+    caption(prompt + "  " + local.mask);
+}
+
+fun question(prompt, answer) {
+    global.prompting = 1;
+    caption(prompt + "  " + answer);
+}
+
+fun quit() {
+    global.target = 1;
+    global.shown = 1;
+    refresh();
+}
+
+starting();
+refresh();
+Plymouth.SetBootProgressFunction(progress);
+Plymouth.SetRefreshFunction(refresh);
+Plymouth.SetDisplayNormalFunction(starting);
+Plymouth.SetDisplayPasswordFunction(password);
+Plymouth.SetDisplayQuestionFunction(question);
+Plymouth.SetMessageFunction(message);
+Plymouth.SetQuitFunction(quit);

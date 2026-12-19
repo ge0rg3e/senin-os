@@ -1,8 +1,12 @@
 [Unit]
 Description=Configure the Senin live desktop session
 ConditionKernelCommandLine=boot=live
+ConditionPathIsMountPoint=/run/live/medium
 After=live-config.service
 
 [Service]
 Type=oneshot
+# Discard live-config's default password. greetd starts the session directly.
+ExecStart=/usr/sbin/usermod --password ! senin
 ExecStart=/bin/cp /usr/share/senin/greetd-live.toml /etc/greetd/config.toml
+ExecStart=-/bin/sh /run/live/medium/senin/prepare

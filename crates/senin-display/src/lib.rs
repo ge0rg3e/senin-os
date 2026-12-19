@@ -19,6 +19,7 @@ pub const CLIPBOARD_VERSION: u32 = 5;
 pub const REGION_VERSION: u32 = 7;
 pub const ACCESSIBILITY_VERSION: u32 = 12;
 pub const APPEARANCE_VERSION: u32 = 13;
+pub const IDLE_VERSION: u32 = 14;
 pub const MAX_DROP_BYTES: usize = 64 * 1024;
 pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 pub const MAX_WIDTH: u32 = 2560;
@@ -284,7 +285,7 @@ impl Event {
                 paths,
             });
         }
-        let mut payload = [0; 25];
+        let mut payload = [0; 27];
         let bytes = payload.get_mut(..length).ok_or_else(invalid)?;
         stream.read_exact(bytes)?;
         match (head[0], bytes.len()) {
@@ -319,7 +320,7 @@ impl Event {
                 x: signed(&bytes[..4])?,
                 y: signed(&bytes[4..])?,
             }),
-            (26, 9 | 15 | 23 | 25) => Settings::decode(bytes).map(Self::Settings),
+            (26, 9 | 15 | 23 | 25 | 27) => Settings::decode(bytes).map(Self::Settings),
             _ => Err(invalid()),
         }
     }
@@ -475,6 +476,11 @@ pub fn hello_clipboard(stream: &mut impl Write) -> io::Result<()> {
 pub fn hello_with_regions(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
     stream.write_all(&REGION_VERSION.to_le_bytes())
+}
+
+pub fn hello_idle(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&IDLE_VERSION.to_le_bytes())
 }
 
 pub fn hello_appearance(stream: &mut impl Write) -> io::Result<()> {

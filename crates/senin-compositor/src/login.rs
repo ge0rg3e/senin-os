@@ -1,4 +1,7 @@
+mod art;
 mod auth;
+mod controls;
+use controls::{Controls, Tool};
 mod selection;
 use selection::{hit, prefix, visible, Selection};
 pub(crate) mod unlock;
@@ -17,7 +20,7 @@ use zeroize::Zeroizing;
 use crate::{
     geometry::{Point, Rectangle, Size},
     render::{Canvas, Image, Scene},
-    shell::{login_logo, rounded, Clock},
+    shell::{login_logo, Clock},
     Error,
 };
 
@@ -72,6 +75,7 @@ fn accounts(only_uid: Option<u32>) -> Vec<Account> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Account,
+    Tool(Tool),
     Name,
     Reveal,
     Answer,
@@ -81,8 +85,9 @@ enum Target {
 struct Layout {
     avatar: Rectangle,
     name: Rectangle,
-    previous: Rectangle,
-    next: Rectangle,
+    account: Rectangle,
+    output: Size,
+    pad: i32,
     field: Rectangle,
     answer: Rectangle,
     reveal: Rectangle,
@@ -92,30 +97,26 @@ struct Layout {
 
 impl Layout {
     fn new(output: Size) -> Self {
-        let center = output.w / 2;
-        let diameter = (output.h * 15 / 100).clamp(64, 148);
-        let y = (output.h / 2 - diameter - 14).max(0);
-        let name_y = y + diameter + 18;
-        let field_y = name_y + 52;
-        let width = (output.w - 24).clamp(52, 272);
-        let field_x = center - width / 2;
-        let button_size = 34;
-        let message_width = output.w.clamp(1, 440);
+        let pad = (output.w * 3 / 100).clamp(20, 48);
+        let x = if output.w < 850 {
+            24
+        } else {
+            (output.w * 8 / 100).clamp(54, 164)
+        };
+        let width = (output.w - 2 * x).clamp(100, 350);
+        let field_y = output.h * (if output.h <= 650 { 74 } else { 68 }) / 100 - 50;
+        let y = field_y - 74;
         Self {
-            avatar: rect(center - diameter / 2, y, diameter, diameter),
-            name: rect(center - message_width / 2, name_y, message_width, 36),
-            previous: rect(center - diameter / 2 - 60, y + diameter / 2 - 19, 38, 38),
-            next: rect(center + diameter / 2 + 22, y + diameter / 2 - 19, 38, 38),
-            field: rect(field_x, field_y, width, 46),
-            answer: rect(field_x, field_y, (width - button_size - 42).max(1), 46),
-            reveal: rect(field_x + width - button_size - 42, field_y + 6, 34, 34),
-            submit: rect(
-                field_x + width - button_size - 6,
-                field_y + 6,
-                button_size,
-                button_size,
-            ),
-            message: rect(center - message_width / 2, field_y + 57, message_width, 24),
+            output,
+            pad,
+            avatar: rect(x, y, 54, 54),
+            name: rect(x + 71, y + 7, width - 102, 40),
+            account: rect(x, y, width, 54),
+            field: rect(x, field_y, width, 50),
+            answer: rect(x, field_y, width - 80, 50),
+            reveal: rect(x + width - 80, field_y + 6, 36, 38),
+            submit: rect(x + width - 42, field_y + 8, 34, 34),
+            message: rect(x, field_y + 58, (output.w - x - 10).clamp(1, 490), 40),
         }
     }
 }
@@ -127,6 +128,8 @@ pub(crate) struct Greeter {
     selection: Selection,
     name_selection: Selection,
     reveal_key: bool,
+    revealed_until: Option<Instant>,
+    controls: Controls,
     status: Option<Status>,
     denied: bool,
     focus: Target,
@@ -154,6 +157,8 @@ impl Greeter {
             selection: Selection::default(),
             name_selection: Selection::default(),
             reveal_key: false,
+            revealed_until: None,
+            controls: Controls::new(socket.is_some()),
             status: None,
             denied: false,
             focus: Target::Answer,
@@ -166,7 +171,9 @@ impl Greeter {
 
     pub fn poll(&mut self) -> (bool, bool) {
         let clock = Clock::now();
-        let clock_changed = clock != self.clock;
+        let expired = self.expire_reveal(Instant::now());
+        let changed = self.controls.poll();
+        let clock_changed = clock != self.clock || expired || changed;
         self.clock = clock;
         let status = match self.auth.status.try_recv() {
             Ok(status) => status,
@@ -192,8 +199,20 @@ impl Greeter {
         matches!(self.status, Some(Status::Prompt { masked: true, .. }))
     }
 
+    fn expire_reveal(&mut self, now: Instant) -> bool {
+        if self.revealed_until.is_some_and(|end| now >= end) {
+            self.revealed_until = None;
+            return true;
+        }
+        false
+    }
+
+    fn showing(&self) -> bool {
+        self.reveal_key || self.revealed_until.is_some()
+    }
+
     fn displayed(&self) -> Zeroizing<String> {
-        if self.masked() && !self.reveal_key && self.pressed != Some(Target::Reveal) {
+        if self.masked() && !self.showing() {
             Zeroizing::new("•".repeat(self.answer.chars().count()))
         } else {
             self.answer.clone()
@@ -201,7 +220,8 @@ impl Greeter {
     }
 
     pub fn reveal(&mut self, held: bool) -> bool {
-        let show = held && self.masked() && self.focus == Target::Answer;
+        let show =
+            held && self.masked() && self.focus == Target::Answer && self.controls.menu.is_none();
         let changed = self.reveal_key != show;
         self.reveal_key = show;
         changed
@@ -212,9 +232,13 @@ impl Greeter {
         self.selection = Selection::default();
         self.name_selection = Selection::default();
         self.leave();
+        self.focus = Target::Answer;
     }
 
     pub fn key(&mut self, key: Key, mods: Modifiers) {
+        if self.menu_key(key) {
+            return;
+        }
         match key {
             Key::Named(NamedKey::F2) => {
                 self.reveal(true);
@@ -254,6 +278,11 @@ impl Greeter {
                 self.focus = Target::Answer;
                 self.name_selection = Selection::default();
                 self.selection.edit(&mut self.answer, key, mods);
+                if self.answer.is_empty() {
+                    self.revealed_until = None;
+                } else if self.revealed_until.is_some() {
+                    self.revealed_until = Some(Instant::now() + Duration::from_secs(15));
+                }
                 if matches!(key, Key::Text(_)) {
                     self.denied = false;
                 }
@@ -282,11 +311,10 @@ impl Greeter {
             }
             Some(Target::Name) => {
                 if let Some(account) = self.accounts.get(self.selected) {
-                    let left = layout.name.loc.x
-                        + ((layout.name.size.w - text_width(font, &account.label, 25.0)) / 2)
-                            .max(0);
-                    self.name_selection
-                        .place(hit(font, &account.label, 25.0, point.x - left), extend);
+                    self.name_selection.place(
+                        hit(font, &account.label, 21., point.x - layout.name.loc.x),
+                        extend,
+                    );
                 }
             }
             _ => {}
@@ -297,21 +325,33 @@ impl Greeter {
         let layout = Layout::new(size);
         if pressed {
             self.name_selection = Selection::default();
+            if let Some(tool) = self.tool_at(&layout, point) {
+                self.reveal_key = false;
+                self.revealed_until = None;
+                self.pressed = Some(Target::Tool(tool));
+                return;
+            }
+            if self.controls.menu.is_some() {
+                self.leave();
+                return;
+            }
             self.pressed = if layout.submit.contains(point) {
                 Some(Target::Submit)
             } else if layout.reveal.contains(point) && self.masked() {
                 Some(Target::Reveal)
+            } else if self.accounts.len() > 1 && layout.account.contains(point) {
+                Some(Target::Account)
             } else if layout.name.contains(point) {
                 Some(Target::Name)
             } else if layout.answer.contains(point) {
                 Some(Target::Answer)
-            } else if self.accounts.len() > 1
-                && (layout.previous.contains(point) || layout.next.contains(point))
-            {
-                Some(Target::Account)
             } else {
                 None
             };
+            if !matches!(self.pressed, Some(Target::Answer | Target::Reveal)) {
+                self.revealed_until = None;
+                self.reveal_key = false;
+            }
             if let Some(target) = self.pressed {
                 self.focus = if target == Target::Reveal {
                     Target::Answer
@@ -326,8 +366,19 @@ impl Greeter {
         } else {
             match self.pressed.take() {
                 Some(Target::Submit) if layout.submit.contains(point) => self.submit(),
-                Some(Target::Account) if layout.previous.contains(point) => self.switch(-1),
-                Some(Target::Account) if layout.next.contains(point) => self.switch(1),
+                Some(Target::Reveal) if self.masked() && layout.reveal.contains(point) => {
+                    self.revealed_until = if self.revealed_until.is_some() {
+                        None
+                    } else {
+                        Some(Instant::now() + Duration::from_secs(15))
+                    };
+                }
+                Some(Target::Account) if layout.account.contains(point) => {
+                    self.open_menu(controls::Menu::Accounts)
+                }
+                Some(Target::Tool(tool)) if self.tool_at(&layout, point) == Some(tool) => {
+                    self.activate_tool(tool)
+                }
                 _ => {}
             }
         }
@@ -336,10 +387,18 @@ impl Greeter {
     pub fn leave(&mut self) {
         self.pressed = None;
         self.reveal_key = false;
+        self.revealed_until = None;
+        self.controls.close();
     }
 
     pub fn hover_changed(&mut self, font: &Font, size: Size, previous: Point, next: Point) -> bool {
         let layout = Layout::new(size);
+        if let Some(Target::Tool(Tool::Level(_))) = self.pressed {
+            if let Some(Tool::Level(level)) = self.tool_at(&layout, next) {
+                self.activate_tool(Tool::Level(level));
+            }
+            return true;
+        }
         if matches!(self.pressed, Some(Target::Answer | Target::Name)) {
             self.select_at(font, &layout, next, true);
             return true;
@@ -351,7 +410,8 @@ impl Greeter {
         let changed = |bounds: Rectangle| bounds.contains(previous) != bounds.contains(next);
         (self.masked() && changed(layout.reveal))
             || (self.status.is_some() && changed(layout.submit))
-            || (self.accounts.len() > 1 && (changed(layout.previous) || changed(layout.next)))
+            || (self.accounts.len() > 1 && changed(layout.account))
+            || self.tool_at(&layout, previous) != self.tool_at(&layout, next)
     }
 
     fn switch(&mut self, delta: isize) {
@@ -398,12 +458,17 @@ impl Greeter {
         }
     }
 
+    // Never transfer the input buffer, password pixels or a screen capture.
+    pub fn handoff(&self, wallpaper: &Image, font: &Font, output: Size) -> Canvas {
+        signing_in(wallpaper, font, output, self.accounts.get(self.selected))
+    }
+
     pub fn draw(&self, scene: &mut impl Scene, font: &Font, output: Size, pointer: Point) {
         let prompt = match &self.status {
             Some(Status::Prompt { text, .. })
                 if text.trim().trim_end_matches(':') == "Password" =>
             {
-                "Enter password"
+                "Password"
             }
             Some(Status::Prompt { text, .. }) => text.trim().trim_end_matches(':'),
             Some(Status::Ready) => "Continue to desktop",
@@ -434,6 +499,32 @@ impl Greeter {
     }
 }
 
+fn signing_in(wallpaper: &Image, font: &Font, output: Size, account: Option<&Account>) -> Canvas {
+    let mut canvas = Canvas::new(output);
+    canvas.wallpaper(wallpaper);
+    dim(&mut canvas, output);
+    draw(
+        &mut canvas,
+        font,
+        output,
+        &View {
+            account,
+            multiple: false,
+            input: "",
+            editor: None,
+            prompt: "Signing in…",
+            error: false,
+            enabled: false,
+            editing: false,
+            focus: None,
+            pointer: (-1, -1).into(),
+            pressed: false,
+            clock: Clock::now(),
+        },
+    );
+    canvas
+}
+
 pub(crate) struct Reveal {
     account: Option<Account>,
     frame: Option<Image>,
@@ -442,7 +533,7 @@ pub(crate) struct Reveal {
 }
 
 impl Reveal {
-    const DURATION: Duration = Duration::from_millis(380);
+    const DURATION: Duration = Duration::from_millis(440);
 
     pub fn new() -> Self {
         let username = std::env::var("USER").unwrap_or_default();
@@ -454,6 +545,10 @@ impl Reveal {
             start: None,
             progress: 0.0,
         }
+    }
+
+    pub fn presented(&mut self) {
+        self.start.get_or_insert_with(Instant::now);
     }
 
     pub fn advance(&mut self, now: Instant, reduced_motion: bool) -> bool {
@@ -477,28 +572,7 @@ impl Reveal {
         reduced_motion: bool,
     ) {
         if self.frame.as_ref().is_none_or(|frame| frame.size != output) {
-            let mut canvas = Canvas::new(output);
-            canvas.wallpaper(wallpaper);
-            dim(&mut canvas, output);
-            draw(
-                &mut canvas,
-                font,
-                output,
-                &View {
-                    account: self.account.as_ref(),
-                    multiple: false,
-                    input: "",
-                    editor: None,
-                    prompt: "Signing in…",
-                    error: false,
-                    enabled: false,
-                    editing: false,
-                    focus: None,
-                    pointer: (-1, -1).into(),
-                    pressed: false,
-                    clock: Clock::now(),
-                },
-            );
+            let canvas = signing_in(wallpaper, font, output, self.account.as_ref());
             let pixels = canvas
                 .pixels
                 .into_iter()
@@ -506,9 +580,9 @@ impl Reveal {
                 .collect();
             self.frame = Some(Image::new(output, pixels));
         }
-        self.start.get_or_insert_with(Instant::now);
         if let Some(frame) = &self.frame {
-            let progress = 1.0 - (1.0 - self.progress.clamp(0.0, 1.0)).powi(3);
+            let t = self.progress.clamp(0., 1.);
+            let progress = t * t * (3. - 2. * t);
             let y = if reduced_motion {
                 0
             } else {
@@ -545,90 +619,89 @@ struct View<'a> {
 }
 
 pub(crate) fn dim(scene: &mut impl Scene, output: Size) {
-    scene.fill_translucent(Rectangle::from_size(output), 0x070b1f, 78);
+    // Layer a left-to-right scrim and a short fade under the footer.
+    let (w, h) = (output.w, output.h);
+    for i in 0..192 {
+        let x = w * i / 290;
+        let alpha = if i < 84 {
+            217 - i * 89 / 84
+        } else {
+            128 - (i - 84) * 128 / 108
+        };
+        scene.fill_translucent(rect(x, 0, w * (i + 1) / 290 - x, h), 0x090b20, alpha as u8);
+    }
+    for i in 0..96 {
+        let y = h * i / 320;
+        scene.fill_translucent(
+            rect(0, h - h * (i + 1) / 320, w, h * (i + 1) / 320 - y),
+            0x080919,
+            (128 - i * 128 / 96) as u8,
+        );
+    }
 }
 
 fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
+    use art::{paint, AMBER, WHITE};
     let layout = Layout::new(output);
-    scene.overlay(rect(30, 30, 20, 20), login_logo(), 255);
-    scene.label(font, rect(61, 26, 160, 28), "SeninOS", 0xf6f7ff, 17.0);
-    if let Some(clock) = view.clock.filter(|_| output.w >= 320) {
-        let label = clock.time_24h();
-        let width = text_width(font, &label, 17.0) + 2;
-        scene.label(
-            font,
-            rect(output.w - 30 - width, 26, width, 28),
-            &label,
-            0xf6f7ff,
-            17.0,
+    let pad = layout.pad;
+    scene.overlay(rect(pad, pad + 2, 20, 20), login_logo(), 255);
+    paint(scene, rect(pad + 32, pad - 2, 115, 28), |c, a| {
+        c.text(a, "Senin", 17., WHITE, true, false);
+        c.text(
+            senin_ui::Area::new(49., 0., 60., 28.),
+            "OS",
+            17.,
+            WHITE,
+            false,
+            false,
         );
+    });
+    if let Some(clock) = view.clock {
+        art::clock(scene, &layout, clock);
     }
-
     if let Some(account) = view.account {
-        let initials: String = account
-            .label
-            .split_whitespace()
-            .filter_map(|name| name.chars().next())
-            .take(2)
-            .flat_map(char::to_uppercase)
-            .collect();
-        let avatar = layout.avatar;
-        let radius = avatar.size.w / 2;
-        let shadow = rect(avatar.loc.x, avatar.loc.y + 5, avatar.size.w, avatar.size.h);
-        rounded_fill(scene, shadow, radius, [4, 8, 24, 76]);
-        rounded_fill(scene, avatar, radius, [162, 191, 248, 210]);
-        rounded_fill(scene, inset(avatar, 1), radius - 1, [56, 83, 148, 240]);
-        centered(
-            scene,
-            font,
-            avatar,
-            &initials,
-            0xf6f7ff,
-            avatar.size.w as f32 * 0.37,
-        );
-        let name_shadow = rect(
-            layout.name.loc.x,
-            layout.name.loc.y + 2,
-            layout.name.size.w,
-            36,
-        );
-        centered(scene, font, name_shadow, &account.label, 0x0b1021, 25.0);
+        scene.overlay(layout.avatar, art::avatar(), 255);
         if let Some(editor) = view.editor {
-            let mut bounds = layout.name;
-            let offset = ((bounds.size.w - text_width(font, &account.label, 25.0)) / 2).max(0);
-            bounds.loc.x += offset;
-            bounds.size.w -= offset;
             selection::highlight(
                 scene,
                 font,
                 &account.label,
-                bounds,
-                25.0,
+                layout.name,
+                21.,
                 editor.name_selection,
             );
         }
-        centered(scene, font, layout.name, &account.label, 0xf6f7ff, 25.0);
+        let hot = view.multiple
+            && (layout.account.contains(view.pointer) || view.focus == Some(Target::Account));
+        scene.label(
+            font,
+            layout.name,
+            &account.label,
+            if hot { AMBER } else { WHITE },
+            21.,
+        );
         if view.multiple {
-            for (bounds, label) in [(layout.previous, "‹"), (layout.next, "›")] {
-                let color = if bounds.contains(view.pointer) || view.focus == Some(Target::Account)
-                {
-                    [122, 153, 212, 176]
-                } else {
-                    [51, 71, 125, 179]
-                };
-                rounded_fill(scene, bounds, bounds.size.h / 2, color);
-                centered(scene, font, bounds, label, 0xe7eeff, 21.0);
-            }
+            let end =
+                layout.name.loc.x + text_width(font, &account.label, 21.).min(layout.name.size.w);
+            paint(
+                scene,
+                rect(end + 9, layout.name.loc.y + 10, 20, 20),
+                |c, _| c.icon(10., 10., 17., "chevdown", if hot { AMBER } else { WHITE }),
+            );
         }
     }
 
-    let border = if view.focus == Some(Target::Answer) && view.editing {
-        [156, 190, 255, 255]
-    } else {
-        [149, 166, 218, 112]
-    };
-    rounded_fill(scene, layout.field, 23, border);
-    rounded_fill(scene, inset(layout.field, 1), 22, [23, 35, 67, 239]);
+    paint(scene, layout.field, |c, a| {
+        c.fill_alpha(a, 13., 0x262b4b, 154);
+        let (color, alpha) = if view.error {
+            (0xff9a8b, 255)
+        } else if view.editing && view.focus == Some(Target::Answer) {
+            (AMBER, 255)
+        } else {
+            (WHITE, 90)
+        };
+        c.outline_alpha(a, 13., color, alpha);
+    });
     let area = layout.answer;
     let input_bounds = rect(
         area.loc.x + 17,
@@ -649,7 +722,7 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
             (input_bounds.size.w - 5).max(1),
             input_bounds.size.h,
         );
-        scene.label(font, hint, view.prompt, 0xd3ddf8, 15.0);
+        scene.label(font, hint, view.prompt, 0xd3d7e5, 14.0);
     } else {
         selection::highlight(scene, font, input, input_bounds, 16.0, shown);
         scene.label(font, input_bounds, input, 0xf6f7ff, 16.0);
@@ -659,73 +732,68 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
             text_width(font, prefix(input, shown.cursor), 16.0).clamp(0, input_bounds.size.w - 1);
         scene.fill(
             rect(input_bounds.loc.x + width, area.loc.y + 15, 1, 17),
-            0xb5d2ff,
+            AMBER,
         );
     }
 
     if let Some(editor) = view.editor.filter(|editor| editor.masked()) {
-        let active = editor.reveal_key || editor.pressed == Some(Target::Reveal);
-        let eye = layout.reveal;
-        if active || eye.contains(view.pointer) {
-            rounded_fill(scene, eye, 17, [100, 145, 210, 110]);
-        }
-        let x = eye.loc.x + 17;
-        let y = eye.loc.y + 17;
-        let color = if active { 0xffffff } else { 0xb5c9ec };
-        for dx in -9i32..=9 {
-            let dy = (5.0 * (1.0 - (dx as f32 / 9.0).powi(2))).round() as i32;
-            scene.fill(rect(x + dx, y - dy, 1, 2), color);
-            scene.fill(rect(x + dx, y + dy, 1, 2), color);
-        }
-        rounded_fill(scene, rect(x - 2, y - 2, 5, 5), 2, [193, 214, 247, 255]);
-        if eye.contains(view.pointer) && !view.error {
-            centered(
-                scene,
-                font,
-                layout.message,
-                "Hold here or press and hold F2",
-                0xe7eeff,
-                14.0,
+        let active = editor.showing();
+        let hover = layout.reveal.contains(view.pointer);
+        paint(scene, layout.reveal, |c, a| {
+            if hover {
+                c.fill_alpha(a, 10., WHITE, 25);
+            }
+            c.icon(
+                18.,
+                19.,
+                18.,
+                if active { "eye-off" } else { "eye" },
+                if active { AMBER } else { 0xd7dbe8 },
             );
+        });
+        if hover && !view.error && editor.controls.menu.is_none() {
+            let hint = if editor.revealed_until.is_some() {
+                "Click to hide password"
+            } else {
+                "Click to show password  ·  Hold F2"
+            };
+            scene.label(font, layout.message, hint, WHITE, 14.);
         }
     }
-    let action_color = if !view.enabled {
-        [66, 83, 128, 255]
-    } else if view.pressed {
-        [116, 160, 244, 255]
-    } else if view.focus == Some(Target::Submit) || layout.submit.contains(view.pointer) {
-        [185, 210, 255, 255]
-    } else {
-        [154, 189, 255, 255]
-    };
-    rounded_fill(scene, layout.submit, layout.submit.size.h / 2, action_color);
-    centered(
-        scene,
-        font,
-        layout.submit,
-        "→",
-        if view.enabled { 0x10213e } else { 0xb2bde0 },
-        22.0,
-    );
+    paint(scene, layout.submit, |c, a| {
+        let hover = view.focus == Some(Target::Submit) || layout.submit.contains(view.pointer);
+        c.fill_alpha(
+            a,
+            10.,
+            WHITE,
+            if view.pressed {
+                88
+            } else if hover && view.enabled {
+                62
+            } else {
+                28
+            },
+        );
+        c.icon(
+            17.,
+            17.,
+            19.,
+            "arrow-right",
+            if view.enabled { WHITE } else { 0x9ea5b8 },
+        );
+    });
     if view.error {
-        centered(
-            scene,
+        scene.label(
             font,
             layout.message,
             "Sign-in failed. Check your password.",
             0xffb7ac,
-            14.0,
+            14.,
         );
     }
-}
-
-fn inset(bounds: Rectangle, pixels: i32) -> Rectangle {
-    rect(
-        bounds.loc.x + pixels,
-        bounds.loc.y + pixels,
-        bounds.size.w - pixels * 2,
-        bounds.size.h - pixels * 2,
-    )
+    if let Some(editor) = view.editor {
+        editor.draw_controls(scene, &layout, view.pointer);
+    }
 }
 
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle {
@@ -740,37 +808,94 @@ fn text_width(font: &Font, label: &str, size: f32) -> i32 {
         .ceil() as i32
 }
 
-fn centered(
-    scene: &mut impl Scene,
-    font: &Font,
-    bounds: Rectangle,
-    text: &str,
-    color: u32,
-    size: f32,
-) {
-    let offset = ((bounds.size.w - text_width(font, text, size)) / 2).max(0);
-    scene.label(
-        font,
-        rect(
-            bounds.loc.x + offset,
-            bounds.loc.y,
-            bounds.size.w - offset,
-            bounds.size.h,
-        ),
-        text,
-        color,
-        size,
-    );
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
 
-fn rounded_fill(scene: &mut impl Scene, bounds: Rectangle, radius: i32, rgba: [u8; 4]) {
-    let mut pixels = vec![0; (bounds.size.w * bounds.size.h * 4) as usize];
-    rounded(
-        &mut pixels,
-        bounds.size.w,
-        Rectangle::from_size(bounds.size),
-        radius,
-        rgba,
-    );
-    scene.overlay(bounds, &Image::new(bounds.size, pixels), 255);
+    fn prompt() -> Greeter {
+        let auth = Auth {
+            commands: mpsc::channel().0,
+            status: mpsc::channel().1,
+        };
+        let mut g = Greeter::with_auth(
+            vec![Account {
+                username: "test".into(),
+                label: "Test".into(),
+            }],
+            auth,
+            None,
+        );
+        g.status = Some(Status::Prompt {
+            masked: true,
+            text: "Password".into(),
+        });
+        for ch in "abcș".chars() {
+            g.key(Key::Text(ch), Modifiers::default());
+        }
+        g
+    }
+
+    #[test]
+    fn reveal_waits_for_first_presentation() {
+        let mut reveal = Reveal::new();
+        assert!(reveal.advance(Instant::now() + Duration::from_secs(3), false));
+        assert_eq!(reveal.progress, 0.);
+        reveal.presented();
+        let start = reveal.start.unwrap();
+        reveal.presented();
+        assert!(reveal.advance(start + Reveal::DURATION / 2, false));
+        assert_eq!(reveal.progress, 0.5);
+        assert!(!reveal.advance(start + Reveal::DURATION, false));
+        assert!(!reveal.advance(start + Duration::from_millis(120), true));
+    }
+
+    #[test]
+    fn click_toggles_and_drag_cancels() {
+        let mut g = prompt();
+        let font =
+            Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
+        for size in [(640, 480), (1600, 900), (1920, 1080)] {
+            let size = size.into();
+            let eye = Layout::new(size).reveal;
+            let p = (eye.loc.x + 18, eye.loc.y + 19).into();
+            let outside = (0, 0).into();
+            g.button(&font, size, p, true);
+            assert!(!g.showing());
+            g.hover_changed(&font, size, p, outside);
+            g.button(&font, size, p, false);
+            assert!(!g.showing());
+            for expected in ["abcș", "••••"] {
+                g.button(&font, size, p, true);
+                g.button(&font, size, p, false);
+                g.hover_changed(&font, size, p, outside);
+                assert_eq!(g.displayed().as_str(), expected);
+            }
+        }
+        assert!(g.reveal(true));
+        assert_eq!(g.displayed().as_str(), "abcș");
+        assert!(g.reveal(false));
+        assert!(!g.showing());
+    }
+
+    #[test]
+    fn revealed_password_is_transient() {
+        let mut g = prompt();
+        let now = Instant::now();
+        g.revealed_until = Some(now + Duration::from_secs(15));
+        assert!(!g.expire_reveal(now));
+        assert!(g.expire_reveal(now + Duration::from_secs(15)));
+        assert_eq!(g.displayed().as_str(), "••••");
+        for key in [NamedKey::Tab, NamedKey::Escape, NamedKey::Enter] {
+            let mut g = prompt();
+            g.revealed_until = Some(now + Duration::from_secs(15));
+            g.key(Key::Named(key), Modifiers::default());
+            assert!(!g.showing());
+        }
+        g.revealed_until = Some(now + Duration::from_secs(15));
+        g.leave();
+        assert!(!g.showing());
+        g.open_menu(controls::Menu::Power);
+        assert!(g.controls.menu.is_none());
+    }
 }

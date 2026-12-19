@@ -204,7 +204,11 @@ pub(crate) fn run(interactive: bool) -> Result<(), Error> {
         .chunks(usize::from(keys.keysyms_per_keycode).max(1))
         .position(|group| group.first() == Some(&0xffbf))
         .map(|index| index + usize::from(setup.min_keycode));
-    let mut show_pointer = false;
+    let mut cursor = if interactive {
+        crate::host::cursor::LoginCursor::new(&connection, window, geometry.depth).ok()
+    } else {
+        None
+    };
     let mut dirty = true;
     let mut pending = Zeroizing::new(Vec::with_capacity(4));
     let mut activity = Instant::now();
@@ -226,7 +230,6 @@ pub(crate) fn run(interactive: bool) -> Result<(), Error> {
             return Ok(());
         }
         dirty |= changed;
-        let previous = pointer;
         if interactive {
             if let Some(code) = reveal_code {
                 let state = connection.query_keymap()?.reply()?;
@@ -240,12 +243,12 @@ pub(crate) fn run(interactive: bool) -> Result<(), Error> {
             let next = (i32::from(query.win_x), i32::from(query.win_y)).into();
             let pressed = query.mask.contains(KeyButMask::BUTTON1);
             if pressed != down {
+                activity = Instant::now();
                 greeter.button(&font, size, next, pressed);
                 down = pressed;
                 dirty = true;
             }
             if next != pointer {
-                show_pointer = pointer.x >= 0;
                 dirty |= greeter.hover_changed(&font, size, pointer, next);
                 pointer = next;
             }
@@ -293,42 +296,8 @@ pub(crate) fn run(interactive: bool) -> Result<(), Error> {
             }
             connection.clear_area(false, window, 0, 0, 0, 0)?;
         }
-        if interactive && show_pointer && (dirty || pointer != previous) {
-            // The supervisor hides the X cursor during its grab. Restore the
-            // previous cursor area from the window background, without a full redraw.
-            if !dirty {
-                connection.clear_area(
-                    false,
-                    window,
-                    previous.x as i16,
-                    previous.y as i16,
-                    16,
-                    22,
-                )?;
-            }
-            for (inset, color) in [(0, 0x10182a), (1, 0xffffff)] {
-                connection.change_gc(gc, &ChangeGCAux::new().foreground(color))?;
-                let points = [
-                    (inset, 2 * inset),
-                    (inset, 17 - 2 * inset),
-                    (5, 13 + inset),
-                    (8, 20 - inset),
-                    (12 - inset, 18),
-                    (9 + inset, 12 - inset),
-                    (15 - 2 * inset, 12 - inset),
-                ]
-                .map(|(x, y)| x11rb::protocol::xproto::Point {
-                    x: (pointer.x + x) as i16,
-                    y: (pointer.y + y) as i16,
-                });
-                connection.fill_poly(
-                    window,
-                    gc,
-                    PolyShape::NONCONVEX,
-                    CoordMode::ORIGIN,
-                    &points,
-                )?;
-            }
+        if let Some(cursor) = &mut cursor {
+            cursor.move_to(&connection, pointer)?;
         }
         connection.flush()?;
         dirty = false;
@@ -347,7 +316,6 @@ pub(crate) fn run(interactive: bool) -> Result<(), Error> {
             if n == 0 {
                 return Err("lock input closed".into());
             }
-            show_pointer = false;
             input(&mut greeter, &bytes[..n], &mut pending);
             activity = Instant::now();
             dirty = true;

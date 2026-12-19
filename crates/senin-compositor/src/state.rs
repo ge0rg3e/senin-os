@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod capture;
+mod lifecycle;
 
 const MAX_PEERS: usize = 12;
 
@@ -63,6 +64,8 @@ pub(crate) struct Desktop {
     shell: Option<Shell>,
     wallpaper: Option<Vec<u32>>,
     windows: Vec<Window>,
+    lifecycle: Option<lifecycle::Transition>,
+    pub has_external_frames: bool,
     magnifier: bool,
     space: u8,
     capture: capture::Capture,
@@ -76,6 +79,7 @@ pub(crate) struct Desktop {
     external_windows: Vec<Rectangle>,
     external_fullscreen: bool,
     activate_desktop: bool,
+    picker_parent: Option<(WindowId, u32)>,
     external_commands: Vec<ExternalCommand>,
 }
 
@@ -101,6 +105,8 @@ impl Desktop {
             shell,
             wallpaper: None,
             windows: Vec::new(),
+            lifecycle: None,
+            has_external_frames: false,
             magnifier: false,
             space: 0,
             capture: Default::default(),
@@ -114,6 +120,7 @@ impl Desktop {
             external_windows: Vec::new(),
             external_fullscreen: false,
             activate_desktop: false,
+            picker_parent: None,
             external_commands: Vec::new(),
         })
     }
@@ -149,6 +156,7 @@ impl Desktop {
                 .windows
                 .iter()
                 .any(|w| w.transitioning() || w.lifting(self.held_window() == Some(w.id)))
+            || self.lifecycle.is_some()
             || self.reveal.is_some()
             || self.shell.as_ref().is_some_and(Shell::motion_active)
     }
@@ -162,6 +170,7 @@ impl Desktop {
     pub fn advance_shell(&mut self, now: Instant) -> Option<Rectangle> {
         self.redraw |= self.magnifier;
         let immediate = self.reduced_motion();
+        self.advance_lifecycle(now, immediate);
         let held = self.held_window();
         let cached = self.drag_window().map(|(id, _, _)| id);
         for window in &mut self.windows {
@@ -229,6 +238,10 @@ impl Desktop {
             .is_some_and(|shell| shell.desktop_files.dragging())
     }
 
+    pub fn drag_revision(&self) -> Option<u64> {
+        self.top()?.peer.frame.as_ref().map(|frame| frame.revision)
+    }
+
     pub fn drag_layer(&self, id: WindowId) -> Option<Canvas> {
         let window = self.top().filter(|window| window.id == id)?;
         let mut layer = Canvas::new(window.bounds.size);
@@ -283,6 +296,19 @@ impl Desktop {
         self.redraw = true;
     }
 
+    pub fn native_regions(&self, omit: Option<WindowId>) -> impl Iterator<Item = Rectangle> + '_ {
+        self.windows
+            .iter()
+            .filter(move |w| w.visible_on(self.space) && Some(w.id) != omit)
+            .flat_map(move |w| crate::windows::window_regions(self.visual_bounds(w), w.radius()))
+            .chain(
+                self.lifecycle
+                    .iter()
+                    .filter(|t| t.closing())
+                    .flat_map(|t| t.regions()),
+            )
+    }
+
     pub fn external_dock_blocked(&self) -> bool {
         self.shell
             .as_ref()
@@ -322,6 +348,8 @@ impl Desktop {
         let usable = self.usable();
         let mut mapped = None;
         let mut actions = Vec::new();
+        let animate = !self.reduced_motion() && self.shell.is_some();
+        let top = self.top().map(|w| w.id);
         self.windows.retain_mut(|window| {
             let had_frame = window.peer.frame.is_some();
             match window.peer.poll(window.content().size, window.bounds.size) {
@@ -349,6 +377,10 @@ impl Desktop {
                 }
                 Err(error) => {
                     tracing::debug!(window = window.id, %error, "native client disconnected");
+                    if animate && top == Some(window.id) && window.peer.decorated {
+                        self.lifecycle =
+                            lifecycle::Transition::close(window, self.lifecycle.as_ref());
+                    }
                     self.redraw |= had_frame;
                     false
                 }
@@ -369,8 +401,34 @@ impl Desktop {
                 Err(error) => return Err(error),
             }
         }
+        if let Some((picker, parent)) = self.picker_parent {
+            if !self.windows.iter().any(|w| w.id == picker) {
+                self.picker_parent = None;
+                if self.focused == Some(picker) && !self.external_active() && mapped.is_none() {
+                    self.external_commands.push(ExternalCommand::Focus(parent));
+                }
+            }
+        }
         if let Some(id) = mapped {
+            if self
+                .windows
+                .iter()
+                .any(|w| w.id == id && w.peer.portal_picker)
+            {
+                self.activate_desktop = true;
+                self.picker_parent =
+                    self.external_tasks
+                        .iter()
+                        .find_map(|task| match task.window {
+                            TaskId::X11(parent) if task.active => Some((id, parent)),
+                            _ => None,
+                        });
+            }
             self.focus(Some(id));
+            self.lifecycle = self
+                .top()
+                .filter(|w| animate && w.peer.decorated)
+                .map(lifecycle::Transition::open);
         } else if self
             .focused
             .is_some_and(|id| !self.windows.iter().any(|w| w.id == id))
@@ -692,7 +750,7 @@ impl Desktop {
         match target.map(|window| window.id) {
             Some(id) if self.focused == Some(id) && !self.activate_desktop => self.minimize(id),
             Some(id) => self.focus(Some(id)),
-            None => app.launch(self.socket.as_os_str(), None),
+            None => self.apply(Action::App(app)),
         }
     }
 
@@ -705,6 +763,9 @@ impl Desktop {
             }
         {
             self.activate_desktop = true;
+        }
+        if let Some(shell) = &mut self.shell {
+            shell.mark_starting(&action);
         }
         match action {
             Action::App(app @ (App::Settings | App::TaskManager | App::Software)) => {
@@ -721,6 +782,11 @@ impl Desktop {
             Action::App(app) => app.launch(self.socket.as_os_str(), None),
             Action::OpenPath(app, path) => app.launch(self.socket.as_os_str(), Some(&path)),
             Action::AllApps | Action::PowerMenu => {}
+            Action::External(path)
+                if path == std::path::Path::new(crate::shell::installer::ENTRY) =>
+            {
+                crate::shell::installer::launch(self.socket.as_os_str());
+            }
             Action::External(path) => {
                 std::thread::spawn(move || {
                     let result = std::process::Command::new("/usr/bin/gio")
@@ -803,6 +869,7 @@ impl Desktop {
                 window.end_transition();
                 window.space = next;
             }
+            self.lifecycle = None;
             self.space = next;
             if let Some(window) = self.hover.take().and_then(|id| self.window_mut(id)) {
                 window.peer.send(Event::Motion { x: -1, y: -1 });
@@ -1043,7 +1110,7 @@ impl Desktop {
                 };
                 if key == Key::Named(NamedKey::Enter) {
                     if let Some(path) = shell.desktop_files.selected() {
-                        App::Files.launch(self.socket.as_os_str(), Some(path));
+                        crate::shell::installer::open(self.socket.as_os_str(), path);
                     }
                 } else if key == Key::Named(NamedKey::Escape) {
                     shell.desktop_files.select(None);
@@ -1132,7 +1199,7 @@ impl Desktop {
             (FileCommand::ResetWallpaper, _) => shell
                 .desktop_files
                 .perform(self.socket.clone(), Operation::Wallpaper(None)),
-            (FileCommand::Open, Some(path)) => App::Files.launch(socket, Some(&path)),
+            (FileCommand::Open, Some(path)) => crate::shell::installer::open(socket, &path),
             (FileCommand::Rename, Some(path)) => {
                 shell.desktop_files.begin_rename(path);
             }
@@ -1355,6 +1422,9 @@ impl Desktop {
     }
 
     pub fn button(&mut self, pressed: bool) {
+        if pressed && self.lifecycle.take().is_some() {
+            self.redraw = true;
+        }
         self.finish_switch(false);
         if let Some(greeter) = &mut self.greeter {
             greeter.button(&self.font, self.output, self.pointer, pressed);
@@ -1458,7 +1528,7 @@ impl Desktop {
                             } else if target.as_deref() == Some(path.as_path()) {
                                 shell.desktop_files.select(Some(path.clone()));
                                 if let Some(path) = shell.desktop_files.double_click(path) {
-                                    App::Files.launch(self.socket.as_os_str(), Some(&path));
+                                    crate::shell::installer::open(self.socket.as_os_str(), &path);
                                 }
                             }
                         }
@@ -1569,6 +1639,14 @@ impl Desktop {
         }
     }
 
+    pub fn login_background(&self) -> Option<Canvas> {
+        Some(
+            self.greeter
+                .as_ref()?
+                .handoff(self.wallpaper()?, &self.font, self.output),
+        )
+    }
+
     pub fn render(&mut self, scene: &mut Canvas, omit: Option<WindowId>) {
         if let Some(image) = self.wallpaper() {
             if self.wallpaper.is_none() {
@@ -1632,7 +1710,8 @@ impl Desktop {
                         class: None,
                         app: window.peer.app,
                         title: window.peer.title.clone(),
-                        active: self.focused == Some(window.id),
+                        active: self.focused == Some(window.id)
+                            && !self.external_tasks.iter().any(|task| task.active),
                         minimized: window.minimized,
                     })
                     .chain(self.external_tasks.iter().cloned())
@@ -1669,6 +1748,15 @@ impl Desktop {
             .iter()
             .filter(|window| window.visible_on(self.space) && Some(window.id) != omit)
         {
+            if let Some(t) = self.lifecycle.as_ref().filter(|t| t.id == window.id) {
+                t.draw(
+                    scene,
+                    window.peer.frame.as_ref().unwrap(),
+                    self.has_external_frames,
+                    self.shell.as_ref().is_none_or(Shell::shadows),
+                );
+                continue;
+            }
             window.draw(
                 scene,
                 self.shell.as_ref().is_none_or(Shell::shadows),
@@ -1680,6 +1768,16 @@ impl Desktop {
                     self.pointer
                 },
             );
+        }
+        if let Some(t) = &self.lifecycle {
+            if let Some(frame) = &t.last_frame {
+                t.draw(
+                    scene,
+                    frame,
+                    self.has_external_frames,
+                    self.shell.as_ref().is_none_or(Shell::shadows),
+                );
+            }
         }
         if let Some(Grab::Move(
             _,
@@ -1708,17 +1806,21 @@ impl Desktop {
         }
         let shadows = self.shell.as_ref().is_some_and(Shell::shadows);
         let mut shadow = self.panel_shadow.take();
-        for panel in self.panels(None) {
-            if shadows && panel.bounds.size.h >= 300 && panel.bounds.size.w < 600 {
-                let area = crate::windows::panel_shadow_area(panel.bounds);
-                let image = shadow
-                    .take()
-                    .filter(|s| s.size == area.size)
-                    .unwrap_or_else(|| crate::windows::panel_shadow(area.size));
-                scene.overlay(area, &image, panel.opacity);
-                shadow = Some(image);
+        // The X11 host owns the shell overlays while external frames exist.
+        // Drawing a second copy here would expose it as the overlay moves.
+        if !self.has_external_frames {
+            for panel in self.panels(None) {
+                if shadows && panel.bounds.size.h >= 300 && panel.bounds.size.w < 600 {
+                    let area = crate::windows::panel_shadow_area(panel.bounds);
+                    let image = shadow
+                        .take()
+                        .filter(|s| s.size == area.size)
+                        .unwrap_or_else(|| crate::windows::panel_shadow(area.size));
+                    scene.overlay(area, &image, panel.opacity);
+                    shadow = Some(image);
+                }
+                scene.overlay(panel.bounds, panel.image, panel.opacity);
             }
-            scene.overlay(panel.bounds, panel.image, panel.opacity);
         }
         self.panel_shadow = shadow;
         if let (Some(shell), Some(Grab::DesktopEntry(_, start))) = (&self.shell, &self.grab) {
@@ -1727,7 +1829,7 @@ impl Desktop {
         if let (Some(reveal), Some(shell)) = (&mut self.reveal, &self.shell) {
             reveal.draw(
                 scene,
-                shell.wallpaper(),
+                shell.login_wallpaper(),
                 &self.font,
                 self.output,
                 shell.reduce_motion(),

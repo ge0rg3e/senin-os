@@ -1,0 +1,28 @@
+#!/bin/sh
+# Preview disks on spinning drives are slow at faulting in Chromium code
+# a page at a time. Read only the installed binaries, as the signed-in user.
+# The kernel can reclaim these pages immediately under memory pressure.
+set -eu
+[ "$(id -u)" != 0 ] || exit 0
+[ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/senin/no-preload" ] || exit 0
+awk '/^MemAvailable:/ { exit ($2 < 1572864) }' /proc/meminfo || exit 0
+
+# A per-user portal needs Senin's chooser to own its bus name first.
+if gdbus wait --session --timeout 12 org.freedesktop.impl.portal.desktop.senin; then
+    systemctl --user start --no-block xdg-desktop-portal.service || true
+fi
+
+prefetch() {
+    for file in "$@"; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        ionice -c 3 nice -n 19 head -c 384M -- "$file" >/dev/null || true
+    done
+}
+
+brave=/opt/brave.com/brave-origin
+prefetch "$brave/brave" "$brave/resources.pak"
+for discord in "${XDG_CONFIG_HOME:-$HOME/.config}"/discord/app-*/Discord; do
+    [ -x "$discord" ] || continue
+    prefetch "$discord" "${discord%/*}/resources.pak" "${discord%/*}/resources/app.asar"
+    break
+done

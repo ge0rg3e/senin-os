@@ -39,6 +39,11 @@ impl Choice {
     pub fn label(self, value: Value) -> String {
         match value {
             Value::Volume(_, level) => format!("{level}%"),
+            Value::Input(Setting::LockMinutes | Setting::SleepMinutes, n) => match n {
+                0 => "Never".into(),
+                1 => "1 minute".into(),
+                _ => format!("{n} minutes"),
+            },
             Value::Input(Setting::Layout, n) => senin_display::LAYOUTS[n as usize].0.into(),
             Value::Input(Setting::PointerSpeed, n) => {
                 if n == 5 {
@@ -80,6 +85,10 @@ impl Choice {
     fn values(self, app: &App) -> Vec<Value> {
         let s = app.settings;
         match self {
+            Self::Input(k) if k.idle_index().is_some() => Setting::IDLE_MINUTES
+                .into_iter()
+                .map(|n| Value::Input(k, n))
+                .collect(),
             Self::Input(k) => {
                 let count = match k {
                     Setting::Layout => senin_display::LAYOUTS.len() as u8,

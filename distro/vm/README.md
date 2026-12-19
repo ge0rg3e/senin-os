@@ -34,7 +34,9 @@ Press **Super+Alt+Z** to toggle a 2x magnifier. The lens follows the pointer and
 
 Press **Super+K** to show the on-screen US keyboard. Click a key to type into the focused native app. Shift applies to the next key. Click Hide to dismiss it.
 
-Right-click an RGB JPEG in Files or on the desktop and choose **Set as Wallpaper**. Senin keeps a private copy up to 32 MiB. Right-click empty desktop space and choose **Reset Wallpaper** to restore the original.
+In **Settings → Wallpaper**, pick one of the four supplied backgrounds or use **Choose a picture** to browse in Files. Open an RGB JPEG or PNG up to 32 MiB. PNG images can have up to 9 megapixels and 8192 pixels on either side. Senin keeps a private copy, so deleting the original does not change the desktop. **Set as Wallpaper** in Files and **Reset Wallpaper** on the desktop are also available.
+
+Brave and other applications that use the XDG FileChooser portal open Senin Files. Click each file to toggle it in a multiple selection, then click **Open**. Use **Ctrl+L** to enter a path. **Save as** accepts an editable filename and asks before replacing an existing file. Applications with a built-in chooser can still show their own dialog.
 
 Choose a blue, purple, pink, orange or green accent in Appearance. Settings, Quick Settings, Notification Center and the window and desktop indicators share your selection.
 
@@ -58,11 +60,19 @@ From the LinuxDistro directory, run the launcher below.
 powershell -NoProfile -File .\senin\preview.ps1
 ```
 
-The launcher starts QEMU in a 1600 × 900 window. Press **Ctrl+Alt+F** to toggle full screen. The USB tablet maps the guest pointer to the display area.
+The launcher starts QEMU in a 1600 × 900 window. By default it assigns up to four virtual CPUs and 3 GiB of RAM. Use `-Cpus 2` to limit the preview on smaller machines. Press **Ctrl+Alt+F** to toggle full screen. The VirtIO tablet maps the guest pointer to the display area.
 
-The launcher prefers `dist/senin-vm-select` when its preview disk exists and falls back to older images. The launcher expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
+The windowed Windows launcher uses the `senin-boot-v1` marker to keep the logo visible during firmware startup and graphics mode changes. The progress bar is an estimate. A dedicated virtio port signals when the greeter has presented its first frame. Press **Escape** to reveal QEMU early. The launcher also reveals it after 90 seconds if no signal arrives.
 
-The Windows preview defaults to windowed SDL OpenGL with VirGL and tries WHPX for CPU virtualization. Run `cat "${SENIN_DISPLAY%.sock}.renderer"` in Senin Terminal to see the active renderer. Use `-Gpu:$false` for standard VGA if VirGL is unavailable or the screen stays stale after suspend. Use `-Software` to force CPU emulation independently. The launcher prefers the local senin-vm-load image when present and falls back to senin-vm-fast-login.
+For Linux startup messages, set `show_logs=true` in [boot.conf](boot.conf) before starting the preview. Set it back to `false` for the graphical boot. To see logs for a single run, use `.\preview.ps1 -BootLogs`. On an installed system with the updated GRUB configuration, press **Esc** during the two-second countdown and select **Senin OS (boot logs)**.
+
+To select a standalone working disk on a faster drive, put its absolute directory path in the local file `dist/preview-directory.txt` (UTF-8). This directory must contain `senin-user.qcow2`, `vmlinuz`, `initrd.img` and the matching boot marker for graphical startup. Stop the VM before copying. Use `qemu-img convert -O qcow2` for a disk that depends on a backing file. An explicit `-ImageDirectory` overrides the selection for one run. Each copy keeps its own changes.
+
+The preview prepares the file chooser portal and reads installed Brave and Discord binaries at idle I/O priority after sign-in. These reads use reclaimable Linux filesystem cache. To opt out, create `~/.config/senin/no-preload` before signing in. The helper also skips sessions with less than 1.5 GiB available.
+
+Without a local selection the launcher prefers `dist/senin-vm-portal` when its base disk exists and falls back to older images. The launcher expects `vmlinuz`, `initrd.img` and `senin.qcow2` and creates a `senin-user.qcow2` overlay in the same directory. Keep each base disk at the same path while using its overlay.
+
+The Windows preview defaults to windowed SDL OpenGL with VirGL and tries WHPX for CPU virtualization. Run `cat "${SENIN_DISPLAY%.sock}.renderer"` in Senin Terminal to see the active renderer. Use `-Gpu:$false` for standard VGA if VirGL is unavailable or the screen stays stale after suspend. Use `-Software` to force CPU emulation independently.
 
 The 48-pixel taskbar spans the screen. The Senin button and application icons form a centered group. The launcher opens above the center of the taskbar. Tray icons, network, volume and the clock sit on the right. The clock shows `h:mm AM/PM` above `M/D/YYYY`. An underline marks each running app. Desktop images and videos get background previews with a play badge on video thumbnails. The taskbar stays visible when moving or maximizing a window. Fullscreen applications can use the entire display. Click an icon to open or restore its app, or click the focused native app's icon to minimize it. Click the **Senin logo** or press **Ctrl+Shift+Space** to search apps and settings. The Start footer offers logout and available system power actions. Use **Tab** to focus the footer and **Left** or **Right** to select an action. Activate twice to confirm.
 
@@ -79,7 +89,7 @@ For keyboard and mouse controls, pass `-ImageDirectory .\senin\dist\senin-vm-inp
 
 For display controls, pass `-ImageDirectory .\senin\dist\senin-vm-scaling` from the LinuxDistro directory. In Settings, open Displays and choose a resolution, refresh rate or scale from its selection menu. Keep the senin-vm-unlock base disk alongside this preview. The compositor follows the active refresh rate automatically. Choose Keep to save the mode and scale across logins with the current compositor, or press Escape to revert. Unconfirmed changes expire after 15 seconds. The refresh rate menu appears only when the current resolution offers multiple rates.
 
-For the shared login and lock screen preview, pass `-ImageDirectory .\senin\dist\senin-vm-unlock` from the LinuxDistro directory. In the preview, use **Super+A** or the speaker and network area to open Sound & network. Drag the volume slider, scroll over it or use the arrow keys. The mute button is separate. Use **Super+L** to lock the X11 session and enter the signed-in user's password to unlock. Click each inactivity timer to cycle its duration. Automatic locking defaults to ten minutes and automatic sleep defaults to Never. In the standard preview, press Shift to wake from suspend. VirtIO graphics can show a stale display after wake on WHPX.
+For the shared login and lock screen preview, pass `-ImageDirectory .\senin\dist\senin-vm-unlock` from the LinuxDistro directory. In the preview, use **Super+A** or the speaker and network area to open Sound & network. Drag the volume slider, scroll over it or use the arrow keys. The mute button is separate. Use **Super+L** to lock the X11 session and enter the signed-in user's password to unlock. Choose the lock and suspend delays under **Settings → General**. At login and unlock, click the eye once to reveal the password and again to hide it. The field masks it after 15 seconds of inactivity. Hold **F2** for a temporary peek. Automatic locking defaults to ten minutes and automatic sleep defaults to Never. In the standard preview, press Shift to wake from suspend. VirtIO graphics can show a stale display after wake on WHPX.
 
 Files and folders in `~/Desktop` appear on the desktop. Double-click an item or select it and press **Enter** to open it.
 
@@ -112,4 +122,4 @@ cd /var/tmp/senin-image
 sha256sum -c SHA256SUMS
 ```
 
-Copy the three image files and `SHA256SUMS` to `dist/senin-vm-fast-login` on Windows. The VM uses direct kernel boot. For a bootable DVD or USB image with Debian Installer, see the [Senin installation ISO](../iso/README.md).
+Copy the three image files, `senin-boot-v1` and `SHA256SUMS` to `dist/senin-vm-portal` on Windows. The VM uses direct kernel boot. For a bootable DVD or USB image with Debian Installer, see the [Senin installation ISO](../iso/README.md).

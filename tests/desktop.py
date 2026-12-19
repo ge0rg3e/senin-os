@@ -154,7 +154,7 @@ def test_taskbar(runtime):
         mouse(window, x+657, y+222, "click", "1")
         until(lambda: "date_format=1" in path.read_text(), "Romanian date format")
         mouse(window, x+657, y+110, "click", "1")
-        until(lambda: "clock_24_hour=false" in path.read_text(), "12-hour taskbar clock")
+        until(lambda: "clock_24_hour=true" in path.read_text(), "24-hour taskbar clock")
         run("xdotool", "key", "ctrl+f")
         run("xdotool", "type", "shortcuts")
         run("xdotool", "key", "Return")

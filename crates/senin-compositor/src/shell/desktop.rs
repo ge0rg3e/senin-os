@@ -4,14 +4,34 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(super) fn network_connected() -> bool {
-    fs::read_dir("/sys/class/net").is_ok_and(|interfaces| {
-        interfaces.flatten().any(|entry| {
-            entry.file_name() != "lo"
-                && fs::read_to_string(entry.path().join("operstate"))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Network {
+    Offline,
+    Wired,
+    Wifi,
+}
+
+pub(crate) fn network_connected() -> bool {
+    network() != Network::Offline
+}
+
+pub(super) fn network() -> Network {
+    let mut result = Network::Offline;
+    if let Ok(interfaces) = fs::read_dir("/sys/class/net") {
+        for entry in interfaces.flatten() {
+            if entry.file_name() == "lo"
+                || !fs::read_to_string(entry.path().join("operstate"))
                     .is_ok_and(|state| state.trim() == "up")
-        })
-    })
+            {
+                continue;
+            }
+            if entry.path().join("wireless").is_dir() || entry.path().join("phy80211").exists() {
+                return Network::Wifi;
+            }
+            result = Network::Wired;
+        }
+    }
+    result
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,6 +39,7 @@ pub(crate) struct Clock {
     pub(super) year: i32,
     pub(super) month: i32,
     pub(super) day: i32,
+    weekday: usize,
     hour: i32,
     minute: i32,
 }
@@ -38,9 +59,24 @@ impl Clock {
             year: time.tm_year + 1900,
             month: time.tm_mon + 1,
             day: time.tm_mday,
+            weekday: time.tm_wday as usize,
             hour: time.tm_hour,
             minute: time.tm_min,
         })
+    }
+
+    pub(crate) fn login_date(self) -> String {
+        let day = [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+        ][self.weekday];
+        let month = super::notifications::MONTHS[(self.month - 1) as usize];
+        format!("{day}, {month} {}", self.day)
     }
 
     pub(crate) fn time_24h(self) -> String {
@@ -81,9 +117,11 @@ mod tests {
             year: 2026,
             month: 12,
             day: 9,
+            weekday: 3,
             hour: 10,
             minute: 9,
         };
+        assert_eq!(clock.login_date(), "Wednesday, December 9");
         assert_eq!(clock.taskbar(false, 0), ["10:09 AM", "12/9/2026"]);
         assert_eq!(clock.taskbar(true, 1), ["10:09", "09.12.2026"]);
         assert_eq!(clock.taskbar(true, 2)[1], "09/12/2026");

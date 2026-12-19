@@ -1,0 +1,50 @@
+#!/bin/sh
+# Only the installer runs as root. No X credentials enter the chroot.
+set -e
+cd /
+grep -qw 'boot=live' /proc/cmdline
+base=/usr/local/libexec/senin-live
+exec 9>"$base/lock"
+flock -n 9
+case "$1" in ''|*[!0-9a-f]*) exit 1 ;; esac
+socket=/tmp/senin-di-$1/frontend
+test -S "$socket"
+
+# Reuse Debian's initrd extraction, kernel check and live preseeding.
+unset DISPLAY
+export DEBIAN_FRONTEND=noninteractive
+. /usr/share/debian-installer-launcher/plugins/live
+live_prepare
+trap live_cleanup EXIT
+cd /run/live/installer
+install -m644 "$base/passthrough.so" usr/lib/cdebconf/frontend/passthrough.so
+install -Dm755 "$base/39senin-media" usr/lib/apt-setup/generators/39senin-media
+# in-target uses its own debconf pipe on descriptors 0 and 3. The live
+# socket does not exist in /target and would override those descriptors.
+grep -q '^DEBCONF_READFD=0' usr/bin/in-target
+sed -i '/^DEBCONF_READFD=0/i unset DEBCONF_PIPE' usr/bin/in-target
+# localechooser normally assumes an ASCII terminal for unknown frontends.
+sed -i 's/^\([[:space:]]*\)gtk)/\1gtk|passthrough)/' usr/bin/localechooser
+mkdir -p cdrom usr/lib/finish-install.d
+mount --bind /run/live/medium cdrom
+touch senin.sock
+mount --bind "$socket" senin.sock
+for fs in dev dev/pts proc sys sys/firmware/efi/efivars; do
+    if [ -d "/$fs" ]; then
+        mkdir -p "$fs"
+        mount --bind "/$fs" "$fs"
+    fi
+done
+# Exit from the main menu is not evidence that installation succeeded.
+printf '%s\n' '#!/bin/sh' 'touch /run/senin-finished' > usr/lib/finish-install.d/97senin
+install -m755 "$base/15senin-media" usr/lib/finish-install.d/15senin-media
+chmod 755 usr/lib/finish-install.d/97senin
+in_image() {
+    chroot /run/live/installer /usr/bin/env -i LIVE_INSTALLER_MODE=1 \
+        DEBIAN_FRONTEND=passthrough DEBCONF_PIPE=/senin.sock TERM=dumb "$@" 9>&-
+}
+in_image mount /run
+mkdir -p run/lock run/systemd/journal
+in_image /sbin/debian-installer-startup
+in_image /sbin/debian-installer || test -e run/senin-finished
+test -e run/senin-finished || exit 2

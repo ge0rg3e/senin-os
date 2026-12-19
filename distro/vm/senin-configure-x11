@@ -2,6 +2,19 @@
 set -euo pipefail
 root=$(realpath "${1:?pass the Debian image root}")
 root=${root%/}
+portals="$root/usr/share/xdg-desktop-portal"
+install -d "$portals/portals"
+cat > "$portals/portals/senin.portal" <<'EOF'
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.senin
+Interfaces=org.freedesktop.impl.portal.FileChooser;
+UseIn=Senin;
+EOF
+cat > "$portals/senin-portals.conf" <<'EOF'
+[preferred]
+default=*
+org.freedesktop.impl.portal.FileChooser=senin
+EOF
 helpers=$root/usr/libexec/xsecurelock
 install -d "$helpers"
 for name in auth_senin saver_senin; do
@@ -16,36 +29,64 @@ sed -e 's/key="A-Tab"/key="W-Tab"/' \
     -e 's/key="A-F4"/key="C-W-F4"/' \
     -e 's#<name>Clearlooks</name>#<name>Senin</name>#' \
     -e 's#<titleLayout>[^<]*</titleLayout>#<titleLayout>NLIMC</titleLayout>#' \
+    -e '/<font place="\(Active\|Inactive\)Window">/,/<\/font>/s#<name>[^<]*</name>#<name>Liberation Sans</name>#' \
+    -e '/<font place="\(Active\|Inactive\)Window">/,/<\/font>/s#<size>[^<]*</size>#<size>10</size>#' \
     "$root/etc/xdg/openbox/rc.xml" > "$root/etc/xdg/senin/openbox.xml"
 theme="$root/usr/share/themes/Senin/openbox-3"
 install -d "$theme"
 cat > "$theme/themerc" <<'EOF'
 border.width: 1
-padding.width: 8
+padding.width: 20
 padding.height: 8
+window.client.padding.width: 0
+window.client.padding.height: 0
 window.handle.width: 0
 window.label.text.justify: left
-window.active.border.color: #50687d
-window.inactive.border.color: #303d50
+window.active.border.color: #404143
+window.inactive.border.color: #3c3d3f
 window.*.title.bg: flat solid
-window.*.title.bg.color: #1e2736
+window.*.title.bg.color: #1c1d1f
 window.*.label.bg: parentrelative
 window.active.label.text.color: #f5f5f5
 window.inactive.label.text.color: #a2a2a2
 window.*.button.*.bg: parentrelative
-window.active.button.*.image.color: #f5f5f5
-window.inactive.button.*.image.color: #a2a2a2
+window.active.button.*.image.color: #b5b5b5
+window.inactive.button.*.image.color: #909090
+window.*.button.*.hover.image.color: #f5f5f5
 window.*.button.*.hover.bg: flat solid
-window.*.button.*.hover.bg.color: #38485f
+window.*.button.*.hover.bg.color: #323335
 window.*.button.close.hover.bg: flat solid
 window.*.button.close.hover.bg.color: #b64056
+window.*.button.*.pressed.bg: flat solid
+window.*.button.*.pressed.bg.color: #404043
+window.*.button.close.pressed.bg: flat solid
+window.*.button.close.pressed.bg.color: #91364c
 menu.items.bg: flat solid
-menu.items.bg.color: #151b26
+menu.items.bg.color: #1c1d1f
 menu.items.text.color: #f5f5f5
 menu.items.active.bg: flat solid
-menu.items.active.bg.color: #38485f
+menu.items.active.bg.color: #323335
 menu.items.active.text.color: #ffffff
 EOF
+# Openbox centers these monochrome masks and supplies the state-dependent color.
+button_mask() {
+    cat > "$theme/$1.xbm" <<EOF
+#define ${1}_width 10
+#define ${1}_height 10
+static unsigned char ${1}_bits[] = {
+    $2
+};
+EOF
+}
+button_mask iconify '0x00,0x00, 0x00,0x00, 0x00,0x00, 0x00,0x00, 0x00,0x00,
+    0xff,0x03, 0x00,0x00, 0x00,0x00, 0x00,0x00, 0x00,0x00'
+button_mask max '0xff,0x03, 0x01,0x02, 0x01,0x02, 0x01,0x02, 0x01,0x02,
+    0x01,0x02, 0x01,0x02, 0x01,0x02, 0x01,0x02, 0xff,0x03'
+button_mask max_toggled '0xfc,0x03, 0x04,0x02, 0xff,0x02, 0x81,0x02, 0x81,0x02,
+    0x81,0x02, 0x81,0x02, 0x81,0x03, 0x81,0x00, 0xff,0x00'
+button_mask close '0x01,0x02, 0x02,0x01, 0x84,0x00, 0x48,0x00, 0x30,0x00,
+    0x30,0x00, 0x48,0x00, 0x84,0x00, 0x02,0x01, 0x01,0x02'
+
 cat > "$root/etc/xdg/gtk-3.0/settings.ini" <<'EOF'
 [Settings]
 gtk-decoration-layout=:minimize,maximize,close

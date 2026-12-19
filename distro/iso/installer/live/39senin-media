@@ -1,0 +1,13 @@
+#!/bin/sh
+# live-installer already registered this medium with apt-cdrom. Keep that
+# source when apt-setup rebuilds sources.list without a network mirror.
+set -eu
+sources="$ROOT/etc/apt/sources.list"
+if [ -f "$sources" ]; then
+    sed -n '/^deb cdrom:/p' "$sources" > "$1"
+fi
+if [ -s "$1" ] && [ ! -e "$ROOT/media/cdrom/.disk/info" ]; then
+    mkdir -p "$ROOT/media/cdrom"
+    mount -o bind /cdrom "$ROOT/media/cdrom"
+    touch /run/senin-media-mounted
+fi

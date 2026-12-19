@@ -1,4 +1,4 @@
-use super::rounded;
+use super::{desktop::Network, rounded};
 use crate::geometry::Rectangle;
 
 pub(super) const FALLBACK_TILE: [u8; 4] = [40, 47, 57, 255];
@@ -7,7 +7,7 @@ pub(super) enum Icon {
     Window,
     Power,
     Search,
-    Network(bool),
+    Network(Network),
     Speaker(bool),
 }
 
@@ -70,16 +70,62 @@ pub(super) fn icon(
             shape(13, 13, 2, 2, 0);
             shape(15, 15, 2, 2, 0);
         }
-        Icon::Network(connected) => {
-            shape(2, 4, 14, 2, 1);
-            shape(2, 6, 2, 7, 0);
-            shape(14, 6, 2, 7, 0);
-            shape(2, 12, 14, 2, 1);
-            if connected {
-                shape(8, 14, 2, 2, 0);
-                shape(5, 16, 8, 1, 0);
-            } else {
-                shape(8, 7, 2, 4, 0);
+        Icon::Network(state) => {
+            // 18 px line icons. Even without a link, keep a recognizable globe.
+            let mut path = tiny_skia::PathBuilder::new();
+            match state {
+                Network::Offline => {
+                    path.push_circle(9., 9., 7.);
+                    path.move_to(2., 9.);
+                    path.line_to(16., 9.);
+                    for x in [2., 16.] {
+                        path.move_to(9., 2.);
+                        path.quad_to(x, 9., 9., 16.);
+                    }
+                }
+                Network::Wired => {
+                    path.push_rect(tiny_skia::Rect::from_xywh(1.5, 2.5, 15., 10.).unwrap());
+                    path.move_to(9., 13.);
+                    path.line_to(9., 15.5);
+                    path.move_to(5.5, 15.5);
+                    path.line_to(12.5, 15.5);
+                }
+                Network::Wifi => {
+                    for (left, top) in [(1.5, 6.), (4., 9.), (6.5, 12.)] {
+                        path.move_to(left, top);
+                        path.quad_to(9., top - (9. - left), 18. - left, top);
+                    }
+                    path.push_circle(9., 14.5, 0.65);
+                }
+            }
+            let mut mask = tiny_skia::Mask::new(18, 18).unwrap();
+            let stroke = tiny_skia::Stroke {
+                width: 1.5,
+                line_cap: tiny_skia::LineCap::Round,
+                line_join: tiny_skia::LineJoin::Round,
+                ..Default::default()
+            };
+            if let Some(outline) = path.finish().unwrap().stroke(&stroke, 1.) {
+                mask.fill_path(
+                    &outline,
+                    tiny_skia::FillRule::Winding,
+                    true,
+                    tiny_skia::Transform::identity(),
+                );
+            }
+            for (i, &alpha) in mask.data().iter().enumerate() {
+                let px = x + i as i32 % 18;
+                let py = y + i as i32 / 18;
+                if alpha == 0 || !(0..stride).contains(&px) || py < 0 {
+                    continue;
+                }
+                let start = ((py * stride + px) * 4) as usize;
+                if let Some(dest) = pixels.get_mut(start..start + 3) {
+                    for (dst, src) in dest.iter_mut().zip(color) {
+                        let a = u32::from(alpha);
+                        *dst = ((u32::from(*dst) * (255 - a) + u32::from(src) * a) / 255) as u8;
+                    }
+                }
             }
         }
     }

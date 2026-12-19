@@ -12,7 +12,7 @@ binary_dir=$(realpath "$1")
 output=$(realpath -m "$2")
 iso_dir=$(realpath "$(dirname "$0")")
 repo=$(realpath "$iso_dir/../..")
-applications=(senin-compositor senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-software senin-update)
+applications=(senin-compositor senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-software senin-update senin-installer)
 for app in "${applications[@]}"; do
     if [[ ! -x "$binary_dir/$app" ]] || ! readelf -h "$binary_dir/$app" | grep -q 'X86-64'; then
         echo "Expected a Linux amd64 executable at $binary_dir/$app" >&2
@@ -42,7 +42,7 @@ cleanup() {
 trap cleanup EXIT
 cd "$work"
 # greetd starts the live desktop. Disable live-config's separate X11 autologin.
-live_args='boot=live components username=senin-live hostname=senin-live live-config.noautologin'
+live_args='boot=live components username=senin hostname=senin live-config.noautologin'
 lb config \
     --ignore-system-defaults \
     --distribution trixie \
@@ -62,7 +62,7 @@ lb config \
     --apt-recommends false \
     --chroot-squashfs-compression-type zstd \
     --checksums sha256 \
-    --bootappend-live "$live_args quiet splash" \
+    --bootappend-live "$live_args quiet splash loglevel=0 systemd.show_status=false vt.global_cursor_default=0 udev.log_level=3" \
     --bootappend-live-failsafe "$live_args nomodeset" \
     --mirror-bootstrap https://deb.debian.org/debian \
     --mirror-chroot-security https://deb.debian.org/debian-security \
@@ -71,6 +71,12 @@ lb config \
 # List the live packages for removal after Debian Installer copies the system.
 mv config/package-lists/live.list.chroot config/package-lists/live.list.chroot_live
 cp -a --no-preserve=mode,ownership "$iso_dir/config/." config/
+# Keep the launcher outside the installed root filesystem.
+live=config/includes.binary/senin
+install -Dm755 -s "$binary_dir/senin-installer" "$live/senin-installer"
+install -m644 "$iso_dir/installer/live/"* "$live/"
+install -m644 /usr/lib/cdebconf/frontend/passthrough.so "$live/"
+rsvg-convert -w 96 -h 96 "$repo/icons/senin-installer.svg" > "$live/installer.png"
 root=$work/config/includes.chroot
 bins=$root/usr/local/bin
 bash "$repo/distro/common/desktop.sh" "$binary_dir" "$root" -s
@@ -78,12 +84,15 @@ install -Dm644 "$repo/distro/common/senin-refresh.service" "$root/usr/lib/system
 install -Dm644 "$repo/distro/common/50-senin-refresh.rules" "$root/usr/share/polkit-1/rules.d/50-senin-refresh.rules"
 install -m 755 "$repo/distro/vm/senin-session" "$repo/distro/vm/senin-xclient" "$repo/distro/common/senin-dev" "$bins/"
 install -Dm 644 "$repo/wallpaper.png" "$root/usr/local/share/senin/wallpaper.png"
+install -Dm 644 "$repo/wallpapers/Classic.jpg" "$root/usr/local/share/senin/wallpapers/Classic.jpg"
 install -Dm 644 "$repo/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 install -Dm 644 "$repo/distro/vm/greetd.toml" "$root/etc/greetd/config.toml"
 theme=$root/usr/share/plymouth/themes/senin
 install -d "$theme"
 install -m 644 "$repo/distro/vm/boot/"* "$theme/"
 install -m 644 "$repo/icons/logo.png" "$theme/logo.png"
+install -d "$root/tmp/senin-display"
+install -m 755 "$repo/distro/vm"/senin-display* "$repo/distro/vm/senin-install-display" "$root/tmp/senin-display/"
 install -Dm 755 "$repo/distro/vm/senin-configure-x11" "$root/tmp/senin-configure-x11"
 install -Dm 755 "$repo/distro/common/senin-system-identity" "$root/tmp/senin-system-identity"
 chmod 755 config/hooks/normal/*.hook.chroot

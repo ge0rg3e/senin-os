@@ -7,8 +7,6 @@ use zeroize::Zeroizing;
 pub(crate) struct Quick {
     pub open: bool,
     pub keyboard: bool,
-    pub timers: Option<(u8, u8)>,
-    pub lock_requested: bool,
     session: bool,
     pub(super) devices: Devices,
     pub(super) mixer: Mixer,
@@ -20,6 +18,9 @@ pub(crate) struct Quick {
 }
 
 impl Quick {
+    pub(crate) fn output_level(&self) -> Option<(u16, bool)> {
+        self.devices.speaker.as_ref().map(|s| (s.volume, s.muted))
+    }
     pub(crate) fn muted(&self) -> bool {
         self.devices
             .speaker
@@ -54,8 +55,6 @@ impl Quick {
         Self {
             open: false,
             keyboard: false,
-            timers: None,
-            lock_requested: false,
             session,
             devices: Devices::default(),
             mixer: Mixer::default(),
@@ -91,7 +90,7 @@ impl Quick {
             self.close()
         } else {
             self.open = true;
-            self.apply(Change::Load);
+            self.apply(Change::Refresh);
         }
     }
 
@@ -110,8 +109,7 @@ impl Quick {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn set_volume(&mut self, percent: u16) {
+    pub(crate) fn set_volume(&mut self, percent: u16) {
         self.set_audio(false, percent);
     }
 
@@ -175,33 +173,6 @@ impl Quick {
                 self.change_app(name, Setting::Muted(!app.muted));
             }
             return;
-        }
-        if let Some((lock, sleep)) = self.timers.as_mut() {
-            let next = |value: u8| match value {
-                0 => 1,
-                1 => 5,
-                5 => 10,
-                10 => 15,
-                15 => 30,
-                30 => 60,
-                _ => 0,
-            };
-            match action {
-                Change::Lock => {
-                    self.lock_requested = true;
-                    self.close();
-                    return;
-                }
-                Change::LockTimeout => {
-                    *lock = next(*lock);
-                    return;
-                }
-                Change::SleepTimeout => {
-                    *sleep = next(*sleep);
-                    return;
-                }
-                _ => {}
-            }
         }
         if !self.session {
             return;
@@ -337,25 +308,6 @@ impl Quick {
             ));
             rows.push((Change::Brightness(true), "Brighter".into()));
         }
-        if let Some((lock, sleep)) = self.timers {
-            let time = |n: u8| {
-                if n == 0 {
-                    "Never".to_owned()
-                } else {
-                    format!("{n} min")
-                }
-            };
-            rows.push((Change::Lock, "Lock screen    Super+L".into()));
-            rows.push((
-                Change::LockTimeout,
-                format!("Lock after inactivity    {}", time(lock)),
-            ));
-            rows.push((
-                Change::SleepTimeout,
-                format!("Sleep after inactivity    {}", time(sleep)),
-            ));
-        }
-        rows.push((Change::Refresh, "Refresh devices".into()));
         for n in &d.networks {
             if !n.active {
                 let security = if n.security.is_empty() || n.security == "--" {
@@ -406,8 +358,7 @@ impl Quick {
             return 1;
         }
         let d = &self.devices;
-        1 + 3 * usize::from(self.timers.is_some())
-            + 2 * usize::from(d.brightness.is_some())
+        2 * usize::from(d.brightness.is_some())
             + self.audio_rows()
             + if d.outputs.len() > 1 {
                 d.outputs.len()
@@ -585,11 +536,11 @@ mod tests {
         for _ in 0..15 {
             panel.scroll(true, 8);
         }
-        assert_eq!(panel.selected, 12);
+        assert_eq!(panel.selected, 11);
         panel.key(Key::Named(NamedKey::Tab), false);
         assert_eq!(panel.selected, 0);
         panel.key(Key::Named(NamedKey::Tab), true);
-        assert_eq!(panel.selected, 12);
+        assert_eq!(panel.selected, 11);
     }
 
     #[test]
@@ -630,17 +581,10 @@ mod tests {
     }
 
     #[test]
-    fn timer_controls_only_appear_in_sessions_with_a_locker() {
-        let mut panel = Quick::new(true);
-        assert_eq!(panel.row_count(), 1);
-        panel.timers = Some((10, 0));
-        assert_eq!(panel.row_count(), 4);
-        panel.apply(Change::LockTimeout);
-        panel.apply(Change::SleepTimeout);
-        assert_eq!(panel.timers, Some((15, 1)));
-        panel.open = true;
-        panel.apply(Change::Lock);
-        assert!(!panel.open && panel.lock_requested);
+    fn empty_panel_has_no_device_actions() {
+        let panel = Quick::new(true);
+        assert!(panel.rows().is_empty());
+        assert_eq!(panel.row_count(), 0);
     }
 
     #[test]
@@ -702,14 +646,14 @@ mod tests {
         panel.devices.microphone = super::super::devices::pipewire("Volume: 0.30 [MUTED]");
         panel.devices.wifi = Some(false);
         let controls = panel.rows();
-        assert_eq!(controls.len(), 6);
-        assert_eq!(panel.row_count(), 4);
-        assert_eq!(panel.row_index(controls.len() - 1), 3);
+        assert_eq!(controls.len(), 5);
+        assert_eq!(panel.row_count(), 3);
+        assert_eq!(panel.row_index(controls.len() - 1), 2);
         assert_eq!(controls[2].1, "Unmute microphone");
         assert_eq!(controls[3].1, "30%");
         assert_eq!(panel.row_index(3), 1);
         assert_eq!(controls[4].0, Change::Radio(true));
-        panel.scroll(true, 3);
-        assert_eq!(panel.selected, 5);
+        panel.scroll(true, 2);
+        assert_eq!(panel.selected, 4);
     }
 }

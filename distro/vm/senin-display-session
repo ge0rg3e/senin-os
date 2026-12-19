@@ -1,0 +1,28 @@
+#!/bin/sh -p
+set -eu
+# Only greetd's PAM session stack calls this hook. Never use a home directory
+# or a user-supplied path to distribute X authority.
+export PATH=/usr/bin:/usr/sbin
+# The live ISO uses its own vt7 configuration and startx autologin.
+if /usr/bin/grep -Eq '(^| )boot=live( |$)' /proc/cmdline; then exit 0; fi
+service() {
+    /usr/bin/env -i PATH=/usr/bin:/usr/sbin /usr/bin/systemctl "$1" senin-display.service
+}
+case "$PAM_TYPE:$PAM_USER" in
+    open_session:_greetd)
+        service restart ;;
+    open_session:*)
+        service is-active >/dev/null
+        /usr/bin/rm -f /run/senin-display/greeter ;;
+    close_session:_greetd)
+        exit 0 ;;
+    close_session:*)
+        service stop
+        exit 0 ;;
+    *) exit 0 ;;
+esac
+uid=$(/usr/bin/id -u -- "$PAM_USER")
+target=desktop
+if [ "$PAM_USER" = _greetd ]; then target=greeter; fi
+cd /run/senin-display
+/usr/bin/install -o "$uid" -m 0400 server "$target"

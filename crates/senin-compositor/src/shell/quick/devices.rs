@@ -32,9 +32,6 @@ const NM: &str = "/usr/bin/nmcli";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
-    Lock,
-    LockTimeout,
-    SleepTimeout,
     Brightness(bool),
     Load,
     Refresh,
@@ -346,7 +343,6 @@ impl Devices {
 
     fn change(&self, action: &Change, secret: Option<&str>) -> bool {
         match action {
-            Change::Lock | Change::LockTimeout | Change::SleepTimeout => return false,
             Change::Brightness(up) => {
                 let Some(device) = &self.brightness else {
                     return false;

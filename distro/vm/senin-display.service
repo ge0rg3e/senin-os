@@ -1,0 +1,21 @@
+[Unit]
+Description=Senin login display
+PartOf=greetd.service
+After=systemd-user-sessions.service
+Conflicts=getty@tty7.service
+
+[Service]
+Type=exec
+RuntimeDirectory=senin-display
+RuntimeDirectoryMode=0711
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+CacheDirectory=senin-xorg
+Environment=MESA_SHADER_CACHE_DIR=/var/cache/senin-xorg
+ExecStartPre=/usr/local/libexec/senin-display
+ExecStartPre=-/usr/bin/plymouth display-message --text=Welcome
+ExecStartPre=-/usr/bin/plymouth quit --retain-splash
+ExecStart=/usr/lib/xorg/Xorg :0 vt7 -background none -novtswitch -noreset -nolisten tcp -auth /run/senin-display/server
+TimeoutStopSec=5

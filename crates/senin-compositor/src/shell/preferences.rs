@@ -39,7 +39,7 @@ impl Default for Preferences {
             input: Default::default(),
             lock_minutes: 10,
             sleep_minutes: 0,
-            desktop: [0, 0, 0, 0, 0, 0, 0, 4],
+            desktop: [0; 8],
             appearance: [0; 2],
             quiet: false,
             screen_reader: false,
@@ -47,7 +47,7 @@ impl Default for Preferences {
             opaque_panels: false,
             high_contrast: false,
             light_theme: false,
-            clock_24_hour: true,
+            clock_24_hour: false,
             hide_desktop_items: false,
             external_pins: Vec::new(),
             unpinned_apps: (1 << App::Browser as u8)
@@ -176,7 +176,12 @@ impl Preferences {
                 continue;
             }
             if matches!(key, "lock_minutes" | "sleep_minutes") {
-                if let Ok(minutes @ (0 | 1 | 5 | 10 | 15 | 30 | 60)) = value.trim().parse::<u8>() {
+                if let Some(minutes) = value
+                    .trim()
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| SessionSetting::IDLE_MINUTES.contains(n))
+                {
                     if key == "lock_minutes" {
                         settings.lock_minutes = minutes;
                     } else {
@@ -297,6 +302,7 @@ impl Store {
         }
         settings.desktop = Some(current.desktop);
         settings.appearance = Some(current.appearance);
+        settings.idle = Some([current.lock_minutes, current.sleep_minutes]);
         settings.available = true;
         settings.save_error = self.save_error;
         settings
@@ -305,6 +311,15 @@ impl Store {
     pub fn change_setting(&mut self, setting: SessionSetting, value: u8) -> bool {
         if !setting.accepts(value) || self.settings().get(setting) == value {
             return false;
+        }
+        if let Some(i) = setting.idle_index() {
+            if i == 0 {
+                self.current.lock_minutes = value;
+            } else {
+                self.current.sleep_minutes = value;
+            }
+            self.enqueue_save();
+            return true;
         }
         if let Some(i) = setting.appearance_index() {
             self.current.appearance[i] = value;

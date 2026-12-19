@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+root=$1
+# On graphical boots keep Plymouth running until the greeter starts Xorg.
+# Leave text mode, live sessions and recovery boots on Debian's normal path.
+units=$root/etc/systemd/system
+install -d "$root/etc/udev/rules.d"
+printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="org.senin.boot", SYMLINK+="virtio-ports/org.senin.boot"' > "$root/etc/udev/rules.d/75-senin-preview.rules"
+for service in plymouth-quit plymouth-quit-wait getty@tty1; do
+    install -d "$units/$service.service.d"
+    cat > "$units/$service.service.d/senin.conf" <<'EOF'
+[Unit]
+ConditionKernelCommandLine=|!splash
+ConditionKernelCommandLine=|boot=live
+ConditionKernelCommandLine=|systemd.unit
+ConditionKernelCommandLine=|plymouth.enable=0
+EOF
+done
+files=$(dirname "$0")
+install -Dm 644 "$files/senin-display.service" "$root/etc/systemd/system/senin-display.service"
+for name in senin-display senin-display-session; do
+    install -Dm 755 "$files/$name" "$root/usr/local/libexec/$name"
+done
+# greetd runs without a controlling terminal. Tell logind which VT owns
+# the seat before @include login opens the systemd session.
+printf '%s\n' 'XDG_VTNR DEFAULT=7 OVERRIDE=7' > "$root/etc/security/senin-display.conf"
+envhook='session required pam_env.so conffile=/etc/security/senin-display.conf readenv=0'
+hook='session required pam_exec.so quiet /usr/local/libexec/senin-display-session'
+for name in greetd-greeter greetd; do
+    pam="$root/etc/pam.d/$name"
+    test -f "$pam"
+    grep -Fqx "$envhook" "$pam" || sed -i "/^@include login/i$envhook" "$pam"
+    grep -Fqx "$hook" "$pam" || printf '\n%s\n' "$hook" >> "$pam"
+done

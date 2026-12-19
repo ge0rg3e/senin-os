@@ -108,7 +108,7 @@ impl Recent {
             .collect()
     }
 }
-pub(super) fn image(size: Size, canvas: Canvas<'_>) -> Image {
+pub(crate) fn image(size: Size, canvas: Canvas<'_>) -> Image {
     let mut data = canvas.pixels.take();
     for px in data.chunks_exact_mut(4) {
         px.swap(0, 2);
@@ -165,8 +165,14 @@ impl Shell {
         };
         if !self.start_home(self.size) {
             let query = !self.launcher.query.is_empty();
-            let first = self.launcher.selected.saturating_sub(5);
-            for (i, (action, name)) in self.results().into_iter().skip(first).take(6).enumerate() {
+            let first = self.launcher.list_offset;
+            for (i, (action, name)) in self
+                .results()
+                .into_iter()
+                .skip(first)
+                .take(super::launcher::Launcher::LIST_ROWS)
+                .enumerate()
+            {
                 add(action, name, 16, 101 + i as i32 * 45, 516, 44);
             }
             if query {
@@ -408,14 +414,11 @@ impl Shell {
             let cx = a.x + a.w / 2.;
             if self.hover.as_ref() == Some(&item.action)
                 || item.active
-                || (self.launcher.navigating || query)
+                || (self.launcher.navigating || (query && self.hover.is_none()))
                     && a.y < 379.
                     && item.action != Action::AllApps
-                    && self
-                        .launcher
-                        .selected
-                        .min(if home { usize::MAX } else { 5 })
-                        == i
+                    && self.launcher.selected
+                        == i + if home { 0 } else { self.launcher.list_offset }
             {
                 c.fill(a, 10., HOVER);
             }
@@ -443,6 +446,11 @@ impl Shell {
                     };
                     if let Some(mark) = mark {
                         c.photo(Area::new(26., a.y + 8., 28., 28.), mark.image());
+                    } else if let Some(icon) = self
+                        .artwork(&item.action)
+                        .and_then(super::assets::tile_pixmap)
+                    {
+                        c.photo(Area::new(27., a.y + 9., 26., 26.), &icon);
                     } else {
                         c.icon(40., a.y + 22., 20., "apps", MUTED);
                     }

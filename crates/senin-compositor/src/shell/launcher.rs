@@ -10,6 +10,7 @@ pub(super) struct Launcher {
     pub query: String,
     pub selected: usize,
     pub offset: usize,
+    pub list_offset: usize,
 }
 
 impl Launcher {
@@ -17,8 +18,29 @@ impl Launcher {
         *self = Self::default();
     }
 
+    pub const LIST_ROWS: usize = 6;
+
+    pub fn scroll_list(&mut self, count: usize, down: bool) {
+        self.list_offset = self
+            .list_offset
+            .saturating_add_signed(if down { 1 } else { -1 })
+            .min(count.saturating_sub(Self::LIST_ROWS));
+        self.selected = self
+            .selected
+            .clamp(self.list_offset, self.list_offset + Self::LIST_ROWS - 1)
+            .min(count.saturating_sub(1));
+        self.navigating = false;
+    }
+
     pub fn fit(&mut self, count: usize, visible: usize) {
         self.selected = self.selected.min(count.saturating_sub(1));
+        self.list_offset = self
+            .list_offset
+            .min(count.saturating_sub(Self::LIST_ROWS))
+            .clamp(
+                self.selected.saturating_sub(Self::LIST_ROWS - 1),
+                self.selected,
+            );
         if visible == 0 {
             self.offset = 0;
             return;
@@ -66,6 +88,21 @@ impl Launcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_scrolls_on_first_tick_and_follows_keyboard_and_search() {
+        let mut launcher = Launcher::default();
+        launcher.scroll_list(9, true);
+        launcher.fit(9, 6);
+        assert_eq!((launcher.list_offset, launcher.selected), (1, 1));
+        launcher.selected = 8;
+        launcher.fit(9, 6);
+        assert_eq!(launcher.list_offset, 3);
+        launcher.scroll_list(9, false);
+        assert_eq!((launcher.list_offset, launcher.selected), (2, 7));
+        launcher.fit(0, 6);
+        assert_eq!((launcher.list_offset, launcher.selected), (0, 0));
+    }
 
     #[test]
     fn selection_stays_visible_when_scrolling_or_filtering() {

@@ -5,6 +5,24 @@ case ${1-} in
     *) exit 2 ;;
 esac
 
+# Keep the server running across the authenticated greeter to desktop handoff.
+# The live session and images without the service still use startx.
+case ${1-} in
+    --greeter) authority=/run/senin-display/greeter ;;
+    --login-transition) authority=/run/senin-display/desktop ;;
+    *) authority= ;;
+esac
+if [ -n "$authority" ] && [ -r "$authority" ]; then
+    export DISPLAY=:0 XAUTHORITY="$authority" SENIN_LOGIN_DISPLAY=1
+    count=0
+    until /usr/bin/xdotool getdisplaygeometry >/dev/null 2>&1; do
+        count=$((count + 1))
+        [ "$count" -lt 200 ] || exit 1
+        sleep 0.05
+    done
+    exec systemd-cat --identifier=senin-session /usr/local/bin/senin-xclient "$@"
+fi
+
 # Xorg can expose the text VT while changing sessions. Clear it before starting
 # X and keep startup diagnostics in the system journal.
 if [ -t 1 ]; then

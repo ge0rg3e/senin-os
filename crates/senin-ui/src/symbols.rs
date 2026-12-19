@@ -14,6 +14,24 @@ impl Canvas<'_> {
     pub fn icon(&mut self, x: f32, y: f32, size: f32, name: &str, color: u32) {
         let mut p = PathBuilder::new();
         match name {
+            "eye" | "eye-off" => {
+                p.move_to(2., 12.);
+                p.cubic_to(8., 2., 16., 2., 22., 12.);
+                p.cubic_to(16., 22., 8., 22., 2., 12.);
+                p.close();
+                p.push_circle(12., 12., 3.);
+                if name == "eye-off" {
+                    p.move_to(4., 3.);
+                    p.line_to(20., 21.);
+                }
+            }
+            "arrow-right" => {
+                p.move_to(3., 12.);
+                p.line_to(21., 12.);
+                p.move_to(13., 4.);
+                p.line_to(21., 12.);
+                p.line_to(13., 20.);
+            }
             "chevdown" => {
                 p.move_to(6., 9.);
                 p.line_to(12., 15.);

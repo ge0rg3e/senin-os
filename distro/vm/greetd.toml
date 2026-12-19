@@ -1,5 +1,6 @@
 [terminal]
-vt = 7
+# Xorg owns tty7. greetd would reset it to text mode at each session start.
+vt = "none"
 
 [default_session]
 command = "/usr/local/bin/senin-session --greeter"

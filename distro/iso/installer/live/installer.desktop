@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install Senin OS
+Exec=/usr/local/libexec/senin-live/senin-installer
+TryExec=/usr/local/libexec/senin-live/senin-installer
+Icon=/usr/local/libexec/senin-live/installer.png
+Terminal=false
+Categories=System;

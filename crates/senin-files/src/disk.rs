@@ -123,7 +123,7 @@ pub(crate) fn list(path: &Path, show_hidden: bool) -> Result<Vec<Entry>, Error> 
     });
     for entry in entries
         .iter_mut()
-        .filter(|entry| !entry.folder && is_jpeg(&entry.path))
+        .filter(|entry| !entry.folder && senin_files::wallpaper::supported(&entry.path))
         .take(24)
     {
         entry.thumbnail = photo(&entry.path, 150, 100, 2 * 1024 * 1024);
@@ -142,6 +142,16 @@ fn photo(path: &Path, width: u16, height: u16, budget: usize) -> Option<Pixmap> 
     if !metadata.is_file() || metadata.len() > 8 * 1024 * 1024 {
         return None;
     }
+    let original = if is_jpeg(path) {
+        jpeg(path, width, height, budget)?
+    } else {
+        let bytes = senin_files::wallpaper::read(path).ok()?;
+        senin_files::wallpaper::png(&bytes).ok()?
+    };
+    thumbnail(original, width, height)
+}
+
+fn jpeg(path: &Path, width: u16, height: u16, budget: usize) -> Option<Pixmap> {
     let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(File::open(path).ok()?));
     decoder.set_max_decoding_buffer_size(budget);
     decoder.scale(width, height).ok()?;
@@ -154,10 +164,12 @@ fn photo(path: &Path, width: u16, height: u16, budget: usize) -> Option<Pixmap> 
         .chunks_exact(3)
         .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
         .collect();
-    let original = Pixmap::from_vec(
+    Pixmap::from_vec(
         rgba,
         IntSize::from_wh(info.width.into(), info.height.into())?,
-    )?;
+    )
+}
+fn thumbnail(original: Pixmap, width: u16, height: u16) -> Option<Pixmap> {
     let scale = (f32::from(width) / original.width() as f32)
         .min(f32::from(height) / original.height() as f32);
     if scale >= 1.0 {

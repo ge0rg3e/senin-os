@@ -1,7 +1,5 @@
 #!/bin/sh
 set -eu
-wallpaper=/usr/local/share/senin/wallpaper-session.jpg
-[ -f "$wallpaper" ] || wallpaper=/usr/local/share/senin/wallpaper.png
 export LANG="${LANG:-C.UTF-8}"
 base=/usr/local/lib/senin
 desktop=$(readlink -f "$base/current")
@@ -38,12 +36,17 @@ fi
 if [ "${1-}" = --greeter ]; then
     unset SENIN_X11_APPS
 else
+    export XDG_CURRENT_DESKTOP=Senin
+    dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DISPLAY XAUTHORITY || true
     openbox --config-file /etc/xdg/senin/openbox.xml &
     export SENIN_X11_APPS=1
+    if [ "$safe" = 0 ] && [ -x /usr/local/libexec/senin-preview-cache ]; then
+        /usr/local/libexec/senin-preview-cache &
+    fi
 fi
 start=$(cut -d. -f1 /proc/uptime)
 status=0
-"$desktop/senin-compositor" --session "$@" --desktop "$wallpaper" || status=$?
+"$desktop/senin-compositor" --session "$@" --desktop || status=$?
 elapsed=$(( $(cut -d. -f1 /proc/uptime) - start ))
 if [ -n "$state" ]; then
     if [ "$status" -eq 124 ] || { [ "$status" -ne 0 ] && [ "$elapsed" -lt 30 ]; }; then

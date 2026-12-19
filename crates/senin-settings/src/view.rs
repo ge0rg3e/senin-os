@@ -1,5 +1,6 @@
 mod panel;
 mod symbols;
+mod wallpaper;
 
 use senin_display::{Configure, DisplayAction as Mode, Region, Setting};
 use senin_ui::{Area, Canvas, Fonts};
@@ -12,6 +13,7 @@ pub(super) enum Page {
     Account,
     General,
     Appearance,
+    Wallpaper,
     Desktop,
     Displays,
     Input,
@@ -26,10 +28,11 @@ pub(super) enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::General,
         Self::Appearance,
         Self::Desktop,
+        Self::Wallpaper,
         Self::Displays,
         Self::Input,
         Self::Bluetooth,
@@ -61,6 +64,7 @@ impl Page {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Desktop => "Desktop & Taskbar",
+            Self::Wallpaper => "Wallpaper",
             Self::Displays => "Displays",
             Self::Input => "Keyboard & Mouse",
             Self::Shortcuts => "Keyboard Shortcuts",
@@ -77,9 +81,10 @@ impl Page {
     pub fn keywords(self) -> &'static str {
         match self {
             Self::Account => "profile user username local account home",
-            Self::General => "contrast opaque transparency accessibility large text font size screen reader speech voice",
+            Self::General => "contrast opaque transparency accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
             Self::Appearance => "theme dark light reduced motion animations accent color",
             Self::Desktop => "desktop icons taskbar clock time",
+            Self::Wallpaper => "wallpaper background pictures photos images downloads fundal",
             Self::Sound=>"sound speaker volume audio microphone mute output",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",
             Self::Defaults=>"default browser email applications pdf",
@@ -95,6 +100,7 @@ impl Page {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
+    Wallpaper(crate::wallpaper::Action),
     Search,
     Clear,
     Page(Page),
@@ -178,6 +184,8 @@ impl Layout {
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
             Page::Displays => 156.0,
             Page::Desktop => 114.,
+            Page::Wallpaper => height - 104.,
+            Page::General if app.settings.idle.is_some() => 342.,
             Page::General => 228.0,
         };
         let card = Area::new(
@@ -296,6 +304,10 @@ impl Layout {
                     toggle(Setting::HighContrast, card.y + 57., 57.0);
                     toggle(Setting::LargeText, card.y + 114., 57.);
                     toggle(Setting::ScreenReader, card.y + 171., 57.);
+                    if app.settings.idle.is_some() {
+                        controls.push(select(Choice::Input(Setting::LockMinutes), 228., 57.));
+                        controls.push(select(Choice::Input(Setting::SleepMinutes), 285., 57.));
+                    }
                 }
                 Page::Desktop => {
                     toggle(Setting::HideDesktopItems, card.y, 57.0);
@@ -328,6 +340,7 @@ impl Layout {
                         }
                     }
                 }
+                Page::Wallpaper => wallpaper::controls(app, card, &mut controls),
                 Page::Account => {}
             }
         }
@@ -415,6 +428,7 @@ impl Layout {
                 target,
                 Target::Page(_)
                     | Target::Service(_)
+                    | Target::Wallpaper(_)
                     | Target::Choose(_)
                     | Target::Next(_)
                     | Target::Display(_)
@@ -658,6 +672,7 @@ fn sidebar(
             Page::General => "sliders",
             Page::Appearance => "look",
             Page::Desktop => "apps",
+            Page::Wallpaper => "photo",
             Page::Displays => "desk",
             Page::Input | Page::Shortcuts => "keys",
             Page::Sound => "vol",
@@ -718,10 +733,16 @@ fn pane(
         true,
         false,
     );
+    if app.page == Page::Wallpaper {
+        wallpaper::paint(canvas, app, layout, palette, hover);
+        return;
+    }
     if app.page != Page::Appearance {
         let heading = match app.page {
+            Page::General if app.settings.idle.is_some() => "Accessibility and power",
             Page::General => "Accessibility",
             Page::Desktop => "Desktop and clock",
+            Page::Wallpaper => unreachable!(),
             Page::Displays => "Screen",
             Page::Input => "Input devices",
             Page::Shortcuts => "System shortcuts",
@@ -830,7 +851,21 @@ fn pane(
                 "Screen reader",
                 "Super+Alt+S toggles speech. Super+Alt+R repeats.",
             );
+            if app.settings.idle.is_some() {
+                for (y, title) in [(228., "Lock screen"), (285., "Suspend")] {
+                    divider(canvas, palette, row(y, 0.));
+                    label(
+                        canvas,
+                        palette,
+                        row(y, 57.),
+                        (card.w * 0.49).min(188.) + 16.,
+                        title,
+                        "After inactivity",
+                    );
+                }
+            }
         }
+        Page::Wallpaper => unreachable!(),
         Page::Desktop => {
             label(
                 canvas,

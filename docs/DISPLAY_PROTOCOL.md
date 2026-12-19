@@ -4,7 +4,7 @@
 
 | Client request | Opcode | Payload |
 | --- | ---: | --- |
-| Hello | 1 | `u32` protocol version. Send first. Version 1 uses server decorations, version 2 adds client decorations, version 3 adds context menu input, version 4 adds desktop file drops, version 5 adds the text clipboard, version 6 adds session settings, version 7 adds regional presentation, version 8 adds display modes, version 9 adds scaling, version 10 adds input settings and version 11 adds desktop preferences. Version 12 adds spoken feedback. Version 13 adds compact spacing and window shadows. |
+| Hello | 1 | `u32` protocol version. Send first. Version 1 uses server decorations, version 2 adds client decorations, version 3 adds context menu input, version 4 adds desktop file drops, version 5 adds the text clipboard, version 6 adds session settings, version 7 adds regional presentation, version 8 adds display modes, version 9 adds scaling, version 10 adds input settings and version 11 adds desktop preferences. Version 12 adds spoken feedback. Version 13 adds compact spacing and window shadows. Version 14 adds inactivity timers. |
 | Title | 2 | 1 to 256 bytes of UTF-8 |
 | Present | 3 | `u32` configure serial followed by exactly `width × height × 4` bytes of row-major RGBA8 pixels. The server treats client content as opaque. |
 | Window | 4 | Version 2 and later. One byte for Move (1), Minimize (2), Toggle maximize (3) or Close (4). |
@@ -38,6 +38,8 @@ A client using `hello_context_menu` can handle secondary-button events and the F
 Files uses `hello_file_drop` to receive paths when the user ends a drag from the desktop over a Files window. Files chooses the destination from the drop coordinates and performs the move using the same operations as the clipboard.
 
 A client using `hello_clipboard` can copy and request text while focused. Native clipboard text survives the source window closing. In an X11 session, explicit native copies replace both `CLIPBOARD` and `PRIMARY`, so external apps can also paste with the middle button. External apps can subsequently replace either selection independently. Native paste reads only `CLIPBOARD`. Paste events are sent only to the requesting client while it still has focus.
+
+Version 14 appends two unsigned bytes to the 25-byte settings payload when a session locker is available. Setting 24 controls the lock delay and setting 25 controls the suspend delay. Both accept 0 (Never), 1, 5, 10, 15, 30 or 60 minutes. Older clients receive their original payload.
 
 Settings receives the current snapshot and subsequent updates in protocol version 6 and later. The setting identifiers 1 through 6 correspond to the light theme, reduced motion, opaque panels, high contrast, hidden desktop items, and the 24-hour clock. They accept 0 or 1 and map to preference bits 0 through 5. Version 12 uses setting 21 and preference bit 7 for Screen Reader. The server masks this bit for older clients. Identifier 7 is retired. The compositor follows output timing automatically. Status bit 0 indicates that the shell is available. Bit 1 indicates a persistence error. From version 8, status bits 2 and 3 announce resolution and refresh rate choices. Bits 4 through 7 give the remaining preview time in seconds. Preference bit 6 reports a display change error. Version 9 uses 25 percentage point scale steps from 100 through 200. Reported mode dimensions are physical pixels, while window and pointer coordinates use logical pixels.
 

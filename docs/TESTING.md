@@ -1,5 +1,17 @@
 # Validation
 
+## QEMU boot
+
+Use a fresh VM build with the `senin-boot-v1` marker. Run `.\preview.ps1` with `show_logs=false` in [boot.conf](../distro/vm/boot.conf). Check that the logo, progress bar and short status text remain visible until the first login frame. Check for an exposed console, black frames or a resize during handoff. Press Escape during a second boot and verify that QEMU becomes visible and stays interactive.
+
+Run `.\preview.ps1 -BootLogs` and check for kernel and systemd messages before login. Repeat with `show_logs=true` and no switch, then restore `false`. Shut down the guest between runs.
+
+## External application startup in the preview
+
+Use disposable snapshots of the same powered-off disk and profile. Compare the first launch after login against a repeat boot, keeping the graphics adapter and CPU count fixed. A VM reboot preserves the host disk cache. Record the guest uptime before launch and when `xdotool search --onlyvisible --class Brave` first returns a window. For Discord record the splash and the main window separately. Keep the network conditions and the interval from login to launch consistent.
+
+For a control run, create `~/.config/senin/no-preload` before signing in. Check the difference in sectors read in `/proc/diskstats` for `vda` across each launch. In the default run verify the file chooser works, the portal starts before launching Brave and `journalctl -b` shows no activation timeout for `org.bluez`.
+
 ## Native desktop visual comparison
 
 Capture the guest output at 1600 by 900 with 100% scaling in the dark theme. Use QEMU monitor screendump and convert the PPM to PNG without resizing. Match the window positions in the reference scene. Name the four captures \`studioMENU.png\`, \`studioCAL.png\`, \`studioFILES.png\` and \`studioAPPS.png\`. Use Start, the date panel with two notifications, Files with Settings, and Terminal with Editor and Media respectively.
@@ -58,11 +70,11 @@ The nested test opens the read-only preview from the taskbar and with **Super+A*
 
 In a logged-in Linux session, use Tab or Up and Down to move focus and Enter to activate a control. Drag the slider or click the track. Left, Right and the mouse wheel adjust volume in five percent steps. Verify that consecutive changes settle at the requested level and the connection label stays visible. Check the separate speaker and microphone mute buttons against the actual audio devices. With two PipeWire outputs, select one and start a new audio stream. Repeat the volume check on an ALSA-only system with a Master mixer.
 
-On a test Wi-Fi adapter managed by NetworkManager, try the radio toggle and Refresh devices. Select a personal Wi-Fi network and enter the password, or leave it blank to try a saved connection. Escape should discard the password. Verify a failed connection leaves the panel usable. Check the connected network name after joining. Enterprise sign-in and hidden networks are outside this panel's scope.
+On a test Wi-Fi adapter managed by NetworkManager, try the radio toggle and reopen the panel to refresh devices. Select a personal Wi-Fi network and enter the password, or leave it blank to try a saved connection. Escape should discard the password. Verify a failed connection leaves the panel usable. Check the connected network name after joining. Enterprise sign-in and hidden networks are outside this panel's scope.
 
 ## Locking and power management
 
-In an installed X11 session, press **Super+L** or select **Lock screen** in Quick Settings. Check that the lock covers native and external applications. Compare the lock screen with login for the signed-in account, allowing for the clock and account selection. Verify the field accepts typing immediately and masks each character. Press Escape to clear it. Submit a wrong password with the arrow, check the error and retry with Enter. Lock again and unlock with the arrow. Verify the same windows remain open. Click either timer in Quick Settings to cycle through the durations and Never. Verify both timers survive a logout. Test idle lock and sleep separately on a disposable disk. Check for the lock screen after waking. On a laptop, verify the battery percentage, charging state and brightness controls against the physical device.
+In an installed X11 session, press **Super+L**. Check that the lock covers native and external applications. Compare the lock screen with login for the signed-in account, allowing for the clock and account selection. Verify the field accepts typing immediately and masks each character. Press Escape to clear it. Submit a wrong password with the arrow, check the error and retry with Enter. Lock again and unlock with the arrow. Verify the same windows remain open. Check the eye toggles on two successive clicks and holding F2 gives a temporary preview. In **Settings → General**, select separate lock and suspend intervals, including Never. Verify both timers survive a logout. Test idle lock and sleep separately on a disposable disk. Check for the lock screen after waking. On a laptop, verify the battery percentage, charging state and brightness controls against the physical device.
 
 ## Workspace checks
 
@@ -78,6 +90,10 @@ sh tests/nested.sh
 ```
 
 On Debian the smoke test uses Xvfb, xauth, Openbox, xdotool, x11-utils, x11-apps, Python 3, FFmpeg and the DejaVu fonts. The harness creates a private X display, starts Senin as the session user, and verifies native client messages and host pixels, including window positions during an active drag. It checks folder creation in Files, PTY input and resizing in Terminal, opening and saving text in Editor, and persistence of Appearance changes. It generates a PNG and an H.264 MP4 to exercise pixels, playback, pause and seeking in Media.
+
+In an installed Senin session, try **Settings → Wallpaper → Choose a picture**. Cancel once, open a corrupt PNG, then choose a valid PNG in Downloads. The first two operations must leave the background unchanged. Remove the original test picture, restart the desktop, check that the wallpaper persists, then select Senin to reset.
+
+For the desktop portal, open a local HTML page in Brave containing `<input type="file">` and `<input type="file" multiple>`. Check that Files opens above Brave, Escape restores browser focus, and a filename containing spaces and a # reaches the page intact. Select two files in the second input and verify the count. Use Ctrl+S twice with the same filename and cancel at the Replace prompt. Check that the first saved copy remains intact.
 
 The desktop tests share a temporary scaled copy of the bundled wallpaper. The Media test opens the original wallpaper JPEG from Files, checks its pixels in Media, then closes it and opens the MP4 from the same directory.
 
@@ -95,9 +111,17 @@ The taskbar test uses an app entry with a custom action, selects it with the key
 
 The Start power test opens the menu from the taskbar, clicks the power button, and confirms logout with Enter.
 
+On the X11 preview, launch and close Settings and Brave separately. Check that the entire window scales with its title and text, and that no desktop frame interrupts the closing animation. Switch focus during the effect, move a window, and verify there is no stale copy. Cancel an unsaved Editor close and verify the window stays open. Repeat with Reduced Motion enabled to check immediate presentation. Compare the taskbar with and without a connected network interface. The offline globe should change to a monitor for Ethernet or radio waves for Wi-Fi. Click the volume and clock areas separately.
+
+In the VM, overlap Brave and Settings, leaving part of each visible. Alternate clicks between their exposed areas. An uncovered patch of the browser page should stay visible throughout each focus change. Open Start over the page and check the page remains visible at its rounded corners. Check that the external title bar has a horizontal line, square and cross. Maximize and restore using the middle button, then minimize and reopen from the taskbar. Check that maximized windows have square corners and restored ones have a single curved edge.
+
 The Editor test clicks the toolbar's Open and Save buttons and closes the window from the top-right control. The X11 drag check pauses Senin while an external window moves and checks that the pixels underneath remain visible without waiting for the next desktop frame. It then moves the external window over the dock, raises the dock above it, and selects Terminal to bring the native desktop forward.
 
-The Terminal test verifies dock retraction when a window moves into its space, edge reveal while Terminal is maximized, and retraction when the pointer leaves. For the VM login check, boot with `quiet splash`, verify the boot logo, reject an incorrect password, and sign in with the preview account. The transition should show the desktop below the moving sign-in surface. Log out to verify that greetd restores the greeter.
+The Terminal test verifies dock retraction when a window moves into its space, edge reveal while Terminal is maximized, and retraction when the pointer leaves. For the VM login check, boot with `quiet splash`, verify the boot logo, reject an incorrect password, and sign in with the preview account. Record sign-in on both VGA and VirtIO GL. Check that the input clears and the sign-in surface stays visible until it slides up over the desktop, without any blank frames. Check Reduced Motion separately for a short fade. Verify that the Xorg PID stays the same through sign-in and changes after logout. Check that the new greeter accepts input.
+
+In windowed QEMU, drag Terminal and an external window beyond the top and left edges of the guest. The pointer should stay at the nearest edge and the window should never jump to the opposite side. Move an external window quickly and check for a duplicate at its previous position. Open and dismiss Start, the calendar and Sound & network above a solid browser page. Only the panel and the page should be visible during each transition. In All apps, scroll one tick and check that the first row changes. Launch an external application and check that the three dots under its icon disappear when its window opens.
+
+Drag Terminal rapidly across a Brave window, then open Start and Sound & network over the browser. Check a recording frame by frame for black rectangles. Click an uncovered part of Brave to raise it. Minimize and restore it from the taskbar and verify that the desktop stays visible behind it.
 
 Use Mesa EGL and Xvfb to exercise the OpenGL ES scene and the automatic software fallback. The expected prefix is checked at each server startup.
 

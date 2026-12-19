@@ -27,6 +27,7 @@ pipewire-audio
 pipewire-bin
 wireplumber
 plymouth
+plymouth-themes
 polkitd
 sudo
 udisks2
@@ -40,6 +41,7 @@ x11-xkb-utils
 xauth
 xdg-user-dirs
 xdg-utils
+xdg-desktop-portal
 xdotool
 xinit
 xkb-data

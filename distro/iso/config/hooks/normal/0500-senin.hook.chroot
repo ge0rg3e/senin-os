@@ -3,11 +3,20 @@ set -euo pipefail
 chmod 755 /etc/grub.d/11_senin
 
 bash /tmp/senin-configure-x11 /
+sh /tmp/senin-display/senin-install-display /
+rm /tmp/senin-display/senin-*
+rmdir /tmp/senin-display
 /tmp/senin-system-identity /
 rm /tmp/senin-configure-x11 /tmp/senin-system-identity
 install -d /etc/skel/{Desktop,Documents,Downloads,Music,Pictures,Videos,Templates,Public}
 ffmpeg -v error -y -i /usr/local/share/senin/wallpaper.png \
     -vf scale=1920:-2 -frames:v 1 -threads 1 -q:v 3 /usr/local/share/senin/wallpaper-session.jpg
+for variant in Lagoon:305 Sunset:135; do
+    ffmpeg -v error -y -i /usr/local/share/senin/wallpaper-session.jpg \
+        -vf "hue=h=${variant#*:}" -frames:v 1 -threads 1 -q:v 3 \
+        "/usr/local/share/senin/wallpapers/${variant%:*}.jpg"
+done
 plymouth-set-default-theme senin
+printf 'ShowDelay=0\n' >> /etc/plymouth/plymouthd.conf
 systemctl --root=/ set-default graphical.target
 systemctl --root=/ enable greetd.service NetworkManager.service

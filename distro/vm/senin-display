@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+# Invoked by systemd with a root-owned runtime directory and a private umask.
+cd /run/senin-display
+cookie=$(/usr/bin/mcookie)
+test -n "$cookie"
+printf 'add :0 . %s\n' "$cookie" | /usr/bin/xauth -q -f server
+test -s server
+# Only the preview attaches this output channel. No session data is sent.
+port=/dev/virtio-ports/org.senin.boot
+if [ -c "$port" ]; then
+    chown _greetd "$port"
+    chmod 0200 "$port"
+    printf 'display\n' > "$port" || true
+fi
