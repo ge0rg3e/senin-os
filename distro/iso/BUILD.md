@@ -4,7 +4,7 @@ This guide builds `senin-amd64.iso` and its `SHA256SUMS` manifest from a Senin s
 
 ## 1. Prepare the builder
 
-Use **Debian 13 (trixie) amd64** with internet access and an account that can run `sudo`. If your host runs Windows or another OS, run the commands inside a Debian 13 amd64 VM and keep the checkout on the VM's Linux filesystem. Allow at least 12 GiB of free disk space for the build. The temporary filesystem under `/var/tmp` needs most of that space. Allow additional room for the Cargo target directory and the finished ISO if they are on a separate filesystem.
+Use **Debian 13 (trixie) amd64** with internet access and an account that can run `sudo`. Allow at least 12 GiB of free disk space for the build. The temporary filesystem under `/var/tmp` needs most of that space. Allow additional room for the Cargo target directory and the finished ISO if they are on a separate filesystem.
 
 Run the following checks in the builder. Expect `trixie` and `amd64` before the disk-space report.
 
@@ -87,7 +87,7 @@ A successful build produces these two files in the chosen output directory.
 (cd dist/iso && sha256sum -c SHA256SUMS)
 ```
 
-Expect `senin-amd64.iso: OK`. Copy the ISO and manifest together when moving or sharing them, then verify the copied ISO at its destination. On Windows, run `Get-FileHash .\senin-amd64.iso -Algorithm SHA256` in PowerShell and compare the result with `SHA256SUMS`. Debian packages come from the mirrors at build time, so two builds of the same Senin commit can produce different checksums.
+Expect `senin-amd64.iso: OK`. Copy the ISO and manifest together when moving or sharing them, then verify the copied ISO at its destination. Debian packages come from the mirrors at build time, so two builds of the same Senin commit can produce different checksums.
 
 To inspect the boot entries without starting a VM, run the following. Expect a BIOS entry and a UEFI entry in the El Torito report.
 
@@ -204,8 +204,8 @@ qemu-img create -f qcow2 dist/senin-install.qcow2 24G &&
         -cdrom dist/iso/senin-amd64.iso
 ```
 
-1. Select **Try Senin OS (live)**. Verify the welcome window opens once without a login prompt. Close it with **×**. In Terminal, check that `whoami` prints `senin`, `sudo -n passwd -S senin` reports a locked password (`L`), and `sudo -n true` succeeds. Double-click **Install Senin OS**, choose **Continue**, and check that language selection appears inside the Senin window without a password prompt or a separate Debian window.
-2. Continue in Senin Installer with networking disconnected. Create a test account, verify the disk name and proposed changes, then confirm the write with the pointer. Decline the network mirror. Check that the progress and completion screens appear in Senin. Shut down the live session.
+1. Select **Try Senin OS (live)**. Check that the desktop opens without the Senin Installer window. In Terminal, check that `whoami` prints `senin`, `sudo -n passwd -S senin` reports a locked password (`L`), and `sudo -n true` succeeds. Start **Install Senin OS (Debian Installer)** from the application menu and verify that Debian's language selector appears.
+2. Restart the VM from the ISO and select **Install Senin OS (Debian Installer)**. Check that Debian's language selector opens directly. For an offline test, disconnect networking, create a test account, verify the empty virtual disk and proposed changes, then confirm the write. Decline the network mirror and check that installation completes.
 3. Boot from the virtual disk without the ISO and sign in with that account. Run `cat /etc/os-release` and check for `PRETTY_NAME="Senin OS"`.
 
 ```bash

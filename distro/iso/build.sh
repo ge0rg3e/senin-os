@@ -12,7 +12,7 @@ binary_dir=$(realpath "$1")
 output=$(realpath -m "$2")
 iso_dir=$(realpath "$(dirname "$0")")
 repo=$(realpath "$iso_dir/../..")
-applications=(senin-compositor senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-software senin-update senin-installer)
+applications=(senin-compositor senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-software senin-update)
 for app in "${applications[@]}"; do
     if [[ ! -x "$binary_dir/$app" ]] || ! readelf -h "$binary_dir/$app" | grep -q 'X86-64'; then
         echo "Expected a Linux amd64 executable at $binary_dir/$app" >&2
@@ -71,12 +71,12 @@ lb config \
 # List the live packages for removal after Debian Installer copies the system.
 mv config/package-lists/live.list.chroot config/package-lists/live.list.chroot_live
 cp -a --no-preserve=mode,ownership "$iso_dir/config/." config/
-# Keep the launcher outside the installed root filesystem.
+# Use stock Debian Installer until the Senin frontend is enabled again.
+# Keep preseed.cfg, but leave the GTK overrides out of the installer initrd.
+mv config/includes.installer/usr "$work/disabled-installer-overrides"
 live=config/includes.binary/senin
-install -Dm755 -s "$binary_dir/senin-installer" "$live/senin-installer"
-install -m644 "$iso_dir/installer/live/"* "$live/"
-install -m644 /usr/lib/cdebconf/frontend/passthrough.so "$live/"
-rsvg-convert -w 96 -h 96 "$repo/icons/senin-installer.svg" > "$live/installer.png"
+install -Dm644 "$iso_dir/installer/live/prepare-debian" "$live/prepare"
+install -m644 "$iso_dir/installer/live/installer.desktop" "$live/"
 root=$work/config/includes.chroot
 # The installer copies these directory modes to the target. APT verifies
 # the mirror as an unprivileged user before the first boot.
@@ -101,7 +101,6 @@ install -Dm 755 "$repo/distro/vm/senin-configure-x11" "$root/tmp/senin-configure
 install -Dm 755 "$repo/distro/common/senin-system-identity" "$root/tmp/senin-system-identity"
 chmod 755 config/hooks/normal/*.hook.chroot
 
-bash "$iso_dir/installer/stage.sh" config/includes.installer
 rsvg-convert --page-width=800 --page-height=600 --width=286 --left=76 --top=153 \
     --background-color='#181b20' "$repo/.github/logo.svg" \
     > config/bootloaders/grub-pc/splash.png

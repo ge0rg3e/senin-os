@@ -1,0 +1,8 @@
+#!/bin/sh
+# Only change the live overlay. The compositor reserves the package's
+# original desktop filename for its native installer.
+set -eu
+test -x /usr/sbin/debian-installer-launcher
+cd /usr/share/applications
+install -m644 /run/live/medium/senin/installer.desktop senin-debian.desktop
+rm -f debian-installer-launcher.desktop
