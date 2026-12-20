@@ -82,6 +82,10 @@ fn signed_release_and_rollback() -> Result<()> {
         fs::copy(assets.join(name), path)?;
         Ok(())
     };
+    let candidate = release(&base, &work, "1.9.0", fetch)?.unwrap();
+    assert_eq!(candidate.0, "1.10.0");
+    assert!(release(&base, &work, "1.10.0", fetch)?.is_none());
+    assert!(release(&base, &work, "2.0.0+local.1", fetch)?.is_none());
     update(&base, &work, "check", fetch)?;
     assert!(!work.join(PACKAGE).exists());
     for bad in ["desktop.sig", PACKAGE] {

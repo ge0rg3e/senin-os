@@ -8,6 +8,7 @@ publish = false
 drm-backend = ["dep:drm", "dep:input", "dep:libseat", "dep:signal-hook", "dep:xkbcommon"]
 
 [dependencies]
+senin-update = { path = "../senin-update" }
 senin-display = { path = "../senin-display" }
 senin-files = { path = "../senin-files" }
 senin-ui = { path = "../senin-ui" }

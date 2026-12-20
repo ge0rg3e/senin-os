@@ -1,6 +1,7 @@
 mod apt;
 mod assets;
 mod catalog;
+mod desktop;
 mod photo;
 #[cfg(test)]
 mod tests;
@@ -8,6 +9,7 @@ mod view;
 
 use apt::Task;
 use catalog::{Package, PAGES};
+use desktop::{Desktop, Status};
 use senin_display::{Configure, Event, Key, NamedKey as K, Settings};
 use senin_ui::{Area, Fonts, WindowControls};
 use std::{io, os::unix::net::UnixStream, sync::mpsc, thread};
@@ -26,6 +28,9 @@ enum Hit {
     Zoom,
     Step(i32),
     Refresh,
+    CheckDesktop,
+    UpdateDesktop,
+    RollbackDesktop,
     Confirm,
     Cancel,
 }
@@ -55,6 +60,7 @@ struct App {
     refreshing: bool,
     error: Option<String>,
     packages: Vec<Package>,
+    desktop: Desktop,
 }
 
 impl App {
@@ -156,7 +162,25 @@ impl App {
                     self.confirm = Some(Task::Remove(p.id.clone()));
                 }
             }
+            Hit::CheckDesktop => {
+                if self.desktop.can_check() {
+                    self.desktop.status = Status::Idle;
+                }
+            }
+            Hit::UpdateDesktop => {
+                if !self.busy && matches!(self.desktop.status, Status::Available(_)) {
+                    self.confirm = Some(Task::UpdateDesktop);
+                }
+            }
+            Hit::RollbackDesktop => {
+                if !self.busy && self.desktop.can_check() && self.desktop.previous.is_some() {
+                    self.confirm = Some(Task::RollbackDesktop);
+                }
+            }
             Hit::Refresh => {
+                if self.page == 2 && self.confirm.is_none() && self.desktop.can_check() {
+                    self.desktop.status = Status::Idle;
+                }
                 if !self.busy {
                     self.busy = true;
                     self.refreshing = true;
@@ -181,6 +205,9 @@ impl App {
                 if let Some(task) = self.confirm.take() {
                     self.busy = true;
                     self.error = None;
+                    if task.is_desktop() {
+                        self.desktop.status = Status::Applying;
+                    }
                     self.request = Some(task);
                 }
             }
@@ -305,8 +332,11 @@ impl App {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|s| s == "--apt") {
-        return Ok(apt::interactive(&args[1..])?);
+    if args
+        .first()
+        .is_some_and(|s| s == "--apt" || s == "--desktop")
+    {
+        return Ok(apt::interactive(&args)?);
     }
     let mut stream = UnixStream::connect(
         std::env::var_os(senin_display::DISPLAY_ENV).ok_or("Start Software from Senin")?,
@@ -320,6 +350,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Icons(assets::Icons),
         Photos(String, Vec<photo::Photo>),
         Loaded(io::Result<Vec<Package>>),
+        Desktop(Desktop),
     }
     let (tx, rx) = mpsc::sync_channel(64);
     let input = tx.clone();
@@ -354,6 +385,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let mut selected = None;
+    let checks = tx.clone();
     let (submit, work) = mpsc::channel::<Task>();
     thread::spawn(move || {
         let mut result = catalog::load();
@@ -363,6 +395,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let mut app = App::new();
+    if args == ["--updates"] {
+        app.activate(Hit::Page(2));
+    }
     'events: while let Ok(first) = rx.recv() {
         let mut dirty = false;
         for message in std::iter::once(first).chain(rx.try_iter()).take(32) {
@@ -380,7 +415,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         dirty = true;
                     }
                 }
+                Message::Desktop(desktop) => {
+                    app.desktop = desktop;
+                    dirty = true;
+                }
                 Message::Loaded(result) => {
+                    if app.desktop.status == Status::Applying {
+                        app.desktop.finish(senin_update::current());
+                    }
                     app.reload(result);
                     dirty = true;
                     break;
@@ -393,6 +435,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if dirty && app.pressed.is_none() {
                 break;
             }
+        }
+        if app.page == 2 && app.desktop.status == Status::Idle {
+            app.desktop.status = Status::Checking;
+            let tx = checks.clone();
+            thread::spawn(move || {
+                let _ = tx.send(Message::Desktop(Desktop::check()));
+            });
         }
         let detail = app
             .detail

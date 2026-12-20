@@ -225,6 +225,7 @@ pub(crate) enum Action {
     Tray(u64),
     Quick(quick::Change),
     App(App),
+    DesktopUpdates,
     External(std::path::PathBuf),
     DockApp(App),
     Window(TaskId),
@@ -1450,7 +1451,7 @@ impl Shell {
         if pressed && self.center_press(size, point) {
             self.captures_button = true;
             self.pressed = None;
-            let action = self.center.activated.take().map(Action::App);
+            let action = self.center.activated.take();
             if action.is_some() {
                 self.close_panels();
             }

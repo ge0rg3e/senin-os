@@ -4,14 +4,21 @@ use std::{io, process::Command};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Task {
     Refresh,
+    UpdateDesktop,
+    RollbackDesktop,
     Install(String),
     Upgrade(Vec<String>),
     Remove(String),
 }
 impl Task {
+    pub fn is_desktop(&self) -> bool {
+        matches!(self, Self::UpdateDesktop | Self::RollbackDesktop)
+    }
     pub fn title(&self) -> String {
         match self {
             Self::Refresh => "Refresh package lists?".into(),
+            Self::UpdateDesktop => "Install the latest Senin desktop?".into(),
+            Self::RollbackDesktop => "Restore the previous Senin desktop?".into(),
             Self::Install(id) => format!("Install {id}?"),
             Self::Upgrade(ids) if ids.len() == 1 => format!("Update {}?", ids[0]),
             Self::Upgrade(ids) => format!("Update {} packages?", ids.len()),
@@ -21,6 +28,8 @@ impl Task {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Refresh => "Refresh",
+            Self::UpdateDesktop => "Update",
+            Self::RollbackDesktop => "Roll back",
             Self::Install(_) => "Install",
             Self::Upgrade(_) => "Update",
             Self::Remove(_) => "Remove",
@@ -28,7 +37,7 @@ impl Task {
     }
     fn ids(&self) -> &[String] {
         match self {
-            Self::Refresh => &[],
+            Self::Refresh | Self::UpdateDesktop | Self::RollbackDesktop => &[],
             Self::Upgrade(ids) => ids,
             Self::Install(id) | Self::Remove(id) => std::slice::from_ref(id),
         }
@@ -48,7 +57,9 @@ impl Task {
     }
     fn options(&self) -> &'static [&'static str] {
         match self {
-            Self::Refresh => unreachable!("Refresh uses the system service"),
+            Self::Refresh | Self::UpdateDesktop | Self::RollbackDesktop => {
+                unreachable!("Not an APT operation")
+            }
             Self::Install(_) => &["--no-install-recommends", "--no-remove", "install"],
             Self::Upgrade(_) => &["--only-upgrade", "--no-remove", "install"],
             Self::Remove(_) => &["remove"],
@@ -71,7 +82,11 @@ impl Task {
         let exit = Command::new(software.with_file_name("senin-terminal"))
             .arg("--exec")
             .arg(software)
-            .arg("--apt")
+            .arg(if self.is_desktop() {
+                "--desktop"
+            } else {
+                "--apt"
+            })
             .arg(self.label())
             .args(self.ids())
             .status()?;
@@ -81,6 +96,23 @@ impl Task {
         Ok(())
     }
     fn run(&self) -> io::Result<()> {
+        if self.is_desktop() {
+            let action = if self == &Self::UpdateDesktop {
+                "install"
+            } else {
+                "rollback"
+            };
+            let exit = Command::new("/usr/bin/sudo")
+                .args(["--", "/usr/local/bin/senin-update", action])
+                .status()?;
+            return if exit.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(
+                    "Desktop change failed. Check the messages above.",
+                ))
+            };
+        }
         if let Self::Remove(id) = self {
             let plan = Command::new("/usr/bin/apt-get")
                 .env("LC_ALL", "C")
@@ -116,7 +148,12 @@ fn single_removal(plan: &str, id: &str) -> bool {
 }
 /// Run as the session user on Terminal's PTY. Only sudo reads credentials.
 pub fn interactive(args: &[String]) -> io::Result<()> {
-    let task = Task::parse(args)?;
+    let task = match args {
+        [op, label] if op == "--desktop" && label == "Update" => Task::UpdateDesktop,
+        [op, label] if op == "--desktop" && label == "Roll back" => Task::RollbackDesktop,
+        [op, args @ ..] if op == "--apt" => Task::parse(args)?,
+        _ => return Err(io::Error::other("Unknown software action")),
+    };
     println!("Senin Software · {} {}", task.label(), task.ids().join(" "));
     if let Err(e) = task.run() {
         eprintln!("{e}");

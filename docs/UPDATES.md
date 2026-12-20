@@ -1,6 +1,16 @@
 # Desktop updates
 
-On a Senin amd64 installation with the updater and release public key, run:
+Open **Software → Updates** to check for a new Senin Desktop. Choose **Update**
+on the desktop card, confirm, then authorize the change in Terminal. Save your
+work and sign out and back in. **Roll back** switches to the previous desktop
+without a network connection. **Update listed** applies only to APT packages.
+
+In a normal installed session the compositor checks 45 seconds after sign-in,
+then every six hours. It retries failed checks after 30 minutes. Clicking an
+update notification opens the Updates page. Quiet mode suppresses banners.
+The greeter, safe mode and live sessions skip automatic checks.
+
+To check and install from a terminal, run
 
 ```sh
 senin-update check
@@ -11,10 +21,10 @@ Save work and sign out and back in. To return to the previous desktop, run
 `sudo senin-update rollback` from Terminal or a text console and sign in again.
 Rollback works offline. Debian system packages use APT.
 
-The updater checks the latest public release of `ge0rg3e/senin-os` on demand.
+The updater uses the latest public release of `ge0rg3e/senin-os`.
 It verifies the Ed25519 signature on `desktop.txt`, compares numeric versions,
 and verifies the SHA-256 digest of `senin-desktop-amd64.tar.gz` before extraction.
-The compositor, five native apps and updater live together under
+The compositor, seven native apps and updater live together under
 `/usr/local/lib/senin/X.Y.Z`. Launchers follow the atomically replaced
 `current` symlink. Old versions stay on disk for running sessions and rollback.
 
@@ -35,7 +45,7 @@ senin-update local
 ```
 
 This builds the working tree including uncommitted edits as your user. After
-compilation, sudo authorizes installation of the compositor and five apps
+compilation, sudo authorizes installation of the compositor and seven apps
 for all users. The installed updater stays available for recovery. Local
 builds work without a public key or GitHub release. Only install trusted code,
 since the compositor also runs the sign-in screen.
@@ -108,17 +118,36 @@ openssl pkey -in private.pem -pubout -out public.pem
 
 In the repository's Actions settings, set secret `SENIN_UPDATE_PRIVATE_KEY`
 to the entire private PEM and variable `SENIN_UPDATE_PUBLIC_KEY` to the public
-PEM. Keep the same key pair across releases. Publish a GitHub Release tagged
-`vX.Y.Z` with increasing numbers and no leading zeros. Mark it latest for
-stable users. The ISO workflow embeds the version and public key, tests the
-updater and uploads the desktop archive, manifest, signature, ISO and ISO checksum.
-Wait for the uploads to finish before checking for updates.
+PEM. The same public key belongs in `distro/common/senin-update-public.pem`.
+Keep the private key outside the repository. Keep the same pair across
+releases so existing installations can authenticate updates.
 
-Local image builds default to version `0.0.0`. Pass
-`sudo env SENIN_UPDATE_PUBLIC_KEY="$(cat public.pem)" SENIN_VERSION=0.1.0 bash distro/iso/build.sh target/release dist/iso`
-with the matching version and trusted public key to enable updates. The VM
-builder accepts the same environment variables. Images built without the key
-require a trusted copy at `/usr/local/lib/senin/public.pem`.
+Publish a GitHub Release tagged `vX.Y.Z` from the tested commit. Use increasing
+numeric versions without leading zeros. Mark the stable release as latest.
+The [desktop workflow](../.github/workflows/desktop.yml) builds and tests the
+amd64 desktop on Debian 13, signs the manifest, and attaches
+`senin-desktop-amd64.tar.gz`, `desktop.txt` and `desktop.sig` to the release.
+Wait for all three files before checking for updates. A manual run builds
+an unsigned test artifact at version `0.0.0` and skips publication.
+
+[Build installation media locally](../distro/iso/BUILD.md). New images include
+the repository's public key by default. Local builds default to version
+`0.0.0`. Set `SENIN_VERSION` when packaging a specific release, for example
+`sudo env SENIN_VERSION=1.0.0 bash distro/iso/build.sh target/release dist/iso`.
+
+## Existing installations without a signing key
+
+For an older installation that already has `senin-update` but lacks
+`/usr/local/lib/senin/public.pem`, install the trusted public key once from
+a verified Senin checkout. After the first signed release is available, run
+
+```sh
+sudo install -Dm644 distro/common/senin-update-public.pem /usr/local/lib/senin/public.pem
+senin-update check
+sudo senin-update install
+```
+
+Sign out and back in to use the new desktop and its graphical update controls.
 
 ## Existing installations with standalone binaries
 

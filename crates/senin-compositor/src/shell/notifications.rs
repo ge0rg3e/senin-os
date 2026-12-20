@@ -24,7 +24,7 @@ pub(super) struct Center {
     history: VecDeque<Notice>,
     banner: Option<Instant>,
     pub(super) open: bool,
-    pub(super) activated: Option<super::App>,
+    pub(super) activated: Option<super::Action>,
     hovered: Option<usize>,
     month: i32,
     selected: Option<i32>,
@@ -50,6 +50,41 @@ pub(super) const MONTHS: [&str; 12] = [
     "December",
 ];
 
+// D-Bus allocates nonzero IDs. Reserve zero for the desktop update notice.
+const DESKTOP_UPDATE: u32 = 0;
+
+fn watch_updates(tx: mpsc::SyncSender<Message>) {
+    let mut last = None;
+    std::thread::sleep(Duration::from_secs(45));
+    loop {
+        let delay = match senin_update::check() {
+            Ok(available) => {
+                if available != last {
+                    let message = match &available {
+                        Some(version) => Message::New(
+                            DESKTOP_UPDATE,
+                            "Software".into(),
+                            format!("Senin Desktop {version} available"),
+                            "Open Software to review the update.".into(),
+                        ),
+                        None => Message::Close(DESKTOP_UPDATE),
+                    };
+                    if tx.send(message).is_err() {
+                        return;
+                    }
+                    last = available;
+                }
+                6 * 60 * 60
+            }
+            Err(error) => {
+                tracing::debug!(%error, "Could not check for desktop updates");
+                30 * 60
+            }
+        };
+        std::thread::sleep(Duration::from_secs(delay));
+    }
+}
+
 impl Center {
     pub(super) fn spoken_control(&self) -> Option<String> {
         self.open.then(|| {
@@ -62,6 +97,14 @@ impl Center {
 
     pub(super) fn new(session: bool) -> Self {
         let (tx, inbox) = mpsc::sync_channel(32);
+        if session
+            && std::env::var_os("SENIN_SAFE_MODE").is_none()
+            && senin_update::configured()
+            && !senin_update::live_session()
+        {
+            let updates = tx.clone();
+            std::thread::spawn(move || watch_updates(updates));
+        }
         if session || std::env::var_os("SENIN_TEST_NOTIFICATIONS").is_some() {
             std::thread::spawn(move || {
                 if let Err(error) = bus::listen(tx) {
@@ -267,7 +310,17 @@ impl Shell {
         };
         let local = point - bounds.loc.to_f64();
         if !self.center.open {
-            self.toggle_center();
+            if self
+                .center
+                .history
+                .front()
+                .is_some_and(|n| n.id == DESKTOP_UPDATE)
+            {
+                self.center.banner = None;
+                self.center.activated = Some(super::Action::DesktopUpdates);
+            } else {
+                self.toggle_center();
+            }
         } else {
             let w = f64::from(bounds.size.w);
             let y = local.y - f64::from(bounds.size.h - CAL);
@@ -285,11 +338,18 @@ impl Shell {
                         .offset
                         .min(self.center.history.len().saturating_sub(1));
                 } else {
-                    let app = &self.center.history[i].app;
-                    self.center.activated = super::App::ALL.into_iter().find(|a| {
-                        app.eq_ignore_ascii_case(a.name())
-                            || app.eq_ignore_ascii_case(a.executable())
-                    });
+                    let notice = &self.center.history[i];
+                    self.center.activated = if notice.id == DESKTOP_UPDATE {
+                        Some(super::Action::DesktopUpdates)
+                    } else {
+                        super::App::ALL
+                            .into_iter()
+                            .find(|a| {
+                                notice.app.eq_ignore_ascii_case(a.name())
+                                    || notice.app.eq_ignore_ascii_case(a.executable())
+                            })
+                            .map(super::Action::App)
+                    };
                 }
                 self.center.image = None;
             } else if Center::calendar_height(size) > 0 && y >= 0. {
@@ -616,6 +676,29 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_notice_replaces_old_version_and_respects_quiet_mode() {
+        let mut center = Center::new(false);
+        let (tx, inbox) = mpsc::sync_channel(3);
+        center.inbox = inbox;
+        for version in ["1.0.0", "1.1.0"] {
+            tx.send(Message::New(
+                DESKTOP_UPDATE,
+                "Software".into(),
+                version.into(),
+                String::new(),
+            ))
+            .unwrap();
+            assert!(center.poll(true));
+            assert!(center.banner.is_none());
+            assert_eq!(center.history.len(), 1);
+            assert_eq!(center.history[0].title, version);
+        }
+        tx.send(Message::Close(DESKTOP_UPDATE)).unwrap();
+        assert!(center.poll(false));
+        assert!(center.history.is_empty());
+    }
+
     #[test]
     fn month_boundaries() {
         let dec = Month::new(2026, 12, 0);

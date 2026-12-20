@@ -1,4 +1,5 @@
 use super::catalog::bytes;
+use super::desktop::Status;
 use super::{catalog::Icon, App, Hit, Package, PAGES};
 use senin_display::{Configure, Setting};
 use senin_ui::{
@@ -198,7 +199,8 @@ fn sidebar(c: &mut Canvas, app: &mut App, side: f32, h: f32) {
             false,
         );
         if i == 2 {
-            let count = app.packages.iter().filter(|p| p.pending).count();
+            let count = app.packages.iter().filter(|p| p.pending).count()
+                + usize::from(matches!(app.desktop.status, Status::Available(_)));
             if count > 0 {
                 c.text(
                     A::new(side - 48., a.y, 36., a.h),
@@ -212,9 +214,82 @@ fn sidebar(c: &mut Canvas, app: &mut App, side: f32, h: f32) {
         }
     }
 }
+fn desktop_update(c: &mut Canvas, app: &mut App, x: f32, y: f32, w: f32) -> f32 {
+    let available = matches!(app.desktop.status, Status::Available(_));
+    let rollback = app.desktop.previous.is_some() && app.desktop.can_check();
+    let check = app.desktop.can_check()
+        && !matches!(app.desktop.status, Status::Unavailable | Status::Live);
+    let controls = !app.busy && (check || rollback);
+    let stacked = w < if rollback { 492. } else { 392. };
+    let h = if stacked && controls { 112. } else { 74. };
+    let card = A::new(x, y, w, h);
+    c.fill(card, 14., SIDE);
+    c.outline_alpha(
+        card,
+        14.,
+        if available { TEAL } else { TEXT },
+        if available { 95 } else { 22 },
+    );
+    c.fill_alpha(A::new(x + 13., y + 18., 38., 38.), 11., TEAL, 24);
+    c.icon(x + 32., y + 37., 20., "updates", TEAL);
+    let mut right = x + w - 12.;
+    let by = y + h - if stacked { 44. } else { 54. };
+    if controls {
+        if check {
+            let (hit, label) = if available {
+                (Hit::UpdateDesktop, "Update")
+            } else if matches!(app.desktop.status, Status::Failed | Status::MissingKey) {
+                (Hit::CheckDesktop, "Retry")
+            } else {
+                (Hit::CheckDesktop, "Check")
+            };
+            right -= 84.;
+            button(c, app, hit, A::new(right, by, 84., 34.), label, true);
+            right -= 8.;
+        }
+        if rollback {
+            right -= 88.;
+            button(
+                c,
+                app,
+                Hit::RollbackDesktop,
+                A::new(right, by, 88., 34.),
+                "Roll back",
+                false,
+            );
+            right -= 8.;
+        }
+    }
+    let label_width = if stacked { w - 74. } else { right - x - 62. };
+    let title = match &app.desktop.version {
+        Some(version) => format!("Senin Desktop · {version}"),
+        None => "Senin Desktop".into(),
+    };
+    c.text(
+        A::new(x + 62., y + 14., label_width, 21.),
+        &title,
+        13.5,
+        TEXT,
+        true,
+        false,
+    );
+    c.text(
+        A::new(x + 62., y + 37., label_width, 21.),
+        &app.desktop.description(),
+        12.,
+        if available { TEAL } else { MUTED },
+        false,
+        false,
+    );
+    y + h + 26.
+}
+
 fn list(c: &mut Canvas, app: &mut App, x: f32, w: f32, offset: f32) -> f32 {
     let ids = app.filtered();
     let mut y = HEADER_HEIGHT + offset + 20. - app.scroll as f32;
+    if app.page == 2 && app.query.is_empty() {
+        y = desktop_update(c, app, x, y - 8., w);
+    }
     if app.packages.is_empty() && app.busy {
         // Match the catalogue geometry without presenting fake interactive rows.
         c.fill_alpha(A::new(x, y - 6., w.min(108.), 12.), 5., TEXT, 24);
@@ -271,11 +346,7 @@ fn list(c: &mut Canvas, app: &mut App, x: f32, w: f32, offset: f32) -> f32 {
             app,
             Hit::All,
             A::new(x + w - 106., y - 15., 106., 34.),
-            if app.query.is_empty() {
-                "Update all"
-            } else {
-                "Update listed"
-            },
+            "Update listed",
             true,
         );
         y += 41.;
@@ -529,7 +600,11 @@ fn overlay(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         );
         c.text(
             A::new(a.x + 18., a.y + 45., width - 36., 28.),
-            "Review and authorize in Terminal.",
+            if task.is_desktop() {
+                "Authorize in Terminal, then sign out and back in."
+            } else {
+                "Review and authorize in Terminal."
+            },
             12.5,
             MUTED,
             false,

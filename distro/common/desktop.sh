@@ -21,5 +21,9 @@ done
 ln -s "$version" "$base/current"
 if [[ -n ${SENIN_UPDATE_PUBLIC_KEY:-} ]]; then
     printf '%s\n' "$SENIN_UPDATE_PUBLIC_KEY" > "$base/public.pem"
+elif [[ -f $(dirname "$0")/senin-update-public.pem ]]; then
+    install -m644 "$(dirname "$0")/senin-update-public.pem" "$base/public.pem"
+fi
+if [[ -f "$base/public.pem" ]]; then
     openssl pkey -pubin -in "$base/public.pem" -noout
 fi

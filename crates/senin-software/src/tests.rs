@@ -158,3 +158,62 @@ fn live_catalog() {
         .iter()
         .any(|p| p.id == "openbox" && p.installed.is_some() && !p.removable()));
 }
+
+#[test]
+fn desktop_actions_are_separate_and_require_confirmation() {
+    let mut app = example();
+    app.activate(Hit::Page(2));
+    app.desktop.version = Some("1.0.0".into());
+    app.desktop.status = Status::MissingKey;
+    app.activate(Hit::UpdateDesktop);
+    app.activate(Hit::RollbackDesktop);
+    assert!(app.confirm.is_none());
+    app.desktop.status = Status::Available("1.1.0".into());
+    app.activate(Hit::All);
+    assert!(matches!(app.confirm, Some(Task::Upgrade(_))));
+    app.activate(Hit::Cancel);
+    app.activate(Hit::UpdateDesktop);
+    assert_eq!(app.confirm, Some(Task::UpdateDesktop));
+    assert!(app.request.is_none());
+    app.activate(Hit::Confirm);
+    assert_eq!(app.request.take(), Some(Task::UpdateDesktop));
+    assert_eq!(app.desktop.status, Status::Applying);
+    app.desktop.finish(Some("1.0.0".into()));
+    assert_eq!(app.desktop.status, Status::Idle);
+    app.reload(Ok(vec![]));
+    app.desktop.previous = Some("0.9.0".into());
+    app.desktop.status = Status::Failed;
+    app.activate(Hit::RollbackDesktop);
+    assert_eq!(app.confirm, Some(Task::RollbackDesktop));
+    app.activate(Hit::Confirm);
+    app.desktop.finish(Some("0.9.0".into()));
+    assert_eq!(app.desktop.status, Status::SignOut);
+}
+
+#[test]
+fn desktop_card_is_available_without_apt_results() {
+    let mut app = example();
+    app.activate(Hit::Page(2));
+    app.packages.clear();
+    app.desktop.version = Some("1.0.0".into());
+    app.desktop.previous = Some("0.9.0".into());
+    app.desktop.status = Status::Available("1.1.0".into());
+    let fonts = Fonts::load().unwrap();
+    for width in [376, 746] {
+        let cfg = Configure {
+            serial: 1,
+            width,
+            height: 440,
+        };
+        view::draw(&mut app, cfg, &fonts).unwrap();
+        for hit in [Hit::UpdateDesktop, Hit::RollbackDesktop] {
+            let (area, _) = app.hits.iter().find(|(_, h)| *h == hit).unwrap();
+            assert!(area.x >= 0. && area.x + area.w <= width as f32);
+        }
+    }
+    app.activate(Hit::CheckDesktop);
+    assert_eq!(app.desktop.status, Status::Idle);
+    app.desktop.status = Status::Checking;
+    app.activate(Hit::CheckDesktop);
+    assert_eq!(app.desktop.status, Status::Checking);
+}

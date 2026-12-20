@@ -880,6 +880,7 @@ impl Desktop {
     fn apply(&mut self, action: Action) {
         if (self.external_dock_blocked() || self.external_active())
             && match &action {
+                Action::DesktopUpdates => true,
                 Action::App(app) | Action::DockApp(app) => *app != App::Browser,
                 Action::Window(TaskId::Native(_)) | Action::ToggleWindow(TaskId::Native(_)) => true,
                 _ => false,
@@ -901,6 +902,9 @@ impl Desktop {
                 } else {
                     app.launch(self.socket.as_os_str(), None);
                 }
+            }
+            Action::DesktopUpdates => {
+                App::Software.launch_with(self.socket.as_os_str(), ["--updates"])
             }
             Action::App(app) => app.launch(self.socket.as_os_str(), None),
             Action::OpenPath(app, path) => app.launch(self.socket.as_os_str(), Some(&path)),
