@@ -11,10 +11,13 @@ const REPEAT_INTERVAL: Duration = Duration::from_millis(34);
 pub(super) enum Action {
     Key(Key, Modifiers),
     SwitchVt(i32),
+    ToggleStart,
+    Capture(crate::state::capture::Shortcut),
 }
 
 pub(super) struct Keyboard {
     keymap: xkb::Keymap,
+    pub(super) super_tap: crate::super_tap::SuperTap,
     state: xkb::State,
     repeat: Option<(xkb::Keycode, Instant)>,
 }
@@ -37,6 +40,7 @@ impl Keyboard {
             keymap,
             state,
             repeat: None,
+            super_tap: Default::default(),
         })
     }
 
@@ -48,11 +52,19 @@ impl Keyboard {
             if self.repeat.is_some_and(|(key, _)| code == key) {
                 self.repeat = None;
             }
-            return None;
+            return self
+                .super_tap
+                .release(code.raw())
+                .then_some(Action::ToggleStart);
         }
         self.state.update_key(code, xkb::KeyDirection::Down);
         let modifiers = self.modifiers();
         let symbol = self.state.key_get_one_sym(code);
+        self.super_tap.press(code.raw(), symbol.raw());
+        if let Some(action) = crate::state::capture::shortcut(symbol.raw(), modifiers) {
+            self.repeat = None;
+            return Some(Action::Capture(action));
+        }
         let vt = match symbol.raw() {
             sym @ 0x1008fe01..=0x1008fe0c => Some(sym - 0x1008fe00),
             sym @ 0xffbe..=0xffc9 if modifiers.ctrl && modifiers.alt => Some(sym - 0xffbd),
@@ -63,9 +75,7 @@ impl Keyboard {
             return Some(Action::SwitchVt(vt as i32));
         }
         let key = Self::decode(symbol)?;
-        self.repeat = self
-            .keymap
-            .key_repeats(code)
+        self.repeat = (!modifiers.logo && self.keymap.key_repeats(code))
             .then(|| (code, Instant::now() + REPEAT_DELAY));
         Some(Action::Key(key, modifiers))
     }
@@ -114,6 +124,30 @@ impl Keyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn either_windows_key_toggles_start_on_release() {
+        let mut keyboard = Keyboard::new().unwrap();
+        for code in [125, 126] {
+            assert!(keyboard.key(code, true).is_none());
+            assert!(matches!(
+                keyboard.key(code, false),
+                Some(Action::ToggleStart)
+            ));
+        }
+    }
+
+    #[test]
+    fn super_v_does_not_repeat_or_open_start() {
+        let mut keyboard = Keyboard::new().unwrap();
+        keyboard.key(125, true);
+        assert!(
+            matches!(keyboard.key(47,true),Some(Action::Key(Key::Text('v'),mods)) if mods.logo)
+        );
+        assert!(keyboard.repeat.is_none());
+        assert!(keyboard.key(47, false).is_none());
+        assert!(keyboard.key(125, false).is_none());
+    }
 
     #[test]
     fn control_alt_function_key_requests_a_vt_switch() {

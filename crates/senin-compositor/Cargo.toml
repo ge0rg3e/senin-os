@@ -11,8 +11,9 @@ drm-backend = ["dep:drm", "dep:input", "dep:libseat", "dep:signal-hook", "dep:xk
 senin-display = { path = "../senin-display" }
 senin-files = { path = "../senin-files" }
 senin-ui = { path = "../senin-ui" }
-x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "randr", "shape", "screensaver", "xinput"] }
+x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "randr", "shape", "screensaver", "xinput", "xtest", "xfixes"] }
 bytemuck = "1"
+libm = "0.2"
 glow = "=0.16.0"
 libloading = "=0.8.9"
 tracing = "0.1"

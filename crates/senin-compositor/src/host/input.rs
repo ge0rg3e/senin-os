@@ -9,6 +9,7 @@ const SETXKBMAP: &str = "/usr/bin/setxkbmap";
 pub(super) struct Devices {
     started: bool,
     pub changed: bool,
+    pub raw_keys: bool,
     properties: Vec<Property>,
 }
 
@@ -188,8 +189,11 @@ impl Devices {
                 );
             }
             if !self.started {
-                if let Err(error) = watch_devices(c, root) {
-                    tracing::debug!(%error,"input device notifications unavailable");
+                match watch_devices(c, root) {
+                    Ok(()) => self.raw_keys = true,
+                    Err(error) => {
+                        tracing::debug!(%error,"input device notifications unavailable");
+                    }
                 }
             }
             self.properties = pointers(c).unwrap_or_default();
@@ -240,14 +244,25 @@ impl Devices {
 }
 
 fn watch_devices(c: &RustConnection, root: u32) -> Result<(), Error> {
-    xi::xi_query_version(c, 2, 0)?.reply()?;
+    xi::xi_query_version(c, 2, 1)?.reply()?;
     xi::xi_select_events(
         c,
         root,
-        &[xi::EventMask {
-            deviceid: 0,
-            mask: vec![xi::XIEventMask::HIERARCHY],
-        }],
+        &[
+            xi::EventMask {
+                deviceid: 0,
+                mask: vec![xi::XIEventMask::HIERARCHY],
+            },
+            xi::EventMask {
+                // Observe shortcuts across X11 windows without grabbing Super from applications.
+                deviceid: 1, // XIAllMasterDevices
+                mask: vec![
+                    xi::XIEventMask::RAW_KEY_PRESS
+                        | xi::XIEventMask::RAW_KEY_RELEASE
+                        | xi::XIEventMask::RAW_BUTTON_PRESS,
+                ],
+            },
+        ],
     )?
     .check()?;
     Ok(())

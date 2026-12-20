@@ -15,6 +15,7 @@ mod desktop;
 mod desktop_actions;
 mod desktop_files;
 mod dock_menu;
+pub(crate) mod history;
 mod hud;
 pub(crate) mod installer;
 mod keyboard;
@@ -322,6 +323,7 @@ pub struct Shell {
     quick: quick::Quick,
     quick_image: Option<Image>,
     power: power::PowerMenu,
+    pub history: history::History,
 }
 
 pub(crate) fn load_wallpaper(wallpaper: &Path) -> Result<Image, crate::Error> {
@@ -336,6 +338,9 @@ pub(crate) fn load_wallpaper(wallpaper: &Path) -> Result<Image, crate::Error> {
 
 impl Shell {
     pub fn new(wallpaper: &Path, session: bool) -> Result<Self, crate::Error> {
+        // Prepare the shared menu fonts alongside the wallpaper. A cold font
+        // load on the first shortcut can delay mapping the popup past a click.
+        let menu_fonts = session.then(|| std::thread::spawn(|| senin_ui::Fonts::load().ok()));
         let font = Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?;
         let wallpaper = load_wallpaper(wallpaper)?;
         let (sender, backgrounds) = std::sync::mpsc::sync_channel(1);
@@ -384,7 +389,7 @@ impl Shell {
             custom,
             dock: None,
             desktop_files,
-            menu_fonts: None,
+            menu_fonts: menu_fonts.and_then(|worker| worker.join().ok().flatten()),
             dock_menu: None,
             dock_drag: None,
             clock: Clock::now(),
@@ -430,6 +435,7 @@ impl Shell {
             quick: quick::Quick::new(session),
             quick_image: None,
             power: power::PowerMenu::new(session),
+            history: history::History::load(),
         };
         shell.refresh_apps();
         Ok(shell)
@@ -442,6 +448,7 @@ impl Shell {
         self.quick_image = None;
         self.dock = None;
         self.menu = None;
+        self.history.image = None;
     }
 
     fn running(&self, action: &Action) -> bool {
@@ -865,12 +872,16 @@ impl Shell {
     }
 
     pub fn motion_active(&self) -> bool {
-        self.launcher_slide.active() || self.popups_moving() || self.hover_slide.active()
+        self.launcher_slide.active()
+            || self.popups_moving()
+            || self.hover_slide.active()
+            || self.history.moving()
     }
 
     pub fn advance_panel(&mut self, now: Instant, immediate: bool) -> Option<Rectangle> {
         let instant = immediate || self.reduce_motion();
         let other = self.popups_moving();
+        let history_damage = self.history.advance(now, instant);
         self.quick_motion.advance(self.quick.open, now, instant);
         self.calendar_motion
             .advance(self.center.bounds(self.size).is_some(), now, instant);
@@ -900,6 +911,10 @@ impl Shell {
             _ => old.or(new),
         }
         .map(crate::windows::panel_shadow_area);
+        let damage = match (damage, history_damage) {
+            (Some(a), Some(b)) => Some(a.union(b)),
+            _ => damage.or(history_damage),
+        };
         if fade {
             if let Some(bar) = self.dock_bounds(self.size) {
                 return Some(damage.map_or(bar, |r| r.union(bar)));
@@ -1128,6 +1143,7 @@ impl Shell {
 
     pub fn pointer_over(&self, size: Size<i32>, point: Point<f64>) -> bool {
         [
+            self.history.bounds(size),
             self.keyboard.bounds(size),
             self.center.bounds(size),
             Self::hud_panel(&self.hud, size).map(|p| p.bounds),
@@ -1145,6 +1161,7 @@ impl Shell {
 
     pub fn panels_intersect(&self, size: Size, area: Rectangle) -> bool {
         [
+            self.history.bounds(size),
             self.keyboard.bounds(size),
             self.center.bounds(size),
             Self::hud_panel(&self.hud, size).map(|p| p.bounds),
@@ -1301,12 +1318,20 @@ impl Shell {
         self.quick.close();
         self.launcher.open = false;
         self.launcher.power_menu = false;
+        self.history.open = false;
         self.power.reset();
         self.retarget_panel();
     }
 
     pub(crate) fn close_app_panels(&mut self) {
         self.close_panels();
+    }
+
+    pub fn toggle_start(&mut self) {
+        self.history.open = false;
+        if Self::visible_rows(self.size) != 0 {
+            self.activate(Action::ToggleApps);
+        }
     }
 
     fn activate(&mut self, action: Action) -> Option<Action> {
@@ -1787,6 +1812,7 @@ impl Shell {
         {
             self.menu_fonts = senin_ui::Fonts::load().ok();
         }
+        self.prepare_history(size);
         self.draw_keyboard(size);
         self.draw_center(size);
         let settings = self.settings();
@@ -1873,6 +1899,7 @@ impl Shell {
         panels.extend(self.keyboard.panel(size));
         panels.extend(self.calendar_motion.present(self.center.panel(size), 14));
         panels.extend(Self::hud_panel(&self.hud, size));
+        panels.extend(self.history.panel(size));
         panels
     }
 

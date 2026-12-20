@@ -1,3 +1,4 @@
+use crate::shell::history::Clip;
 use std::{
     io,
     os::unix::{ffi::OsStrExt, net::UnixListener},
@@ -19,7 +20,7 @@ use crate::{
     windows::{Control, Edges, Hit, Mode, MoveDrag, Row, Window, WindowId},
 };
 
-mod capture;
+pub(crate) mod capture;
 mod lifecycle;
 
 const MAX_PEERS: usize = 12;
@@ -32,6 +33,7 @@ pub(crate) enum ExternalCommand {
 
 pub(crate) enum ClipboardRequest {
     Copy(String),
+    Image(Vec<u8>),
     Paste(WindowId),
 }
 
@@ -81,6 +83,7 @@ pub(crate) struct Desktop {
     activate_desktop: bool,
     picker_parent: Option<(WindowId, u32)>,
     external_commands: Vec<ExternalCommand>,
+    clipboard_pick: Option<Clip>,
 }
 
 impl Desktop {
@@ -122,6 +125,7 @@ impl Desktop {
             activate_desktop: false,
             picker_parent: None,
             external_commands: Vec::new(),
+            clipboard_pick: None,
         })
     }
 
@@ -131,6 +135,64 @@ impl Desktop {
         } else {
             self.shell.as_mut()
         }
+    }
+
+    pub fn focused_client(&self) -> Option<WindowId> {
+        self.focused
+    }
+
+    pub fn record_clip(&mut self, clip: Clip) {
+        if let Some(shell) = self.input_shell() {
+            shell.history.record(clip);
+            self.redraw |= shell.history.open;
+        }
+    }
+
+    pub fn history_open(&self) -> bool {
+        self.greeter.is_none() && self.shell.as_ref().is_some_and(|s| s.history.open)
+    }
+
+    fn history_visible(&self) -> bool {
+        self.greeter.is_none()
+            && self
+                .shell
+                .as_ref()
+                .is_some_and(|s| s.history.open || s.history.moving())
+    }
+
+    pub fn toggle_clipboard(&mut self) {
+        if self.grab.is_some() || self.switching() {
+            return;
+        }
+        let pointer = self.pointer;
+        if let Some(shell) = self.input_shell() {
+            if !shell.history.open {
+                shell.close_app_panels();
+                shell.close_dock_menu();
+                shell.desktop_files.close_menu();
+            }
+            shell.history.toggle(pointer);
+            self.redraw = true;
+        }
+    }
+
+    pub fn publish_image_file(&self, png: &[u8]) -> io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = self.socket.with_extension("png");
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.write_all(png)?;
+        Operation::Mark {
+            paths: vec![path],
+            cut: false,
+        }
+        .run(&self.socket)?;
+        Ok(())
     }
 
     fn window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
@@ -192,7 +254,7 @@ impl Desktop {
         let client_damage = self.client_damage.take();
         let window_dragging = self.drag_window().is_some();
         self.redraw |= window_dragging && client_damage.is_some();
-        let immediate = !self.shell_visible() || window_dragging;
+        let immediate = window_dragging || (!self.shell_visible() && !self.history_visible());
         let shell_damage = self
             .shell
             .as_mut()
@@ -257,6 +319,11 @@ impl Desktop {
     }
 
     pub fn panels(&mut self, area: Option<Rectangle>) -> Vec<Panel<'_>> {
+        if self.history_visible() && !self.shell_visible() {
+            let shell = self.shell.as_mut().unwrap();
+            shell.prepare_history(self.output);
+            return shell.history.panel(self.output).into_iter().collect();
+        }
         let visible = self.shell_visible();
         self.shell
             .as_mut()
@@ -342,7 +409,7 @@ impl Desktop {
             self.wallpaper = None;
             self.redraw = true;
         }
-        self.poll_capture();
+        let image = self.poll_capture();
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_apps);
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_preferences);
         let usable = self.usable();
@@ -435,7 +502,7 @@ impl Desktop {
         {
             self.focus(self.top().map(|w| w.id));
         }
-        let mut clipboard = Vec::new();
+        let mut clipboard: Vec<_> = image.into_iter().map(ClipboardRequest::Image).collect();
         for (id, action) in actions {
             match action {
                 PeerAction::Window(action) => self.window_action(id, action),
@@ -679,6 +746,10 @@ impl Desktop {
 
     pub fn external_commands(&mut self) -> impl Iterator<Item = ExternalCommand> + '_ {
         self.external_commands.drain(..)
+    }
+
+    pub fn take_clipboard_pick(&mut self) -> Option<Clip> {
+        self.clipboard_pick.take()
     }
 
     pub fn take_desktop_activation(&mut self) -> bool {
@@ -940,7 +1011,40 @@ impl Desktop {
         }
     }
 
+    pub fn toggle_start(&mut self) {
+        if self.greeter.is_some()
+            || self.grab.is_some()
+            || self.switching()
+            || !self.shell_visible()
+        {
+            return;
+        }
+        if let Some(shell) = &mut self.shell {
+            shell.toggle_start();
+            if shell.panel_needs_keys() {
+                self.activate_desktop |= self.external_active();
+            }
+            self.redraw = true;
+        }
+    }
+
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
+        if modifiers.logo
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && !modifiers.shift
+            && matches!(key, Key::Text('v' | 'V'))
+            && self.greeter.is_none()
+        {
+            self.toggle_clipboard();
+            return;
+        }
+        if self.history_open() {
+            self.clipboard_pick = self.shell.as_mut().unwrap().history.key(self.output, key);
+            self.redraw = true;
+            return;
+        }
+
         if matches!(self.grab, Some(Grab::Move(..))) {
             if key == Key::Named(NamedKey::Escape) {
                 self.cancel_move();
@@ -1121,6 +1225,11 @@ impl Desktop {
     }
 
     pub fn context_menu(&mut self) {
+        if self.history_open() {
+            self.toggle_clipboard();
+            return;
+        }
+
         if self.greeter.is_some() {
             return;
         }
@@ -1339,6 +1448,15 @@ impl Desktop {
         self.redraw |= self.magnifier;
         let old = self.pointer;
         self.pointer = point;
+        if self.history_open() {
+            self.redraw |= self
+                .shell
+                .as_mut()
+                .unwrap()
+                .history
+                .motion(self.output, point);
+            return;
+        }
         if let Some(greeter) = &mut self.greeter {
             self.redraw |= greeter.hover_changed(&self.font, self.output, old, point);
             return;
@@ -1422,6 +1540,17 @@ impl Desktop {
     }
 
     pub fn button(&mut self, pressed: bool) {
+        if self.history_open() {
+            let history = &mut self.shell.as_mut().unwrap().history;
+            if pressed {
+                history.press(self.output, self.pointer);
+            } else {
+                self.clipboard_pick = history.click(self.output, self.pointer);
+            }
+            self.redraw = true;
+            return;
+        }
+
         if pressed && self.lifecycle.take().is_some() {
             self.redraw = true;
         }
@@ -1608,6 +1737,16 @@ impl Desktop {
     }
 
     pub fn scroll(&mut self, lines: i32) {
+        if self.history_open() {
+            self.shell
+                .as_mut()
+                .unwrap()
+                .history
+                .scroll(self.output, lines);
+            self.redraw = true;
+            return;
+        }
+
         if self.greeter.is_some() {
             return;
         }

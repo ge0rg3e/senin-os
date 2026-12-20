@@ -68,6 +68,14 @@ pub(super) struct Popup {
 }
 
 impl Popup {
+    pub fn opacity(&self) -> u8 {
+        self.slide.opacity()
+    }
+
+    pub fn last_bounds(&self) -> Option<super::Rectangle> {
+        self.last.as_ref().map(|(bounds, _)| *bounds)
+    }
+
     pub fn active(&self, open: bool) -> bool {
         self.slide.active() || (self.slide.target > 0.) != open
     }

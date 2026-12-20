@@ -9,7 +9,16 @@ mod portal;
 mod render;
 mod shell;
 mod state;
+mod super_tap;
 mod windows;
+
+// Keep the Linux compositor runnable on Debian guests whose glibc predates the
+// host's exported acosf symbol. Some graphics dependencies reference the C
+// symbol even when their Rust implementation is otherwise self-contained.
+#[no_mangle]
+pub extern "C" fn acosf(value: f32) -> f32 {
+    libm::acosf(value)
+}
 
 use std::{
     ffi::OsStr,
@@ -72,6 +81,7 @@ impl Drop for DisplaySocket {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(self.path.with_extension("renderer"));
         let _ = std::fs::remove_file(self.path.with_extension("modes"));
+        let _ = std::fs::remove_file(self.path.with_extension("png"));
         senin_files::clear_clipboard(&self.path);
     }
 }

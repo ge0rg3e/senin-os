@@ -1,3 +1,4 @@
+use crate::shell::history::Clip;
 mod keyboard;
 mod scanout;
 mod seat;
@@ -27,7 +28,10 @@ use rustix::event::{PollFd, PollFlags};
 use crate::{
     geometry::{Point, Rectangle, Size},
     render::Canvas,
-    state::{ClipboardRequest, Desktop},
+    state::{
+        capture::{Selection, Shortcut},
+        ClipboardRequest, Desktop,
+    },
     Error,
 };
 
@@ -69,6 +73,7 @@ pub(super) struct Direct {
     pointer: Point<f64>,
     scroll: f64,
     clipboard: String,
+    selection: Option<Selection>,
     stopping: Arc<AtomicBool>,
 }
 
@@ -109,6 +114,7 @@ impl Direct {
             pointer: (f64::from(size.w) / 2.0, f64::from(size.h) / 2.0).into(),
             scroll: 0.0,
             clipboard: String::new(),
+            selection: None,
             stopping,
         })
     }
@@ -125,11 +131,18 @@ impl Direct {
         )
             .into();
         let position = self.point();
-        desktop.motion(position);
+        if let Some(selection) = &mut self.selection {
+            selection.drag(position);
+        } else {
+            desktop.motion(position);
+        }
         desktop.redraw |= position != before;
     }
 
     fn scroll(&mut self, desktop: &mut Desktop, lines: f64) {
+        if self.selection.is_some() {
+            return;
+        }
         self.scroll += lines;
         let steps = self.scroll.trunc();
         self.scroll -= steps;
@@ -158,8 +171,33 @@ impl Direct {
                             desktop.finish_switch(true);
                         }
                         match active.keyboard.key(event.key(), pressed) {
-                            Some(Action::Key(key, mods)) => desktop.key(key, mods),
+                            Some(Action::Key(
+                                senin_display::Key::Named(senin_display::NamedKey::Escape),
+                                _,
+                            )) if self.selection.is_some() => {
+                                self.selection = None;
+                                desktop.redraw = true;
+                            }
                             Some(Action::SwitchVt(vt)) => self.switch_vt(vt),
+                            _ if self.selection.is_some() => {}
+                            Some(Action::Capture(action)) => {
+                                if desktop.can_capture() {
+                                    let mut frame = Canvas::new(self.size);
+                                    desktop.render(&mut frame, None);
+                                    match action {
+                                        Shortcut::Screen => desktop.save_screenshot(
+                                            frame,
+                                            Rectangle::from_size(self.size),
+                                        ),
+                                        Shortcut::Region => {
+                                            self.selection = Some(Selection::new(frame))
+                                        }
+                                    }
+                                    desktop.redraw = true;
+                                }
+                            }
+                            Some(Action::Key(key, mods)) => desktop.key(key, mods),
+                            Some(Action::ToggleStart) => desktop.toggle_start(),
                             None => {}
                         }
                     }
@@ -179,7 +217,23 @@ impl Direct {
                     );
                 }
                 Event::Pointer(PointerEvent::Button(event)) => {
-                    desktop.motion(self.point());
+                    active.keyboard.super_tap.cancel();
+                    let point = self.point();
+                    if let Some(mut selection) = self.selection.take() {
+                        match (event.button(), event.button_state()) {
+                            (0x110, ButtonState::Released) => selection.finish(desktop, point),
+                            (0x111, ButtonState::Pressed) => {}
+                            (button, state) => {
+                                if button == 0x110 && state == ButtonState::Pressed {
+                                    selection.anchor = Some(point);
+                                }
+                                self.selection = Some(selection);
+                            }
+                        }
+                        desktop.redraw = true;
+                        continue;
+                    }
+                    desktop.motion(point);
                     match event.button() {
                         0x110 => desktop.button(event.button_state() == ButtonState::Pressed),
                         0x111 if event.button_state() == ButtonState::Pressed => {
@@ -205,7 +259,9 @@ impl Direct {
             .as_mut()
             .and_then(|active| active.keyboard.repeat())
         {
-            desktop.key(key, mods);
+            if self.selection.is_none() {
+                desktop.key(key, mods);
+            }
         }
         Ok(drained)
     }
@@ -323,6 +379,7 @@ impl Backend for Direct {
                 SeatEvent::Disable => {
                     desktop.speech_active(false);
                     self.active.take();
+                    self.selection = None;
                     desktop.stop_recording();
                     desktop.leave();
                     self.scroll = 0.0;
@@ -346,7 +403,12 @@ impl Backend for Direct {
         if canvas.size != self.size {
             *canvas = Canvas::new(self.size);
         }
-        desktop.render(canvas, None);
+        if let Some(selection) = &self.selection {
+            selection.preview(canvas);
+            desktop.redraw = false;
+        } else {
+            desktop.render(canvas, None);
+        }
         self.draw_cursor(canvas);
         if let Some(active) = &mut self.active {
             active.display.paint(canvas)?;
@@ -358,11 +420,36 @@ impl Backend for Direct {
         if self.active.is_some() {
             for request in requests {
                 match request {
-                    ClipboardRequest::Copy(text) => self.clipboard = text,
+                    ClipboardRequest::Copy(text) => {
+                        self.clipboard = text.clone();
+                        desktop.record_clip(Clip::Text(text));
+                    }
+                    // Native file paste uses the screenshot path published by capture.
+                    ClipboardRequest::Image(png) => {
+                        self.clipboard.clear();
+                        desktop.record_clip(Clip::Image(png));
+                    }
                     ClipboardRequest::Paste(client) => {
                         desktop.paste_text(client, self.clipboard.clone())
                     }
                 }
+            }
+            if let Some(clip) = desktop.take_clipboard_pick() {
+                match &clip {
+                    Clip::Text(t) => {
+                        self.clipboard = t.clone();
+                        if let Some(id) = desktop.focused_client() {
+                            desktop.paste_text(id, t.clone());
+                        }
+                    }
+                    Clip::Image(p) => {
+                        self.clipboard.clear();
+                        if let Err(error) = desktop.publish_image_file(p) {
+                            tracing::warn!(%error,"clipboard file unavailable");
+                        }
+                    }
+                }
+                desktop.record_clip(clip);
             }
         }
     }

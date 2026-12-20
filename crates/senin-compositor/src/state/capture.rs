@@ -1,4 +1,4 @@
-use super::{Canvas, Desktop, Rectangle};
+use super::{Canvas, Desktop, Point, Rectangle, Scene};
 use std::{
     env,
     fs::{self, File, OpenOptions},
@@ -12,29 +12,57 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Capture {
-    saving: Option<Receiver<io::Result<()>>>,
+    saving: Option<Receiver<io::Result<Screenshot>>>,
     recording: Option<(SyncSender<Canvas>, Instant)>,
     encoder: Option<Receiver<io::Result<()>>>,
 }
 
-fn destination(folder: &str, prefix: &str, extension: &str) -> io::Result<File> {
+fn destination(
+    folder: &str,
+    prefix: &str,
+    extension: &str,
+) -> io::Result<(File, std::path::PathBuf)> {
     let home = env::home_dir()
         .filter(|p| p.is_absolute())
         .ok_or_else(|| io::Error::other("No home directory"))?;
     let directory = home.join(folder);
     fs::create_dir_all(&directory)?;
-    let timestamp = SystemTime::now()
+    let now = SystemTime::now();
+    let millis = now
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis();
-    OpenOptions::new()
+        .subsec_millis();
+    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let date = unsafe {
+        let mut tm = std::mem::zeroed();
+        let time = seconds as libc::time_t;
+        libc::localtime_r(&time, &mut tm);
+        let mut buffer = [0u8; 32];
+        let length = libc::strftime(
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            c"%Y-%m-%d-%H-%M-%S".as_ptr(),
+            &tm,
+        );
+        std::str::from_utf8(&buffer[..length as usize])
+            .unwrap_or("screenshot")
+            .to_owned()
+    };
+    let path = directory.join(format!("{prefix}-{date}-{millis:03}.{extension}"));
+    let file = OpenOptions::new()
         .create_new(true)
         .write(true)
         .mode(0o600)
-        .open(directory.join(format!("{prefix}-{timestamp}.{extension}")))
+        .open(&path)?;
+    Ok((file, path))
 }
 
-fn save_png(scene: Canvas, area: Rectangle) -> io::Result<()> {
+struct Screenshot {
+    png: Vec<u8>,
+    saved: bool,
+}
+
+fn encode_png(scene: Canvas, area: Rectangle) -> io::Result<Vec<u8>> {
     let mut image = tiny_skia::Pixmap::new(area.size.w as u32, area.size.h as u32)
         .ok_or_else(|| io::Error::other("Invalid capture size"))?;
     for (row, bytes) in image
@@ -48,12 +76,11 @@ fn save_png(scene: Canvas, area: Rectangle) -> io::Result<()> {
             dst.copy_from_slice(&[r, g, b, 255]);
         }
     }
-    let bytes = image.encode_png().map_err(io::Error::other)?;
-    destination("Pictures/Screenshots", "Screenshot", "png")?.write_all(&bytes)
+    image.encode_png().map_err(io::Error::other)
 }
 
 fn encode(size: crate::geometry::Size, frames: Receiver<Canvas>) -> io::Result<()> {
-    let output = destination("Videos", "Recording", "mkv")?;
+    let (output, _) = destination("Videos", "Recording", "mkv")?;
     let mut child = Command::new("/usr/bin/ffmpeg")
         .args([
             "-v",
@@ -156,7 +183,7 @@ impl Desktop {
         let _ = sender.try_send(scene);
     }
 
-    fn capture_notice(&mut self, message: &str) {
+    pub(crate) fn capture_notice(&mut self, message: &str) {
         if let Some(shell) = &mut self.shell {
             shell.desktop_files.notify(message.to_owned());
             self.redraw = true;
@@ -184,23 +211,154 @@ impl Desktop {
         let mut scene = Canvas::new(self.output);
         self.render(&mut scene, None);
         self.redraw = true;
+        self.save_screenshot(scene, area);
+    }
+
+    pub(crate) fn can_capture(&self) -> bool {
+        self.greeter.is_none()
+            && self.shell.is_some()
+            && self.grab.is_none()
+            && !self.switching()
+            && self.capture.saving.is_none()
+    }
+
+    pub(crate) fn save_screenshot(&mut self, scene: Canvas, area: Rectangle) {
         let (tx, rx) = mpsc::sync_channel(1);
         self.capture.saving = Some(rx);
+        let socket = self.socket.clone();
         thread::spawn(move || {
-            let _ = tx.send(save_png(scene, area));
+            let result = encode_png(scene, area).map(|png| {
+                // The native file manager can paste the saved file. Image consumers
+                // get the same PNG bytes, even if the destination isn't writable.
+                let saved = destination("Pictures/Screenshots", "Screenshot", "png")
+                    .and_then(|(mut file, path)| {
+                        if let Err(error) = file.write_all(&png) {
+                            let _ = fs::remove_file(path);
+                            return Err(error);
+                        }
+                        let _ = senin_files::Operation::Mark {
+                            paths: vec![path],
+                            cut: false,
+                        }
+                        .run(&socket);
+                        Ok(())
+                    })
+                    .is_ok();
+                Screenshot { png, saved }
+            });
+            let _ = tx.send(result);
         });
     }
 
-    pub(super) fn poll_capture(&mut self) {
+    pub(super) fn poll_capture(&mut self) -> Option<Vec<u8>> {
         self.poll_video();
-        if let Some(result) = self.capture.saving.as_ref().map(Receiver::try_recv) {
-            let message = match result {
-                Err(TryRecvError::Empty) => return,
-                Ok(Ok(())) => "Screenshot saved in Pictures/Screenshots",
-                _ => "Could not save screenshot",
-            };
-            self.capture.saving = None;
-            self.capture_notice(message);
+        let result = self.capture.saving.as_ref()?.try_recv();
+        if matches!(result, Err(TryRecvError::Empty)) {
+            return None;
         }
+        self.capture.saving = None;
+        match result {
+            Ok(Ok(shot)) => {
+                if !shot.saved {
+                    tracing::warn!("could not save screenshot");
+                }
+                // Screenshots are intentionally silent. The file is saved and copied
+                // to the clipboard without covering the captured screen with a toast.
+                Some(shot.png)
+            }
+            _ => {
+                self.capture_notice("Could not capture screen");
+                None
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shortcut {
+    Screen,
+    Region,
+}
+
+pub(crate) fn shortcut(symbol: u32, mods: senin_display::Modifiers) -> Option<Shortcut> {
+    if mods.ctrl || mods.alt {
+        return None;
+    }
+    match (symbol, mods.logo, mods.shift) {
+        (0xff61, false, false) => Some(Shortcut::Screen), // XK_Print
+        (0x53 | 0x73, true, true) => Some(Shortcut::Region),
+        _ => None,
+    }
+}
+
+/// A frozen physical frame. Preview marks are never written to the source.
+pub(crate) struct Selection {
+    pub frame: Canvas,
+    pub anchor: Option<Point>,
+    pub area: Option<Rectangle>,
+}
+
+impl Selection {
+    pub fn new(frame: Canvas) -> Self {
+        Self {
+            frame,
+            anchor: None,
+            area: None,
+        }
+    }
+
+    pub fn drag(&mut self, end: Point) {
+        let Some(start) = self.anchor else { return };
+        let corner = (start.x.min(end.x), start.y.min(end.y)).into();
+        let size = ((start.x - end.x).abs(), (start.y - end.y).abs()).into();
+        self.area =
+            Rectangle::new(corner, size).intersection(Rectangle::from_size(self.frame.size));
+    }
+
+    pub fn finish(mut self, desktop: &mut Desktop, point: Point) {
+        self.drag(point);
+        if let Some(area) = self.area {
+            desktop.save_screenshot(self.frame, area);
+        }
+    }
+
+    pub fn preview(&self, canvas: &mut Canvas) {
+        let bounds = Rectangle::from_size(self.frame.size);
+        canvas.copy_region_from(&self.frame, bounds);
+        canvas.fill_translucent(bounds, 0x071120, 120);
+        if let Some(area) = self.area {
+            canvas.surface_clipped(bounds, self.frame.size, &self.frame.pixels, area);
+            let (x, y, w, h) = (area.loc.x, area.loc.y, area.size.w, area.size.h);
+            for (x, y, w, h) in [
+                (x, y, w, 1),
+                (x, y + h - 1, w, 1),
+                (x, y, 1, h),
+                (x + w - 1, y, 1, h),
+            ] {
+                canvas.fill(Rectangle::new((x, y).into(), (w, h).into()), 0xffffff);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reverse_drag_clips_and_excludes_preview() {
+        let mut shot = Selection::new(Canvas::new((4, 3).into()));
+        shot.frame.pixels[5] = 0x123456;
+        shot.anchor = Some((3, 3).into());
+        shot.drag((3, 1).into());
+        assert_eq!(shot.area, None);
+        shot.drag((-2, 1).into());
+        let area = shot.area.unwrap();
+        assert_eq!(area, Rectangle::new((0, 1).into(), (3, 2).into()));
+        let mut preview = Canvas::new(Default::default());
+        shot.preview(&mut preview);
+        let bytes = encode_png(shot.frame, area).unwrap();
+        let image = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (3, 2));
+        assert_eq!(&image.data()[4..8], &[0x12, 0x34, 0x56, 0xff]);
     }
 }

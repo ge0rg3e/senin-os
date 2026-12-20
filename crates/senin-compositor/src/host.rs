@@ -1,3 +1,4 @@
+use crate::shell::history::Clip;
 use std::{
     os::fd::{AsFd, BorrowedFd},
     sync::mpsc::Receiver,
@@ -28,6 +29,7 @@ mod input;
 mod modes;
 mod overlay;
 pub(crate) mod present;
+mod screenshot;
 use present::Presentation;
 
 const DEFAULT_HZ: f64 = 60.0;
@@ -44,6 +46,8 @@ pub(crate) struct Host {
     min_keycode: u8,
     keysyms_per_code: usize,
     keysyms: Vec<u32>,
+    super_tap: crate::super_tap::SuperTap,
+    history_focus: Option<Window>,
     randr: bool,
     modes: Option<modes::Modes>,
     input: Option<input::Devices>,
@@ -56,6 +60,8 @@ pub(crate) struct Host {
     login_background: bool,
     root_wallpaper: Option<(u64, Size, Size)>,
     login_cursor: Option<cursor::LoginCursor>,
+    selection: Option<screenshot::Overlay>,
+    capture_keys: Vec<(u8, ModMask)>,
     switch_grab: bool,
     tab_code: Option<u8>,
     manager_code: Option<u8>,
@@ -239,6 +245,8 @@ impl Host {
             min_keycode,
             keysyms_per_code: 0,
             keysyms: Vec::new(),
+            super_tap: Default::default(),
+            history_focus: None,
             randr: false,
             input: None,
             modes: session.then(modes::Modes::default),
@@ -246,6 +254,8 @@ impl Host {
             window_updates: None,
             minimize_requests: None,
             reduced_motion: Default::default(),
+            selection: None,
+            capture_keys: Vec::new(),
             switch_grab: false,
             tab_code: None,
             manager_code: None,
@@ -273,7 +283,7 @@ impl Host {
             let (updates, minimize) = compat::start(window, host.reduced_motion.clone())?;
             host.window_updates = Some(updates);
             host.minimize_requests = Some(minimize);
-            if let Err(error) = host.clipboard.enable_x11(&host.connection, root) {
+            if let Err(error) = host.clipboard.enable_x11(&host.connection, root, window) {
                 tracing::warn!(%error, "could not enable the X11 clipboard");
             }
         }
@@ -318,12 +328,16 @@ impl Host {
 
     pub fn update_clipboard(&mut self, desktop: &mut Desktop, requests: Vec<ClipboardRequest>) {
         self.clipboard.expire(&self.connection);
-        if !self.keyboard_focus {
-            return;
-        }
         for request in requests {
             let result = match request {
+                ClipboardRequest::Image(png) => {
+                    desktop.record_clip(Clip::Image(png.clone()));
+                    self.clipboard
+                        .copy_image(&self.connection, self.window, png)
+                }
+                _ if !self.keyboard_focus => continue,
                 ClipboardRequest::Copy(text) => {
+                    desktop.record_clip(Clip::Text(text.clone()));
                     self.clipboard.copy(&self.connection, self.window, text)
                 }
                 ClipboardRequest::Paste(client) => self
@@ -339,6 +353,61 @@ impl Host {
                 tracing::debug!(%error, "clipboard request failed");
             }
         }
+        if let Some(clip) = desktop.take_clipboard_pick() {
+            if let Err(error) = self.activate_clip(desktop, clip) {
+                tracing::warn!(%error,"clipboard selection failed")
+            }
+        }
+        if !desktop.history_open() {
+            self.history_focus = None;
+        }
+    }
+
+    fn activate_clip(&mut self, desktop: &mut Desktop, clip: Clip) -> Result<(), Error> {
+        let c = &self.connection;
+        match &clip {
+            Clip::Text(text) => self.clipboard.copy(c, self.window, text.clone())?,
+            Clip::Image(png) => {
+                self.clipboard.copy_image(c, self.window, png.clone())?;
+                desktop.publish_image_file(png)?;
+            }
+        }
+        desktop.record_clip(clip.clone());
+        let focus = c.get_input_focus()?.reply()?.focus;
+        if self.history_focus != Some(focus) {
+            return Ok(());
+        }
+        if focus == self.window {
+            if let (Some(client), Clip::Text(text)) = (desktop.focused_client(), clip) {
+                desktop.paste_text(client, text)
+            }
+        } else if self.window_updates.is_some() && focus > 1 {
+            // Keep focus on the original X11 input. Let the client request its preferred format.
+            let code = |sym| {
+                self.keysyms
+                    .chunks(self.keysyms_per_code)
+                    .position(|g| g[0] == sym)
+                    .map(|i| self.min_keycode + i as u8)
+            };
+            if let (Some(ctrl), Some(v)) = (code(0xffe3), code(0x76)) {
+                let mask = c.query_pointer(self.root)?.reply()?.mask;
+                if mask.intersects(
+                    KeyButMask::MOD4 | KeyButMask::CONTROL | KeyButMask::SHIFT | KeyButMask::MOD1,
+                ) {
+                    return Ok(());
+                }
+                for (kind, key) in [
+                    (KEY_PRESS_EVENT, ctrl),
+                    (KEY_PRESS_EVENT, v),
+                    (KEY_RELEASE_EVENT, v),
+                    (KEY_RELEASE_EVENT, ctrl),
+                ] {
+                    x11rb::protocol::xtest::fake_input(c, kind, key, 0, self.root, 0, 0, 0)?
+                        .check()?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn fd(&self) -> BorrowedFd<'_> {
@@ -480,6 +549,7 @@ impl Host {
         self.keysyms_per_code = usize::from(reply.keysyms_per_keycode);
         self.keysyms = reply.keysyms;
         if self.window_updates.is_some() {
+            self.grab_capture_keys()?;
             let escape = self
                 .keysyms
                 .chunks(self.keysyms_per_code)
@@ -568,6 +638,7 @@ impl Host {
             .is_ok_and(|gap| gap >= Duration::from_secs(2));
         self.last_poll = now;
         if resumed {
+            self.close_selection()?;
             desktop.redraw = true;
             if let Some(input) = &mut self.input {
                 input.changed = true;
@@ -613,6 +684,7 @@ impl Host {
             desktop.set_external_tasks(windows.tasks);
             desktop.set_external_windows(windows.above_desktop, windows.fullscreen);
         }
+        let raw_keys = self.input.as_ref().is_some_and(|devices| devices.raw_keys);
         let mut login_position = None;
         let mut motion: Option<Point> = None;
         let mut drained = false;
@@ -622,6 +694,9 @@ impl Host {
                 drained = true;
                 break;
             };
+            if self.selection.is_some() && self.selection_event(desktop, &event)? {
+                continue;
+            }
             if self.login_cursor.is_some() {
                 let at = |x: i16, y: i16| Some(Point::from((i32::from(x), i32::from(y))));
                 login_position = match &event {
@@ -648,6 +723,9 @@ impl Host {
                 Ok(Some((client, text))) if self.keyboard_focus => desktop.paste_text(client, text),
                 Err(error) => tracing::debug!(%error, "could not transfer the X11 selection"),
                 _ => {}
+            }
+            if let Some(clip) = self.clipboard.observed() {
+                desktop.record_clip(clip)
             }
             match event {
                 Event::Expose(_) => desktop.redraw = true,
@@ -686,6 +764,9 @@ impl Host {
                         && !matches!(event.mode, NotifyMode::GRAB | NotifyMode::UNGRAB)
                         && event.detail != NotifyDetail::POINTER =>
                 {
+                    if !raw_keys {
+                        self.super_tap = Default::default();
+                    }
                     self.keyboard_focus = false;
                     desktop.speech_active(false);
                     desktop.stop_recording();
@@ -714,7 +795,27 @@ impl Host {
                     event.root_x,
                     event.root_y,
                 )),
+                Event::XinputRawKeyPress(event) => self.track_press(event.detail),
+                Event::XinputRawKeyRelease(event) => {
+                    if self.super_tap.release(event.detail) {
+                        desktop.toggle_start();
+                    }
+                }
+                Event::XinputRawButtonPress(_) => {
+                    self.super_tap.cancel();
+                    if desktop.history_open() {
+                        let pos = self.connection.query_pointer(self.root)?.reply()?;
+                        let p = self.logical_point(pos.root_x, pos.root_y);
+                        let size = desktop.output;
+                        if desktop.input_shell().is_some_and(|shell| {
+                            shell.history.bounds(size).is_none_or(|b| !b.contains(p))
+                        }) {
+                            desktop.toggle_clipboard();
+                        }
+                    }
+                }
                 Event::ButtonPress(event) => {
+                    self.super_tap.cancel();
                     desktop.motion(self.point(
                         event.event,
                         event.event_x,
@@ -741,6 +842,11 @@ impl Host {
                     desktop.button(false);
                 }
                 Event::KeyRelease(event) => {
+                    // X11 can omit raw releases during our shortcut grabs. The
+                    // tracker consumes each release once even if both events arrive.
+                    if self.super_tap.release(event.detail.into()) {
+                        desktop.toggle_start();
+                    }
                     if let Some(code) = event.detail.checked_sub(self.min_keycode) {
                         let offset = usize::from(code) * self.keysyms_per_code;
                         if self.keysyms.get(offset) == Some(&0xffbf) {
@@ -754,11 +860,16 @@ impl Host {
                     }
                 }
                 Event::KeyPress(event) => {
+                    self.track_press(event.detail.into());
+                    if self.capture_key(desktop, event) {
+                        continue;
+                    }
                     if let Some((key, modifiers)) = self.key(event) {
                         desktop.key(key, modifiers);
                     }
                 }
                 Event::XinputHierarchy(_) => {
+                    self.super_tap = Default::default();
                     if let Some(devices) = &mut self.input {
                         devices.changed = true;
                     }
@@ -773,6 +884,15 @@ impl Host {
         }
         if let Some(point) = motion {
             desktop.motion(point);
+        }
+        if output_changed {
+            self.close_selection()?;
+        }
+        if let Some(overlay) = &mut self.selection {
+            if let Err(error) = overlay.paint(&self.connection, self.gc, self.depth) {
+                tracing::warn!(%error, "could not display screenshot selection");
+                self.close_selection()?;
+            }
         }
         if self.randr && desktop.running {
             if let Some(modes) = &mut self.modes {
@@ -836,7 +956,21 @@ impl Host {
                 desktop.finish_switch(true);
             }
         }
-        if self.switch_grab && !desktop.switching() {
+        if desktop.history_open() && self.window_updates.is_some() && !self.switch_grab {
+            self.switch_grab = self
+                .connection
+                .grab_keyboard(
+                    false,
+                    self.root,
+                    x11rb::CURRENT_TIME,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )?
+                .reply()?
+                .status
+                == GrabStatus::SUCCESS;
+        }
+        if self.switch_grab && !desktop.switching() && !desktop.history_open() {
             self.connection.ungrab_keyboard(x11rb::CURRENT_TIME)?;
             self.switch_grab = false;
         }
@@ -882,6 +1016,16 @@ impl Host {
         }
     }
 
+    fn track_press(&mut self, code: u32) {
+        let symbol = u8::try_from(code)
+            .ok()
+            .and_then(|code| code.checked_sub(self.min_keycode))
+            .and_then(|index| self.keysyms.get(usize::from(index) * self.keysyms_per_code))
+            .copied()
+            .unwrap_or_default();
+        self.super_tap.press(code, symbol);
+    }
+
     fn key(&self, event: KeyPressEvent) -> Option<(Key, Modifiers)> {
         let offset =
             usize::from(event.detail.checked_sub(self.min_keycode)?) * self.keysyms_per_code;
@@ -894,12 +1038,7 @@ impl Host {
             group
         };
         let normal = *group.first()?;
-        let modifiers = Modifiers {
-            shift: event.state.contains(KeyButMask::SHIFT),
-            ctrl: event.state.contains(KeyButMask::CONTROL),
-            alt: event.state.contains(KeyButMask::MOD1),
-            logo: event.state.contains(KeyButMask::MOD4),
-        };
+        let modifiers = screenshot::modifiers(event.state);
         let caps =
             event.state.contains(KeyButMask::LOCK) && text(normal).is_some_and(char::is_alphabetic);
         let symbol = if modifiers.shift ^ caps {

@@ -1,4 +1,6 @@
+use crate::shell::history::{Clip, PNG_LIMIT};
 use std::time::{Duration, Instant};
+use x11rb::protocol::xfixes;
 
 use senin_display::MAX_CLIPBOARD_BYTES;
 use x11rb::{
@@ -19,6 +21,7 @@ x11rb::atom_manager! {
         UTF8_STRING,
         INCR,
         SENIN_CLIPBOARD,
+        PNG: b"image/png",
     }
 }
 
@@ -27,6 +30,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(super) struct Clipboard {
     text: String,
+    image: Option<Vec<u8>>,
     bridge: Option<Bridge>,
 }
 
@@ -34,11 +38,13 @@ struct Bridge {
     atoms: Atoms,
     root: Window,
     incoming: Option<Incoming>,
+    observed: Option<Clip>,
+    owner: Window,
 }
 
 struct Incoming {
     window: Window,
-    client: WindowId,
+    client: Option<WindowId>,
     deadline: Instant,
     target: Atom,
     incremental: bool,
@@ -46,12 +52,28 @@ struct Incoming {
 }
 
 impl Clipboard {
-    pub fn enable_x11(&mut self, connection: &RustConnection, root: Window) -> Result<(), Error> {
+    pub fn enable_x11(
+        &mut self,
+        connection: &RustConnection,
+        root: Window,
+        owner: Window,
+    ) -> Result<(), Error> {
         self.bridge = Some(Bridge {
             atoms: Atoms::new(connection)?.reply()?,
             root,
             incoming: None,
+            observed: None,
+            owner,
         });
+        let bridge = self.bridge.as_ref().unwrap();
+        xfixes::query_version(connection, 5, 0)?.reply()?;
+        xfixes::select_selection_input(
+            connection,
+            owner,
+            bridge.atoms.CLIPBOARD,
+            xfixes::SelectionEventMask::SET_SELECTION_OWNER,
+        )?
+        .check()?;
         Ok(())
     }
 
@@ -61,7 +83,9 @@ impl Clipboard {
         owner: Window,
         text: String,
     ) -> Result<(), Error> {
+        self.image = None;
         self.text = text;
+
         if let Some(bridge) = &mut self.bridge {
             bridge.finish(connection, String::new());
             connection.set_selection_owner(owner, bridge.atoms.CLIPBOARD, CURRENT_TIME)?;
@@ -74,52 +98,53 @@ impl Clipboard {
         Ok(())
     }
 
+    pub fn copy_image(
+        &mut self,
+        connection: &RustConnection,
+        owner: Window,
+        png: Vec<u8>,
+    ) -> Result<(), Error> {
+        if let Some(bridge) = &mut self.bridge {
+            bridge.finish(connection, String::new());
+            connection
+                .set_selection_owner(owner, bridge.atoms.CLIPBOARD, CURRENT_TIME)?
+                .check()?;
+        }
+        self.image = Some(png);
+        Ok(())
+    }
+
+    pub fn observed(&mut self) -> Option<Clip> {
+        self.bridge.as_mut()?.observed.take()
+    }
+
     pub fn paste(
         &mut self,
         connection: &RustConnection,
         window: Window,
         client: WindowId,
     ) -> Result<Option<String>, Error> {
+        let local = || {
+            if self.image.is_some() {
+                String::new()
+            } else {
+                self.text.clone()
+            }
+        };
         let Some(bridge) = &mut self.bridge else {
-            return Ok(Some(self.text.clone()));
+            return Ok(Some(local()));
         };
         let owner = connection
             .get_selection_owner(bridge.atoms.CLIPBOARD)?
             .reply()?
             .owner;
         if owner == window {
-            return Ok(Some(self.text.clone()));
+            return Ok(Some(local()));
         }
         if owner == NONE {
             return Ok(Some(String::new()));
         }
-        // A fresh window isolates late replies from a previous conversion.
-        bridge.finish(connection, String::new());
-        let requestor = connection.generate_id()?;
-        connection
-            .create_window(
-                COPY_FROM_PARENT as u8,
-                requestor,
-                bridge.root,
-                0,
-                0,
-                1,
-                1,
-                0,
-                WindowClass::INPUT_ONLY,
-                COPY_FROM_PARENT,
-                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-            )?
-            .check()?;
-        bridge.incoming = Some(Incoming {
-            window: requestor,
-            client,
-            deadline: Instant::now() + TIMEOUT,
-            target: bridge.atoms.UTF8_STRING,
-            incremental: false,
-            received: Vec::new(),
-        });
-        bridge.convert(connection)?;
+        bridge.request(connection, Some(client), bridge.atoms.UTF8_STRING)?;
         Ok(None)
     }
 
@@ -143,11 +168,25 @@ impl Clipboard {
             return Ok(None);
         };
         match event {
+            Event::XfixesSelectionNotify(e)
+                if e.selection == bridge.atoms.CLIPBOARD
+                    && e.owner != bridge.owner
+                    && e.owner != NONE =>
+            {
+                bridge.request(connection, None, bridge.atoms.TARGETS)?;
+            }
             Event::SelectionRequest(request)
                 if request.selection == bridge.atoms.CLIPBOARD
                     || request.selection == u32::from(AtomEnum::PRIMARY) =>
             {
-                bridge.send(connection, request, &self.text)?;
+                let image = self
+                    .image
+                    .as_deref()
+                    .filter(|_| request.selection == bridge.atoms.CLIPBOARD);
+                bridge.send(connection, request, &self.text, image)?;
+            }
+            Event::SelectionClear(event) if event.selection == bridge.atoms.CLIPBOARD => {
+                self.image = None;
             }
             Event::SelectionNotify(reply)
                 if bridge.incoming.as_ref().is_some_and(|incoming| {
@@ -160,6 +199,13 @@ impl Clipboard {
                     return bridge.read(connection);
                 }
                 if let Some(incoming) = &mut bridge.incoming {
+                    if incoming.target == bridge.atoms.TARGETS
+                        || incoming.target == bridge.atoms.PNG
+                    {
+                        incoming.target = bridge.atoms.UTF8_STRING;
+                        bridge.convert(connection)?;
+                        return Ok(None);
+                    }
                     if incoming.target == bridge.atoms.UTF8_STRING {
                         incoming.target = AtomEnum::STRING.into();
                         bridge.convert(connection)?;
@@ -184,6 +230,42 @@ impl Clipboard {
 }
 
 impl Bridge {
+    fn request(
+        &mut self,
+        connection: &RustConnection,
+        client: Option<WindowId>,
+        target: Atom,
+    ) -> Result<(), Error> {
+        // A fresh window isolates late replies from a previous conversion.
+        self.finish(connection, String::new());
+        let requestor = connection.generate_id()?;
+        connection
+            .create_window(
+                COPY_FROM_PARENT as u8,
+                requestor,
+                self.root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                COPY_FROM_PARENT,
+                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+            )?
+            .check()?;
+        self.incoming = Some(Incoming {
+            window: requestor,
+            client,
+            deadline: Instant::now() + TIMEOUT,
+            target,
+            incremental: false,
+            received: Vec::new(),
+        });
+        self.convert(connection)?;
+        Ok(())
+    }
+
     fn convert(&self, connection: &RustConnection) -> Result<(), Error> {
         if let Some(incoming) = &self.incoming {
             connection.convert_selection(
@@ -202,7 +284,12 @@ impl Bridge {
         let Some(incoming) = &mut self.incoming else {
             return Ok(None);
         };
-        let remaining = MAX_CLIPBOARD_BYTES - incoming.received.len();
+        let limit = if incoming.target == self.atoms.PNG {
+            PNG_LIMIT
+        } else {
+            MAX_CLIPBOARD_BYTES
+        };
+        let remaining = limit - incoming.received.len();
         let data = connection
             .get_property(
                 true,
@@ -213,6 +300,24 @@ impl Bridge {
                 remaining.div_ceil(4) as u32,
             )?
             .reply()?;
+        incoming.deadline = Instant::now() + TIMEOUT;
+        if incoming.target == self.atoms.TARGETS {
+            let has = |target| {
+                data.value32()
+                    .is_some_and(|mut atoms| atoms.any(|a| a == target))
+            };
+            incoming.target = if has(self.atoms.PNG) {
+                self.atoms.PNG
+            } else if has(self.atoms.UTF8_STRING) {
+                self.atoms.UTF8_STRING
+            } else if has(AtomEnum::STRING.into()) {
+                AtomEnum::STRING.into()
+            } else {
+                return Ok(self.finish(connection, String::new()));
+            };
+            self.convert(connection)?;
+            return Ok(None);
+        }
         if data.type_ == self.atoms.INCR && !incoming.incremental && data.format == 32 {
             incoming.incremental = true;
             return Ok(None);
@@ -230,6 +335,10 @@ impl Bridge {
             return Ok(None);
         }
         let bytes = std::mem::take(&mut incoming.received);
+        if incoming.target == self.atoms.PNG {
+            self.observed = Some(Clip::Image(bytes));
+            return Ok(self.finish(connection, String::new()));
+        }
         let text = if incoming.target == u32::from(AtomEnum::STRING) {
             let converted: String = bytes.into_iter().map(char::from).collect();
             if converted.len() <= MAX_CLIPBOARD_BYTES {
@@ -249,7 +358,12 @@ impl Bridge {
             cookie.ignore_error();
             let _ = connection.flush();
         }
-        Some((incoming.client, text))
+        // An immediate native paste can replace the pending TARGETS query.
+        // Keep the resulting text in history in either case.
+        if !text.is_empty() {
+            self.observed = Some(Clip::Text(text.clone()));
+        }
+        incoming.client.map(|client| (client, text))
     }
 
     fn send(
@@ -257,6 +371,7 @@ impl Bridge {
         connection: &RustConnection,
         request: &SelectionRequestEvent,
         text: &str,
+        image: Option<&[u8]>,
     ) -> Result<(), Error> {
         let property = if request.property == NONE {
             request.target
@@ -265,9 +380,14 @@ impl Bridge {
         };
         let latin1 = text.chars().all(|ch| ch as u32 <= 255);
         let delivered = if request.target == self.atoms.TARGETS {
-            let mut targets = vec![self.atoms.TARGETS, self.atoms.UTF8_STRING, self.atoms.TEXT];
-            if latin1 {
-                targets.push(AtomEnum::STRING.into());
+            let mut targets = vec![self.atoms.TARGETS];
+            if image.is_some() {
+                targets.push(self.atoms.PNG);
+            } else {
+                targets.extend([self.atoms.UTF8_STRING, self.atoms.TEXT]);
+                if latin1 {
+                    targets.push(AtomEnum::STRING.into());
+                }
             }
             connection
                 .change_property32(
@@ -279,6 +399,15 @@ impl Bridge {
                 )?
                 .check()
                 .is_ok()
+        } else if let Some(bytes) = image {
+            request.target == self.atoms.PNG
+                && self.write(
+                    connection,
+                    request.requestor,
+                    property,
+                    self.atoms.PNG,
+                    bytes,
+                )?
         } else if request.target == self.atoms.UTF8_STRING || request.target == self.atoms.TEXT {
             self.write(
                 connection,

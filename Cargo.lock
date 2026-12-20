@@ -566,6 +566,7 @@ dependencies = [
  "jpeg-decoder",
  "libc",
  "libloading",
+ "libm",
  "libseat",
  "rustix",
  "senin-display",

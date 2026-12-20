@@ -237,13 +237,52 @@ impl Canvas {
 
     /// Blend a premultiplied BGRA shell image over the opaque scene.
     pub fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8) {
+        if opacity == 0 {
+            return;
+        }
+        // GPU overlays scale the original texture directly. On software outputs
+        // filter all four premultiplied channels, including rounded corners.
+        let scaled;
+        let pixels = if bounds.size != image.size {
+            use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, PixmapRef, Transform};
+            let Some(source) =
+                PixmapRef::from_bytes(&image.bgra, image.size.w as u32, image.size.h as u32)
+            else {
+                return;
+            };
+            let Size { w, h } = bounds.size;
+            if w <= 0 || h <= 0 {
+                return;
+            }
+            let Some(mut target) = Pixmap::new(w as u32, h as u32) else {
+                return;
+            };
+            target.draw_pixmap(
+                0,
+                0,
+                source,
+                &PixmapPaint {
+                    quality: FilterQuality::Bilinear,
+                    ..Default::default()
+                },
+                Transform::from_scale(
+                    w as f32 / image.size.w as f32,
+                    h as f32 / image.size.h as f32,
+                ),
+                None,
+            );
+            scaled = target;
+            scaled.data()
+        } else {
+            image.bgra.as_slice()
+        };
         let (left, top, right, bottom) = self.clip(bounds);
         let opacity = u32::from(opacity);
         for y in top..bottom {
             for x in left..right {
-                let source = (((y - bounds.loc.y) * image.size.w + x - bounds.loc.x) * 4) as usize;
+                let source = (((y - bounds.loc.y) * bounds.size.w + x - bounds.loc.x) * 4) as usize;
                 let dest = (y * self.size.w + x) as usize;
-                let [b, g, r, a] = image.bgra[source..source + 4].try_into().unwrap();
+                let [b, g, r, a] = pixels[source..source + 4].try_into().unwrap();
                 if a == 0 {
                     continue;
                 }
