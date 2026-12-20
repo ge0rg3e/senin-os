@@ -23,9 +23,11 @@ if [[ -e "$output" || -L "$output" ]]; then
     exit 2
 fi
 
-required=(cargo lb readelf rsvg-convert xorriso sha256sum)
+required=(cargo cc pkg-config lb readelf rsvg-convert xorriso sha256sum)
 declare -A package_for=(
     [cargo]=cargo
+    [cc]=build-essential
+    [pkg-config]=pkg-config
     [lb]=live-build
     [readelf]=binutils
     [rsvg-convert]=librsvg2-bin
@@ -41,8 +43,16 @@ for command_name in "${required[@]}"; do
         [[ " ${missing_packages[*]} " == *" $package "* ]] || missing_packages+=("$package")
     fi
 done
+if ! pkg-config --exists gtk+-2.0 2>/dev/null; then
+    missing+=(gtk+-2.0)
+    missing_packages+=(libgtk2.0-dev)
+fi
+if [[ ! -r /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf || ! -r /usr/share/doc/fonts-dejavu-core/copyright ]]; then
+    missing+=(DejaVuSans)
+    missing_packages+=(fonts-dejavu-core)
+fi
 if ((${#missing[@]})); then
-    printf 'Missing build tools: %s\n' "${missing[*]}" >&2
+    printf 'Missing build dependencies: %s\n' "${missing[*]}" >&2
     printf 'Install them with:\n  sudo apt-get update && sudo apt-get install -y %s\n' "${missing_packages[*]}" >&2
     exit 1
 fi

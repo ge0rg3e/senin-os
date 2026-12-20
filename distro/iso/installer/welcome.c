@@ -184,6 +184,12 @@ int main(int argc, char **argv)
     gtk_widget_grab_default(next);
     gtk_widget_grab_focus(next);
     gtk_widget_show_all(window);
+
+    /* The installer starts X without a window manager to set the pointer. */
+    GdkCursor *cursor = gdk_cursor_new_for_display(gtk_widget_get_display(window), GDK_LEFT_PTR);
+    gdk_window_set_cursor(gtk_widget_get_window(window), cursor);
+    gdk_cursor_unref(cursor);
+
     gtk_main();
     g_clear_object(&layout.wallpaper);
     g_clear_object(&layout.symbol);

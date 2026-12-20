@@ -74,10 +74,11 @@ lb config \
 # List the live packages for removal after Debian Installer copies the system.
 mv config/package-lists/live.list.chroot config/package-lists/live.list.chroot_live
 cp -a --no-preserve=mode,ownership "$iso_dir/config/." config/
-# Use stock Debian Installer until the Senin frontend is enabled again.
-# Keep preseed.cfg, but leave the GTK overrides out of the installer initrd.
-mv config/includes.installer/usr "$work/disabled-installer-overrides"
+# The Senin GTK module styles Debian Installer's graphical frontend.
+bash "$iso_dir/installer/stage.sh" config/includes.installer
 sh "$iso_dir/installer/location/stage" config/includes.installer
+install -Dm755 "$iso_dir/installer/senin-efi" \
+    config/includes.installer/usr/lib/post-base-installer.d/90senin-efi
 live=config/includes.binary/senin
 install -Dm644 "$iso_dir/installer/live/prepare-debian" "$live/prepare"
 install -m644 "$iso_dir/installer/live/installer.desktop" "$live/"

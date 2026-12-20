@@ -129,7 +129,7 @@ audio, an emulated Intel Ethernet adapter with outbound user-mode networking
 and a new sparse 64 GiB NVMe disk. The read-only USB stick contains the ISO.
 No host disks or USB devices are passed through.
 
-1. Choose the graphical **Install Senin OS** entry and configure the keyboard
+1. Choose the graphical **Install SeninOS** entry and configure the keyboard
    and network. Check that the hostname field suggests `senin` and accepts a
    different name. Create the account. The account should be the administrator,
    with no separate root-password prompt. Verify that the target is **68.7 GB QEMU NVMe**
@@ -160,7 +160,7 @@ The test uses Q35, four virtual CPUs, 4 GiB RAM, standard VGA, private UEFI
 variables and a sparse 40 GiB QCOW2 disk. It runs offline with KVM when
 available and software emulation otherwise. It leaves Secure Boot off.
 
-1. Choose the graphical **Install Senin OS** entry. Select **no ethernet card**
+1. Choose the graphical **Install SeninOS** entry. Select **no ethernet card**
    and continue past the network warning. Accept the suggested hostname
    `senin` and create a test account.
 2. Check that the only target is the **42.9 GB QEMU NVMe** device before
@@ -209,7 +209,7 @@ qemu-img create -f qcow2 dist/senin-install.qcow2 24G &&
 ```
 
 1. Select **Try Senin OS (live)**. Check that the desktop opens without the Senin Installer window. In Terminal, check that `whoami` prints `senin`, `sudo -n passwd -S senin` reports a locked password (`L`), and `sudo -n true` succeeds. Start **Install Senin OS (Debian Installer)** from the application menu and verify that Debian's language selector appears.
-2. Restart the VM from the ISO and select **Install Senin OS (Debian Installer)**. Check that Debian's language selector opens directly. For an offline test, disconnect networking, create a test account, verify the empty virtual disk and proposed changes, then confirm the write. Decline the network mirror and check that installation completes.
+2. Restart the VM from the ISO and select **Install SeninOS**. On the welcome screen, move the mouse from the wallpaper to **Continue** and check that the pointer stays visible. Click **Continue** and verify that the language selector has the Senin logo and dark theme. For an offline test, disconnect networking, create a test account, verify the empty virtual disk and proposed changes, then confirm the write. Decline the network mirror and check that installation completes.
 3. Boot from the virtual disk without the ISO and sign in with that account. Run `cat /etc/os-release` and check for `PRETTY_NAME="Senin OS"`.
 
 ```bash

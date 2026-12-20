@@ -8,7 +8,7 @@ The live desktop signs you in automatically as `senin`. You can explore the desk
 
 1. Download `senin-amd64.iso` and `SHA256SUMS` from the same GitHub release or build. On Linux, run `sha256sum -c SHA256SUMS` next to the ISO.
 2. Write the ISO to a USB drive in raw image mode, or attach it as a DVD to an amd64 VM with an empty virtual disk. Writing the USB image erases that USB drive.
-3. Choose **Install Senin OS (Debian Installer)** for graphical installation, or **Install Senin OS (text)** for text mode. To explore the desktop first, select **Try Senin OS (live)**. The live session opens without an installer window. You can start **Install Senin OS (Debian Installer)** from the application menu.
+3. Choose **Install SeninOS** and click **Continue** on the Senin welcome screen, or choose **Install SeninOS (text)** for text mode. To explore the desktop first, select **Try Senin OS (live)**. The live session opens without an installer window. You can start **Install Senin OS (Debian Installer)** from the application menu.
 4. Choose the language, keyboard, network, user account, and storage layout in the installer. The location step shows all regions and countries. The timezone step offers the complete Senin timezone list with the detected zone selected. The hostname field suggests `senin` and is editable. The first account is the administrator and can use `sudo`, so the installer does not ask for a separate root password. Read the selected disk and partition changes before you confirm them. Debian Installer provides guided and manual partitioning, LVM, encrypted LVM, expert mode, rescue mode, and speech synthesis. The available choices depend on your hardware and boot mode. [Debian Installer guide](https://www.debian.org/releases/trixie/amd64/ch06s03.en.html)
 5. Remove the installation media when prompted. On the first boot, sign in with the account created by the installer.
 
@@ -78,7 +78,7 @@ Follow the [local build tutorial](BUILD.md) to prepare a Debian builder, compile
 
 ## Customize and share
 
-The build currently uses Debian Installer for both boot and live installation. The [Rust frontend](../../crates/senin-installer/src/debconf.rs) and [custom GTK components](installer/stage.sh) remain in the source tree. The live [setup script](installer/live/prepare-debian) gives the Debian launcher its own desktop entry because the compositor reserves the original filename for the Rust frontend. Keep the live kernel and installer kernel versions aligned.
+The graphical GRUB entry uses the [Senin welcome screen and GTK theme](installer/stage.sh) with Debian Installer. The live desktop starts Debian Installer through a [separate launcher](installer/live/prepare-debian). Keep the live kernel and installer kernel versions aligned.
 
 - Edit [the package list](config/package-lists/senin.list.chroot) to change the desktop and tools included on the ISO and the installed system.
 - Edit [the boot menu entries](config/bootloaders/grub-pc/install_start_gui.cfg) and the project wordmark in `.github` to change the boot menu and installer branding.

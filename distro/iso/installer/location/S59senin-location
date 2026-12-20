@@ -1,0 +1,9 @@
+# Sourced by debian-installer before the frontend starts. Take localechooser's "other"
+# route without losing its translated country names or preferred locale logic.
+sed -i \
+    -e 's/db_input \$shortlist_prio \$tpl_shortlist .*/db_set "$tpl_shortlist" other/' \
+    -e 's/continent_prio=medium/continent_prio=high/' \
+    /usr/bin/localechooser
+
+# clock-setup invokes tzsetup by name after the installer loads its udeb.
+export PATH="/usr/lib/senin/location:$PATH"

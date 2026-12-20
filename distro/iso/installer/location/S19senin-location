@@ -1,0 +1,4 @@
+#!/bin/sh
+# Load Senin's location questions before the installer frontend starts.
+set -e
+debconf-loadtemplate senin /var/lib/dpkg/info/senin-location.templates

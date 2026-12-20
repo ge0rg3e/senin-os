@@ -1,0 +1,17 @@
+#!/bin/sh
+# Debian Installer runs this after APT can access the installation medium.
+set -eu
+[ -d /sys/firmware/efi ] || exit 0
+[ "$(cat /sys/firmware/efi/fw_platform_size)" = 64 ] || exit 0
+
+# Debian's signed GRUB reads EFI/debian/grub.cfg. Keep the Senin name
+# from senin.cfg for the menu, but use Debian's path for grub-install.
+mkdir -p /target/etc/default/grub.d
+cat > /target/etc/default/grub.d/zz-senin-efi.cfg <<'EOF'
+if [ "${0##*/}" != grub-mkconfig ]; then
+    GRUB_DISTRIBUTOR=Debian
+fi
+EOF
+
+# The live installer skips Recommends, including signed GRUB and efibootmgr.
+apt-install grub-efi-amd64-signed shim-signed efibootmgr

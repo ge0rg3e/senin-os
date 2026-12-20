@@ -34,6 +34,6 @@ install -Dm 644 /usr/share/doc/fonts-dejavu-core/copyright \
 } | rsvg-convert > "$graphics/senin-wallpaper.png"
 
 rsvg-convert --page-width=420 --page-height=62 --width=127 --left=28 --top=14 \
-    --background-color='#191720' "$repo/.github/logo.svg" > "$graphics/logo_debian.png"
+    --background-color='#0d1017' "$repo/.github/logo.svg" > "$graphics/logo_debian.png"
 rsvg-convert --page-width=420 --page-height=58 --width=144 --left=26 --top=10 \
     --background-color='#181b20' "$repo/.github/logo.svg" > "$graphics/logo_debian_dark.png"

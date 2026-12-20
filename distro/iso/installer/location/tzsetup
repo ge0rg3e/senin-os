@@ -1,0 +1,59 @@
+#!/bin/sh
+set -e
+. /usr/share/debconf/confmodule
+db_capb backup
+
+# Respect unattended installs. Keep Debian's per-country default, but allow
+# the user to choose a different time zone without changing their locale.
+db_fget time/zone seen
+[ "$RET" != true ] || exit 0
+db_get debian-installer/country
+country=$RET
+db_get time/zone
+zone=$RET
+if [ -z "$zone" ]; then
+    if db_metaget "tzsetup/country/$country" default; then
+        zone=$RET
+    else
+        zone=$(awk -v cc="$country" '$1 == cc {print $2; exit}' /usr/share/tzsetup/tzmap)
+    fi
+fi
+
+zones=/usr/share/senin/timezones
+area=senin/timezone-area
+city=senin/timezone-city
+db_metaget tzsetup/descriptions/zone description
+db_subst "$area" PROMPT "$RET"
+db_metaget tzsetup/descriptions/city description
+db_subst "$city" PROMPT "$RET"
+areas=$(awk -F/ '!seen[$1]++ {printf "%s%s", sep, $1; sep=", "}' "$zones")
+db_subst "$area" AREAS "$areas, UTC"
+db_set "$area" "${zone%%/*}"
+
+while :; do
+    db_fset "$area" seen false
+    db_input high "$area" || [ "$?" = 30 ]
+    db_go || exit 10
+    db_get "$area"
+    region=$RET
+    if [ "$region" = UTC ]; then
+        db_set time/zone UTC
+        exit 0
+    fi
+
+    choices=$(awk -F/ -v region="$region" '$1 == region {printf "%s%s", sep, $0; sep=", "}' "$zones")
+    cities=$(echo "$choices" | sed "s|$region/||g; s/_/ /g")
+    db_subst "$city" ZONES "$choices"
+    db_subst "$city" CITIES "$cities"
+    case "$zone" in
+        "$region"/*) db_set "$city" "$zone" ;;
+        *) db_set "$city" "${choices%%,*}" ;;
+    esac
+    db_fset "$city" seen false
+    db_input high "$city" || [ "$?" = 30 ]
+    if db_go; then
+        db_get "$city"
+        db_set time/zone "$RET"
+        exit 0
+    fi
+done

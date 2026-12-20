@@ -1,0 +1,10 @@
+Template: senin/timezone-area
+Type: select
+Choices: ${AREAS}
+Description: ${PROMPT}
+
+Template: senin/timezone-city
+Type: select
+Choices-C: ${ZONES}
+Choices: ${CITIES}
+Description: ${PROMPT}

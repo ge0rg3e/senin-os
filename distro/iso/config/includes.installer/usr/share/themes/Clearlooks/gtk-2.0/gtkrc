@@ -8,16 +8,16 @@ style "senin"
     fg[SELECTED]    = "#ffffff"
     fg[INSENSITIVE] = "#a6a0b2"
 
-    bg[NORMAL]      = "#26242d"
-    bg[PRELIGHT]    = "#3e394b"
-    bg[ACTIVE]      = "#1e1c25"
-    bg[SELECTED]    = "#8b74e6"
+    bg[NORMAL]      = "#1b1f2a"
+    bg[PRELIGHT]    = "#303c55"
+    bg[ACTIVE]      = "#162035"
+    bg[SELECTED]    = "#375f99"
     bg[INSENSITIVE] = "#2d2936"
 
-    base[NORMAL]      = "#201e28"
-    base[PRELIGHT]    = "#333043"
-    base[ACTIVE]      = "#403758"
-    base[SELECTED]    = "#5b4796"
+    base[NORMAL]      = "#141924"
+    base[PRELIGHT]    = "#27334b"
+    base[ACTIVE]      = "#324974"
+    base[SELECTED]    = "#375f99"
     base[INSENSITIVE] = "#272430"
 
     text[NORMAL]      = "#f0edf5"
@@ -42,13 +42,13 @@ style "senin"
     {
         style = GUMMY
         animation = FALSE
-        scrollbar_color = "#726684"
+        scrollbar_color = "#586a88"
     }
 }
 
 style "senin-canvas" = "senin"
 {
-    bg[NORMAL] = "#191720"
+    bg[NORMAL] = "#0d1017"
 }
 
 style "senin-title" = "senin"
@@ -71,21 +71,21 @@ style "senin-welcome-description" = "senin"
 
 style "senin-button" = "senin"
 {
-    bg[NORMAL]   = "#373340"
-    bg[PRELIGHT] = "#484054"
-    bg[ACTIVE]   = "#312d3a"
+    bg[NORMAL]   = "#303848"
+    bg[PRELIGHT] = "#414e65"
+    bg[ACTIVE]   = "#242e40"
     GtkButton::inner-border = { 12, 12, 5, 5 }
     GtkButton::default-border = { 0, 0, 0, 0 }
 }
 
 style "senin-primary" = "senin-button"
 {
-    fg[NORMAL]   = "#160f29"
-    fg[PRELIGHT] = "#160f29"
-    fg[ACTIVE]   = "#160f29"
-    bg[NORMAL]   = "#ae9aff"
-    bg[PRELIGHT] = "#c0adff"
-    bg[ACTIVE]   = "#a28cf0"
+    fg[NORMAL]   = "#ffffff"
+    fg[PRELIGHT] = "#ffffff"
+    fg[ACTIVE]   = "#ffffff"
+    bg[NORMAL]   = "#28599e"
+    bg[PRELIGHT] = "#3667ac"
+    bg[ACTIVE]   = "#204884"
 }
 
 style "senin-entry" = "senin"

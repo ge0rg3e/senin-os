@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stage the same offline location data for both Debian Installer initrds.
+set -eu
+src=$(dirname "$0")
+root=$1
+install -Dm644 "$src/S59senin-location" "$root/usr/lib/debian-installer.d/S59senin-location"
+install -Dm755 "$src/S19senin-location" "$root/usr/lib/debian-installer-startup.d/S19senin-location"
+install -Dm755 "$src/tzsetup" "$root/usr/lib/senin/location/tzsetup"
+install -Dm644 "$src/senin-location.templates" "$root/var/lib/dpkg/info/senin-location.templates"
+install -d "$root/usr/share/senin"
+awk '!/^#/ && NF >= 3 {print $3}' /usr/share/zoneinfo/zone.tab > "$root/usr/share/senin/timezones"
+LC_ALL=C sort -u -o "$root/usr/share/senin/timezones" "$root/usr/share/senin/timezones"
+test -s "$root/usr/share/senin/timezones"
