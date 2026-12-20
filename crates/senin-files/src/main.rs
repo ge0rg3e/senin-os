@@ -5,7 +5,7 @@ mod volumes;
 
 use std::{
     env, io,
-    os::unix::{ffi::OsStringExt, net::UnixStream, process::CommandExt},
+    os::unix::{ffi::OsStringExt, fs::PermissionsExt, net::UnixStream, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Sender},
@@ -21,6 +21,17 @@ use senin_ui::{
     LINE, MUTED, SELECT, SIDE, TEAL, TEXT, WELL, WINDOW_GUTTER,
 };
 use tiny_skia::Pixmap;
+
+fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {} ({bytes} bytes)", UNITS[unit]) }
+}
 
 #[derive(Clone, Copy)]
 enum Visit {
@@ -77,6 +88,7 @@ struct PreviewPane {
     path: PathBuf,
     name: String,
     content: String,
+    properties: bool,
 }
 
 #[derive(Clone)]
@@ -657,6 +669,7 @@ impl Files {
         }
         let directory = self.directory().clone();
         match (command, target) {
+            (FileCommand::Properties, Some(path)) => self.show_properties(path),
             (FileCommand::Print, Some(path)) => self.perform(Operation::Print(path), false, None),
             (FileCommand::Wallpaper, Some(path)) => {
                 self.perform(Operation::Wallpaper(Some(path)), false, None)
@@ -695,6 +708,31 @@ impl Files {
                 self.launch_app("senin-terminal", "Terminal", path);
             }
             _ => {}
+        }
+    }
+
+    fn show_properties(&mut self, path: PathBuf) {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                let kind = if metadata.is_dir() { "Folder" } else if metadata.is_file() { "File" } else { "Other" };
+                let size = if metadata.is_dir() {
+                    "Directory size is not calculated".to_owned()
+                } else {
+                    format_size(metadata.len())
+                };
+                let modified = metadata.modified().ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs().to_string())
+                    .unwrap_or_else(|| "Unavailable".into());
+                self.preview = Some(PreviewPane {
+                    name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
+                    content: format!("Type: {kind}\nLocation: {}\nSize: {size}\nModified: {modified} seconds since 1970\nPermissions: {:o}", path.display(), metadata.permissions().mode() & 0o7777),
+                    path,
+                    properties: true,
+                });
+                self.preview_scroll = 0;
+            }
+            Err(error) => self.status = Some(format!("Could not read properties: {error}")),
         }
     }
 
@@ -1384,13 +1422,15 @@ impl Files {
             false,
             true,
         );
-        view.button(
-            Area::new(w - 218.0, top + 7.0, 105.0, 32.0),
-            "Edit",
-            Action::EditPreview,
-            true,
-            true,
-        );
+        if !self.preview.as_ref().is_some_and(|preview| preview.properties) {
+            view.button(
+                Area::new(w - 218.0, top + 7.0, 105.0, 32.0),
+                "Edit",
+                Action::EditPreview,
+                true,
+                true,
+            );
+        }
         let rows = ((h - top - 75.0) / 22.0).max(0.0) as usize;
         for (i, line) in content
             .lines()
@@ -1491,6 +1531,7 @@ impl Files {
                             path,
                             name,
                             content: preview,
+                            properties: false,
                         });
                         self.preview_scroll = 0;
                     }

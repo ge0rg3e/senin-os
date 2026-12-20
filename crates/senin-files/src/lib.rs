@@ -33,6 +33,7 @@ pub fn media_kind(path: &Path) -> Option<MediaKind> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Open,
+    Properties,
     Rename,
     Cut,
     Copy,
@@ -116,6 +117,7 @@ fn file_menu(
                 label: action.label().into(),
                 icon: match action {
                     Command::Open => "open",
+                    Command::Properties => "info",
                     Command::Rename => "rename",
                     Command::Cut => "cut",
                     Command::Copy => "copy",
@@ -157,7 +159,7 @@ pub fn shortcut(key: senin_display::Key, modifiers: senin_display::Modifiers) ->
 pub fn commands(item: bool) -> &'static [Command] {
     use Command::*;
     if item {
-        &[Open, Rename, Cut, Copy, Paste, Trash, Terminal]
+        &[Open, Properties, Rename, Cut, Copy, Paste, Trash, Terminal]
     } else {
         &[NewFile, NewFolder, Paste, Refresh, Terminal]
     }
@@ -167,6 +169,7 @@ impl Command {
     pub fn label(self) -> &'static str {
         match self {
             Self::Open => "Open",
+            Self::Properties => "Properties",
             Self::Rename => "Rename…",
             Self::Cut => "Cut",
             Self::Copy => "Copy",
