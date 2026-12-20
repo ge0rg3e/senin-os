@@ -1,5 +1,23 @@
-This project is an experiment in building a Linux distribution using Rust. The idea is to write the entire desktop environment from scratch in Rust, including the display server and essential applications such as the file manager and terminal, while keeping external dependencies to a minimum.
+# Senin OS contribution rules
 
-Exceptions to this approach include components such as hardware drivers, which would be extremely difficult and time-consuming to rewrite while maintaining compatibility with a wide range of hardware. In short, rewriting these components simply isn't worth the effort.
+## Platform
 
-Ultimately, our goal is to create a Linux distribution with as much code as possible written from scratch in Rust, while relying on as few external dependencies as possible.
+Senin OS is a Linux distribution. Build, test, install, and run the project on Linux with the Debian-based toolchain. Windows host launchers and Windows-specific build workflows are not supported.
+
+The QEMU preview is the supported way to test an installed system without touching the host installation. Desktop-only compositor changes should be deployed to the running test VM through the shared development workflow when possible, instead of rebuilding the guest disk.
+
+## Commits
+
+Use Conventional Commits with a scope that identifies the affected area. The subject is imperative, concise, and lowercase after the colon.
+
+Examples:
+
+```text
+feat(compositor): add screenshot region selection
+fix(shell): hide screenshot success notification
+docs(vm): document the Linux test workflow
+```
+
+## Code and tests
+
+Keep the desktop and core applications implemented in Rust where practical. Run the focused crate tests for a change, then run the workspace checks when the change crosses crate boundaries.
