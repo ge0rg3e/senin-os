@@ -20,6 +20,51 @@ The live-session install icon currently launches Debian Installer. The Senin
 installer remains in the image for later re-enabling after the Debian install
 path has been validated.
 
+## Black screen after installation
+
+The live session starts the desktop directly. The installed system starts a
+login screen through greetd and a separate Xorg service. Test both paths.
+
+If the display goes dark after the splash, try **Ctrl+Alt+F3** and sign in
+with the installed account. Collect the current boot's logs before rebooting.
+
+```bash
+systemctl --failed
+sudo journalctl -b -u greetd -u senin-display --no-pager
+sudo journalctl -b -t senin-session --no-pager
+sudo journalctl -b -k --no-pager | grep -Ei 'drm|firmware|nouveau|nvidia|amdgpu|i915'
+```
+
+If the console is unavailable, tap **Esc** as GRUB starts on the installed
+disk. Try **Senin OS (boot logs)** to see startup messages, **Senin OS
+(safe graphics)** to use software rendering in the compositor, or **Senin OS
+(text console)** to skip graphical login. Safe graphics still needs Xorg.
+After a reboot, use `-b -1` instead of `-b` if the journal retained the
+previous boot. See [startup recovery](../../docs/UPDATES.md#boot-and-startup-recovery).
+
+### Repair an installation that retains the splash
+
+On the December 19 ISO, Plymouth could leave tty1 active with Xorg waiting
+for tty7. To check for this version, boot **Senin OS (text console)** from
+the installed disk and sign in as an administrator. Run this in the
+affected Senin installation, not on the host or in the live session.
+
+```bash
+grep 'plymouth quit' /etc/systemd/system/senin-display.service
+```
+
+If the line ends in `plymouth quit --retain-splash`, remove that option
+and reboot. The edit saves the original unit with a `.bak` suffix.
+Save any open work first. These commands assume the account has sudo access.
+
+```bash
+sudo sed -i.bak 's/ --retain-splash//' /etc/systemd/system/senin-display.service
+sudo reboot
+```
+
+If the option is already absent, use the logs above to investigate other
+causes. The fix in the source tree only reaches new media after rebuilding.
+
 ## Ethernet troubleshooting
 
 The live installer can install from the ISO without a network connection. If

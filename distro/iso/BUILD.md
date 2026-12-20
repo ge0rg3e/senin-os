@@ -95,7 +95,105 @@ To inspect the boot entries without starting a VM, run the following. Expect a B
 xorriso -indev dist/iso/senin-amd64.iso -report_el_torito plain
 ```
 
+Check the filesystem that Debian Installer will copy. This reads the ISO
+without mounting it and compares the embedded display service with this
+checkout. It also checks ownership and permissions for `/` and `/tmp`.
+
+```bash
+bash tests/iso-payload.sh dist/iso/senin-amd64.iso
+```
+
 ## 5. Test the installer
+
+### UEFI install and first boot
+
+From a graphical Linux session, use QEMU with OVMF (Debian packages
+`qemu-system-x86 qemu-system-gui qemu-utils ovmf`). Verify the ISO as above.
+Run as a regular user from the repository root. Choose a new directory for
+each install. Set `OVMF_DIR` if the 4M firmware files live outside
+`/usr/share/OVMF`.
+
+#### PC installation from USB
+
+Use the PC profile to exercise the signed boot chain, USB installer and
+network setup. It requires `OVMF_CODE_4M.secboot.fd` and
+`OVMF_VARS_4M.ms.fd`. The latter provides enrolled keys in a private copy
+of the VM firmware settings. Use a disposable account and a unique password.
+
+```bash
+bash tests/install-uefi.sh install-pc dist/pc-install dist/iso/senin-amd64.iso
+```
+
+The VM has 6 GiB RAM, Q35, four CPUs, USB input, Intel HDA with silent
+audio, an emulated Intel Ethernet adapter with outbound user-mode networking
+and a new sparse 64 GiB NVMe disk. The read-only USB stick contains the ISO.
+No host disks or USB devices are passed through.
+
+1. Choose the graphical **Install Senin OS** entry, configure the keyboard,
+   network and account, and verify that the target is **68.7 GB QEMU NVMe**
+   before confirming partitioning. The smaller USB drive also appears in
+   this list. Use the network mirror to exercise APT signature verification
+   during the installation. Record the mirror and partition choices.
+2. Finish installation. QEMU exits on reboot. Start the installed OS with
+   the command below. It reuses the saved PC profile, firmware and disk
+   without the installer or the preview's reporting channel.
+
+```bash
+bash tests/install-uefi.sh boot dist/pc-install
+```
+
+3. Sign in, run `mokutil --sb-state`, `findmnt -no SOURCE /`,
+   `stat -c '%n %U %G %a' / /tmp` and `ip -br addr`. Verify that Secure Boot is
+   enabled, the installed root is on NVMe, root owns the directory with
+   mode 755, `/tmp` has mode 1777 and Ethernet has an address. Save a file and restart the VM
+   with the same boot command to verify persistence.
+
+#### Offline installation from DVD
+
+```bash
+bash tests/install-uefi.sh install dist/uefi-test dist/iso/senin-amd64.iso
+```
+
+The test uses Q35, four virtual CPUs, 4 GiB RAM, standard VGA, private UEFI
+variables and a sparse 40 GiB QCOW2 disk. It runs offline with KVM when
+available and software emulation otherwise. It leaves Secure Boot off.
+
+1. Choose the graphical **Install Senin OS** entry. Select **no ethernet card**
+   and continue past the network warning. Create a test account.
+2. Check that the only target is the **42.9 GB QEMU NVMe** device before
+   accepting guided partitioning. Decline the network mirror. Finish the
+   installation and allow the guest to reboot. QEMU exits at that point.
+3. Start the same VM without the ISO. Wait for the login screen without
+   sending input. Sign in, open Terminal and check that `whoami` prints the
+   account you created and `findmnt -no SOURCE /` shows the installed root.
+   Shut down from the guest. Repeat with VirtIO graphics.
+
+```bash
+bash tests/install-uefi.sh boot dist/uefi-test
+# After shutdown
+bash tests/install-uefi.sh boot dist/uefi-test virtio
+```
+
+After a clean shutdown, repeat the greeter check without a window. These
+commands discard guest writes to the disk and UEFI variables on exit.
+
+```bash
+bash tests/install-uefi.sh check dist/uefi-test
+bash tests/install-uefi.sh check dist/uefi-test virtio
+```
+
+The offline boot and both profiles' automated checks save a `.frames` file.
+The display service sends `display`
+before launching Xorg. The greeter sends `ready` after presenting its first
+frame. The automated check fails if QEMU exits early or no `ready` arrives
+within five minutes. Confirm the visible image and sign-in interactively.
+
+Record the ISO hash, graphics adapter, last visible screen and login result.
+Each run saves serial output in the VM directory. A quiet boot may only log
+firmware messages. See [black screen diagnostics](README.md#black-screen-after-installation)
+for guest logs. The offline profile leaves physical GPU drivers and Secure Boot untested.
+
+### Legacy BIOS
 
 Run the following in a graphical Linux session with QEMU installed. On Debian, the packages are `qemu-system-x86` and `qemu-utils`. Use a new virtual disk file for each installation test.
 

@@ -78,6 +78,10 @@ install -m644 "$iso_dir/installer/live/"* "$live/"
 install -m644 /usr/lib/cdebconf/frontend/passthrough.so "$live/"
 rsvg-convert -w 96 -h 96 "$repo/icons/senin-installer.svg" > "$live/installer.png"
 root=$work/config/includes.chroot
+# The installer copies these directory modes to the target. APT verifies
+# the mirror as an unprivileged user before the first boot.
+chmod 0755 "$root"
+install -d -m 1777 "$root/tmp"
 bins=$root/usr/local/bin
 bash "$repo/distro/common/desktop.sh" "$binary_dir" "$root" -s
 install -Dm644 "$repo/distro/common/senin-refresh.service" "$root/usr/lib/systemd/system/senin-refresh.service"

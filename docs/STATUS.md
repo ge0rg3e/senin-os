@@ -1,5 +1,54 @@
 # Engineering status
 
+## Networked USB installation with Secure Boot, December 20, 2026
+
+The [PC installation test](../distro/iso/BUILD.md#pc-installation-from-usb)
+used QEMU/KVM, Q35, OVMF with enrolled keys, four CPUs, 6 GiB RAM, standard
+VGA, Intel E1000E, USB input and a blank 64 GiB NVMe disk. The first
+networked run reached the Debian mirror but APT failed to create a
+verification file under the target's mode 0755 `/tmp`. Changing it to 1777
+allowed the same mirror to work. The original image also had mode 0777 on
+`/`. The [payload check](../tests/iso-payload.sh) covers both directories
+and the login display service.
+
+The successful test ISO (SHA-256
+`55bb0aa16ba0445b5394b89b969fde74ee19306a1e3d3ac41810fb694f02fdf0`)
+was a remaster of the December 19 ISO with those three fixes. It retained
+the original installer, signed boot files, kernel and applications. Both
+embedded checksum lists passed. Graphical Debian Installer booted from USB,
+partitioned the whole virtual NVMe disk with guided partitioning and used
+`deb.debian.org` without manual repairs.
+
+After removal of the USB drive, the system reached the login screen without
+input. The installed account opened Terminal and verified Secure Boot,
+`/dev/nvme0n1p2` as root, modes 0755 and 1777, Ethernet, an HTTPS response
+from the Debian mirror and zero failed systemd units. The standalone QCOW2
+copy compared equal to the installed disk before the second boot. A brief
+black transition after the splash cleared without input. The account could
+sign in again, read a saved file and see both boots in the journal. The VM
+test does not cover the physical NVIDIA driver or a full Debian live-build
+from source.
+
+## Installed UEFI boot, December 20, 2026
+
+The December 19 amd64 ISO (SHA-256
+`d94fc06491cbc2da462a3ce7ce42f4ac035248fc9ea8662ecb6ea11380b1a060`)
+completed an offline graphical Debian Installer run on QEMU/KVM with OVMF,
+Q35 and a 40 GiB virtual NVMe drive. After removing the ISO, standard VGA
+showed the splash and then stayed black. Both standard VGA and VirtIO
+reported display startup without a greeter frame. A diagnostic boot showed
+tty1 still active, Xorg blocked in `vt_waitactive` for tty7 and the session
+waiting on `xdotool getdisplaygeometry`.
+
+Removing `--retain-splash` from the display service let Xorg take tty7.
+The [text console repair](../distro/iso/README.md#repair-an-installation-that-retains-the-splash)
+was tested in a disk overlay. The [cold boot checks](../distro/iso/BUILD.md#uefi-install-and-first-boot)
+reported the first greeter frame in 16 seconds with standard VGA and 14
+seconds with VirtIO. Interactive login reached the desktop. On VirtIO,
+switching to tty3 and back to tty7 worked and the root filesystem was
+`/dev/nvme0n1p2`. The later networked test above covers a fresh install
+from corrected media.
+
 ## Microphone permission
 
 The Windows preview now uses Intel HDA duplex with SDL by default. In a disposable WHPX session, ALSA listed a capture device and Brave Origin displayed the Block and Allow prompt from [the local microphone test](../tests/microphone.html) served on 127.0.0.1. No permission was granted. Physical input levels remain untested. Shut down QEMU and relaunch the preview to change the virtual codec. Use `-Microphone:$false` for playback only.

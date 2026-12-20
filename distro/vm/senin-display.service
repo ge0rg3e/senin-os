@@ -16,6 +16,7 @@ CacheDirectory=senin-xorg
 Environment=MESA_SHADER_CACHE_DIR=/var/cache/senin-xorg
 ExecStartPre=/usr/local/libexec/senin-display
 ExecStartPre=-/usr/bin/plymouth display-message --text=Welcome
-ExecStartPre=-/usr/bin/plymouth quit --retain-splash
+# Release tty1 so Xorg can activate tty7 before the greeter connects.
+ExecStartPre=-/usr/bin/plymouth quit
 ExecStart=/usr/lib/xorg/Xorg :0 vt7 -background none -novtswitch -noreset -nolisten tcp -auth /run/senin-display/server
 TimeoutStopSec=5
