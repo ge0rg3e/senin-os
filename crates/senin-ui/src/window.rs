@@ -183,15 +183,6 @@ impl WindowControls {
                 None,
             );
         }
-        let frame = Area::new(0.5, 0.5, width as f32 - 1.0, height as f32 - 1.0);
-        if let Some(path) = crate::rounded_path(frame, 18.0) {
-            target.stroke_path(
-                &path,
-                &crate::paint(if self.focused { 0x404143 } else { 0x3c3d3f }),
-                &Stroke::default(),
-                Transform::identity(),
-                None,
-            );
-        }
+        // The compositor draws the outline from the current window shape.
     }
 }

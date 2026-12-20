@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use super::{Desktop, Rectangle, Scene, Window, WindowId};
 use crate::{
     render::Surface,
-    windows::{paint_shadow, window_regions},
+    windows::{paint_shadow, Corners},
 };
 
 const OPEN: Duration = Duration::from_millis(190);
@@ -14,7 +14,7 @@ const CLOSE: Duration = Duration::from_millis(165);
 pub(super) struct Transition {
     pub id: WindowId,
     target: Rectangle,
-    radius: i32,
+    corners: Corners,
     start: Option<Instant>,
     from: f32,
     progress: f32,
@@ -26,7 +26,7 @@ impl Transition {
         Self {
             id: window.id,
             target: window.bounds,
-            radius: window.radius(),
+            corners: window.corners(),
             start: None,
             from: 0.,
             progress: 0.,
@@ -73,7 +73,7 @@ impl Transition {
     }
 
     pub fn regions(&self) -> Vec<Rectangle> {
-        window_regions(self.bounds(), self.radius)
+        self.corners.regions(self.bounds())
     }
 
     pub fn draw(&self, scene: &mut impl Scene, frame: &Surface, external: bool, shadows: bool) {
@@ -88,8 +88,13 @@ impl Transition {
             return;
         }
         let bounds = self.bounds();
-        if shadows && self.radius > 0 {
-            paint_shadow(scene, bounds, (215. * self.progress).round() as u8);
+        if shadows && self.corners != Corners::default() {
+            paint_shadow(
+                scene,
+                bounds,
+                (215. * self.progress).round() as u8,
+                self.corners,
+            );
         }
         for clip in self.regions() {
             scene.surface(self.id, bounds, frame, clip, opacity);
@@ -130,7 +135,7 @@ mod tests {
         let mut t = Transition {
             id: 1,
             target,
-            radius: 18,
+            corners: Corners::uniform(18),
             start: None,
             from: 0.,
             progress: 0.,

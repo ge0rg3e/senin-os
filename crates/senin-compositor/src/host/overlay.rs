@@ -15,7 +15,7 @@ use crate::{
     render::Canvas,
     shell::Panel,
     state::Desktop,
-    windows::{window_regions, WindowId},
+    windows::{Corners, WindowId},
     Error,
 };
 
@@ -27,7 +27,7 @@ pub(super) struct DragOverlay {
     revision: u64,
     size: Size,
     pub(super) retiring: bool,
-    radius: i32,
+    corners: Corners,
 }
 
 pub(super) struct Overlay {
@@ -174,7 +174,7 @@ impl Host {
         &mut self,
         desktop: &Desktop,
     ) -> Result<Option<WindowId>, Error> {
-        let Some((id, bounds, radius)) = desktop
+        let Some((id, bounds, corners)) = desktop
             .drag_window()
             .filter(|_| !self.external_frames.is_empty())
         else {
@@ -186,7 +186,8 @@ impl Host {
         let c = &self.connection;
         if let Some(layer) = &mut self.drag_overlay {
             layer.retiring = false;
-            if (layer.id, layer.size, layer.radius, layer.revision) == (id, size, radius, revision)
+            if (layer.id, layer.size, layer.corners, layer.revision)
+                == (id, size, corners, revision)
             {
                 c.configure_window(
                     layer.window,
@@ -223,7 +224,8 @@ impl Host {
                 .background_pixmap(pixmap),
         )?;
         c.free_pixmap(pixmap)?;
-        let rows: Vec<_> = window_regions(Rectangle::from_size(bounds.size), radius)
+        let rows: Vec<_> = corners
+            .regions(Rectangle::from_size(bounds.size))
             .into_iter()
             .map(|r| r.map_output(bounds.size, size))
             .map(xrect)
@@ -262,7 +264,7 @@ impl Host {
             window,
             revision,
             size,
-            radius,
+            corners,
         }) {
             c.destroy_window(old.window)?;
         }

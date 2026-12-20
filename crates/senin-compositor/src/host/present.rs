@@ -9,7 +9,7 @@ use crate::{
     geometry::{Point, Rectangle, Size},
     render::Canvas,
     state::Desktop,
-    windows::{outside, paint_shadow, shadow_area, window_regions, WindowId, SHADOW},
+    windows::{outside, paint_shadow, shadow_area, Corners, WindowId, SHADOW},
     Error,
 };
 
@@ -36,6 +36,7 @@ struct DragLayers {
     background: u32,
     window: u32,
     layer: Canvas,
+    corners: Corners,
     previous: Rectangle,
     first_motion_frame: Option<Instant>,
     reused: u32,
@@ -104,13 +105,11 @@ impl Host {
         if scene.size != self.size {
             *scene = Canvas::new(self.size);
         }
-        if let Some((id, bounds, radius)) = desktop.drag_window() {
+        if let Some((id, bounds, corners)) = desktop.drag_window() {
             let rebuild = desktop.redraw
-                || self
-                    .presentation
-                    .drag
-                    .as_ref()
-                    .is_none_or(|drag| drag.id != id || drag.layer.size != bounds.size);
+                || self.presentation.drag.as_ref().is_none_or(|drag| {
+                    drag.id != id || drag.corners != corners || drag.layer.size != bounds.size
+                });
             if rebuild {
                 self.clear_drag()?;
                 let layer = desktop
@@ -127,6 +126,7 @@ impl Host {
                     background,
                     window,
                     layer,
+                    corners,
                     previous: bounds,
                     first_motion_frame: None,
                     reused: 0,
@@ -153,12 +153,13 @@ impl Host {
                                 patch,
                                 Rectangle::new(bounds.loc - area.loc, bounds.size),
                                 lift,
+                                corners,
                             );
                             self.upload(target, &self.presentation.patch, area.loc)?;
                         }
                     }
                 }
-                let regions = window_regions(bounds, radius);
+                let regions = corners.regions(bounds);
                 for visible in regions
                     .iter()
                     .filter_map(|region| region.intersection(output))

@@ -267,7 +267,7 @@ impl Desktop {
         }
     }
 
-    pub fn drag_window(&self) -> Option<(WindowId, Rectangle, i32)> {
+    pub fn drag_window(&self) -> Option<(WindowId, Rectangle, crate::windows::Corners)> {
         if self.magnifier {
             return None;
         }
@@ -284,7 +284,7 @@ impl Desktop {
         };
         self.top()
             .filter(|window| window.id == id)
-            .map(|window| (id, window.bounds, window.radius()))
+            .map(|window| (id, window.bounds, window.corners()))
     }
 
     pub fn drag_lift(&self) -> u8 {
@@ -367,7 +367,7 @@ impl Desktop {
         self.windows
             .iter()
             .filter(move |w| w.visible_on(self.space) && Some(w.id) != omit)
-            .flat_map(move |w| crate::windows::window_regions(self.visual_bounds(w), w.radius()))
+            .flat_map(move |w| w.corners().regions(self.visual_bounds(w)))
             .chain(
                 self.lifecycle
                     .iter()

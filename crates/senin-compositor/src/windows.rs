@@ -19,33 +19,118 @@ const MIN_WIDTH: i32 = 376;
 const MIN_HEIGHT: i32 = 285;
 pub(crate) const CLIENT_RADIUS: i32 = 18;
 
-pub(crate) fn window_regions(bounds: Rectangle, radius: i32) -> Vec<Rectangle> {
-    let radius = radius.min(bounds.size.w / 2).min(bounds.size.h / 2);
-    let mut regions = Vec::with_capacity((2 * radius + 1) as usize);
-    let mut row = 0;
-    while row < radius {
-        let inset = corner_inset(radius, row);
-        let mut end = row + 1;
-        while end < radius && corner_inset(radius, end) == inset {
-            end += 1;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Corners {
+    // Left and right radii for each end of the window.
+    top: [i32; 2],
+    bottom: [i32; 2],
+}
+
+impl Corners {
+    pub fn uniform(radius: i32) -> Self {
+        Self {
+            top: [radius; 2],
+            bottom: [radius; 2],
         }
-        let strip = |y| {
-            Rectangle::new(
-                bounds.loc + (inset, y).into(),
-                (bounds.size.w - inset * 2, end - row).into(),
-            )
+    }
+
+    fn adaptive(bounds: Rectangle, work: Rectangle) -> Self {
+        let left = bounds.loc.x <= work.loc.x;
+        let right = bounds.loc.x + bounds.size.w >= work.loc.x + work.size.w;
+        let top = bounds.loc.y <= work.loc.y;
+        let bottom = bounds.loc.y + bounds.size.h >= work.loc.y + work.size.h;
+        // A full-height half tile still has two free corners on its inner side.
+        // Apply the same rule vertically for a full-width strip.
+        if left && right && top && bottom {
+            return Self::default();
+        }
+        let pair = |edge: bool| {
+            [left, right].map(|side| {
+                if (side && left != right) || (edge && top != bottom) {
+                    0
+                } else {
+                    CLIENT_RADIUS
+                }
+            })
         };
-        regions.push(strip(row));
-        regions.push(strip(bounds.size.h - end));
-        row = end;
+        Self {
+            top: pair(top),
+            bottom: pair(bottom),
+        }
     }
-    if bounds.size.h > 2 * radius {
-        regions.push(Rectangle::new(
-            bounds.loc + (0, radius).into(),
-            (bounds.size.w, bounds.size.h - radius * 2).into(),
-        ));
+
+    fn inner(self) -> Self {
+        let inset = |r: i32| (r - 1).max(0);
+        Self {
+            top: self.top.map(inset),
+            bottom: self.bottom.map(inset),
+        }
     }
-    regions
+
+    fn insets(self, size: Size, y: i32) -> [i32; 2] {
+        let opposite = size.h - 1 - y;
+        let radii = if y < opposite { self.top } else { self.bottom };
+        let row = y.min(opposite);
+        radii.map(|r| {
+            let r = r.min(size.w / 2).min(size.h / 2);
+            if row < r {
+                corner_inset(r, row)
+            } else {
+                0
+            }
+        })
+    }
+
+    pub fn regions(self, bounds: Rectangle) -> Vec<Rectangle> {
+        let size = bounds.size;
+        let depth = self
+            .top
+            .into_iter()
+            .chain(self.bottom)
+            .max()
+            .unwrap()
+            .min(size.w / 2)
+            .min(size.h / 2);
+        let mut regions: Vec<Rectangle> = Vec::with_capacity((2 * depth + 1) as usize);
+        // Only scan the curved ends. The entire middle is one rectangle.
+        let mut append = |y: i32, height: i32| {
+            let [left, right] = self.insets(size, y);
+            let width = size.w - left - right;
+            if let Some(last) = regions.last_mut() {
+                if last.loc.x == bounds.loc.x + left && last.size.w == width {
+                    last.size.h += height;
+                    return;
+                }
+            }
+            regions.push(Rectangle::new(
+                bounds.loc + (left, y).into(),
+                (width, height).into(),
+            ));
+        };
+        for y in 0..depth {
+            append(y, 1);
+        }
+        if size.h > 2 * depth {
+            append(depth, size.h - 2 * depth);
+        }
+        for y in size.h - depth..size.h {
+            append(y, 1);
+        }
+        regions
+    }
+
+    fn contains(self, bounds: Rectangle, point: Point) -> bool {
+        if !bounds.contains(point) {
+            return false;
+        }
+        let local = point - bounds.loc;
+        let [left, right] = self.insets(bounds.size, local.y);
+        local.x >= left && local.x < bounds.size.w - right
+    }
+}
+
+pub(crate) fn window_regions(bounds: Rectangle, radius: i32) -> Vec<Rectangle> {
+    Corners::uniform(radius).regions(bounds)
 }
 
 fn corner_inset(radius: i32, row: i32) -> i32 {
@@ -243,6 +328,7 @@ pub(crate) enum Hit {
 pub(crate) struct Window {
     pub id: WindowId,
     pub peer: Peer,
+    work: Rectangle,
     pub floating: Rectangle,
     pub bounds: Rectangle,
     pub mode: Mode,
@@ -304,7 +390,12 @@ pub(crate) fn panel_shadow(size: Size) -> crate::render::Image {
     crate::render::Image::new(size, pixels)
 }
 
-pub(crate) fn paint_shadow(scene: &mut impl Scene, bounds: Rectangle, amount: u8) {
+pub(crate) fn paint_shadow(
+    scene: &mut impl Scene,
+    bounds: Rectangle,
+    amount: u8,
+    corners: Corners,
+) {
     if amount == 0 {
         return;
     }
@@ -325,11 +416,21 @@ pub(crate) fn paint_shadow(scene: &mut impl Scene, bounds: Rectangle, amount: u8
         );
         let (x, y, w, h) = (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
         for row in (0..r).step_by(2) {
-            let inset = corner_inset(r, row);
             let height = 2.min(r - row);
-            for top in [y + row, y + h - row - height] {
+            for (top, radii) in [
+                (y + row, corners.top),
+                (y + h - row - height, corners.bottom),
+            ] {
+                let [left, right] = radii.map(|v| {
+                    let outer = v.min(radius) + spread;
+                    if row < outer {
+                        corner_inset(outer, row)
+                    } else {
+                        0
+                    }
+                });
                 scene.fill_translucent(
-                    Rectangle::new((x + inset, top).into(), (w - inset * 2, height).into()),
+                    Rectangle::new((x + left, top).into(), (w - left - right, height).into()),
                     0,
                     alpha,
                 );
@@ -383,6 +484,7 @@ impl Window {
         Self {
             id,
             peer,
+            work,
             floating: bounds,
             bounds,
             mode: Mode::Floating,
@@ -402,28 +504,16 @@ impl Window {
         self.peer.frame.is_some() && !self.minimized
     }
 
-    pub fn radius(&self) -> i32 {
-        if self.peer.decorated && self.mode == Mode::Floating {
-            CLIENT_RADIUS
-                .min(self.bounds.size.w / 2)
-                .min(self.bounds.size.h / 2)
+    pub fn corners(&self) -> Corners {
+        if self.peer.decorated && self.mode != Mode::Fullscreen {
+            Corners::adaptive(self.bounds, self.work)
         } else {
-            0
+            Corners::default()
         }
     }
 
     pub fn contains(&self, point: Point) -> bool {
-        if !self.bounds.contains(point) {
-            return false;
-        }
-        let local = point - self.bounds.loc;
-        let row = local.y.min(self.bounds.size.h - local.y - 1);
-        let radius = self.radius();
-        if row >= radius {
-            return true;
-        }
-        let inset = corner_inset(radius, row);
-        local.x >= inset && local.x < self.bounds.size.w - inset
+        self.corners().contains(self.bounds, point)
     }
 
     pub fn fit_output(&mut self, output: Size, work: Rectangle) {
@@ -435,6 +525,7 @@ impl Window {
     }
 
     pub fn arrange(&mut self, output: Size, work: Rectangle) {
+        self.work = work;
         let usable = work.size;
         self.bounds = match self.mode {
             Mode::Floating => {
@@ -546,17 +637,9 @@ impl Window {
         active: bool,
         pointer: Point,
     ) {
-        if shadows && self.radius() > 0 {
-            paint_shadow(canvas, self.bounds, self.shadow_strength(active));
-        }
-        if self.radius() != 0 {
-            for region in window_regions(self.bounds, self.radius()) {
-                canvas.fill(region, 0x151b21);
-                if let Some(surface) = &self.peer.frame {
-                    canvas.surface(self.id, self.bounds, surface, region, 255);
-                }
-            }
-            return;
+        let corners = self.corners();
+        if shadows && corners != Corners::default() {
+            paint_shadow(canvas, self.bounds, self.shadow_strength(active), corners);
         }
         self.draw_at(canvas, font, active, pointer, self.bounds);
     }
@@ -579,7 +662,27 @@ impl Window {
         pointer: Point,
         bounds: Rectangle,
     ) {
-        if self.mode != Mode::Fullscreen && !self.peer.decorated {
+        if self.peer.decorated && self.mode != Mode::Fullscreen {
+            // Clip the original surface one pixel inside the outline, without
+            // rescaling it or asking the client for a new frame on every move.
+            let corners = self.corners();
+            for region in corners.regions(bounds) {
+                canvas.fill(region, if active { 0x404143 } else { 0x3c3d3f });
+            }
+            if let Some(surface) = &self.peer.frame {
+                if bounds.size.w > 2 && bounds.size.h > 2 {
+                    let inner = Rectangle::new(
+                        bounds.loc + (1, 1).into(),
+                        (bounds.size.w - 2, bounds.size.h - 2).into(),
+                    );
+                    for region in corners.inner().regions(inner) {
+                        canvas.surface(self.id, bounds, surface, region, 255);
+                    }
+                }
+            }
+            return;
+        }
+        if self.mode != Mode::Fullscreen {
             canvas.fill(bounds, if active { 0x313d49 } else { 0x262e36 });
             let title = Rectangle::new(
                 bounds.loc + (12, BORDER).into(),
@@ -622,6 +725,73 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_corners_follow_the_work_area() {
+        let work = Rectangle::new((10, 20).into(), (1001, 701).into());
+        let output = (1100, 800).into();
+        let r = CLIENT_RADIUS;
+        for (right, row, top, bottom) in [
+            (false, Row::Full, [0, r], [0, r]),
+            (true, Row::Full, [r, 0], [r, 0]),
+            (false, Row::Top, [0, 0], [0, r]),
+            (true, Row::Top, [0, 0], [r, 0]),
+            (false, Row::Bottom, [0, r], [0, 0]),
+            (true, Row::Bottom, [r, 0], [0, 0]),
+        ] {
+            let bounds = Mode::Tiled { right, row }.placement(output, work);
+            assert_eq!(Corners::adaptive(bounds, work), Corners { top, bottom });
+        }
+        for mode in [Mode::Maximized, Mode::Fullscreen] {
+            assert_eq!(
+                Corners::adaptive(mode.placement(output, work), work),
+                Corners::default()
+            );
+        }
+        let mut bounds = Rectangle::new((200, 20).into(), (400, 300).into());
+        assert_eq!(
+            Corners::adaptive(bounds, work),
+            Corners {
+                top: [0, 0],
+                bottom: [r, r]
+            }
+        );
+        bounds.loc.y += 1;
+        assert_eq!(Corners::adaptive(bounds, work), Corners::uniform(r));
+        bounds.loc.x = 611;
+        assert_eq!(
+            Corners::adaptive(bounds, work),
+            Corners {
+                top: [r, 0],
+                bottom: [r, 0]
+            }
+        );
+    }
+
+    #[test]
+    fn clipped_pixels_match_input_and_cover_the_inner_frame() {
+        let work = Rectangle::from_size((120, 120).into());
+        for x in [0, 10, 79] {
+            for y in [0, 10, 79] {
+                let b = Rectangle::new((x, y).into(), (41, 41).into());
+                let corners = Corners::adaptive(b, work);
+                let regions = corners.regions(b);
+                let inner = corners
+                    .inner()
+                    .regions(Rectangle::new((x + 1, y + 1).into(), (39, 39).into()));
+                for u in 0..41 {
+                    for v in 0..41 {
+                        let p = (x + u, y + v).into();
+                        let count = regions.iter().filter(|r| r.contains(p)).count();
+                        assert_eq!(count, usize::from(corners.contains(b, p)));
+                        if inner.iter().any(|r| r.contains(p)) {
+                            assert_eq!(count, 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn edges_and_corners_share_the_available_area() {

@@ -2,6 +2,52 @@
 from nested import Client, bounds, capture, pathlib, run, server, struct, tempfile, until
 
 
+def test_adaptive_corners(runtime):
+    color = 0xDE6E46
+    rgba = bytes([222, 110, 70, 255])
+    with server(runtime, home=runtime, desktop=True) as (_, address, window), Client(address) as client:
+        client.send(1, struct.pack("<I", 2))  # Native client decorations
+        client.send(2, b"Corners")
+        fw, fh = client.frame(rgba)
+        width, height, _ = capture(window)
+
+        def matches(x, y, w, h, square, border=1):
+            area = (x + border, y + border, x + w - 1 - border, y + h - 1 - border)
+            if bounds(window, color) != area:
+                return False
+            _, _, pixels = capture(window)
+            left, top, right, bottom = area
+            return tuple(pixels[row * width + col] == color
+                         for row in (top, bottom) for col in (left, right)) == square
+
+        floating = ((width - fw) * 3 // 5, (height - 44 - fh) // 3, fw, fh, (False,) * 4)
+        until(lambda: matches(*floating), "rounded floating window")
+        run("xdotool", "key", "super+Right")
+        w, h = client.frame(rgba)
+        until(lambda: matches(width - w, 0, w, h, (False, True, False, True)), "right half")
+        run("xdotool", "key", "super+ctrl+Up")
+        w, h = client.frame(rgba)
+        until(lambda: matches(width - w, 0, w, h, (True, True, False, True)), "upper right quarter")
+        run("xdotool", "key", "super+Left")
+        w, h = client.frame(rgba)
+        until(lambda: matches(0, 0, w, h, (True, False, True, False)), "left half")
+        run("xdotool", "key", "super+Up")
+        w, h = client.frame(rgba)
+        until(lambda: matches(0, 0, w, h, (True,) * 4), "square maximized window")
+        # Sending F11 by name can synthesize Alt on Xvfb's multi-level keymap.
+        f11 = "95"
+        run("xdotool", "key", f11)
+        client.frame(rgba)
+        until(lambda: matches(0, 0, width, height, (True,) * 4, 0), "borderless fullscreen")
+        run("xdotool", "key", f11)
+        client.frame(rgba)
+        until(lambda: matches(0, 0, w, h, (True,) * 4), "maximized after fullscreen")
+        run("xdotool", "key", "super+Down")
+        client.frame(rgba)
+        until(lambda: matches(*floating), "rounded corners restored")
+    print("PASS adaptive native corners during tiling, fullscreen and restore")
+
+
 def test_spaces(runtime):
     color = 0xDE6E46
     with server(runtime, home=runtime, desktop=True) as (_, address, window), Client(address) as client:
@@ -270,6 +316,8 @@ def test_zoom(runtime):
 
 
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as name:
+        test_adaptive_corners(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_spaces(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
