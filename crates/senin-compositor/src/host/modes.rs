@@ -12,6 +12,13 @@ pub(super) fn logical((w, h): (u16, u16), scale: u8) -> (u16, u16) {
     (convert(w), convert(h))
 }
 
+fn supported_size(width: u16, height: u16) -> bool {
+    // Keep the 640×480 fallback selectable so RandR can switch away and roll back.
+    senin_display::scale_fits((width, height), 100)
+        && u32::from(width) <= MAX_WIDTH
+        && u32::from(height) <= MAX_HEIGHT
+}
+
 struct Screen {
     root: u32,
     output: u32,
@@ -42,10 +49,7 @@ impl Screen {
         let mut modes = Vec::new();
         let mut ids = Vec::new();
         for m in resources.modes {
-            if !info.modes.contains(&m.id)
-                || !(800..=MAX_WIDTH).contains(&u32::from(m.width))
-                || !(600..=MAX_HEIGHT).contains(&u32::from(m.height))
-            {
+            if !info.modes.contains(&m.id) || !supported_size(m.width, m.height) {
                 continue;
             }
             if let Some(rate) = super::mode_hz(&m) {
@@ -328,6 +332,18 @@ impl Modes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fallback_resolution_can_switch_to_a_larger_mode() {
+        let modes: Vec<_> = [(320, 240), (640, 480), (1280, 800)]
+            .into_iter()
+            .filter(|&(w, h)| supported_size(w, h))
+            .map(|size| Mode { size, rate: 60 })
+            .collect();
+        assert_eq!(modes.len(), 2);
+        assert_eq!(modes[0].size, (640, 480));
+        assert_eq!(next(&modes, modes[0], Action::Larger), Some(modes[1]));
+    }
+
     #[test]
     fn scale_preserves_physical_mode_and_rounds_outward() {
         assert_eq!(logical((1280, 800), 125), (1024, 640));
