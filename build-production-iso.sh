@@ -47,6 +47,14 @@ if ((${#missing[@]})); then
     exit 1
 fi
 
+if ! lb config --help 2>&1 | grep -q -- '--uefi-secure-boot'; then
+    echo 'Your live-build version is too old for the Senin OS production ISO.' >&2
+    printf 'Installed version: %s\n' "$(lb --version 2>/dev/null | head -n1)" >&2
+    echo 'Build on Debian 13 (trixie) amd64, then install live-build with:' >&2
+    echo '  sudo apt-get update && sudo apt-get install -y live-build' >&2
+    exit 1
+fi
+
 if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep -qx 'x86_64-unknown-linux-gnu'; then
     echo 'Rust is missing the required x86_64-unknown-linux-gnu target.' >&2
     echo 'Install it with:' >&2
@@ -58,7 +66,7 @@ echo "Building optimized Senin OS binaries..."
 cargo build --workspace --locked --release --target-dir target
 
 echo "Assembling production ISO..."
-sudo env TMPDIR="${TMPDIR:-/var/tmp}" bash distro/iso/build.sh target/release "$output"
+sudo -S env TMPDIR="${TMPDIR:-/var/tmp}" bash distro/iso/build.sh target/release "$output"
 
 echo
 echo "Production ISO ready:"
