@@ -24,13 +24,26 @@ if [[ -e "$output" || -L "$output" ]]; then
 fi
 
 required=(cargo lb readelf rsvg-convert xorriso sha256sum)
+declare -A package_for=(
+    [cargo]=cargo
+    [lb]=live-build
+    [readelf]=binutils
+    [rsvg-convert]=librsvg2-bin
+    [xorriso]=xorriso
+    [sha256sum]=coreutils
+)
 missing=()
+missing_packages=()
 for command_name in "${required[@]}"; do
-    command -v "$command_name" >/dev/null 2>&1 || missing+=("$command_name")
+    if ! command -v "$command_name" >/dev/null 2>&1; then
+        missing+=("$command_name")
+        package=${package_for[$command_name]}
+        [[ " ${missing_packages[*]} " == *" $package "* ]] || missing_packages+=("$package")
+    fi
 done
 if ((${#missing[@]})); then
     printf 'Missing build tools: %s\n' "${missing[*]}" >&2
-    echo 'See distro/iso/BUILD.md for the Debian package install command.' >&2
+    printf 'Install them with:\n  sudo apt-get update && sudo apt-get install -y %s\n' "${missing_packages[*]}" >&2
     exit 1
 fi
 
