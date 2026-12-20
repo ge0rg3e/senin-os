@@ -47,6 +47,13 @@ if ((${#missing[@]})); then
     exit 1
 fi
 
+if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep -qx 'x86_64-unknown-linux-gnu'; then
+    echo 'Rust is missing the required x86_64-unknown-linux-gnu target.' >&2
+    echo 'Install it with:' >&2
+    echo '  rustup target add x86_64-unknown-linux-gnu' >&2
+    exit 1
+fi
+
 echo "Building optimized Senin OS binaries..."
 cargo build --workspace --locked --release --target-dir target
 
