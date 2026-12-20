@@ -86,6 +86,7 @@ def server(runtime, *args, home=None, x11_apps=False, desktop=False):
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime))
     if home:
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+                   XDG_STATE_HOME=str(home / ".local" / "state"),
                    XDG_DATA_HOME=str(home / ".local" / "share"))
     if x11_apps:
         env["SENIN_X11_APPS"] = "1"

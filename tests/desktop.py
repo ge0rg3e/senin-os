@@ -36,6 +36,8 @@ def test_switcher(runtime):
         run("xdotool", "type", "window 1")
         run("xdotool", "key", "Return", "key", "z", "key", "Escape", "key", "q")
         assert struct.unpack("<IB", b.event(21)) == (ord("q"), 0)
+        run("xdotool", "key", "Super_L", "key", "z", "key", "Super_L", "key", "q")
+        assert struct.unpack("<IB", b.event(21)) == (ord("q"), 0)
         w, h, _ = capture(window)
         sample = (h//2-13)*w+w//2-58
         run("xdotool", "keydown", "alt", "key", "Tab")
@@ -65,6 +67,36 @@ def test_screenshot(runtime):
             rgb = run("ffmpeg", "-v", "error", "-i", str(path), "-vf", "crop=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
             assert rgb == bytes([222, 110, 70])
     print("PASS desktop and window PNG size, color and file permissions")
+
+
+def test_capture_shortcuts(runtime):
+    from x11_clipboard import clipboard_png
+    directory = runtime / "Pictures/Screenshots"
+    with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True):
+        def screenshots():
+            return set(directory.glob("*.png"))
+
+        def check(before, size):
+            path = until(lambda: next(iter(screenshots() - before), None), "new screenshot")
+            until(lambda: path.stat().st_size > 32, "screenshot data")
+            assert struct.unpack_from(">II", path.read_bytes(), 16) == size
+            assert path.stat().st_mode & 0o077 == 0
+            until(lambda: clipboard_png() == path.read_bytes(), "clipboard matches screenshot")
+            return path
+
+        full = tuple(map(int, run("xdotool", "getdisplaygeometry").split()))
+        run("xdotool", "key", "Print")
+        first = check(set(), full)
+        run("xdotool", "key", "Super_L+Shift_L+s", "sleep", "0.2",
+            "mousemove", "400", "300", "mousedown", "1",
+            "mousemove", "100", "150", "mouseup", "1")
+        crop = check({first}, (300, 150))
+        run("xdotool", "key", "Super_L+Shift_L+s", "sleep", "0.2",
+            "mousemove", "100", "150", "mousedown", "1", "mousemove", "250", "200",
+            "key", "Escape", "mouseup", "1", "sleep", "0.3")
+        assert screenshots() == {first, crop}
+        assert clipboard_png() == crop.read_bytes()
+    print("PASS Print Screen, reverse region drag, PNG clipboard and cancellation")
 
 
 def test_recording(runtime):
@@ -100,7 +132,7 @@ def test_notifications(runtime):
         w, h, _ = capture(window)
         sample = 45*w+w-201
         pixel = lambda: capture(window)[2][sample]
-        before = pixel()
+        before = until(pixel, "initial wallpaper")
         assert until(notify, "notification service").startswith(b"u ")
         assert b"body" in run("busctl", "--user", "call", "org.freedesktop.Notifications",
                               "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
@@ -192,7 +224,8 @@ def test_wallpaper(runtime):
         until(lambda: capture(window)[2][0] >> 16 > 245, "red wallpaper")
         picture.unlink()
         mouse(window, 380,230,"click","3")
-        run("xdotool", "key", "Up", "Return")
+        # Reset wallpaper precedes the Icon size submenu.
+        run("xdotool", "key", "Up", "Up", "Return")
         until(lambda: capture(window)[2][0] == before, "restored default background")
     print("PASS custom JPEG wallpaper and reset")
 
@@ -243,6 +276,8 @@ if __name__ == "__main__":
         test_switcher(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_screenshot(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_capture_shortcuts(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_recording(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:

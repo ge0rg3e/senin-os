@@ -180,8 +180,10 @@ def test_tray(runtime):
         probe.NewStatus("Active")
         until(icon, "restored icon")
         width, height, _ = capture(window)
-        # Two rows, a group separator, and padding above the dock.
-        top = height - 55 - 86
+        # The menu is clamped to the right viewport inset, so its label
+        # starts to the left of the tray icon. Two rows plus separator and padding.
+        left = width - 6 - 250
+        top = height - 44 - 7 - 86
 
         def pixel(y):
             pump()
@@ -212,17 +214,20 @@ def test_tray(runtime):
         wait_for_layout(0)
         until(lambda: pixel(top-10) != above, "new row in open menu")
 
-        def first_label():
-            pump()
-            pixels = capture(window)[2]
-            return [pixels[y*width+x+20:y*width+x+90].tobytes()
-                    for y in range(top-16, top)]
+        def label_visible(pixels, center, color):
+            return any(color in pixels[row*width+left+12:row*width+left+98]
+                       for row in range(center-10, center+11))
 
-        disabled = first_label()
+        def first_label(color):
+            pump()
+            # Adding a third row moves the menu up by one row.
+            return label_visible(capture(window)[2], top-34+6+17, color)
+
+        until(lambda: first_label(0x88898B), "disabled row label")
         menu.enabled = True
         menu.ItemsPropertiesUpdated([(2, {"enabled": True})], [])
         wait_for_layout(0)
-        until(lambda: first_label() != disabled, "enabled row label")
+        until(lambda: first_label(0xF1F0EB), "enabled row label")
         mouse(window, x+90, top-8)
         until(lambda: pixel(top-8) == 0x323335, "enabled row highlight")
         mouse(window, x+90, top-8, "click", "1")
@@ -240,8 +245,7 @@ def test_tray(runtime):
             pump()
             pixels = capture(window)[2]
             return (pixels[(top-10)*width+x+120] == above and
-                    any(value > 0xD00000 for line in range(top+43, top+62)
-                        for value in pixels[line*width+x+24:line*width+x+98]))
+                    label_visible(pixels, top+6+34+6+17, 0xF1F0EB))
 
         until(action_visible, "submenu action rendered")
         run("xdotool", "key", "Up")
