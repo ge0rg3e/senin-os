@@ -1,0 +1,51 @@
+name: Production ISO
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Senin OS amd64 ISO
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build ISO in Debian 13
+        run: |
+          docker run --rm --privileged \
+            -v "$PWD:/src" -w /src debian:13 bash -euc '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                apt-utils binutils build-essential ca-certificates cdebconf cpio \
+                curl debootstrap dosfstools fonts-dejavu-core grub-efi-amd64-bin \
+                grub-pc-bin libgtk2.0-dev librsvg2-bin live-build mtools openssl \
+                pkg-config squashfs-tools tzdata xorriso
+              curl --fail --silent --show-error https://sh.rustup.rs -o /tmp/rustup-init.sh
+              bash /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
+              export PATH="$HOME/.cargo/bin:$PATH"
+              rustup target add x86_64-unknown-linux-gnu
+              cargo build --workspace --locked --release --target-dir target
+              mkdir -p dist/production-iso
+              bash distro/iso/build.sh target/release dist/production-iso
+              cd dist/production-iso
+              sha256sum -c SHA256SUMS
+            '
+
+      - name: Upload production ISO
+        uses: actions/upload-artifact@v6
+        with:
+          name: senin-production-amd64
+          path: |
+            dist/production-iso/senin-amd64.iso
+            dist/production-iso/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
