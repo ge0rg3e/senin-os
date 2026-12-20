@@ -17,7 +17,7 @@ use x11rb::{
         shape::{self, ConnectionExt as _, SK, SO},
         xproto::{
             Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ClipOrdering,
-            ConnectionExt as _, EventMask, MapState, Rectangle as XRect, Window,
+            ConnectionExt as _, EventMask, ImageFormat, MapState, Rectangle as XRect, Window,
         },
         Event,
     },
@@ -40,7 +40,7 @@ pub(super) fn retain_window(connection: &RustConnection, window: Window) -> Resu
 
 use crate::{
     geometry::Rectangle,
-    shell::{argb_icon, App, Task, TaskId, TILE_SIZE},
+    shell::{argb_icon, App, Preview, Task, TaskId, TILE_SIZE},
     windows::window_regions,
     Error,
 };
@@ -81,6 +81,51 @@ struct Client {
     task: Task,
     skip: bool,
     fullscreen: bool,
+}
+
+impl Client {
+    fn capture_preview(&mut self, c: &RustConnection) {
+        if let Ok(preview) = self.preview(c) {
+            self.task.preview = Some(Arc::new(preview));
+        }
+    }
+
+    fn preview(&self, c: &RustConnection) -> Result<Preview, Error> {
+        // The redirected frame includes decorations and remains valid when
+        // another window covers it. Never read a rectangle from the root.
+        let pixmap = c.generate_id()?;
+        c.composite_name_window_pixmap(self.frame, pixmap)?
+            .check()?;
+        let result = (|| {
+            let g = c.get_geometry(pixmap)?.reply()?;
+            let len = usize::from(g.width) * usize::from(g.height);
+            if !matches!(g.depth, 24 | 32) || len == 0 || len > 4096 * 2160 {
+                return Err("unsupported preview geometry".into());
+            }
+            let image = c
+                .get_image(
+                    ImageFormat::Z_PIXMAP,
+                    pixmap,
+                    0,
+                    0,
+                    g.width,
+                    g.height,
+                    u32::MAX,
+                )?
+                .reply()?;
+            let pixels = bytemuck::try_cast_slice::<u8, u32>(&image.data)
+                .map_err(|_| "invalid X11 pixels")?;
+            if pixels.len() != len {
+                return Err("unsupported preview format".into());
+            }
+            Ok(Preview::new(
+                (i32::from(g.width), i32::from(g.height)).into(),
+                pixels,
+            ))
+        })();
+        c.free_pixmap(pixmap)?;
+        result
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -156,7 +201,7 @@ fn monitor(
             .and_then(|values| values.first().copied())
     };
     let mut active = active_window();
-    loop {
+    'monitor: loop {
         let immediate = reduced.load(Ordering::Relaxed);
         animation.update(&connection, &clients, immediate)?;
         let mut current = Windows {
@@ -191,8 +236,22 @@ fn monitor(
             // Prepare the transition on the same connection that requests
             // minimization so Openbox cannot hide the frame first.
             let mut id = [0; 4];
-            if let Ok(4) = requests.recv(&mut id) {
+            if let Ok(len) = requests.recv(&mut id) {
+                // Empty datagrams request an Alt+Tab refresh. Keep the last
+                // thumbnail for minimized clients whose pixmap is no longer mapped.
+                if len == 0 {
+                    for client in clients
+                        .iter_mut()
+                        .filter(|cl| !cl.skip && !cl.task.minimized)
+                    {
+                        client.capture_preview(&connection);
+                    }
+                    continue 'monitor;
+                }
                 let window = u32::from_ne_bytes(id);
+                if let Some(client) = clients.iter_mut().find(|cl| cl.window == window) {
+                    client.capture_preview(&connection);
+                }
                 if !reduced.load(Ordering::Relaxed) {
                     animation.prepare_minimize(&connection, &clients, window);
                 }
@@ -410,6 +469,7 @@ fn sync_clients(
             fullscreen: false,
             task: Task {
                 window: TaskId::X11(window),
+                preview: None,
                 class: window_class(connection, window),
                 app: is_browser(connection, atoms, window).then_some(App::Browser),
                 title: title(connection, atoms, window),

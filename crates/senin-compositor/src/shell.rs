@@ -21,7 +21,7 @@ pub(crate) mod installer;
 mod keyboard;
 mod launcher;
 mod start;
-pub(crate) use hud::SPACES;
+pub(crate) use hud::{Preview, SPACES};
 mod locker;
 mod motion;
 mod notifications;
@@ -243,6 +243,7 @@ pub(crate) enum TaskId {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Task {
     pub window: TaskId,
+    pub preview: Option<std::sync::Arc<Preview>>,
     pub class: Option<String>,
     pub icon: Option<std::sync::Arc<[u8]>>,
     pub app: Option<App>,
@@ -474,7 +475,12 @@ impl Shell {
         }
     }
 
-    pub fn update_tasks(&mut self, tasks: Vec<Task>) {
+    pub fn update_tasks(
+        &mut self,
+        tasks: Vec<Task>,
+        windows: &[crate::windows::Window],
+        output: Size,
+    ) {
         // Preserve the order of task buttons as windows move through the stacking order.
         let mut tasks = tasks;
         tasks.sort_by_key(|task| {
@@ -498,6 +504,9 @@ impl Shell {
                 }
             }
             self.tasks = tasks;
+            if let Some(selected) = self.selection() {
+                self.show_switcher(selected, output, windows);
+            }
             let mut starting = std::mem::take(&mut self.starting);
             starting.retain(|(action, _)| !self.running(action));
             self.starting = starting;

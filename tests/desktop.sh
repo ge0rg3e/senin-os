@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-for command_name in openbox Xvfb xdotool xprop ffmpeg; do
+for command_name in openbox Xvfb xdotool xprop xmessage xwininfo ffmpeg; do
     command -v "$command_name" >/dev/null 2>&1 || {
         printf 'missing headless X11 dependency: %s\nInstall with: sudo apt-get install openbox xvfb xdotool x11-utils ffmpeg\n' "$command_name" >&2
         exit 2

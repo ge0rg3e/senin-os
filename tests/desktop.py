@@ -1,4 +1,5 @@
 """Native desktop shortcut tests. Run under Xvfb with Openbox."""
+import subprocess
 from nested import Client, bounds, capture, pathlib, run, server, struct, tempfile, until
 
 
@@ -85,14 +86,52 @@ def test_switcher(runtime):
         run("xdotool", "key", "Super_L", "key", "z", "key", "Super_L", "key", "q")
         assert struct.unpack("<IB", b.event(21)) == (ord("q"), 0)
         w, h, _ = capture(window)
-        sample = (h//2-13)*w+w//2-58
+
+        def cards(selected):
+            _, _, pixels = capture(window)
+            for i, center in enumerate((w//2 - 137, w//2 + 137)):
+                # Both windows overlap on the desktop. Each thumbnail must
+                # show its own client, including the one behind the other.
+                if pixels[(h//2 - 15)*w + center] != 0xDE6E46 + i:
+                    return False
+                if (pixels[(h//2 - 99)*w + center] == 0xF7BD65) != (i == selected):
+                    return False
+                caption = (pixels[row*w+col] for row in range(h//2+63, h//2+87)
+                           for col in range(center-86, center+80))
+                if not any((color & 0xC0C0C0) == 0xC0C0C0 for color in caption):
+                    return False
+            return True
+
         run("xdotool", "keydown", "alt", "key", "Tab")
-        until(lambda: capture(window)[2][sample] == 0xF7BD65, "selected icon")
+        until(lambda: cards(0), "two titled window previews and first selection")
+        run("xdotool", "key", "shift+Tab")
+        until(lambda: cards(1), "backwards selection highlight")
         run("xdotool", "key", "Escape", "keyup", "alt", "key", "x")
         assert struct.unpack("<IB", b.event(21)) == (ord("x"), 0)
         run("xdotool", "key", "alt+Tab", "key", "y")
         assert struct.unpack("<IB", a.event(21)) == (ord("y"), 0)
     print("PASS Start excludes window titles, Alt+Tab preview, cancel and selection")
+
+
+def test_external_preview(runtime):
+    with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True):
+        root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
+        app = subprocess.Popen(["xmessage", "-title", "Preview test", "-bg", "#229977",
+                                "-geometry", "360x220+20+20", "External window"])
+        try:
+            other = until(lambda: run("xdotool", "search", "--onlyvisible", "--name",
+                                      "^Preview test$").decode().split()[0], "external window")
+            run("xdotool", "windowactivate", "--sync", other)
+            until(lambda: bounds(root, 0x229977), "external window painted")
+            w, h, _ = capture(root)
+            run("xdotool", "keydown", "alt", "key", "Tab")
+            # The real X11 window is far from the center of the output.
+            until(lambda: capture(root)[2][(h//2-15)*w+w//2] == 0x229977, "X11 preview")
+        finally:
+            run("xdotool", "key", "Escape", "keyup", "alt")
+            app.terminate()
+            app.wait()
+    print("PASS external X11 window preview")
 
 
 def test_screenshot(runtime):
@@ -322,6 +361,8 @@ if __name__ == "__main__":
         test_spaces(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_switcher(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_external_preview(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_screenshot(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:

@@ -53,7 +53,7 @@ pub(crate) struct Host {
     input: Option<input::Devices>,
     gpu: Option<gpu::Renderer>,
     window_updates: Option<Receiver<compat::Windows>>,
-    minimize_requests: Option<std::os::unix::net::UnixDatagram>,
+    window_requests: Option<std::os::unix::net::UnixDatagram>,
     reduced_motion: std::sync::Arc<std::sync::atomic::AtomicBool>,
     clipboard: clipboard::Clipboard,
     keyboard_focus: bool,
@@ -252,7 +252,7 @@ impl Host {
             modes: session.then(modes::Modes::default),
             gpu,
             window_updates: None,
-            minimize_requests: None,
+            window_requests: None,
             reduced_motion: Default::default(),
             selection: None,
             capture_keys: Vec::new(),
@@ -280,9 +280,9 @@ impl Host {
         host.refresh_output();
         if x11_apps {
             host.reserve_taskbar()?;
-            let (updates, minimize) = compat::start(window, host.reduced_motion.clone())?;
+            let (updates, requests) = compat::start(window, host.reduced_motion.clone())?;
             host.window_updates = Some(updates);
-            host.minimize_requests = Some(minimize);
+            host.window_requests = Some(requests);
             if let Err(error) = host.clipboard.enable_x11(&host.connection, root, window) {
                 tracing::warn!(%error, "could not enable the X11 clipboard");
             }
@@ -932,6 +932,10 @@ impl Host {
             // The passive Tab grab ends when Tab goes up. Keep the switcher active
             // until Alt is released, even when an external client owns the focus.
             if !self.switch_grab {
+                // Capture on the X11 monitor thread, once per Alt+Tab session.
+                if let Some(requests) = &self.window_requests {
+                    let _ = requests.send(&[]);
+                }
                 self.switch_grab = self
                     .connection
                     .grab_keyboard(
@@ -984,7 +988,7 @@ impl Host {
                 ExternalCommand::Focus(id) => compat::focus(&self.connection, self.root, id),
                 ExternalCommand::Minimize(id) => {
                     if self
-                        .minimize_requests
+                        .window_requests
                         .as_ref()
                         .is_some_and(|socket| socket.send(&id.to_ne_bytes()).is_ok())
                     {

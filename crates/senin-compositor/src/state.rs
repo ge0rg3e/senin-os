@@ -731,6 +731,31 @@ impl Desktop {
         }
     }
 
+    fn sync_tasks(&mut self) {
+        if let Some(shell) = &mut self.shell {
+            shell.update_tasks(
+                self.windows
+                    .iter()
+                    .filter(|w| w.space == self.space && w.peer.frame.is_some())
+                    .map(|window| Task {
+                        window: TaskId::Native(window.id),
+                        preview: None,
+                        icon: None,
+                        class: None,
+                        app: window.peer.app,
+                        title: window.peer.title.clone(),
+                        active: self.focused == Some(window.id)
+                            && !self.external_tasks.iter().any(|task| task.active),
+                        minimized: window.minimized,
+                    })
+                    .chain(self.external_tasks.iter().cloned())
+                    .collect(),
+                &self.windows,
+                self.output,
+            );
+        }
+    }
+
     pub fn set_external_tasks(&mut self, tasks: Vec<Task>) {
         self.external_tasks = tasks;
         self.redraw = true;
@@ -894,6 +919,9 @@ impl Desktop {
                 }
             }
             Action::CycleWindows { backwards } => {
+                // A window can map in the same event batch as Alt+Tab,
+                // before the next taskbar paint.
+                self.sync_tasks();
                 if let Some(shell) = &mut self.shell {
                     let active = self
                         .external_tasks
@@ -901,7 +929,7 @@ impl Desktop {
                         .find(|task| task.active)
                         .map(|task| task.window)
                         .or_else(|| self.focused.map(TaskId::Native));
-                    shell.cycle(active, backwards, self.output);
+                    shell.cycle(active, backwards, self.output, &self.windows);
                 }
             }
             Action::CloseFocused => {
@@ -1838,24 +1866,8 @@ impl Desktop {
             self.redraw = false;
             return;
         }
+        self.sync_tasks();
         if let Some(shell) = &mut self.shell {
-            shell.update_tasks(
-                self.windows
-                    .iter()
-                    .filter(|w| w.space == self.space && w.peer.frame.is_some())
-                    .map(|window| Task {
-                        window: TaskId::Native(window.id),
-                        icon: None,
-                        class: None,
-                        app: window.peer.app,
-                        title: window.peer.title.clone(),
-                        active: self.focused == Some(window.id)
-                            && !self.external_tasks.iter().any(|task| task.active),
-                        minimized: window.minimized,
-                    })
-                    .chain(self.external_tasks.iter().cloned())
-                    .collect(),
-            );
             if let Some(items) = shell.desktop_items(self.output) {
                 scene.overlay(items.bounds, items.image, items.opacity);
             }

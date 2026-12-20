@@ -133,7 +133,7 @@ impl Canvas {
         self.resample(bounds, bounds, source.size, &source.pixels, 255);
     }
 
-    fn resample(
+    pub(crate) fn resample(
         &mut self,
         bounds: Rectangle,
         clip: Rectangle,
