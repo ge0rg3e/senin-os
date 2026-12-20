@@ -43,6 +43,8 @@ trap cleanup EXIT
 cd "$work"
 # greetd starts the live desktop. Disable live-config's separate X11 autologin.
 live_args='boot=live components username=senin hostname=senin live-config.noautologin'
+# Prefer senin over DHCP names. The ?= form keeps the hostname prompt editable.
+installer_args='netcfg/hostname=senin netcfg/get_hostname?=senin'
 lb config \
     --ignore-system-defaults \
     --distribution trixie \
@@ -62,6 +64,7 @@ lb config \
     --apt-recommends false \
     --chroot-squashfs-compression-type zstd \
     --checksums sha256 \
+    --bootappend-install "$installer_args" \
     --bootappend-live "$live_args quiet splash loglevel=0 systemd.show_status=false vt.global_cursor_default=0 udev.log_level=3" \
     --bootappend-live-failsafe "$live_args nomodeset" \
     --mirror-bootstrap https://deb.debian.org/debian \
@@ -74,6 +77,7 @@ cp -a --no-preserve=mode,ownership "$iso_dir/config/." config/
 # Use stock Debian Installer until the Senin frontend is enabled again.
 # Keep preseed.cfg, but leave the GTK overrides out of the installer initrd.
 mv config/includes.installer/usr "$work/disabled-installer-overrides"
+sh "$iso_dir/installer/location/stage" config/includes.installer
 live=config/includes.binary/senin
 install -Dm644 "$iso_dir/installer/live/prepare-debian" "$live/prepare"
 install -m644 "$iso_dir/installer/live/installer.desktop" "$live/"

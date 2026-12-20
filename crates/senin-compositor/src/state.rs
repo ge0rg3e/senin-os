@@ -757,7 +757,34 @@ impl Desktop {
     }
 
     pub fn set_external_tasks(&mut self, tasks: Vec<Task>) {
+        let was_external_active = self.external_active();
+        let is_external_active = tasks.iter().any(|task| task.active);
         self.external_tasks = tasks;
+        if is_external_active && !was_external_active {
+            if let Some(shell) = &mut self.shell {
+                shell.close_app_panels();
+                shell.close_dock_menu();
+                shell.desktop_files.close_menu();
+            }
+        }
+        self.redraw = true;
+    }
+
+    /// Dismiss compositor panels when a click is delivered directly to an
+    /// external client rather than through the compositor window.
+    pub fn external_pointer_press(&mut self, point: Point) {
+        if !self.external_active() {
+            return;
+        }
+        let Some(shell) = &mut self.shell else {
+            return;
+        };
+        if shell.pointer_over(self.output, point.to_f64()) {
+            return;
+        }
+        shell.close_app_panels();
+        shell.close_dock_menu();
+        shell.desktop_files.close_menu();
         self.redraw = true;
     }
 

@@ -30,7 +30,7 @@ jobs:
             apt-get update
             apt-get install -y --no-install-recommends apt-utils binutils build-essential ca-certificates cdebconf cpio \
               curl debootstrap dosfstools fonts-dejavu-core grub-efi-amd64-bin grub-pc-bin libgtk2.0-dev librsvg2-bin pkg-config \
-              live-build mtools openssl squashfs-tools xorriso
+              live-build mtools openssl squashfs-tools tzdata xorriso
             curl --fail --silent --show-error https://sh.rustup.rs -o /tmp/rustup-init.sh
             bash /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
             "$HOME/.cargo/bin/cargo" build --workspace --locked --release

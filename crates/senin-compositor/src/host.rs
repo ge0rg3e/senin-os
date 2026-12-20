@@ -803,8 +803,9 @@ impl Host {
                 }
                 Event::XinputRawButtonPress(_) => {
                     self.super_tap.cancel();
+                    let pos = self.connection.query_pointer(self.root)?.reply()?;
+                    desktop.external_pointer_press(self.logical_point(pos.root_x, pos.root_y));
                     if desktop.history_open() {
-                        let pos = self.connection.query_pointer(self.root)?.reply()?;
                         let p = self.logical_point(pos.root_x, pos.root_y);
                         let size = desktop.output;
                         if desktop.input_shell().is_some_and(|shell| {
@@ -816,6 +817,14 @@ impl Host {
                 }
                 Event::ButtonPress(event) => {
                     self.super_tap.cancel();
+                    // ButtonPress is the path used for clicks delivered to
+                    // X11 clients. Raw button events are not guaranteed when
+                    // an external window owns the pointer, so dismiss shell
+                    // panels here as well.
+                    desktop.external_pointer_press(self.logical_point(
+                        event.root_x,
+                        event.root_y,
+                    ));
                     desktop.motion(self.point(
                         event.event,
                         event.event_x,

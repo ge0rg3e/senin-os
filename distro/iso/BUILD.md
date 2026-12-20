@@ -21,7 +21,7 @@ Install the build tools.
 sudo apt-get update
 sudo apt-get install -y apt-utils binutils build-essential ca-certificates cdebconf cpio \
     curl debootstrap dosfstools fonts-dejavu-core git grub-efi-amd64-bin grub-pc-bin libgtk2.0-dev \
-    librsvg2-bin live-build mtools openssl pkg-config squashfs-tools xorriso
+    librsvg2-bin live-build mtools openssl pkg-config squashfs-tools tzdata xorriso
 ```
 
 If Rustup is missing, install it as your regular user and load its environment. Cargo will use the toolchain pinned in `rust-toolchain.toml` when you run it in the checkout. [Rustup installation](https://rustup.rs/)
@@ -129,8 +129,10 @@ audio, an emulated Intel Ethernet adapter with outbound user-mode networking
 and a new sparse 64 GiB NVMe disk. The read-only USB stick contains the ISO.
 No host disks or USB devices are passed through.
 
-1. Choose the graphical **Install Senin OS** entry, configure the keyboard,
-   network and account, and verify that the target is **68.7 GB QEMU NVMe**
+1. Choose the graphical **Install Senin OS** entry and configure the keyboard
+   and network. Check that the hostname field suggests `senin` and accepts a
+   different name. Create the account. The account should be the administrator,
+   with no separate root-password prompt. Verify that the target is **68.7 GB QEMU NVMe**
    before confirming partitioning. The smaller USB drive also appears in
    this list. Use the network mirror to exercise APT signature verification
    during the installation. Record the mirror and partition choices.
@@ -159,13 +161,15 @@ variables and a sparse 40 GiB QCOW2 disk. It runs offline with KVM when
 available and software emulation otherwise. It leaves Secure Boot off.
 
 1. Choose the graphical **Install Senin OS** entry. Select **no ethernet card**
-   and continue past the network warning. Create a test account.
+   and continue past the network warning. Accept the suggested hostname
+   `senin` and create a test account.
 2. Check that the only target is the **42.9 GB QEMU NVMe** device before
    accepting guided partitioning. Decline the network mirror. Finish the
    installation and allow the guest to reboot. QEMU exits at that point.
 3. Start the same VM without the ISO. Wait for the login screen without
    sending input. Sign in, open Terminal and check that `whoami` prints the
-   account you created and `findmnt -no SOURCE /` shows the installed root.
+   account you created, `hostname` prints `senin`, and `findmnt -no SOURCE /`
+   shows the installed root.
    Shut down from the guest. Repeat with VirtIO graphics.
 
 ```bash
