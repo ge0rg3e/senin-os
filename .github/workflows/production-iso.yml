@@ -33,7 +33,7 @@ jobs:
               export PATH="$HOME/.cargo/bin:$PATH"
               rustup target add x86_64-unknown-linux-gnu
               cargo build --workspace --locked --release --target-dir target
-              mkdir -p dist/production-iso
+              mkdir -p dist
               bash distro/iso/build.sh target/release dist/production-iso
               cd dist/production-iso
               sha256sum -c SHA256SUMS
