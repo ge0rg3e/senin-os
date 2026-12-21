@@ -342,7 +342,6 @@ impl Panel {
             let label = match action {
                 Action::Driver(i) => match u.cards[i].install {
                     Some(Driver::Detector) => "Set up detection",
-                    Some(Driver::NvidiaVulkan) => "Install Vulkan",
                     _ => "Install driver",
                 },
                 Action::Confirm => u.confirm.as_ref().unwrap().label(),

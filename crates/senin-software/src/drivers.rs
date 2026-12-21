@@ -1,7 +1,6 @@
 //! Local PCI discovery and fixed Debian graphics packages. Never unload a live driver.
 use std::{fs, io, path::Path, process::Command};
 
-const NVIDIA_VULKAN: &str = "nvidia-vulkan-icd";
 const NVIDIA_IDS: &str = "/usr/share/nvidia/nvidia.ids";
 const CHECK: &str =
     include_str!("../../../distro/iso/config/includes.chroot/usr/local/sbin/senin-check-nvidia");
@@ -9,7 +8,6 @@ const CHECK: &str =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Driver {
     Nvidia,
-    NvidiaVulkan,
     Amd,
     Intel,
     Detector,
@@ -19,7 +17,6 @@ impl Driver {
     pub fn id(self) -> &'static str {
         match self {
             Self::Nvidia => "nvidia",
-            Self::NvidiaVulkan => NVIDIA_VULKAN,
             Self::Amd => "amd",
             Self::Intel => "intel",
             Self::Detector => "nvidia-detect",
@@ -27,21 +24,14 @@ impl Driver {
     }
 
     pub fn parse(id: &str) -> Option<Self> {
-        [
-            Self::Nvidia,
-            Self::NvidiaVulkan,
-            Self::Amd,
-            Self::Intel,
-            Self::Detector,
-        ]
-        .into_iter()
-        .find(|driver| driver.id() == id)
+        [Self::Nvidia, Self::Amd, Self::Intel, Self::Detector]
+            .into_iter()
+            .find(|driver| driver.id() == id)
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Nvidia => "NVIDIA proprietary driver",
-            Self::NvidiaVulkan => "NVIDIA Vulkan support",
             Self::Amd => "AMD firmware and Mesa",
             Self::Intel => "Intel firmware and Mesa",
             Self::Detector => "NVIDIA detection tools",
@@ -54,9 +44,8 @@ impl Driver {
                 "nvidia-driver",
                 "nvidia-kernel-dkms",
                 "nvidia-smi",
-                NVIDIA_VULKAN,
+                "nvidia-vulkan-icd",
             ],
-            Self::NvidiaVulkan => &[NVIDIA_VULKAN],
             Self::Amd => &[
                 "firmware-amd-graphics",
                 "libgl1-mesa-dri",
@@ -282,18 +271,6 @@ fn supported(gpus: &[Gpu], ids: &str) -> bool {
     })
 }
 
-fn active_nvidia(version: &str, vulkan_installed: bool) -> (String, Option<Driver>) {
-    let status = format!("NVIDIA {version} active. Kernel modules verified.");
-    if vulkan_installed {
-        (format!("{status} Vulkan driver installed."), None)
-    } else {
-        (
-            format!("{status} The NVIDIA Vulkan driver is missing."),
-            Some(Driver::NvidiaVulkan),
-        )
-    }
-}
-
 fn nvidia(gpus: &[Gpu]) -> (String, Option<Driver>) {
     let ids = fs::read_to_string(NVIDIA_IDS).ok();
     let active = gpus
@@ -314,8 +291,10 @@ fn nvidia(gpus: &[Gpu]) -> (String, Option<Driver>) {
         let version = version.trim();
         let verified = String::from_utf8_lossy(&check.stdout);
         if active && verified.split_whitespace().nth(1) == Some(version) {
-            // A 32-bit ICD alone cannot serve Senin's native amd64 applications.
-            return active_nvidia(version, installed("nvidia-vulkan-icd:amd64"));
+            return (
+                format!("NVIDIA {version} active. Kernel modules verified."),
+                None,
+            );
         }
         let status = if ids.as_deref().is_none_or(|ids| !supported(gpus, ids)) {
             "NVIDIA is installed. Check GPU compatibility before restarting.".into()
@@ -478,13 +457,9 @@ mod tests {
     }
 
     #[test]
-    fn nvidia_installs_vulkan_and_offers_it_separately_on_existing_systems() {
+    fn vulkan_is_only_part_of_the_full_nvidia_driver_install() {
         assert!(Driver::Nvidia.packages().contains(&"nvidia-vulkan-icd"));
-        let (status, action) = active_nvidia("550.163.01", false);
-        assert!(status.contains("Vulkan driver is missing"));
-        assert_eq!(action, Some(Driver::NvidiaVulkan));
-        assert_eq!(action.unwrap().packages(), ["nvidia-vulkan-icd"]);
-        assert_eq!(active_nvidia("550.163.01", true).1, None);
+        assert_eq!(Driver::parse("nvidia-vulkan-icd"), None);
     }
 
     #[test]

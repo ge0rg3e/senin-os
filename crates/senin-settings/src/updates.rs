@@ -329,9 +329,9 @@ mod tests {
         });
         u.activate(Action::Driver(0));
         assert!(u.confirm.is_none());
-        u.cards[0].install = Some(Driver::NvidiaVulkan);
+        u.cards[0].install = Some(Driver::Nvidia);
         u.activate(Action::Driver(0));
-        assert_eq!(u.confirm, Some(Task::Driver(Driver::NvidiaVulkan)));
+        assert_eq!(u.confirm, Some(Task::Driver(Driver::Nvidia)));
         u.activate(Action::Cancel);
         assert!(u.confirm.is_none() && !u.busy());
     }

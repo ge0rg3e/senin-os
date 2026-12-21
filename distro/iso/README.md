@@ -97,9 +97,7 @@ sudo apt-get install build-essential linux-headers-amd64 "linux-headers-$(uname 
 sudo apt-get install nvidia-driver nvidia-kernel-dkms nvidia-smi nvidia-vulkan-icd
 ```
 
-If the NVIDIA driver is already active, the **Drivers** section offers
-**Install Vulkan** when the 64-bit `nvidia-vulkan-icd` package is missing.
-Reopen the affected application after installation. With `vulkan-tools`
+The full NVIDIA driver installation includes Vulkan support. With `vulkan-tools`
 installed, run `vulkaninfo --summary` and check for the NVIDIA GPU.
 
 On new images, APT warns if Debian's `nvidia-kernel-dkms` package is
