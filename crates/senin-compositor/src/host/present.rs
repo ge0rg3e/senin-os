@@ -91,6 +91,7 @@ impl Host {
             if desktop.output == self.size {
                 self.upload(target, scene, output.loc)?;
                 self.copy(target, self.window, output, output.loc)?;
+                self.retain_external_frame(scene)?;
                 return self.present_overlays(desktop, omit);
             }
             if self.presentation.patch.size != self.size {
@@ -99,6 +100,7 @@ impl Host {
             self.presentation.patch.scale_from(scene);
             self.upload(target, &self.presentation.patch, output.loc)?;
             self.copy(target, self.window, output, output.loc)?;
+            self.retain_external_frame(&self.presentation.patch)?;
             return self.present_overlays(desktop, omit);
         }
         let partial = !desktop.redraw && !desktop.drag_moved && scene.size == self.size;
@@ -226,7 +228,18 @@ impl Host {
                 self.copy(target, self.window, output, output.loc)?;
             }
         }
+        self.retain_external_frame(scene)?;
         self.present_overlays(desktop, omit)
+    }
+
+    fn retain_external_frame(&self, scene: &Canvas) -> Result<(), Error> {
+        if !self.external_frames.is_empty() {
+            // A shaped desktop exposes the root while an external X11 window
+            // moves. Keep the latest complete desktop frame underneath the
+            // cutout so native application pixels do not flash as wallpaper.
+            self.retain_background(scene)?;
+        }
+        Ok(())
     }
 
     fn back_buffer(&mut self) -> Result<u32, Error> {
