@@ -10,6 +10,7 @@ pub(super) struct Hud {
     image: Image,
     until: Option<Instant>,
     selection: Option<TaskId>,
+    bottom: bool,
 }
 
 const CARD_W: i32 = 264;
@@ -117,11 +118,13 @@ impl Shell {
         if size.w < image.size.w || size.h < image.size.h {
             return None;
         }
+        let y = if hud.as_ref()?.bottom {
+            (size.h - super::HEIGHT - image.size.h - 18).max(0)
+        } else {
+            (size.h - image.size.h) / 2
+        };
         Some(Panel {
-            bounds: Rectangle::new(
-                ((size.w - image.size.w) / 2, (size.h - image.size.h) / 2).into(),
-                image.size,
-            ),
+            bounds: Rectangle::new(((size.w - image.size.w) / 2, y).into(), image.size),
             image,
             opacity: 255,
         })
@@ -277,6 +280,7 @@ impl Shell {
             image: Image::new(grid.size, pixels),
             until: None,
             selection: Some(next),
+            bottom: false,
         });
     }
 
@@ -321,6 +325,7 @@ impl Shell {
             image: Image::new(size, pixels),
             until: Some(Instant::now() + Duration::from_millis(1100)),
             selection: None,
+            bottom: true,
         });
     }
 
@@ -348,6 +353,7 @@ impl Shell {
             image: Image::new(size, pixels),
             until: Some(Instant::now() + Duration::from_millis(850)),
             selection: None,
+            bottom: false,
         });
     }
 }
