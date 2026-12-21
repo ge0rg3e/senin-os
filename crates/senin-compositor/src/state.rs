@@ -1,7 +1,10 @@
 use crate::shell::history::Clip;
 use std::{
     io,
-    os::unix::{ffi::OsStrExt, net::UnixListener},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        net::UnixListener,
+    },
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -84,6 +87,7 @@ pub(crate) struct Desktop {
     picker_parent: Option<(WindowId, u32)>,
     external_commands: Vec<ExternalCommand>,
     clipboard_pick: Option<Clip>,
+    file_drag: Option<(WindowId, Vec<Vec<u8>>)>,
 }
 
 impl Desktop {
@@ -126,6 +130,7 @@ impl Desktop {
             picker_parent: None,
             external_commands: Vec::new(),
             clipboard_pick: None,
+            file_drag: None,
         })
     }
 
@@ -516,6 +521,9 @@ impl Desktop {
                 PeerAction::Window(action) => self.window_action(id, action),
                 PeerAction::CopyText(text) if self.focused == Some(id) => {
                     clipboard.push(ClipboardRequest::Copy(text));
+                }
+                PeerAction::FileDrag(paths) if self.focused == Some(id) => {
+                    self.begin_file_drag(id, paths);
                 }
                 PeerAction::PasteText if self.focused == Some(id) => {
                     clipboard.push(ClipboardRequest::Paste(id));
@@ -1451,6 +1459,63 @@ impl Desktop {
         true
     }
 
+    fn begin_file_drag(&mut self, source: WindowId, paths: Vec<Vec<u8>>) {
+        if paths.is_empty() || paths.iter().any(|path| path.is_empty()) {
+            return;
+        }
+        self.file_drag = Some((source, paths));
+        self.redraw = true;
+    }
+
+    fn drop_paths_into_files(&mut self, point: Point, paths: Vec<Vec<u8>>) -> bool {
+        if let Some((id, local)) = self
+            .hit(point)
+            .filter(|window| {
+                window.peer.app == Some(App::Files)
+                    && window.peer.file_drop
+                    && window.content().contains(point)
+            })
+            .map(|window| (window.id, point - window.content().loc))
+        {
+            self.focus(Some(id));
+            if let Some(window) = self.window_mut(id) {
+                window.peer.send(Event::FileDrop {
+                    x: local.x,
+                    y: local.y,
+                    paths,
+                });
+            }
+            return true;
+        }
+        if self.hit(point).is_none() {
+            if let Some(shell) = &mut self.shell {
+                let sources = paths
+                    .into_iter()
+                    .map(|path| PathBuf::from(std::ffi::OsString::from_vec(path)))
+                    .collect::<Vec<_>>();
+                if sources.iter().all(|path| path.is_absolute()) {
+                    if let Some(directory) = std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .map(|home| home.join("Desktop"))
+                        .filter(|path| path.is_dir())
+                    {
+                        shell.desktop_files.perform(
+                            self.socket.clone(),
+                            Operation::Transfer {
+                                sources,
+                                directory,
+                                cut: true,
+                            },
+                        );
+                        self.redraw = true;
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn drop_into_files(&mut self, point: Point) -> bool {
         let Some((id, local)) = self
             .hit(point)
@@ -1670,7 +1735,11 @@ impl Desktop {
         if !pressed {
             match self.grab.take() {
                 Some(Grab::Client(id, _)) => {
-                    if let Some(window) = self.window_mut(id) {
+                    if let Some((source, paths)) = self.file_drag.take() {
+                        if source == id {
+                            self.drop_paths_into_files(point, paths);
+                        }
+                    } else if let Some(window) = self.window_mut(id) {
                         window.point_event(point, Some(false));
                     }
                     return;

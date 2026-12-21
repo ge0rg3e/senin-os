@@ -25,6 +25,7 @@ pub(crate) enum Action {
     Window(WindowAction),
     CopyText(String),
     PasteText,
+    FileDrag(Vec<Vec<u8>>),
     ChangeSetting(Setting, u8),
     Display(DisplayAction),
 }
@@ -306,6 +307,9 @@ impl Peer {
                     action = Some(Action::CopyText(text.to_owned()));
                 }
                 (Some(_), Request::PasteText) if self.clipboard => action = Some(Action::PasteText),
+                (Some(_), Request::FileDrag(paths)) if self.file_drop => {
+                    action = Some(Action::FileDrag(paths))
+                }
                 (Some(_), Request::Display(request))
                     if self.modes
                         && (self.scaling

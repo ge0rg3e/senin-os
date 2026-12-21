@@ -30,7 +30,11 @@ fn format_size(bytes: u64) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {} ({bytes} bytes)", UNITS[unit]) }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {} ({bytes} bytes)", UNITS[unit])
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -714,13 +718,21 @@ impl Files {
     fn show_properties(&mut self, path: PathBuf) {
         match std::fs::symlink_metadata(&path) {
             Ok(metadata) => {
-                let kind = if metadata.is_dir() { "Folder" } else if metadata.is_file() { "File" } else { "Other" };
+                let kind = if metadata.is_dir() {
+                    "Folder"
+                } else if metadata.is_file() {
+                    "File"
+                } else {
+                    "Other"
+                };
                 let size = if metadata.is_dir() {
                     "Directory size is not calculated".to_owned()
                 } else {
                     format_size(metadata.len())
                 };
-                let modified = metadata.modified().ok()
+                let modified = metadata
+                    .modified()
+                    .ok()
                     .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|duration| duration.as_secs().to_string())
                     .unwrap_or_else(|| "Unavailable".into());
@@ -1422,7 +1434,11 @@ impl Files {
             false,
             true,
         );
-        if !self.preview.as_ref().is_some_and(|preview| preview.properties) {
+        if !self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.properties)
+        {
             view.button(
                 Area::new(w - 218.0, top + 7.0, 105.0, 32.0),
                 "Edit",
@@ -1570,6 +1586,15 @@ impl Files {
             Message::Display(Ok(Event::Configure(config))) => self.config = Some(config),
             Message::Display(Ok(Event::Motion { x, y })) => {
                 self.pointer = (x as f32, y as f32);
+                if let Some((path, start)) = self.drag.as_ref() {
+                    if (start.0 - self.pointer.0).hypot(start.1 - self.pointer.1) >= 8.0
+                        && !self.picker.active()
+                    {
+                        let path = path.clone();
+                        let _ = senin_display::file_drag(stream, &[path]);
+                        self.drag = None;
+                    }
+                }
                 let viewport = self.menu_viewport();
                 if let Some((menu, _)) = &mut self.menu {
                     menu.hover(menu.bounds(viewport), self.pointer);

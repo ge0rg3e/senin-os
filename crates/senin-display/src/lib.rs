@@ -159,6 +159,7 @@ pub enum Request<'a> {
     Window(WindowAction),
     CopyText(&'a str),
     PasteText,
+    FileDrag(Vec<Vec<u8>>),
     ChangeSetting(Setting, u8),
     Display(DisplayAction),
     PresentRegion {
@@ -422,6 +423,17 @@ impl RequestReader {
                 std::str::from_utf8(bytes).map_err(|_| invalid())?,
             )),
             6 => Ok(Request::PasteText),
+            11 if (1..=MAX_DROP_BYTES).contains(&bytes.len()) => {
+                let paths = bytes
+                    .split(|byte| *byte == 0)
+                    .map(<[u8]>::to_vec)
+                    .collect::<Vec<_>>();
+                if paths.iter().any(Vec::is_empty) {
+                    Err(invalid())
+                } else {
+                    Ok(Request::FileDrag(paths))
+                }
+            }
             9 if bytes.len() == 7 => Ok(Request::Display(DisplayAction::Select {
                 width: u16::from_le_bytes([bytes[0], bytes[1]]),
                 height: u16::from_le_bytes([bytes[2], bytes[3]]),
@@ -530,6 +542,22 @@ impl FocusLabel {
         }
         Ok(())
     }
+}
+
+pub fn file_drag(stream: &mut impl Write, paths: &[std::path::PathBuf]) -> io::Result<()> {
+    let mut payload = Vec::new();
+    for path in paths {
+        if !path.is_absolute() {
+            return Err(invalid());
+        }
+        payload.extend(path.as_os_str().as_encoded_bytes());
+        payload.push(0);
+    }
+    if payload.is_empty() || payload.len() > MAX_DROP_BYTES {
+        return Err(invalid());
+    }
+    stream.write_all(&header(11, payload.len()))?;
+    stream.write_all(&payload)
 }
 
 pub fn copy_text(stream: &mut impl Write, text: &str) -> io::Result<()> {
