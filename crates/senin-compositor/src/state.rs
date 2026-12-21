@@ -1421,6 +1421,10 @@ impl Desktop {
                     | FileCommand::NewFolder
             );
         match (command, target) {
+            (FileCommand::CopyPath, Some(path)) => {
+                self.clipboard_requests
+                    .push(ClipboardRequest::Copy(path.to_string_lossy().into_owned()));
+            }
             (FileCommand::Wallpaper, Some(path)) => shell
                 .desktop_files
                 .perform(self.socket.clone(), Operation::Wallpaper(Some(path))),

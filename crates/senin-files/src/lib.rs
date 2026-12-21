@@ -35,6 +35,7 @@ pub enum Command {
     Open,
     Properties,
     Rename,
+    CopyPath,
     Cut,
     Copy,
     Paste,
@@ -119,6 +120,7 @@ fn file_menu(
                     Command::Open => "open",
                     Command::Properties => "info",
                     Command::Rename => "rename",
+                    Command::CopyPath => "copy",
                     Command::Cut => "cut",
                     Command::Copy => "copy",
                     Command::Paste => "paste",
@@ -159,9 +161,22 @@ pub fn shortcut(key: senin_display::Key, modifiers: senin_display::Modifiers) ->
 pub fn commands(item: bool) -> &'static [Command] {
     use Command::*;
     if item {
-        &[Open, Properties, Rename, Cut, Copy, Paste, Trash, Terminal]
+        &[
+            Open, Properties, Rename, CopyPath, Cut, Copy, Paste, Trash, Terminal,
+        ]
     } else {
         &[NewFile, NewFolder, Paste, Refresh, Terminal]
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::{commands, Command};
+
+    #[test]
+    fn item_context_menu_can_copy_full_path() {
+        let items = commands(true);
+        assert!(items.contains(&Command::CopyPath));
     }
 }
 
@@ -171,6 +186,7 @@ impl Command {
             Self::Open => "Open",
             Self::Properties => "Properties",
             Self::Rename => "Rename…",
+            Self::CopyPath => "Copy Full Path",
             Self::Cut => "Cut",
             Self::Copy => "Copy",
             Self::Paste => "Paste",

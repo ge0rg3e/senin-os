@@ -519,7 +519,7 @@ impl Files {
         }
         if let Some((menu, _)) = &mut self.menu {
             let action = menu.key(key);
-            self.menu_input(action);
+            self.menu_input(action, stream);
             return;
         }
         if self.preview.is_some() {
@@ -614,7 +614,7 @@ impl Files {
             ))
             .then_some(target)
             .flatten();
-            self.file_command(command, target);
+            self.file_command(command, target, stream);
             return;
         }
 
@@ -674,7 +674,12 @@ impl Files {
         });
     }
 
-    fn file_command(&mut self, command: FileCommand, target: Option<PathBuf>) {
+    fn file_command(
+        &mut self,
+        command: FileCommand,
+        target: Option<PathBuf>,
+        stream: &mut UnixStream,
+    ) {
         if self.showing_trash()
             && !matches!(
                 command,
@@ -693,6 +698,12 @@ impl Files {
             (FileCommand::Open, Some(path)) if path.is_dir() => self.show(path),
             (FileCommand::Open, Some(path)) => self.open_file(path),
             (FileCommand::Rename, Some(path)) => self.start_name(directory, Some(path), false),
+            (FileCommand::CopyPath, Some(path)) => {
+                let path = path.to_string_lossy();
+                if let Err(error) = senin_display::copy_text(stream, &path) {
+                    self.status = Some(format!("Could not copy path: {error}"));
+                }
+            }
             (FileCommand::NewFile | FileCommand::NewFolder, _) => {
                 self.start_name(directory, None, command == FileCommand::NewFolder)
             }
@@ -823,11 +834,11 @@ impl Files {
         )
     }
 
-    fn menu_input(&mut self, input: MenuInput<FileCommand>) {
+    fn menu_input(&mut self, input: MenuInput<FileCommand>, stream: &mut UnixStream) {
         match input {
             MenuInput::Activate(action) => {
                 let target = self.menu.take().and_then(|(_, path)| path);
-                self.file_command(action, target);
+                self.file_command(action, target, stream);
             }
             MenuInput::Dismiss => self.menu = None,
             _ => {}
@@ -1678,6 +1689,7 @@ impl Files {
                     if let Some((menu, _)) = &self.menu {
                         self.menu_input(
                             menu.click(menu.bounds(self.menu_viewport()), self.pointer),
+                            stream,
                         );
                     } else if let Some(Action::Entry(index)) = hit {
                         self.selected = Some(index);
