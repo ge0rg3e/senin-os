@@ -1,0 +1,35 @@
+{
+  "logo": {
+    "type": "data",
+    "source": "$1███████████████  ███████\n$2███████████████  ███████\n$3███████▀▀▀▀▀▀▀▀  ███████\n$4███████  ███████████████\n\n$6███████████████  ███████\n$7███████  ▄▄▄▄▄▄▄▄███████\n$8███████  ███████████████\n$9███████  ███████████████",
+    "color": {
+      "1": "38;2;133;222;255",
+      "2": "38;2;119;207;255",
+      "3": "38;2;106;190;255",
+      "4": "38;2;100;174;255",
+      "6": "38;2;120;145;255",
+      "7": "38;2;138;140;255",
+      "8": "38;2;157;139;255",
+      "9": "38;2;175;144;255"
+    },
+    "padding": { "top": 1, "left": 2, "right": 4 }
+  },
+  "display": {
+    "color": { "keys": "38;2;140;192;255", "title": "38;2;247;189;101" },
+    "separator": "  ",
+    "key": { "width": 11 }
+  },
+  "modules": [
+    "title",
+    { "type": "custom", "format": "{#38;2;107;119;146}─────────────────────────────────────{#}" },
+    { "type": "os", "key": "System", "format": "{name}  {arch}" },
+    "kernel",
+    "uptime",
+    "packages",
+    { "type": "cpu", "format": "{name}  {cores-physical}C / {cores-logical}T" },
+    { "type": "gpu", "key": "GPU", "format": "{vendor} {name}" },
+    { "type": "display", "key": "Display", "format": "{width} × {height}{?refresh-rate}  {refresh-rate} Hz{?}" },
+    { "type": "memory", "format": "{used} / {total}  {percentage}" },
+    { "type": "disk", "key": "Root", "folders": "/", "format": "{size-used} / {size-total}  {size-percentage}" }
+  ]
+}

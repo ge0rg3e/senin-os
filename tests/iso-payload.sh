@@ -22,6 +22,7 @@ image=(unsquashfs -offset "$((lba * 2048))")
     $NF == "squashfs-root/usr/share/fonts/opentype/PowerlineSymbols.otf" { powerline = ($3+0 > 0) }
     $NF == "squashfs-root/usr/share/nvidia/nvidia.ids" { gpu_ids = ($3+0 > 0) }
     $NF == "squashfs-root/usr/bin/lspci" { lspci = ($3+0 > 0) }
+    $NF == "squashfs-root/usr/bin/fastfetch" { fastfetch = ($1 ~ /^-..x/ && $3+0 > 0) }
     $NF == "squashfs-root/usr/bin/gnome-keyring-daemon" { keyring = ($3+0 > 0) }
     $NF == libdir "security/pam_gnome_keyring.so" { keyring_pam = ($3+0 > 0) }
     index($NF, libdir "libsecret-1.so.0.") == 1 && $1 ~ /^-/ && $3+0 > 0 { libsecret = 1 }
@@ -32,14 +33,16 @@ image=(unsquashfs -offset "$((lba * 2048))")
         secrets = keyring && keyring_pam && libsecret
         if (!secrets) print "Missing keyring daemon, PAM module or libsecret" > "/dev/stderr"
         if (!keyboard) print "Missing or broken libxkbcommon-x11.so.0" > "/dev/stderr"
+        if (!fastfetch) print "Missing Fastfetch executable" > "/dev/stderr"
         if (!gpu_ids || !lspci) print "Missing GPU detection data or pciutils" > "/dev/stderr"
         if (!emoji) print "Missing Noto Color Emoji font" > "/dev/stderr"
         if (!symbols || !cjk || !powerline) print "Missing symbol, CJK or Powerline fonts" > "/dev/stderr"
         if (!root) print "Expected root-owned / mode 0755" > "/dev/stderr"
         if (!tmp) print "Expected root-owned /tmp mode 1777" > "/dev/stderr"
-        exit !(root && tmp && emoji && symbols && cjk && powerline && gpu_ids && lspci && keyboard && secrets)
+        exit !(root && tmp && fastfetch && emoji && symbols && cjk && powerline && gpu_ids && lspci && keyboard && secrets)
     }'
 repo=$(dirname "$0")/..
+"${image[@]}" -cat "$iso" etc/xdg/fastfetch/config.jsonc | cmp "$repo/distro/common/fastfetch.jsonc" -
 "${image[@]}" -cat "$iso" usr/local/bin/senin-xclient | cmp "$repo/distro/vm/senin-xclient" -
 for unit in senin-display.service senin-display-failed.service; do
     "${image[@]}" -cat "$iso" "etc/systemd/system/$unit" | cmp "$repo/distro/vm/$unit" -
