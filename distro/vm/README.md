@@ -34,7 +34,7 @@ Press **Super+Alt+Z** to toggle a 2x magnifier. The lens follows the pointer and
 
 Press **Super+K** to show the on-screen US keyboard. Click a key to type into the focused native app. Shift applies to the next key. Click Hide to dismiss it.
 
-In **Settings → Wallpaper**, pick one of the four supplied backgrounds or use **Choose a picture** to browse in Files. Open an RGB JPEG or PNG up to 32 MiB. PNG images can have up to 9 megapixels and 8192 pixels on either side. Senin keeps a private copy, so deleting the original does not change the desktop. **Set as Wallpaper** in Files and **Reset Wallpaper** on the desktop are also available.
+In **Settings → Appearance → Wallpaper**, pick one of the four supplied backgrounds or use **Choose a picture** to browse in Files. Open an RGB JPEG or PNG up to 32 MiB. PNG images can have up to 9 megapixels and 8192 pixels on either side. Senin keeps a private copy, so deleting the original does not change the desktop. **Set as Wallpaper** in Files and **Reset Wallpaper** on the desktop are also available.
 
 Brave and other applications that use the XDG FileChooser portal open Senin Files. Click each file to toggle it in a multiple selection, then click **Open**. Use **Ctrl+L** to enter a path. **Save as** accepts an editable filename and asks before replacing an existing file. Applications with a built-in chooser can still show their own dialog.
 

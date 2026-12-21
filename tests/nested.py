@@ -1196,9 +1196,9 @@ def test_settings(runtime):
     def locate(window, color):
         def find():
             width, height, pixels = capture(window)
-            left = (width - 900) * 3 // 5
-            top = (height - 48 - 710) // 3
-            return (left, top) if pixels[(top + 250) * width + left + 480] == color else None
+            left = (width - 707) * 3 // 5
+            top = (height - 44 - 527) // 3
+            return (left, top) if pixels[(top + 48) * width + left + 480] == color else None
         return until(find, "Settings window and expected theme")
 
     def saved(*lines):
@@ -1211,13 +1211,14 @@ def test_settings(runtime):
         run("xdotool", "key", "Escape")
         time.sleep(0.35)
         open_settings(window, "settings")
-        left, top = locate(window, 0x151B26)
+        left, top = locate(window, 0x1C1D1F)
         width, _, _ = capture(window)
-        mouse(window, left + 760, top + 92, "click", "1")
+        mouse(window, left + 270, top + 112, "click", "1")
         locate(window, 0xF6F6F7)
-        mouse(window, left + 840, top + 168, "click", "1")
-        until(lambda: saved("light_theme=true", "reduce_motion=true", "unpinned_apps=34",
-                            "dock_order=3,1,0,2,4,5"), "appearance preferences and existing dock order")
+        run("xdotool", "key", "End")
+        mouse(window, left + 657, top + 493, "click", "1")
+        until(lambda: saved("light_theme=true", "reduce_motion=true", "unpinned_apps=226",
+                            "dock_order=3,1,0,2,4,5,6,7"), "appearance preferences and existing dock order")
 
         mouse(window, left + 95, top + 100, "click", "1")
         mouse(window, left + 657, top + 110, "click", "1")
@@ -1227,12 +1228,12 @@ def test_settings(runtime):
         run("xdotool", "key", "ctrl+f")
         run("xdotool", "type", "refresh rate")
         run("xdotool", "key", "Return")
-        mouse(window, left + 780, top + 200, "click", "1")
+        mouse(window, left + 630, top + 200, "click", "1")
         assert "frame_limit=" not in preferences.read_text(), "obsolete frame cap removed"
-        mouse(window, left + 40, top + 94, "click", "1")
-        until(lambda: capture(window)[2][(top + 94) * width + left + 13] == 0xD7D8DC,
+        mouse(window, left + 48, top + 370, "click", "1")
+        until(lambda: capture(window)[2][(top + 370) * width + left + 13] == 0xD7D8DC,
               "local Account selected from the sidebar")
-        mouse(window, left + 880, top + 22, "click", "1")
+        mouse(window, left + 679, top + 22, "click", "1")
         until(lambda: not bounds(window, 0xF6F6F7), "Settings window closed from its right control")
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()

@@ -103,7 +103,7 @@ sh tests/nested.sh
 
 On Debian the smoke test uses Xvfb, xauth, Openbox, xdotool, x11-utils, x11-apps, Python 3, FFmpeg and the DejaVu fonts. The harness creates a private X display, starts Senin as the session user, and verifies native client messages and host pixels, including window positions during an active drag. It checks folder creation in Files, PTY input and resizing in Terminal, opening and saving text in Editor, and persistence of Appearance changes. It generates a PNG and an H.264 MP4 to exercise pixels, playback, pause and seeking in Media.
 
-In an installed Senin session, try **Settings → Wallpaper → Choose a picture**. Cancel once, open a corrupt PNG, then choose a valid PNG in Downloads. The first two operations must leave the background unchanged. Remove the original test picture, restart the desktop, check that the wallpaper persists, then select Senin to reset.
+In an installed Senin session, try **Settings → Appearance → Wallpaper → Choose a picture**. Cancel once, open a corrupt PNG, then choose a valid PNG in Downloads. The first two operations must leave the background unchanged. Remove the original test picture, restart the desktop, check that the wallpaper persists, then select Senin to reset.
 
 For the desktop portal, open a local HTML page in Brave containing `<input type="file">` and `<input type="file" multiple>`. Check that Files opens above Brave, Escape restores browser focus, and a filename containing spaces and a # reaches the page intact. Select two files in the second input and verify the count. Use Ctrl+S twice with the same filename and cancel at the Replace prompt. Check that the first saved copy remains intact.
 

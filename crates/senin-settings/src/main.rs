@@ -242,7 +242,7 @@ impl App {
 
     fn show(&mut self, page: Page) {
         if self.page != page {
-            if page == Page::Wallpaper {
+            if page == Page::Appearance {
                 self.wallpaper.refresh();
             }
             self.updates.confirm = None;
@@ -258,6 +258,7 @@ impl App {
         }
         self.page = page;
         if !self.query.is_empty() {
+            self.pane_scroll = page.search_scroll(&self.query);
             self.query.clear();
             self.scroll = 0;
         }
@@ -451,7 +452,6 @@ impl App {
                     if let Some(&page) = pages.first() {
                         self.change = Change::Instant;
                         self.show(page);
-                        self.reveal_focused(layout);
                     }
                 }
                 Key::Named(NamedKey::Down) => {
@@ -492,12 +492,6 @@ impl App {
     }
 
     fn reveal_focused(&mut self, layout: &Layout) {
-        if let Some(target) = self.focus.filter(|_| layout.pane_max > 0) {
-            if self.updates.confirm.is_none() {
-                self.pane_scroll = layout.reveal_control(target);
-                self.updates.jump_to_drivers = false;
-            }
-        }
         if let Some(Target::Page(page)) = self.focus {
             let pages = self.pages();
             if let Some(index) = pages.iter().position(|&item| item == page) {
@@ -505,6 +499,11 @@ impl App {
                     .scroll
                     .min(index)
                     .max((index + 1).saturating_sub(layout.rows));
+            }
+        } else if let Some(target) = self.focus.filter(|_| layout.pane_max > 0) {
+            if self.updates.confirm.is_none() {
+                self.pane_scroll = layout.reveal_control(target);
+                self.updates.jump_to_drivers = false;
             }
         }
     }
@@ -683,6 +682,8 @@ fn main() -> Result<(), Error> {
         if args == ["--drivers"] {
             app.updates.jump_to_drivers = true;
         }
+    } else {
+        app.wallpaper.refresh();
     }
     senin_display::hello_idle(&mut stream)?;
     let mut speech = senin_display::FocusLabel::default();
@@ -738,7 +739,7 @@ fn main() -> Result<(), Error> {
             }
             dirty = true;
         }
-        dirty |= app.wallpaper.poll() && app.page == Page::Wallpaper;
+        dirty |= app.wallpaper.poll() && app.page == Page::Appearance;
         for event in first.into_iter().chain(events.try_iter()).take(32) {
             match event {
                 Ok(Event::Close) => break 'display,

@@ -15,7 +15,6 @@ pub(super) enum Page {
     General,
     Updates,
     Appearance,
-    Wallpaper,
     Displays,
     Input,
     Shortcuts,
@@ -29,10 +28,23 @@ pub(super) enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 15] = [
+    const WALLPAPER_OFFSET: usize = 176;
+
+    pub fn search_scroll(self, query: &str) -> usize {
+        let query = query.trim().to_lowercase();
+        if self == Self::Appearance
+            && !query.is_empty()
+            && "wallpaper background pictures photos images downloads fundal".contains(&query)
+        {
+            Self::WALLPAPER_OFFSET
+        } else {
+            0
+        }
+    }
+
+    pub const ALL: [Self; 14] = [
         Self::General,
         Self::Appearance,
-        Self::Wallpaper,
         Self::Displays,
         Self::Input,
         Self::Bluetooth,
@@ -65,7 +77,6 @@ impl Page {
             Self::General => "General",
             Self::Updates => "Updates",
             Self::Appearance => "Appearance",
-            Self::Wallpaper => "Wallpaper",
             Self::Displays => "Displays",
             Self::Input => "Keyboard & Mouse",
             Self::Shortcuts => "Keyboard Shortcuts",
@@ -84,8 +95,7 @@ impl Page {
             Self::Updates => "system updates senin desktop operating system os packages security apt drivers graphics firmware nvidia intel amd rollback roll back",
             Self::Account => "profile user username local account home",
             Self::General => "desktop icons taskbar clock time 24 hour accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
-            Self::Appearance => "theme dark light reduced motion animations accent color",
-            Self::Wallpaper => "wallpaper background pictures photos images downloads fundal",
+            Self::Appearance => "theme dark light reduced motion animations accent color spacing layout text size shadows wallpaper background pictures photos images downloads fundal",
             Self::Sound=>"sound speaker volume audio microphone mute output",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",
             Self::Defaults=>"default browser email applications pdf",
@@ -198,12 +208,13 @@ impl Layout {
             Page::Region => 6. * row_height,
             Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
-            Page::Appearance => 181.0,
+            Page::Appearance => {
+                wallpaper::Panel::new(x, Page::WALLPAPER_OFFSET as f32, w).bottom + 269.
+            }
             Page::Account => 186.,
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
             Page::Displays => 156.0,
             Page::Updates => height - 60.,
-            Page::Wallpaper => height - 104.,
             Page::General if app.settings.idle.is_some() => 438.,
             Page::General => 276.,
         };
@@ -211,6 +222,7 @@ impl Layout {
         let updates = updates::Panel::new(app, Area::new(x, 50., w, height - 60.), &mut controls);
         let pane_max = match app.page {
             Page::General => (82. + h + 7. - height).max(0.) as usize,
+            Page::Appearance => (51. + h + 12. - height).ceil().max(0.) as usize,
             _ => updates.max_scroll,
         };
         let pane_scroll = if app.page == Page::Updates {
@@ -221,7 +233,7 @@ impl Layout {
         let card = Area::new(
             x,
             if app.page == Page::Appearance {
-                51.
+                51. - pane_scroll as f32
             } else {
                 82. - pane_scroll as f32
             },
@@ -290,28 +302,28 @@ impl Layout {
                     }
                 }
                 Page::Appearance => {
-                    let scale = ((height - senin_ui::HEADER_HEIGHT) / 471.).clamp(0.55, 1.);
-                    let cy = |v: f32| senin_ui::HEADER_HEIGHT + (v - 56.) * scale;
-                    toggle(Setting::DisableShadows, cy(414.), 44. * scale);
-                    toggle(Setting::ReducedMotion, cy(458.), 44. * scale);
+                    let chip = theme_chip_width(w);
+                    for (left, value) in [(x + 1., 1), (x + chip + 19., 0)] {
+                        controls.push((
+                            Target::Value(Setting::LightTheme, Some(value)),
+                            Area::new(left, card.y + 33., chip, 94.),
+                        ));
+                    }
                     let spacing = (w / 9.).clamp(16., 29.);
                     for value in 0..6 {
                         let left = x + w + 5. - spacing * f32::from(6 - value);
                         controls.push((
                             Target::Value(Setting::Accent, Some(value)),
-                            Area::new(left, cy(211.) - 14., spacing, 28.),
+                            Area::new(left, card.y + 134., spacing, 28.),
                         ));
                     }
-                    let chip = theme_chip_width(w);
-                    for (left, value) in [(x + 1., 1), (x + chip + 19., 0)] {
-                        controls.push((
-                            Target::Value(Setting::LightTheme, Some(value)),
-                            Area::new(left, cy(96.), chip, 94. * scale),
-                        ));
-                    }
+                    let gallery =
+                        wallpaper::Panel::new(x, card.y + Page::WALLPAPER_OFFSET as f32, w);
+                    gallery.controls(app, &mut controls);
+                    let top = gallery.bottom + 24.;
                     for (key, values, y, width) in [
-                        (Setting::Compact, &[1, 0][..], 301., 159.),
-                        (Setting::LargeText, &[2, 0, 1][..], 346., 168_f32),
+                        (Setting::Compact, &[1, 0][..], 44., 159.),
+                        (Setting::LargeText, &[2, 0, 1][..], 89., 168_f32),
                     ] {
                         let width = width.min(w * 0.66);
                         let step = (width - 8.) / values.len() as f32;
@@ -320,12 +332,18 @@ impl Layout {
                                 Target::Value(key, Some(value)),
                                 Area::new(
                                     x + w - width + 4. + i as f32 * step,
-                                    cy(y) - 12.5 * scale,
+                                    top + y - 12.5,
                                     step,
-                                    25. * scale,
+                                    25.,
                                 ),
                             ));
                         }
+                    }
+                    for (key, y) in [
+                        (Setting::DisableShadows, 157.),
+                        (Setting::ReducedMotion, 201.),
+                    ] {
+                        controls.push((Target::Value(key, None), Area::new(x, top + y, w, 44.)));
                     }
                 }
                 Page::General => {
@@ -365,7 +383,6 @@ impl Layout {
                         }
                     }
                 }
-                Page::Wallpaper => wallpaper::controls(app, card, &mut controls),
                 Page::Account | Page::Updates => {}
             }
         }
@@ -780,7 +797,6 @@ fn sidebar(
             Page::General => "sliders",
             Page::Updates => "updates",
             Page::Appearance => "look",
-            Page::Wallpaper => "photo",
             Page::Displays => "desk",
             Page::Input | Page::Shortcuts => "keys",
             Page::Sound => "vol",
@@ -844,14 +860,10 @@ fn pane(
         layout.updates.paint(canvas, app, layout, palette, hover);
         return;
     }
-    if app.page == Page::Wallpaper {
-        wallpaper::paint(canvas, app, layout, palette, hover);
-        return;
-    }
     if !matches!(app.page, Page::Appearance | Page::General) {
         let heading = match app.page {
             Page::General => unreachable!(),
-            Page::Wallpaper | Page::Updates => unreachable!(),
+            Page::Updates => unreachable!(),
             Page::Displays => "Screen",
             Page::Input => "Input devices",
             Page::Shortcuts => "System shortcuts",
@@ -879,37 +891,49 @@ fn pane(
     let row = |top, height| Area::new(card.x, card.y + top, card.w, height);
     match app.page {
         Page::Appearance => {
-            let scale = ((layout.height - senin_ui::HEADER_HEIGHT) / 471.).clamp(0.55, 1.);
-            for (label, y, heading, reserve) in [
-                ("Theme", 75., true, 52.),
-                ("Accent color", 211., false, 176.),
-                ("Layout", 257., true, 52.),
-                ("Spacing", 301., false, 159.),
-                ("Text size", 346., false, 168.),
-                ("Effects", 392., true, 52.),
-                ("Window shadows", 436., false, 40.),
-                ("Reduce motion", 480., false, 40.),
+            let gallery =
+                wallpaper::Panel::new(card.x, card.y + Page::WALLPAPER_OFFSET as f32, card.w);
+            gallery.paint(canvas, app, layout, palette, hover);
+            let top = gallery.bottom + 24.;
+            for (heading, y) in [
+                ("Theme", card.y + 12.),
+                ("Layout", top),
+                ("Effects", top + 135.),
             ] {
-                let y = senin_ui::HEADER_HEIGHT + (y - 56.) * scale;
-                if heading {
-                    canvas.fill(
-                        Area::new(card.x + reserve, y - 1., card.w - reserve, 1.),
-                        0.,
-                        palette.line,
-                    );
-                }
-                if !heading && matches!(label, "Spacing" | "Text size") {
-                    let w = reserve.min(card.w * 0.66);
-                    let a = Area::new(card.x + card.w - w, y - 16.5 * scale, w, 33. * scale);
+                section_heading(
+                    canvas,
+                    palette,
+                    Area::new(card.x, y - 12., card.w, 24.),
+                    heading,
+                );
+            }
+            for (title, y, reserve) in [
+                (
+                    if card.w < 275. {
+                        "Accent"
+                    } else {
+                        "Accent color"
+                    },
+                    card.y + 148.,
+                    176_f32,
+                ),
+                ("Spacing", top + 44., 159.),
+                ("Text size", top + 89., 168.),
+                ("Window shadows", top + 179., 40.),
+                ("Reduce motion", top + 223., 40.),
+            ] {
+                let w = reserve.min(card.w * 0.66);
+                if matches!(title, "Spacing" | "Text size") {
+                    let a = Area::new(card.x + card.w - w, y - 16.5, w, 33.);
                     canvas.fill(a, 11., palette.side);
                     canvas.outline_alpha(a, 11., palette.text, 22);
                 }
                 canvas.text(
-                    Area::new(card.x, y - 12., card.w - reserve.min(card.w * 0.66), 24.),
-                    label,
+                    Area::new(card.x, y - 12., card.w - w, 24.),
+                    title,
                     12.5,
                     palette.text,
-                    heading,
+                    false,
                     false,
                 );
             }
@@ -959,7 +983,7 @@ fn pane(
                 }
             }
         }
-        Page::Wallpaper | Page::Updates => unreachable!(),
+        Page::Updates => unreachable!(),
         Page::Sound
         | Page::Bluetooth
         | Page::Printers
@@ -1268,8 +1292,11 @@ fn pane(
             (Setting::LightTheme, Some(value)) => {
                 let a = Area::new(bounds.x, bounds.y, bounds.w, bounds.h * 0.755);
                 static PREVIEW: std::sync::OnceLock<Pixmap> = std::sync::OnceLock::new();
-                let photo = PREVIEW
-                    .get_or_init(|| Pixmap::decode_png(include_bytes!("view/theme.png")).unwrap());
+                let photo = app.wallpaper.current.as_ref().unwrap_or_else(|| {
+                    PREVIEW.get_or_init(|| {
+                        Pixmap::decode_png(include_bytes!("view/theme.png")).unwrap()
+                    })
+                });
                 canvas.photo_rounded(a, photo, 10.);
                 let window = Area::new(a.x + a.w * 0.15, a.y + a.h * 0.15, a.w * 0.70, a.h * 0.70);
                 canvas.fill(window, 5., if value == 1 { 0xffffff } else { 0x1c1d1f });

@@ -1,98 +1,188 @@
 use super::{App, Area, Canvas, Layout, Palette, Target};
 use crate::wallpaper::Action;
 
-pub(super) fn controls(app: &App, card: Area, out: &mut Vec<(Target, Area)>) {
-    let g = &app.wallpaper;
-    let (x, w) = (card.x, card.w);
-    let mut add = |action, area| out.push((Target::Wallpaper(action), area));
-    let button = w.min(144.);
-    add(Action::Browse, Area::new(x + w - button, 60., button, 32.));
-    let y = (card.h + card.y - 22. - (w / 4. * 0.56).min(88.)).clamp(158., 352.);
-    let tw = (w - 30.) / 4.;
-    for i in 0..g.items.len() {
-        add(
-            Action::Pick(i),
-            Area::new(x + i as f32 * (tw + 10.), y, tw, (tw * 0.5625).min(88.)),
-        );
-    }
+pub(super) struct Panel {
+    heading: Area,
+    browse: Area,
+    preview: Area,
+    tiles: [Area; 4],
+    pub bottom: f32,
 }
 
-pub(super) fn paint(
-    c: &mut Canvas<'_>,
-    app: &App,
-    layout: &Layout,
-    p: &Palette,
-    hover: Option<Target>,
-) {
-    let card = layout.card;
-    let (x, w) = (card.x, card.w);
-    let g = &app.wallpaper;
-    let top = layout.controls.get(1).map_or(352., |(_, a)| a.y);
-    let h = (top - 143.).max(1.);
-    let preview = Area::new(x, 105., w, h);
-    c.fill(preview, 12., p.card);
-    if let Some(img) = &g.current {
-        c.photo_rounded(preview, img, 12.);
+impl Panel {
+    pub fn new(x: f32, y: f32, w: f32) -> Self {
+        let stacked = w < 360.;
+        let (heading, browse) = if w < 260. {
+            (Area::new(x, y, w, 24.), Area::new(x, y + 30., w, 30.))
+        } else {
+            (
+                Area::new(x, y, w - 154., 30.),
+                Area::new(x + w - 144., y, 144., 30.),
+            )
+        };
+        let images = browse.y + browse.h + 10.;
+        let tile_w = if stacked {
+            (w - 10.) / 2.
+        } else {
+            ((w - 28.) / 4.).min(165.)
+        };
+        let tile_h = (tile_w * if stacked { 0.5625 } else { 0.45 }).round();
+        let preview = if stacked {
+            Area::new(x, images, w, (w * 0.5625).round())
+        } else {
+            Area::new(x, images, w - 2. * tile_w - 28., 2. * tile_h + 30.)
+        };
+        let top = if stacked {
+            preview.y + preview.h + 30.
+        } else {
+            images
+        };
+        let tiles = std::array::from_fn(|i| {
+            Area::new(
+                x + w - tile_w - (1 - i % 2) as f32 * (tile_w + 10.),
+                top + (i / 2) as f32 * (tile_h + 30.),
+                tile_w,
+                tile_h,
+            )
+        });
+        Self {
+            heading,
+            browse,
+            preview,
+            tiles,
+            bottom: top + 2. * tile_h + 54.,
+        }
     }
-    c.outline_alpha(preview, 12., p.text, 30);
-    if w > 242. {
+
+    pub fn controls(&self, app: &App, out: &mut Vec<(Target, Area)>) {
+        out.push((Target::Wallpaper(Action::Browse), self.browse));
+        for (i, &area) in self
+            .tiles
+            .iter()
+            .take(app.wallpaper.items.len())
+            .enumerate()
+        {
+            out.push((Target::Wallpaper(Action::Pick(i)), area));
+        }
+    }
+
+    pub fn paint(
+        &self,
+        c: &mut Canvas<'_>,
+        app: &App,
+        layout: &Layout,
+        p: &Palette,
+        hover: Option<Target>,
+    ) {
+        super::section_heading(c, p, self.heading, "Wallpaper");
+        let g = &app.wallpaper;
+        let preview = self.preview;
+        c.fill(preview, 12., p.card);
+        if let Some(img) = &g.current {
+            c.photo_rounded(preview, img, 12.);
+        }
+        c.outline_alpha(preview, 12., p.text, 30);
         c.text(
-            Area::new(x, 60., w - 154., 32.),
+            Area::new(preview.x, preview.y + preview.h + 3., preview.w, 21.),
             if g.status.is_empty() {
                 "Current background"
             } else {
                 &g.status
             },
-            12.5,
-            p.text,
-            true,
+            11.5,
+            p.muted,
             false,
+            true,
         );
-    }
-    c.text(
-        Area::new(x, top - 32., w, 26.),
-        "Senin collection",
-        12.5,
-        p.text,
-        true,
-        false,
-    );
-    for &(target, a) in &layout.controls {
-        let Target::Wallpaper(action) = target else {
-            continue;
-        };
-        let hot = hover == Some(target) || app.focus == Some(target) || app.pressed == Some(target);
-        if let Action::Pick(i) = action {
-            let item = &g.items[i];
-            c.fill(a, 9., p.card);
-            if let Some(img) = &item.image {
-                c.photo_rounded(a, img, 9.);
-                if g.current
-                    .as_ref()
-                    .is_some_and(|cur| cur.data() == img.data())
-                {
-                    let badge = Area::new(a.x + a.w - 23., a.y + 5., 18., 18.);
-                    c.fill(badge, 9., p.blue);
-                    c.text(badge, "\u{2713}", 12., p.main, true, true);
+        for &(target, a) in &layout.controls {
+            let Target::Wallpaper(action) = target else {
+                continue;
+            };
+            let hot =
+                hover == Some(target) || app.focus == Some(target) || app.pressed == Some(target);
+            if let Action::Pick(i) = action {
+                let item = &g.items[i];
+                c.fill(a, 9., p.card);
+                if let Some(img) = &item.image {
+                    c.photo_rounded(a, img, 9.);
+                    if g.current
+                        .as_ref()
+                        .is_some_and(|cur| cur.data() == img.data())
+                    {
+                        let badge = Area::new(a.x + a.w - 23., a.y + 5., 18., 18.);
+                        c.fill(badge, 9., p.blue);
+                        c.text(badge, "\u{2713}", 12., p.main, true, true);
+                    }
                 }
+                c.text(
+                    Area::new(a.x, a.y + a.h + 3., a.w, 21.),
+                    item.name,
+                    11.5,
+                    p.muted,
+                    false,
+                    true,
+                );
+            } else {
+                c.fill(a, 8., if hot { p.hover } else { p.field });
+                c.text(a, &g.label(action), 12., p.text, true, true);
             }
-            c.text(
-                Area::new(a.x, a.y + a.h + 3., a.w, 21.),
-                item.name,
-                11.5,
-                p.muted,
-                false,
-                true,
+            c.outline_alpha(
+                a,
+                8.,
+                if hot { p.blue } else { p.text },
+                if hot { 225 } else { 22 },
             );
-        } else {
-            c.fill(a, 8., if hot { p.hover } else { p.field });
-            c.text(a, &g.label(action), 12., p.text, true, true);
         }
-        c.outline_alpha(
-            a,
-            8.,
-            if hot { p.blue } else { p.text },
-            if hot { 225 } else { 22 },
-        );
+    }
+}
+
+#[test]
+fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
+    use crate::{view::Page, wallpaper::Item};
+    use senin_display::{Configure, Key, Modifiers, NamedKey};
+    let (mut stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut app = App::new();
+    app.settings.available = true;
+    app.wallpaper.items = ["Senin", "Classic", "Lagoon", "Sunset"]
+        .into_iter()
+        .map(|name| Item { name, image: None })
+        .collect();
+    for (width, height) in [(376, 285), (707, 527), (1200, 800)] {
+        let config = Configure {
+            width,
+            height,
+            serial: 1,
+        };
+        app.config = Some(config);
+        app.query = "Wallpaper".into();
+        assert!(app.pages() == [Page::Appearance]);
+        app.pane_scroll = usize::MAX;
+        app.focus = Some(Target::Search);
+        let before = Layout::new(&app, config);
+        app.keyboard(
+            &mut stream,
+            &before,
+            Key::Named(NamedKey::Enter),
+            Modifiers::default(),
+        )
+        .unwrap();
+        let layout = Layout::new(&app, config);
+        let picks: Vec<_> = layout
+            .controls
+            .iter()
+            .filter(|(t, _)| matches!(t, Target::Wallpaper(_)))
+            .collect();
+        assert_eq!(picks.len(), 5);
+        let browse = picks[0].1;
+        assert!(browse.y >= senin_ui::HEADER_HEIGHT && browse.y + browse.h <= layout.height);
+        for &(target, _) in picks {
+            app.focus = Some(target);
+            app.reveal_focused(&Layout::new(&app, config));
+            let view = Layout::new(&app, config);
+            let (_, a) = view.controls.iter().find(|(t, _)| *t == target).unwrap();
+            assert!(a.y >= senin_ui::HEADER_HEIGHT && a.y + a.h <= view.height);
+            assert!(a.x >= view.side && a.x + a.w <= view.width);
+            assert!(view.hit((a.x + 5., a.y + 5.)) == Some(target));
+        }
     }
 }
