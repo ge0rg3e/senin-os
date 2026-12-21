@@ -48,6 +48,7 @@ cups-client
 bluez
 wpasupplicant
 x11-xkb-utils
+libxkbcommon-x11-0
 xauth
 xdg-user-dirs
 xdg-utils
