@@ -83,6 +83,7 @@ pub(crate) struct Desktop {
     last_title_click: Option<(WindowId, Point, Instant)>,
     external_tasks: Vec<Task>,
     external_windows: Vec<Rectangle>,
+    external_drop_windows: Vec<Rectangle>,
     external_fullscreen: bool,
     activate_desktop: bool,
     picker_parent: Option<(WindowId, u32)>,
@@ -126,6 +127,7 @@ impl Desktop {
             last_title_click: None,
             external_tasks: Vec::new(),
             external_windows: Vec::new(),
+            external_drop_windows: Vec::new(),
             external_fullscreen: false,
             activate_desktop: false,
             picker_parent: None,
@@ -371,9 +373,15 @@ impl Desktop {
                         .is_none_or(|window| window.mode != Mode::Fullscreen)))
     }
 
-    pub fn set_external_windows(&mut self, windows: Vec<Rectangle>, fullscreen: bool) {
+    pub fn set_external_windows(
+        &mut self,
+        windows: Vec<Rectangle>,
+        drop_windows: Vec<Rectangle>,
+        fullscreen: bool,
+    ) {
         self.external_fullscreen = fullscreen;
         self.external_windows = windows;
+        self.external_drop_windows = drop_windows;
         self.redraw = true;
     }
 
@@ -1494,7 +1502,7 @@ impl Desktop {
         }
         if self.hit(point).is_none() {
             if self
-                .external_windows
+                .external_drop_windows
                 .iter()
                 .any(|bounds| bounds.contains(point))
             {
@@ -1577,7 +1585,7 @@ impl Desktop {
     fn drop_desktop_to_external(&mut self, point: Point) -> bool {
         if self.hit(point).is_some()
             || !self
-                .external_windows
+                .external_drop_windows
                 .iter()
                 .any(|bounds| bounds.contains(point))
         {

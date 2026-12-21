@@ -364,6 +364,7 @@ impl RequestReader {
                         (REGION_HEADER + 4..=MAX_PAYLOAD + REGION_HEADER - 4).contains(&length)
                             && length.is_multiple_of(4)
                     }
+                    11 => (1..=MAX_DROP_BYTES).contains(&length),
                     _ => false,
                 };
                 if !allowed {
@@ -424,11 +425,17 @@ impl RequestReader {
             )),
             6 => Ok(Request::PasteText),
             11 if (1..=MAX_DROP_BYTES).contains(&bytes.len()) => {
-                let paths = bytes
+                let mut paths = bytes
                     .split(|byte| *byte == 0)
                     .map(<[u8]>::to_vec)
                     .collect::<Vec<_>>();
-                if paths.iter().any(Vec::is_empty) {
+                // file_drag uses a trailing NUL to terminate the URI list.
+                // Accept that terminator while still rejecting empty paths
+                // between entries.
+                if paths.last().is_some_and(Vec::is_empty) {
+                    paths.pop();
+                }
+                if paths.is_empty() || paths.iter().any(Vec::is_empty) {
                     Err(invalid())
                 } else {
                     Ok(Request::FileDrag(paths))
@@ -734,5 +741,17 @@ mod tests {
         assert!(
             matches!(Event::read_from(&mut reply.as_slice()).unwrap(), Event::ClipboardText(value) if value == text)
         );
+    }
+
+    #[test]
+    fn accepts_file_drag_requests() {
+        let mut bytes = Vec::new();
+        file_drag(&mut bytes, &[std::path::PathBuf::from("/tmp/example.txt")]).unwrap();
+        let mut reader = RequestReader::default();
+        assert!(reader.receive(&mut bytes.as_slice(), &mut 1024).unwrap());
+        assert!(matches!(
+            reader.request().unwrap(),
+            Request::FileDrag(paths) if paths == vec![b"/tmp/example.txt".to_vec()]
+        ));
     }
 }

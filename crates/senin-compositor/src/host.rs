@@ -685,7 +685,14 @@ impl Host {
             self.external_frames = windows.external_frames;
             desktop.has_external_frames = !self.external_frames.is_empty();
             desktop.set_external_tasks(windows.tasks);
-            desktop.set_external_windows(windows.above_desktop, windows.fullscreen);
+            desktop.set_external_windows(
+                windows.above_desktop,
+                self.external_frames
+                    .iter()
+                    .map(|(bounds, _)| *bounds)
+                    .collect(),
+                windows.fullscreen,
+            );
         }
         let raw_keys = self.input.as_ref().is_some_and(|devices| devices.raw_keys);
         let mut login_position = None;
