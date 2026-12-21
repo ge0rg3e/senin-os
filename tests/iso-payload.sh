@@ -17,6 +17,9 @@ image=(unsquashfs -offset "$((lba * 2048))")
     $NF == "squashfs-root"     { root = ($1 == "drwxr-xr-x" && $2 == "0/0") }
     $NF == "squashfs-root/tmp" { tmp  = ($1 == "drwxrwxrwt" && $2 == "0/0") }
     $NF == "squashfs-root/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf" { emoji = ($3+0 > 0) }
+    $NF == "squashfs-root/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf" { symbols = ($3+0 > 0) }
+    $NF == "squashfs-root/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc" { cjk = ($3+0 > 0) }
+    $NF == "squashfs-root/usr/share/fonts/opentype/PowerlineSymbols.otf" { powerline = ($3+0 > 0) }
     $NF == "squashfs-root/usr/share/nvidia/nvidia.ids" { gpu_ids = ($3+0 > 0) }
     $NF == "squashfs-root/usr/bin/lspci" { lspci = ($3+0 > 0) }
     $NF == "squashfs-root/usr/bin/gnome-keyring-daemon" { keyring = ($3+0 > 0) }
@@ -31,9 +34,10 @@ image=(unsquashfs -offset "$((lba * 2048))")
         if (!keyboard) print "Missing or broken libxkbcommon-x11.so.0" > "/dev/stderr"
         if (!gpu_ids || !lspci) print "Missing GPU detection data or pciutils" > "/dev/stderr"
         if (!emoji) print "Missing Noto Color Emoji font" > "/dev/stderr"
+        if (!symbols || !cjk || !powerline) print "Missing symbol, CJK or Powerline fonts" > "/dev/stderr"
         if (!root) print "Expected root-owned / mode 0755" > "/dev/stderr"
         if (!tmp) print "Expected root-owned /tmp mode 1777" > "/dev/stderr"
-        exit !(root && tmp && emoji && gpu_ids && lspci && keyboard && secrets)
+        exit !(root && tmp && emoji && symbols && cjk && powerline && gpu_ids && lspci && keyboard && secrets)
     }'
 repo=$(dirname "$0")/..
 "${image[@]}" -cat "$iso" usr/local/bin/senin-xclient | cmp "$repo/distro/vm/senin-xclient" -
@@ -52,4 +56,4 @@ for kernel in $kernels; do
     "${image[@]}" -cat "$iso" "usr/src/linux-headers-$kernel/include/config/kernel.release" |
         grep -Fx "$kernel"
 done
-echo "Senin directory modes, emoji font, X11 keyboard library, login keyring, display recovery, driver checks and kernel headers verified."
+echo "Senin directory modes, emoji and symbol fonts, X11 keyboard library, login keyring, display recovery, driver checks and kernel headers verified."

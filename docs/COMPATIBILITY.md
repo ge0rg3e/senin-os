@@ -30,6 +30,20 @@ upgrading, sign out of Senin and sign back in with your password. An app
 that could not save its previous sign-in may ask you to sign in once more.
 A live session does not preserve the keyring across reboots.
 
+## Symbols and international text
+
+Senin includes Noto CJK for characters such as the Japanese separator `・`
+(U+30FB), Noto Symbols for additional Unicode symbols and Powerline Symbols
+for terminal prompts. On an existing installation, run
+
+```sh
+sudo apt install fonts-noto-cjk fonts-noto-core fonts-powerline
+fc-match 'sans-serif:charset=30fb'
+```
+
+Reopen applications that cached the old font list. The desktop updater
+installs binaries separately from Debian font packages.
+
 ## Color emoji
 
 The live ISO, installed system and VM include Debian’s `fonts-noto-color-emoji`

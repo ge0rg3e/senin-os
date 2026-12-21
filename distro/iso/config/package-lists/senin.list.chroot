@@ -14,7 +14,10 @@ ffmpeg
 firefox-esr
 fontconfig
 fonts-dejavu-core
+fonts-noto-cjk
 fonts-noto-color-emoji
+fonts-noto-core
+fonts-powerline
 greetd
 xsecurelock
 xss-lock

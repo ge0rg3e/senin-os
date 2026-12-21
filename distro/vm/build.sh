@@ -25,6 +25,7 @@ truncate -s 6G "$disk"
 mkfs.ext4 -q -L senin-root "$disk"
 mount -o loop "$disk" "$root"
 packages=linux-image-amd64,initramfs-tools,systemd-sysv,libpam-systemd,polkitd,sudo,adduser,passwd,udisks2,bluez,cups,cups-client,libglib2.0-bin,desktop-file-utils,xss-lock,xsecurelock,dbus-user-session,espeak-ng,xserver-xorg-core,xserver-xorg-input-libinput,xdotool,xinit,xauth,x11-xkb-utils,libxkbcommon-x11-0,xkb-data,xdg-user-dirs,fontconfig,fonts-dejavu-core,fonts-noto-color-emoji,iproute2,systemd-resolved,ca-certificates,ffmpeg,alsa-utils,pipewire-audio,pipewire-bin,wireplumber,libegl1,libegl-mesa0,libgles2,libgl1-mesa-dri,libglib2.0-0t64,greetd,plymouth,plymouth-themes
+packages+=,fonts-noto-cjk,fonts-noto-core,fonts-powerline
 packages+=,curl,openssl,e2fsprogs,pciutils,nvidia-detect
 packages+=,gnome-keyring,libpam-gnome-keyring,libsecret-1-0
 debootstrap --variant=minbase --components=main,contrib,non-free,non-free-firmware --include=ca-certificates trixie "$root" https://deb.debian.org/debian
@@ -72,6 +73,9 @@ udevadm settle
 mount -o loop,ro "$disk" "$root"
 cmp "$(dirname "$0")/senin-xclient" "$root/usr/local/bin/senin-xclient"
 test -s "$root/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"
+test -s "$root/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf"
+test -s "$root/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+test -s "$root/usr/share/fonts/opentype/PowerlineSymbols.otf"
 cmp "$assets/wallpaper.png" "$root/usr/local/share/senin/wallpaper.png"
 cmp "$assets/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 cmp "$binary" "$root/usr/local/bin/senin-compositor"
