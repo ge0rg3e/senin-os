@@ -31,6 +31,9 @@ libegl1
 libegl-mesa0
 libgl1-mesa-dri
 libgles2
+libvulkan1
+mesa-vulkan-drivers
+vulkan-tools
 libglib2.0-0t64
 locales
 firmware-linux-free
