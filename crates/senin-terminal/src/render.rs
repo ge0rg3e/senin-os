@@ -47,6 +47,17 @@ impl Grid {
         }
     }
 
+    // Mouse reports use one-based cell coordinates. Selection positions
+    // instead round to the nearest boundary between characters.
+    pub fn mouse_cell(&self, (x, y): (i32, i32)) -> (u16, u16) {
+        let col = x.saturating_sub(INSET as i32) / CELL_WIDTH as i32;
+        let row = y.saturating_sub((HEADER + TOP) as i32) / CELL_HEIGHT as i32;
+        (
+            col.clamp(0, i32::from(self.cols.get() - 1)) as u16 + 1,
+            row.clamp(0, i32::from(self.rows.get() - 1)) as u16 + 1,
+        )
+    }
+
     pub fn text_position(&self, x: i32, y: i32) -> (u16, u16) {
         let column = ((x - INSET as i32 + CELL_WIDTH as i32 / 2) / CELL_WIDTH as i32)
             .clamp(0, i32::from(self.cols.get()));

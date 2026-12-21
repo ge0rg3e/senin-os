@@ -75,6 +75,7 @@ struct Terminal {
     chrome: WindowControls,
     selection: Option<((u16, u16), (u16, u16))>,
     selecting: bool,
+    pointer: (i32, i32),
 }
 
 impl Terminal {
@@ -171,6 +172,9 @@ impl Terminal {
 
     fn update(&mut self, message: Message, stream: &mut UnixStream) -> Result<Update, Error> {
         if let Message::Display(Ok(event)) = &message {
+            if let Event::Motion { x, y } | Event::Button { x, y, .. } = event {
+                self.pointer = (*x, *y);
+            }
             if let Event::Button {
                 x,
                 y,
@@ -230,11 +234,12 @@ impl Terminal {
             Message::Display(Ok(Event::Scroll { lines })) => {
                 self.selection = None;
                 self.selecting = false;
-                let screen = self.sessions[self.active].parser.screen_mut();
-                let offset = screen
-                    .scrollback()
-                    .saturating_add_signed(lines.saturating_mul(3) as isize);
-                screen.set_scrollback(offset);
+                let session = &mut self.sessions[self.active];
+                let grid = Grid::from_config(self.config);
+                let cell = grid.mouse_cell(self.pointer);
+                if let Some(bytes) = scroll(session.parser.screen_mut(), lines, cell) {
+                    session.pty.send(bytes);
+                }
             }
             Message::Display(Ok(Event::Key { key, modifiers })) => {
                 if let Some(q) = &mut self.search {
@@ -330,6 +335,28 @@ impl Terminal {
     }
 }
 
+// Full-screen applications such as Codex own their transcript. Report wheel
+// presses only when they explicitly enable SGR mouse tracking.
+fn scroll(screen: &mut vt100::Screen, lines: i32, (col, row): (u16, u16)) -> Option<Vec<u8>> {
+    if screen.alternate_screen()
+        && screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None
+        && screen.mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Sgr
+    {
+        let button = if lines > 0 { 64 } else { 65 };
+        let report = format!("\x1b[<{button};{col};{row}M");
+        return Some(
+            report
+                .repeat(lines.unsigned_abs().min(64) as usize)
+                .into_bytes(),
+        );
+    }
+    let offset = screen
+        .scrollback()
+        .saturating_add_signed(lines.saturating_mul(3) as isize);
+    screen.set_scrollback(offset);
+    None
+}
+
 #[derive(Default)]
 struct Replies(Vec<Vec<u8>>);
 
@@ -396,6 +423,7 @@ fn main() -> Result<(), Error> {
         chrome: WindowControls::default(),
         selection: None,
         selecting: false,
+        pointer: (0, 0),
     };
     thread::spawn(move || loop {
         let event = Event::read_from(&mut reader);
@@ -445,4 +473,41 @@ fn disconnected(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU16;
+
+    #[test]
+    fn codex_wheel_reports_follow_mouse_mode_and_screen_changes() {
+        let grid = Grid {
+            rows: NonZeroU16::new(4).unwrap(),
+            cols: NonZeroU16::new(20).unwrap(),
+        };
+        let mut parser = vt100::Parser::new(grid.rows, grid.cols, HISTORY_LINES);
+        parser.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven");
+        let cell = grid.mouse_cell((30, HEADER_HEIGHT as i32 + 30));
+        assert_eq!(cell, (3, 2));
+        assert_eq!(grid.mouse_cell((0, 0)), (1, 1));
+        assert_eq!(grid.mouse_cell((1000, 1000)), (20, 4));
+        parser.process(b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+        assert_eq!(
+            scroll(parser.screen_mut(), 2, cell).unwrap(),
+            b"\x1b[<64;3;2M\x1b[<64;3;2M"
+        );
+        assert_eq!(
+            scroll(parser.screen_mut(), -1, cell).unwrap(),
+            b"\x1b[<65;3;2M"
+        );
+        parser.process(b"\x1b[?1003l");
+        assert_eq!(scroll(parser.screen_mut(), 1, cell), None);
+        parser.process(b"\x1b[?1006l\x1b[?1049l");
+        assert_eq!(scroll(parser.screen_mut(), 1, cell), None);
+        assert_eq!(parser.screen().scrollback(), 3);
+        assert!(parser.screen().contents().starts_with("one"));
+        assert_eq!(scroll(parser.screen_mut(), -1, cell), None);
+        assert_eq!(parser.screen().scrollback(), 0);
+    }
 }
