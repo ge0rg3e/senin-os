@@ -23,6 +23,7 @@ pub extern "C" fn acosf(value: f32) -> f32 {
 use std::{
     ffi::OsStr,
     io::{self, Write},
+    os::unix::process::CommandExt,
     os::unix::{fs::MetadataExt, net::UnixListener},
     path::PathBuf,
     process::Command,
@@ -92,6 +93,17 @@ pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a
         if let Some(display) = std::env::var_os("DISPLAY") {
             command.env("SENIN_X11_DISPLAY", display);
         }
+    }
+    // External applications belong to this graphical login. If the compositor
+    // exits during logout, terminate them instead of leaving stale processes
+    // behind in the next session.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
     command
         .env_remove("DISPLAY")
