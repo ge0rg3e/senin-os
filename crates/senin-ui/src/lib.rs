@@ -614,9 +614,55 @@ pub fn thumbnail(path: &std::path::Path, width: u32, height: u32) -> Option<Pixm
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
-    let pixels = output.stdout;
+    let mut pixels = output.stdout;
     if !output.status.success() || pixels.len() != (width * height * 4) as usize {
         return None;
     }
+    // FFmpeg emits straight alpha. tiny-skia composites premultiplied RGBA.
+    for pixel in pixels.chunks_exact_mut(4) {
+        let alpha = u16::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = (u16::from(*channel) * alpha / 255) as u8;
+        }
+    }
     Pixmap::from_vec(pixels, tiny_skia::IntSize::from_wh(width, height)?)
+}
+
+/// Build the framed tile once, including the video badge, before caching it.
+pub fn frame_thumbnail(frame: &Pixmap, video: bool) -> Pixmap {
+    use tiny_skia::{FillRule, Pattern, SpreadMode};
+    let mut tile = Pixmap::new(frame.width() + 2, frame.height() + 2).unwrap();
+    let (w, h) = (tile.width() as f32, tile.height() as f32);
+    let mut fill = |path: &Path, paint: &Paint<'_>| {
+        tile.fill_path(path, paint, FillRule::Winding, Transform::identity(), None);
+    };
+    let outer = Area::new(0., 0., w, h);
+    fill(&rounded_path(outer, 7.).unwrap(), &paint(0xafb9c4));
+    let inside = rounded_path(outer.inset(1.), 6.).unwrap();
+    fill(&inside, &paint(0x1c2027));
+    let photo = Paint {
+        shader: Pattern::new(
+            frame.as_ref(),
+            SpreadMode::Pad,
+            FilterQuality::Nearest,
+            1.,
+            Transform::from_translate(1., 1.),
+        ),
+        ..Default::default()
+    };
+    fill(&inside, &photo);
+    if video {
+        let (x, y) = (w - 15., h - 15.);
+        fill(
+            &PathBuilder::from_circle(x, y, 10.).unwrap(),
+            &paint(0x10141b),
+        );
+        let mut play = PathBuilder::new();
+        play.move_to(x - 2.5, y - 5.);
+        play.line_to(x + 5., y);
+        play.line_to(x - 2.5, y + 5.);
+        play.close();
+        fill(&play.finish().unwrap(), &paint(0xffffff));
+    }
+    tile
 }

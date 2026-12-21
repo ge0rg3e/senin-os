@@ -79,7 +79,9 @@ impl Recent {
                 return;
             }
             for d in files.iter_mut().take(3) {
-                d.thumbnail = super::desktop_files::thumbnails::Preview::thumbnail(&d.path);
+                if senin_files::media_kind(&d.path).is_some() {
+                    d.thumbnail = senin_ui::thumbnail(&d.path, 76, 48);
+                }
             }
             let _ = tx.send(files);
         });
@@ -516,8 +518,11 @@ impl Shell {
                 if let Some(photo) = &d.thumbnail {
                     c.photo_rounded(thumb, photo, 5.);
                 } else {
-                    let media = senin_files::media_kind(&d.path).is_some();
-                    c.photo(thumb, super::assets::file_image(media));
+                    let icon = senin_files::icons::FileIcon::for_path(&d.path, false);
+                    c.photo(
+                        thumb,
+                        icon.image(senin_files::icons::IconSize::Small).rgba(),
+                    );
                 }
                 c.text(
                     Area::new(68., y + 4., 335., 20.),

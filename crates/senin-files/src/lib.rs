@@ -1,3 +1,5 @@
+pub mod icons;
+pub mod thumbnails;
 pub mod wallpaper;
 
 use std::{

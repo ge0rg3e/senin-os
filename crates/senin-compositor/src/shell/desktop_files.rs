@@ -17,7 +17,10 @@ use senin_display::{Key, Modifiers, NamedKey};
 use senin_files::{Command, Operation};
 use senin_ui::{Area, Canvas, ContextMenu, Fonts, MenuInput, MenuItem};
 
-pub(super) mod thumbnails;
+use senin_files::{
+    icons::{FileIcon, IconSize as FileSize},
+    thumbnails,
+};
 
 const INSET: i32 = 20;
 const GRID_ORIGIN: Point = Point { x: INSET, y: 50 };
@@ -35,8 +38,17 @@ enum IconSize {
 impl IconSize {
     const ALL: [Self; 4] = [Self::Small, Self::Medium, Self::Large, Self::ExtraLarge];
 
+    fn artwork(self) -> FileSize {
+        [
+            FileSize::Small,
+            FileSize::Medium,
+            FileSize::Large,
+            FileSize::ExtraLarge,
+        ][self as usize]
+    }
+
     fn pixels(self) -> i32 {
-        [32, 40, 48, 64][self as usize]
+        self.artwork().pixels() as i32
     }
 
     fn label(self) -> &'static str {
@@ -76,11 +88,6 @@ impl IconSize {
     fn tile(self) -> Size {
         let w = [92, 100, 108, 132][self as usize];
         (w, self.pixels() + 40).into()
-    }
-
-    fn preview(self) -> Size {
-        let h = self.pixels();
-        ((h * 19 / 24) * 2, h).into()
     }
 
     fn origin(self, origin: Point, index: usize, rows: usize) -> Point {
@@ -227,7 +234,7 @@ impl DesktopFiles {
 
     pub(super) fn poll(&mut self) -> bool {
         let mut changed = self.poll_directory();
-        if self.previews.poll(&self.entries) {
+        if self.previews.poll() {
             self.image = None;
             changed = true;
         }
@@ -283,7 +290,6 @@ impl DesktopFiles {
         self.selected
             .retain(|path| entries.iter().any(|entry| &entry.path == path));
         self.entries = entries;
-        self.previews.retain(&self.entries);
         if self
             .name_after_create
             .as_ref()
@@ -966,109 +972,6 @@ fn load_positions(directory: &Path) -> BTreeMap<PathBuf, (usize, usize)> {
         .collect()
 }
 
-// Shared by stationary and dragged tiles. Store premultiplied BGRA once per icon.
-fn desktop_icon(entry: &Entry, size: IconSize) -> &'static [u8] {
-    use std::sync::OnceLock;
-    type Cache = [OnceLock<Vec<u8>>; IconSize::ALL.len()];
-    const fn empty() -> Cache {
-        [const { OnceLock::new() }; IconSize::ALL.len()]
-    }
-    static FOLDER: Cache = empty();
-    static DOCUMENT: Cache = empty();
-    static PACKAGE: Cache = empty();
-    static MEDIA: Cache = empty();
-    static INSTALLER: Cache = empty();
-    let (cache, icon) = if entry.installer {
-        static LOGO: OnceLock<tiny_skia::Pixmap> = OnceLock::new();
-        (
-            &INSTALLER,
-            Some(LOGO.get_or_init(|| {
-                tiny_skia::Pixmap::load_png("/usr/local/libexec/senin-live/installer.png")
-                    .unwrap_or_else(|_| senin_ui::Mark::Software.image().clone())
-            })),
-        )
-    } else if entry.folder {
-        (&FOLDER, Some(senin_ui::Mark::Files.image()))
-    } else if entry
-        .path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("deb"))
-    {
-        (&PACKAGE, None)
-    } else if entry.media.is_some() {
-        (&MEDIA, Some(super::assets::file_image(true)))
-    } else {
-        (&DOCUMENT, Some(super::assets::file_image(false)))
-    };
-    cache[size as usize].get_or_init(|| {
-        let side = size.pixels() as u32;
-        let mut image = tiny_skia::Pixmap::new(side, side).unwrap();
-        if let Some(icon) = icon {
-            let scale = image.width() as f32 / icon.width() as f32;
-            image.draw_pixmap(
-                0,
-                0,
-                icon.as_ref(),
-                &tiny_skia::PixmapPaint {
-                    quality: tiny_skia::FilterQuality::Bicubic,
-                    ..Default::default()
-                },
-                tiny_skia::Transform::from_scale(scale, scale),
-                None,
-            );
-        } else {
-            draw_package(&mut image);
-        }
-        let mut pixels = image.take();
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-        pixels
-    })
-}
-
-fn draw_package(image: &mut tiny_skia::Pixmap) {
-    use tiny_skia::{FillRule, Paint, PathBuilder, Transform};
-    let scale = image.width() as f32 / 48.;
-    let mut face = |points: [(f32, f32); 4], color: [u8; 3]| {
-        let mut path = PathBuilder::new();
-        path.move_to(points[0].0, points[0].1);
-        for (x, y) in &points[1..] {
-            path.line_to(*x, *y);
-        }
-        path.close();
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(color[0], color[1], color[2], 255);
-        image.fill_path(
-            &path.finish().unwrap(),
-            &paint,
-            FillRule::Winding,
-            Transform::from_scale(scale, scale),
-            None,
-        );
-    };
-    let top = (24., 2.);
-    let left = (4., 11.);
-    let right = (44., 11.);
-    let middle = (24., 20.);
-    let bottom = (24., 46.);
-    face([left, middle, bottom, (4., 36.)], [228, 163, 91]);
-    face([middle, right, (44., 36.), bottom], [185, 115, 64]);
-    face([top, right, middle, left], [255, 206, 147]);
-    face(
-        [(11., 7.85), (17., 5.15), (37., 14.15), (31., 16.85)],
-        [255, 234, 195],
-    );
-    face(
-        [(31., 16.85), (37., 14.15), (37., 22.), (31., 24.7)],
-        [250, 195, 126],
-    );
-    face(
-        [(8., 26.), (17., 30.5), (17., 36.), (8., 31.5)],
-        [255, 239, 211],
-    );
-}
-
 impl Shell {
     pub(crate) fn begin_desktop_drag(&mut self, size: Size) -> bool {
         let Some((bounds, rows, slots)) = self.desktop_files.layout(size) else {
@@ -1111,9 +1014,13 @@ impl Shell {
 
     pub(crate) fn desktop_items(&mut self, size: Size) -> Option<Panel<'_>> {
         let (bounds, rows, slots) = self.desktop_files.layout(size)?;
-        self.desktop_files
-            .previews
-            .request(&self.desktop_files.entries, &slots);
+        let entries = &self.desktop_files.entries;
+        self.desktop_files.previews.request(
+            slots
+                .iter()
+                .flatten()
+                .map(|&i| (entries[i].path.as_path(), entries[i].media)),
+        );
         if self
             .desktop_files
             .image
@@ -1185,7 +1092,6 @@ impl Shell {
                 self.material([42, 70, 102, 210]),
             );
         }
-        let preview = self.desktop_files.previews.get(entry);
         let mut label = entry.label.as_str();
         let edited;
         let mut caret = None;
@@ -1247,18 +1153,19 @@ impl Shell {
                 },
             );
         }
-        if let Some(preview) = preview {
-            preview.draw(bgra, width, origin, icon);
+        let image = if entry.installer {
+            FileIcon::Installer.image(icon.artwork())
         } else {
-            super::assets::draw(
-                bgra,
-                width,
-                x + (cell.w - size) / 2,
-                y + 10,
-                size,
-                desktop_icon(entry, icon),
-            );
-        }
+            self.desktop_files.previews.artwork(
+                &entry.path,
+                entry.folder,
+                entry.media,
+                icon.artwork(),
+            )
+        };
+        let top = 10 + (size - image.rgba().height() as i32) / 2;
+        let w = image.rgba().width() as i32;
+        super::assets::draw(bgra, width, x + (cell.w - w) / 2, y + top, w, image.bgra());
         if entry.installer && edit.is_none() {
             for (row, text) in ["Install", "Senin OS"].iter().enumerate() {
                 let area = Rectangle::new(
@@ -1346,7 +1253,8 @@ fn desktop_size_round_trips_and_invalid_values_use_the_original_grid() {
 fn desktop_sizes_keep_artwork_inside_the_correct_hit_target() {
     for size in IconSize::ALL {
         let tile = size.tile();
-        let preview = size.preview();
+        let (w, h) = thumbnails::dimensions(size.artwork());
+        let preview = Size::from((w as i32, h as i32));
         let origin = size.origin(GRID_ORIGIN, 7, 5);
         assert_eq!(origin, GRID_ORIGIN + (tile.w, 2 * tile.h).into());
         let target = size.entry_bounds(GRID_ORIGIN, 7, 5);
