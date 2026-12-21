@@ -159,17 +159,22 @@ impl Emoji {
 impl Symbol {
     pub fn advance(self, font: &Font, size: f32, spacing: f32) -> f32 {
         match self {
-            Self::Text(ch) => font.metrics(ch, size).advance_width * spacing,
+            Self::Text(ch) => crate::fallback::advance(font, ch, size) * spacing,
             Self::Color(..) => size.round(),
         }
     }
 
     // Pixel offsets are relative to the same baseline as fontdue.
-    pub fn paint(
+    pub fn paint(self, font: &Font, size: f32, rgb: [u8; 3], put: impl FnMut(i32, i32, [u8; 4])) {
+        self.paint_in(font, size, rgb, None, put);
+    }
+
+    pub(crate) fn paint_in(
         self,
         font: &Font,
         size: f32,
         rgb: [u8; 3],
+        cell: Option<usize>,
         mut put: impl FnMut(i32, i32, [u8; 4]),
     ) {
         match self {
@@ -180,7 +185,7 @@ impl Symbol {
                 });
             }
             Self::Text(ch) => {
-                let (glyph, mask) = font.rasterize(ch, size);
+                let (glyph, mask) = crate::fallback::rasterize(font, ch, size, cell);
                 let top = -glyph.ymin - glyph.height as i32;
                 for (i, alpha) in mask.into_iter().enumerate() {
                     if alpha != 0 {

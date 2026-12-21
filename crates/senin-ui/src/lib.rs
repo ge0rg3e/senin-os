@@ -5,6 +5,7 @@ use tiny_skia::{
 };
 mod context_menu;
 pub mod emoji;
+pub mod fallback;
 mod mark;
 mod picker;
 pub use picker::{FilePicker, Pick, Selection};
@@ -63,15 +64,25 @@ pub struct Fonts {
 
 impl Fonts {
     pub fn advance(&self, ch: char, size: f32) -> f32 {
-        self.regular.metrics(ch, size).advance_width
+        if self.monospace {
+            self.regular.metrics(ch, size).advance_width
+        } else {
+            fallback::advance(&self.regular, ch, size)
+        }
     }
 
     fn symbol_width(&self, symbol: emoji::Symbol, size: f32, bold: bool) -> f32 {
         // Editor hit testing and selections count Unicode scalars, even when
         // several of them form a single emoji.
         if self.monospace {
-            if let emoji::Symbol::Color(_, columns) = symbol {
-                return self.advance('M', size) * columns as f32;
+            match symbol {
+                emoji::Symbol::Color(_, columns) => {
+                    return self.advance('M', size) * columns as f32
+                }
+                emoji::Symbol::Text(ch) if !ch.is_ascii() && !self.regular.has_glyph(ch) => {
+                    return self.advance('M', size)
+                }
+                _ => {}
             }
         }
         if bold {
@@ -290,21 +301,28 @@ impl<'a> Canvas<'a> {
                 } else {
                     (pen, baseline, size)
                 };
-            symbol.paint(font, glyph_size, rgb, |dx, dy, [r, g, b, a]| {
-                let x = left.round() as i32 + dx;
-                let y = base + dy;
-                if x < 0 || x >= stride as i32 || y < 0 || y >= height {
-                    return;
-                }
-                let index = (y as usize * stride + x as usize) * 4;
-                let coverage = u16::from(a);
-                let behind = 255 - coverage;
-                for (channel, foreground) in data[index..index + 3].iter_mut().zip([r, g, b]) {
-                    *channel = ((u16::from(*channel) * behind + u16::from(foreground) * coverage)
-                        / 255) as u8;
-                }
-                data[index + 3] = (coverage + u16::from(data[index + 3]) * behind / 255) as u8;
-            });
+            symbol.paint_in(
+                font,
+                glyph_size,
+                rgb,
+                self.fonts.monospace.then_some(step.round() as usize),
+                |dx, dy, [r, g, b, a]| {
+                    let x = left.round() as i32 + dx;
+                    let y = base + dy;
+                    if x < 0 || x >= stride as i32 || y < 0 || y >= height {
+                        return;
+                    }
+                    let index = (y as usize * stride + x as usize) * 4;
+                    let coverage = u16::from(a);
+                    let behind = 255 - coverage;
+                    for (channel, foreground) in data[index..index + 3].iter_mut().zip([r, g, b]) {
+                        *channel = ((u16::from(*channel) * behind
+                            + u16::from(foreground) * coverage)
+                            / 255) as u8;
+                    }
+                    data[index + 3] = (coverage + u16::from(data[index + 3]) * behind / 255) as u8;
+                },
+            );
             pen += step;
             if clipped {
                 break;
