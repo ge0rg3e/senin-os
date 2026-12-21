@@ -63,10 +63,10 @@ causes. The fix in the source tree only reaches new media after rebuilding.
 
 ## Graphics drivers
 
-Open **Settings → Updates → Drivers** on an installed system to scan PCI graphics
-adapters. Choose **Install driver**, review the packages in Terminal and
+Open **Settings → Updates** on an installed system to scan PCI graphics
+adapters. Under **Drivers**, choose **Install driver**, review the packages in Terminal and
 authorize the installation there. **Rescan** reads local hardware and package
-state again. Select **Check for updates** in Updates or press **F5** to refresh package lists.
+state again. Select **Refresh** under **Operating system** or press **F5** to refresh package lists.
 
 New images include PCI names and the [Debian NVIDIA compatibility database](https://packages.debian.org/trixie/nvidia-detect).
 The installer enables the Debian mirror components for optional drivers.
@@ -97,7 +97,7 @@ sudo apt-get install build-essential linux-headers-amd64 "linux-headers-$(uname 
 sudo apt-get install nvidia-driver nvidia-kernel-dkms nvidia-smi nvidia-vulkan-icd
 ```
 
-If the NVIDIA driver is already active, **Settings → Updates → Drivers** offers
+If the NVIDIA driver is already active, the **Drivers** section offers
 **Install Vulkan** when the 64-bit `nvidia-vulkan-icd` package is missing.
 Reopen the affected application after installation. With `vulkan-tools`
 installed, run `vulkaninfo --summary` and check for the NVIDIA GPU.

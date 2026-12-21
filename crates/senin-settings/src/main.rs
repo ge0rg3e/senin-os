@@ -16,7 +16,7 @@ use std::{
 use frame::Frames;
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, Setting, Settings};
 use senin_ui::{Fonts, WindowControls};
-use updates::{Action as Update, Group, Updates};
+use updates::{Action as Update, Updates};
 use view::{Layout, Page, Target};
 
 type Error = Box<dyn std::error::Error>;
@@ -243,7 +243,9 @@ impl App {
             if page == Page::Wallpaper {
                 self.wallpaper.refresh();
             }
-            self.updates.open(Group::Overview);
+            self.updates.confirm = None;
+            self.updates.scroll = 0;
+            self.updates.jump_to_drivers = false;
             if page == Page::Updates {
                 self.updates.load();
             }
@@ -296,13 +298,6 @@ impl App {
                     0
                 };
                 self.focus = Some(target);
-            }
-            Target::Next(forward) if self.page == Page::Updates => {
-                self.updates.scroll =
-                    self.updates
-                        .scroll
-                        .saturating_add_signed(if forward { 1 } else { -1 });
-                self.focus = None;
             }
             Target::Next(forward) => {
                 self.services.offset = if forward {
@@ -364,20 +359,24 @@ impl App {
     ) -> io::Result<bool> {
         if self.page == Page::Updates {
             match key {
+                Key::Named(NamedKey::Home | NamedKey::End)
+                    if self.focus != Some(Target::Search) && self.updates.confirm.is_none() =>
+                {
+                    self.updates.scroll = if key == Key::Named(NamedKey::Home) {
+                        0
+                    } else {
+                        layout.scroll_updates(isize::MAX)
+                    };
+                    self.updates.jump_to_drivers = false;
+                    self.focus = None;
+                    return Ok(true);
+                }
                 Key::Named(NamedKey::F5) => {
                     self.updates.activate(Update::Refresh);
                     return Ok(true);
                 }
                 Key::Named(NamedKey::Escape) if self.updates.confirm.is_some() => {
                     self.updates.activate(Update::Cancel);
-                    self.focus = None;
-                    return Ok(true);
-                }
-                Key::Named(NamedKey::Escape)
-                    if self.updates.group != Group::Overview
-                        && self.focus != Some(Target::Search) =>
-                {
-                    self.updates.open(Group::Overview);
                     self.focus = None;
                     return Ok(true);
                 }
@@ -491,6 +490,12 @@ impl App {
     }
 
     fn reveal_focused(&mut self, layout: &Layout) {
+        if let Some(target @ Target::Update(_)) = self.focus {
+            if self.updates.confirm.is_none() {
+                self.updates.scroll = layout.reveal_update(target);
+                self.updates.jump_to_drivers = false;
+            }
+        }
         if let Some(Target::Page(page)) = self.focus {
             let pages = self.pages();
             if let Some(index) = pages.iter().position(|&item| item == page) {
@@ -543,6 +548,9 @@ impl App {
         let layout = Layout::new(self, config);
         self.services.offset = layout.service_start();
         self.updates.scroll = layout.update_start();
+        if !self.updates.busy() {
+            self.updates.jump_to_drivers = false;
+        }
         let old_hover = layout.hover(self, self.pointer);
         if let Event::Motion { x, y } | Event::Button { x, y, .. } = event {
             self.pointer = (x as f32, y as f32);
@@ -636,8 +644,13 @@ impl App {
                 Ok(std::mem::replace(&mut self.scroll, scroll) != scroll)
             }
             Event::Scroll { lines }
-                if (self.page.service() || self.page == Page::Updates) && lines != 0 =>
+                if self.page == Page::Updates && self.updates.confirm.is_none() =>
             {
+                self.updates.jump_to_drivers = false;
+                let next = layout.scroll_updates(-(lines as isize) * 40);
+                Ok(std::mem::replace(&mut self.updates.scroll, next) != next)
+            }
+            Event::Scroll { lines } if self.page.service() && lines != 0 => {
                 let next = Target::Next(lines < 0);
                 if layout.controls.iter().any(|(target, _)| *target == next) {
                     self.activate(stream, next, true)?;
@@ -668,7 +681,7 @@ fn main() -> Result<(), Error> {
     if args == ["--updates"] || args == ["--drivers"] {
         app.show(Page::Updates);
         if args == ["--drivers"] {
-            app.updates.open(Group::Drivers);
+            app.updates.jump_to_drivers = true;
         }
     }
     senin_display::hello_idle(&mut stream)?;
@@ -720,7 +733,7 @@ fn main() -> Result<(), Error> {
             }
         }
         if app.updates.poll() && app.page == Page::Updates {
-            if matches!(app.pressed, Some(Target::Update(_) | Target::Next(_))) {
+            if matches!(app.pressed, Some(Target::Update(_))) {
                 app.pressed = None;
             }
             dirty = true;

@@ -1,172 +1,263 @@
-use super::{App, Area, Canvas, Layout, Page, Palette, Target};
-use crate::updates::{Action, Group, Updates};
+use super::{divider, section_heading, App, Area, Canvas, Layout, Page, Palette, Target};
+use crate::updates::Action;
 use senin_software::{apt::Task, catalog::bytes, desktop::Status, drivers::Driver};
 
 #[derive(Default)]
 pub(super) struct Panel {
     pub start: usize,
-    end: usize,
-    total: usize,
-    row_h: f32,
+    pub max_scroll: usize,
+    sections: Vec<Section>,
+    dialog: Option<Area>,
 }
 
-fn item_count(u: &Updates) -> usize {
-    match u.group {
-        Group::Overview => 3,
-        Group::Desktop => 1 + usize::from(u.desktop.previous.is_some() && u.desktop.can_check()),
-        Group::System => u.system.len(),
-        Group::Drivers => u.cards.len() + u.driver_packages.len(),
-    }
+struct Section {
+    name: &'static str,
+    heading: Area,
+    card: Area,
+    rows: Vec<(Item, Area)>,
 }
 
-fn action_for(u: &Updates, i: usize) -> Option<Action> {
-    if u.group == Group::Overview {
-        return Some(Action::Open(
-            [Group::Desktop, Group::System, Group::Drivers][i],
-        ));
-    }
-    if u.running().is_some() {
-        return None;
-    }
-    match u.group {
-        Group::Desktop if i == 1 => Some(Action::Rollback),
-        Group::Desktop if matches!(u.desktop.status, Status::Available(_)) => {
-            Some(Action::InstallDesktop)
+enum Item {
+    Installed,
+    Previous,
+    Summary,
+    Package(usize),
+    Driver(usize),
+    DriverPackage(usize),
+    Message(&'static str),
+    Error,
+}
+
+impl Section {
+    fn new(
+        name: &'static str,
+        a: Area,
+        action: Option<Action>,
+        controls: &mut Vec<(Target, Area)>,
+    ) -> Self {
+        let mut heading = Area::new(a.x, a.y, a.w, 28.);
+        if let Some(action) = action {
+            let w = if a.w < 280. { 70. } else { 82. };
+            controls.push((
+                Target::Update(action),
+                Area::new(a.x + a.w - w, a.y, w, 28.),
+            ));
+            heading.w -= w + 10.;
         }
-        Group::Drivers if i < u.cards.len() => {
-            (!u.scanning() && u.cards[i].install.is_some()).then_some(Action::Driver(i))
+        Self {
+            name,
+            heading,
+            card: Area::new(a.x, a.y + 36., a.w, 0.),
+            rows: vec![],
         }
-        Group::Drivers if !u.loading() => Some(Action::Upgrade(Some(i - u.cards.len()))),
-        Group::System if !u.loading() => Some(Action::Upgrade(Some(i))),
-        _ => None,
+    }
+
+    fn next(&self) -> Area {
+        Area {
+            y: self.card.y + self.card.h + 16.,
+            ..self.card
+        }
+    }
+
+    fn row(
+        &mut self,
+        item: Item,
+        height: f32,
+        action: Option<Action>,
+        controls: &mut Vec<(Target, Area)>,
+    ) {
+        let mut text = Area::new(
+            self.card.x + 14.,
+            self.card.y + self.card.h,
+            self.card.w - 28.,
+            height,
+        );
+        self.card.h += height;
+        if let Some(action) = action {
+            let w = match action {
+                Action::Driver(_) => 144.,
+                Action::UpgradeAll => 106.,
+                _ => 91.,
+            };
+            let y = if self.card.w < 360. {
+                self.card.h += 36.;
+                text.y + height - 4.
+            } else {
+                text.w -= w + 12.;
+                text.y + (height - 30.) / 2.
+            };
+            controls.push((
+                Target::Update(action),
+                Area::new(self.card.x + self.card.w - w - 12., y, w, 30.),
+            ));
+        }
+        self.rows.push((item, text));
     }
 }
 
 impl Panel {
     pub fn new(app: &App, a: Area, controls: &mut Vec<(Target, Area)>) -> Self {
-        let mut panel = Self::default();
         if app.page != Page::Updates {
-            return panel;
+            return Self::default();
         }
         let u = &app.updates;
-        let right = a.x + a.w;
-        let add =
-            |controls: &mut Vec<_>, action, area| controls.push((Target::Update(action), area));
-        if u.confirm.is_some() {
-            let w = ((a.w - 32.) / 2.).min(102.);
-            add(
+        let idle = u.running().is_none();
+        let mut desktop = Section::new(
+            "Senin Desktop",
+            a,
+            (idle && u.desktop.can_check()).then_some(Action::CheckDesktop),
+            controls,
+        );
+        desktop.row(
+            Item::Installed,
+            if a.w < 360. { 96. } else { 78. },
+            (idle && matches!(u.desktop.status, Status::Available(_)))
+                .then_some(Action::InstallDesktop),
+            controls,
+        );
+        if u.desktop.previous.is_some() {
+            desktop.row(
+                Item::Previous,
+                58.,
+                (idle && u.desktop.can_check()).then_some(Action::Rollback),
                 controls,
-                Action::Cancel,
-                Area::new(right - w * 2. - 20., a.y + 124., w, 32.),
-            );
-            add(
-                controls,
-                Action::Confirm,
-                Area::new(right - w - 12., a.y + 124., w, 32.),
-            );
-            return panel;
-        }
-        let overview = u.group == Group::Overview;
-        if !overview {
-            add(
-                controls,
-                Action::Open(Group::Overview),
-                Area::new(a.x, a.y, 32., 32.),
             );
         }
-        let tool = match u.group {
-            Group::Overview if !u.busy() => {
-                Some((Action::Refresh, if a.w < 330. { 78. } else { 156. }))
-            }
-            Group::Desktop if u.running().is_none() && u.desktop.can_check() => {
-                Some((Action::CheckDesktop, 78.))
-            }
-            Group::Drivers if !u.scanning() && u.running().is_none() => Some((Action::Rescan, 78.)),
-            Group::System if !u.loading() && !u.system.is_empty() && u.running().is_none() => {
-                Some((Action::Upgrade(None), 100.))
-            }
-            _ => None,
-        };
-        if let Some((action, w)) = tool {
-            add(controls, action, Area::new(right - w, a.y, w, 32.));
-        }
-        let total = item_count(u);
-        let space = a.h - 48.;
-        let preferred = match u.group {
-            Group::Overview => 98.,
-            Group::Desktop if a.w < 330. => 145.,
-            Group::Desktop => 110.,
-            Group::System => {
-                if a.w < 330. {
-                    94.
-                } else {
-                    68.
-                }
-            }
-            Group::Drivers => {
-                if a.w < 330. {
-                    190.
-                } else {
-                    150.
-                }
-            }
-        };
-        let paging = !overview && total > 1 && total as f32 * preferred > space;
-        let available = space
-            - if paging || u.error.is_some() || u.running().is_some() {
-                34.
-            } else {
-                0.
-            };
-        let capacity = if overview {
-            3
-        } else {
-            (available / preferred).floor().max(1.) as usize
-        };
-        panel.row_h = (available / capacity as f32).min(preferred).floor();
-        panel.total = total;
-        panel.start = u.scroll.min(total.saturating_sub(capacity));
-        panel.end = (panel.start + capacity).min(total);
-        for i in panel.start..panel.end {
-            let Some(action) = action_for(u, i) else {
-                continue;
-            };
-            let row = panel.area(a, i);
-            let area = if overview {
-                row
-            } else {
-                let w = if matches!(action, Action::Driver(_)) {
-                    144.
-                } else {
-                    90.
-                };
-                let y = if a.w < 330. || u.group == Group::Drivers {
-                    row.y + row.h - 39.
-                } else {
-                    row.y + (row.h - 30.) / 2.
-                };
-                Area::new(right - w - 12., y, w, 30.)
-            };
-            add(controls, action, area);
-        }
-        for (next, enabled, x) in [
-            (false, panel.start > 0, right - 70.),
-            (true, panel.end < total, right - 32.),
-        ] {
-            if enabled {
-                controls.push((Target::Next(next), Area::new(x, a.y + a.h - 30., 32., 28.)));
-            }
-        }
-        panel
-    }
 
-    fn area(&self, a: Area, i: usize) -> Area {
-        Area::new(
-            a.x,
-            a.y + 44. + (i - self.start) as f32 * self.row_h,
-            a.w,
-            self.row_h - 8.,
-        )
+        let mut system = Section::new(
+            "Operating system",
+            desktop.next(),
+            (!u.busy()).then_some(Action::Refresh),
+            controls,
+        );
+        if u.running()
+            .is_some_and(|task| !task.is_desktop() && !matches!(task, Task::Refresh))
+        {
+            system.row(Item::Message("Continue in Terminal"), 48., None, controls);
+        } else if u.error.is_some() {
+            system.row(Item::Error, 68., None, controls);
+        }
+        if matches!(u.running(), Some(Task::Refresh)) {
+            system.row(
+                Item::Message("Refreshing package lists…"),
+                50.,
+                None,
+                controls,
+            );
+        } else if u.loading() || u.system.is_empty() {
+            let message = if u.loading() {
+                "Reading package lists…"
+            } else if u.package_error {
+                "Could not read package lists"
+            } else {
+                "No updates in the local index"
+            };
+            system.row(Item::Message(message), 50., None, controls);
+        } else {
+            if u.system.len() > 1 {
+                system.row(
+                    Item::Summary,
+                    52.,
+                    idle.then_some(Action::UpgradeAll),
+                    controls,
+                );
+            }
+            for i in 0..u.system.len() {
+                system.row(
+                    Item::Package(i),
+                    58.,
+                    idle.then_some(Action::Upgrade(i)),
+                    controls,
+                );
+            }
+        }
+
+        let mut drivers = Section::new(
+            "Drivers",
+            system.next(),
+            (idle && !u.scanning()).then_some(Action::Rescan),
+            controls,
+        );
+        if u.scanning() || u.cards.is_empty() {
+            let message = if u.scanning() {
+                "Scanning graphics hardware…"
+            } else if u.scan_error {
+                "Could not scan graphics hardware"
+            } else {
+                "No graphics adapters detected"
+            };
+            drivers.row(Item::Message(message), 50., None, controls);
+        } else {
+            for (i, card) in u.cards.iter().enumerate() {
+                let action = (idle && card.install.is_some()).then_some(Action::Driver(i));
+                let width = a.w
+                    - 28.
+                    - if action.is_some() && a.w >= 360. {
+                        156.
+                    } else {
+                        0.
+                    };
+                let lines = (card.status.chars().count() as f32 * 7. / width.max(1.))
+                    .ceil()
+                    .max(1.);
+                drivers.row(Item::Driver(i), 62. + 17. * lines, action, controls);
+            }
+        }
+        if !u.loading() {
+            for i in 0..u.driver_packages.len() {
+                drivers.row(
+                    Item::DriverPackage(i),
+                    96.,
+                    idle.then_some(Action::UpgradeDriver(i)),
+                    controls,
+                );
+            }
+        }
+
+        let max_scroll = (drivers.card.y + drivers.card.h - a.y - a.h).ceil().max(0.) as usize;
+        let start = if u.jump_to_drivers {
+            (drivers.heading.y - a.y) as usize
+        } else {
+            u.scroll
+        }
+        .min(max_scroll);
+        let mut sections = vec![desktop, system, drivers];
+        for section in &mut sections {
+            section.heading.y -= start as f32;
+            section.card.y -= start as f32;
+            for (_, area) in &mut section.rows {
+                area.y -= start as f32;
+            }
+        }
+        let dialog = if u.confirm.is_some() {
+            controls.clear();
+            let width = a.w.min(390.);
+            let area = Area::new(
+                a.x + (a.w - width) / 2.,
+                a.y + (a.h - 158.) / 2.,
+                width,
+                158.,
+            );
+            let w = ((width - 36.) / 2.).min(102.);
+            for (action, offset) in [(Action::Cancel, w + 8.), (Action::Confirm, 0.)] {
+                controls.push((
+                    Target::Update(action),
+                    Area::new(area.x + width - w - 14. - offset, area.y + 112., w, 32.),
+                ));
+            }
+            Some(area)
+        } else {
+            for (_, b) in controls {
+                b.y -= start as f32;
+            }
+            None
+        };
+        Self {
+            start,
+            max_scroll,
+            sections,
+            dialog,
+        }
     }
 
     pub fn paint(
@@ -178,286 +269,197 @@ impl Panel {
         hover: Option<Target>,
     ) {
         let u = &app.updates;
-        let a = Area::new(layout.card.x, 50., layout.card.w, layout.height - 60.);
-        let rect = |dx, dy, w, h| Area::new(a.x + dx, a.y + dy, w, h);
-        let overview = u.group == Group::Overview;
-        if let Some(task) = &u.confirm {
-            let area = rect(0., 0., a.w, 170.);
+        let visible =
+            |area: Area| area.y + area.h >= senin_ui::HEADER_HEIGHT && area.y < layout.height;
+        for section in &self.sections {
+            if visible(section.heading) {
+                section_heading(c, p, section.heading, section.name);
+            }
+            if !visible(section.card) {
+                continue;
+            }
+            c.fill(section.card, 14., p.card);
+            c.outline_alpha(section.card, 14., p.text, 18);
+            for (i, (item, area)) in section.rows.iter().enumerate() {
+                if !visible(*area) {
+                    continue;
+                }
+                if i > 0 {
+                    divider(
+                        c,
+                        p,
+                        Area {
+                            y: area.y,
+                            ..section.card
+                        },
+                    );
+                }
+                item.paint(c, app, p, *area);
+            }
+        }
+        if self.max_scroll > 0 {
+            let h = layout.height - 60.;
+            let thumb = (h * h / (h + self.max_scroll as f32)).max(24.);
+            let y = 50. + (h - thumb) * self.start as f32 / self.max_scroll as f32;
+            c.fill_alpha(Area::new(layout.width - 8., y, 4., thumb), 2., p.muted, 140);
+        }
+        if let (Some(task), Some(area)) = (&u.confirm, self.dialog) {
+            c.fill_alpha(
+                Area::new(
+                    layout.side + 1.,
+                    senin_ui::HEADER_HEIGHT,
+                    layout.width - layout.side - 1.,
+                    layout.height - senin_ui::HEADER_HEIGHT,
+                ),
+                0.,
+                0,
+                104,
+            );
             c.fill(area, 14., p.side);
-            if c.label_width(&task.title(), 15.) > a.w - 28. {
-                paragraph(c, rect(14., 10., a.w - 28., 40.), &task.title(), p.text);
+            c.outline_alpha(area, 14., p.text, 36);
+            let line = |y, h| Area::new(area.x + 14., area.y + y, area.w - 28., h);
+            let title = task.title();
+            if c.label_width(&title, 14.) > area.w - 36. {
+                paragraph(c, line(10., 36.), &title, p.text);
             } else {
-                c.text(
-                    rect(14., 10., a.w - 28., 26.),
-                    &task.title(),
-                    14.,
-                    p.text,
-                    true,
-                    false,
-                );
+                c.text(line(12., 24.), &title, 14., p.text, true, false);
             }
             let hint = if task.is_desktop() {
                 "Authorize in Terminal. Sign out and back in to apply the change."
             } else {
                 "Review the packages in Terminal and authorize the change."
             };
-            paragraph(c, rect(14., 52., a.w - 28., 66.), hint, p.muted);
-        } else {
-            let left = if overview { 0. } else { 40. };
-            let right = layout
-                .controls
-                .iter()
-                .find(|(_, b)| b.y == a.y && b.x > a.x)
-                .map_or(a.w, |(_, b)| b.x - a.x - 8.);
-            let title = if overview {
-                if u.running()
-                    .is_some_and(|task| !matches!(task, Task::Refresh))
-                {
-                    "System updates"
-                } else if u.busy() {
-                    "Checking for updates…"
-                } else {
-                    "System updates"
-                }
-            } else {
-                u.group.title()
-            };
-            c.text(
-                rect(left, 0., right - left, 32.),
-                title,
-                14.,
-                p.text,
-                true,
-                false,
-            );
-            for i in self.start..self.end {
-                let area = self.area(a, i);
-                let target = action_for(u, i).map(Target::Update);
-                let highlighted =
-                    overview && target.is_some() && (hover == target || app.focus == target);
-                c.fill(area, 13., if highlighted { p.hover } else { p.side });
-                c.outline_alpha(area, 13., p.text, 18);
-                if overview {
-                    overview_row(c, u, p, area, i);
-                } else {
-                    detail_row(c, u, p, area, i, target.is_some());
-                }
-            }
-            if self.total == 0 {
-                let text = summary(u, u.group);
-                c.text(rect(0., 54., a.w, 36.), &text, 13., p.muted, false, false);
-            }
-            let status = match u.running() {
-                Some(Task::Refresh) => "Refreshing package lists…".into(),
-                Some(_) => "Continue in Terminal".into(),
-                None if u.error.is_some() => u.error.clone().unwrap(),
-                None if self.start > 0 || self.end < self.total => {
-                    format!("{}–{} of {}", self.start + 1, self.end, self.total)
-                }
-                None if overview && a.h > 375. => "Find application updates in App Center.".into(),
-                _ => String::new(),
-            };
-            let bottom = if overview && a.h > 375. {
-                44. + self.row_h * 3. + 4.
-            } else {
-                a.h - 30.
-            };
-            let width = if self.start > 0 || self.end < self.total {
-                a.w - 75.
-            } else {
-                a.w
-            };
-            c.text(
-                rect(0., bottom, width, 28.),
-                &status,
-                12.,
-                if u.error.is_some() { p.blue } else { p.muted },
-                false,
-                false,
-            );
+            paragraph(c, line(48., 58.), hint, p.muted);
         }
         for &(target, b) in &layout.controls {
-            let active = hover == Some(target) || app.focus == Some(target);
-            if let Target::Update(Action::Open(group)) = target {
-                if group != Group::Overview {
-                    if app.focus == Some(target) {
-                        c.outline_alpha(b, 13., p.blue, 240);
-                    }
-                    continue;
-                }
+            let Target::Update(action) = target else {
+                continue;
+            };
+            if !visible(b) {
+                continue;
             }
+            let active = hover == Some(target) || app.focus == Some(target);
+            let label = match action {
+                Action::Driver(i) => match u.cards[i].install {
+                    Some(Driver::Detector) => "Set up detection",
+                    Some(Driver::NvidiaVulkan) => "Install Vulkan",
+                    _ => "Install driver",
+                },
+                Action::Confirm => u.confirm.as_ref().unwrap().label(),
+                _ => action.label(),
+            };
             c.fill(b, 9., if active { p.hover } else { p.field });
             if active {
                 c.outline_alpha(b, 9., p.blue, 190);
             }
-            match target {
-                Target::Next(forward) => c.icon(
-                    b.x + 16.,
-                    b.y + 14.,
-                    16.,
-                    if forward { "right" } else { "left" },
-                    p.text,
-                ),
-                Target::Update(Action::Open(_)) => {
-                    c.icon(b.x + 16., b.y + 16., 16., "left", p.text)
-                }
-                Target::Update(action) => {
-                    let label = match action {
-                        Action::Refresh if a.w < 330. => "Check",
-                        Action::Driver(i) => match u.cards[i].install {
-                            Some(Driver::Detector) => "Set up detection",
-                            Some(Driver::NvidiaVulkan) => "Install Vulkan",
-                            _ => "Install driver",
-                        },
-                        Action::Confirm => u.confirm.as_ref().unwrap().label(),
-                        _ => action.label(),
-                    };
-                    let primary = !matches!(action, Action::Cancel | Action::Rollback);
-                    if primary {
-                        c.fill_alpha(b, 9., p.blue, 28);
-                    }
-                    c.text(
-                        b,
-                        label,
-                        12.5,
-                        if primary { p.blue } else { p.text },
-                        true,
-                        true,
-                    );
-                }
-                _ => {}
+            let primary = !matches!(
+                action,
+                Action::Cancel
+                    | Action::Rollback
+                    | Action::Rescan
+                    | Action::CheckDesktop
+                    | Action::Refresh
+            );
+            if primary {
+                c.fill_alpha(b, 9., p.blue, 28);
             }
+            c.text(
+                b,
+                label,
+                12.5,
+                if primary { p.blue } else { p.text },
+                true,
+                true,
+            );
+        }
+        if self.start > 0 {
+            // Clip both labels and buttons below the fixed title bar.
+            c.fill(
+                Area::new(
+                    layout.side + 1.,
+                    0.,
+                    layout.width - layout.side - 1.,
+                    senin_ui::HEADER_HEIGHT,
+                ),
+                0.,
+                p.main,
+            );
         }
     }
 }
 
-fn summary(u: &Updates, group: Group) -> String {
-    match group {
-        Group::Desktop => u.desktop.description(),
-        Group::System if u.loading() => "Reading package lists…".into(),
-        Group::System if u.package_error => "Could not read package lists".into(),
-        Group::System if u.system.is_empty() => "No updates in the local index".into(),
-        Group::System => format!(
-            "{} available · {}",
-            u.system.len(),
-            bytes(u.system.iter().map(|p| p.size).sum())
-        ),
-        Group::Drivers if u.scanning() => "Scanning graphics hardware…".into(),
-        Group::Drivers if u.scan_error => "Could not scan graphics hardware".into(),
-        Group::Drivers if u.driver_packages.len() == 1 => "1 package update available".into(),
-        Group::Drivers if !u.driver_packages.is_empty() => {
-            format!("{} package updates available", u.driver_packages.len())
-        }
-        Group::Drivers if u.cards.iter().any(|c| c.install.is_some()) => {
-            "Recommended drivers available".into()
-        }
-        Group::Drivers if u.cards.is_empty() => "No graphics adapters detected".into(),
-        Group::Drivers => "No additional drivers recommended".into(),
-        _ => String::new(),
-    }
-}
-
-fn overview_row(c: &mut Canvas, u: &Updates, p: &Palette, a: Area, i: usize) {
-    let (group, icon) = [
-        (Group::Desktop, "desk"),
-        (Group::System, "package"),
-        (Group::Drivers, "activity"),
-    ][i];
-    let cy = a.y + a.h / 2.;
-    let mut x = a.x + 14.;
-    if a.w > 290. {
-        c.fill_alpha(Area::new(x, cy - 20., 40., 40.), 12., p.blue, 26);
-        c.icon(x + 20., cy, 21., icon, p.blue);
-        x += 54.;
-    }
-    let w = a.x + a.w - x - 35.;
-    c.text(
-        Area::new(x, cy - 22., w, 22.),
-        group.title(),
-        14.,
-        p.text,
-        true,
-        false,
-    );
-    let detail = match group {
-        Group::Desktop if w < 230. && u.desktop.status == Status::Failed => {
-            "Update check failed".into()
-        }
-        Group::System if w < 230. && !u.loading() && !u.package_error && u.system.is_empty() => {
-            "No pending updates".into()
-        }
-        Group::Drivers
-            if w < 230. && !u.scanning() && u.cards.iter().any(|c| c.install.is_some()) =>
-        {
-            "Drivers available".into()
-        }
-        _ => summary(u, group),
-    };
-    c.text(
-        Area::new(x, cy, w, 21.),
-        &detail,
-        12.5,
-        p.muted,
-        false,
-        false,
-    );
-    c.icon(a.x + a.w - 21., cy, 16., "right", p.muted);
-}
-
-fn detail_row(c: &mut Canvas, u: &Updates, p: &Palette, a: Area, i: usize, action: bool) {
-    let driver = u.group == Group::Drivers;
-    let (title, detail, notes) = match u.group {
-        Group::Desktop if i == 0 => (
-            "Installed version".into(),
-            u.desktop
-                .version
-                .clone()
-                .unwrap_or_else(|| "Unavailable".into()),
-            u.desktop.description(),
-        ),
-        Group::Desktop => (
-            "Previous version".into(),
-            u.desktop.previous.clone().unwrap_or_default(),
-            String::new(),
-        ),
-        Group::Drivers if i < u.cards.len() => {
-            let card = &u.cards[i];
-            (card.name.clone(), card.detail.clone(), card.status.clone())
-        }
-        _ => {
-            let package = &u.listed()[if driver { i - u.cards.len() } else { i }];
-            (
-                package.id.clone(),
-                format!(
+impl Item {
+    fn paint(&self, c: &mut Canvas, app: &App, p: &Palette, a: Area) {
+        let u = &app.updates;
+        let line = |dy, h| Area::new(a.x, a.y + dy, a.w, h);
+        let (title, detail, notes) = match *self {
+            Self::Installed => (
+                "Installed version",
+                u.desktop.version.as_deref().unwrap_or("Unavailable"),
+                u.desktop.description(),
+            ),
+            Self::Previous => (
+                "Previous version",
+                u.desktop.previous.as_deref().unwrap_or_default(),
+                String::new(),
+            ),
+            Self::Driver(i) => {
+                let card = &u.cards[i];
+                (
+                    card.name.as_str(),
+                    card.detail.as_str(),
+                    card.status.clone(),
+                )
+            }
+            Self::Package(i) | Self::DriverPackage(i) => {
+                let driver = matches!(self, Self::DriverPackage(_));
+                let package = if driver {
+                    &u.driver_packages[i]
+                } else {
+                    &u.system[i]
+                };
+                let detail = format!(
                     "{} → {}",
                     package.installed.as_deref().unwrap_or_default(),
                     package.version
-                ),
+                );
+                c.text(line(8., 20.), &package.id, 12.5, p.text, false, false);
+                c.text(line(28., 19.), &detail, 12., p.muted, false, false);
                 if driver {
-                    package.description.clone()
-                } else {
-                    String::new()
-                },
-            )
+                    paragraph(c, line(50., 38.), &package.description, p.muted);
+                }
+                return;
+            }
+            Self::Summary => {
+                let summary = format!(
+                    "{} updates · {}",
+                    u.system.len(),
+                    bytes(u.system.iter().map(|p| p.size).sum())
+                );
+                c.text(a, &summary, 12.5, p.text, false, false);
+                return;
+            }
+            Self::Message(msg) => {
+                c.text(a, msg, 12.5, p.muted, false, false);
+                return;
+            }
+            Self::Error => {
+                paragraph(
+                    c,
+                    line(9., 52.),
+                    u.error.as_deref().unwrap_or_default(),
+                    p.blue,
+                );
+                return;
+            }
+        };
+        c.text(line(8., 20.), title, 12.5, p.text, false, false);
+        c.text(line(28., 19.), detail, 12., p.muted, false, false);
+        if !notes.is_empty() {
+            paragraph(c, line(50., a.h - 56.), &notes, p.muted);
         }
-    };
-    let stacked = action && (driver || a.w < 330.);
-    let w = if action && !stacked {
-        a.w - 130.
-    } else {
-        a.w - 26.
-    };
-    let text = |dy, h| Area::new(a.x + 13., a.y + dy, w, h);
-    c.text(text(7., 23.), &title, 13., p.text, true, false);
-    c.text(text(29., 19.), &detail, 12., p.muted, false, false);
-    paragraph(
-        c,
-        text(51., a.h - 54. - if stacked { 40. } else { 0. }),
-        &notes,
-        p.muted,
-    );
+    }
 }
-
 fn paragraph(c: &mut Canvas, area: Area, text: &str, color: u32) {
     let mut line = String::new();
     let mut b = Area::new(area.x, area.y, area.w, 17.);
@@ -480,55 +482,93 @@ fn paragraph(c: &mut Canvas, area: Area, text: &str, color: u32) {
     }
 }
 
-#[test]
-fn updates_fit_and_only_show_actions_for_the_selected_group() {
+#[cfg(test)]
+mod tests {
+    use super::*;
     use senin_display::Configure;
-    let mut app = App::new();
-    app.page = Page::Updates;
-    app.updates.package_error = true;
-    app.updates.desktop.status = Status::Available("2.0.0".into());
-    app.updates.desktop.previous = Some("1.0.0".into());
-    app.updates.cards.push(senin_software::drivers::Card {
-        name: "Graphics".into(),
-        detail: "PCI".into(),
-        status: "Available".into(),
-        install: Some(Driver::Intel),
-    });
-    let fonts = senin_ui::Fonts::load().unwrap();
-    for (width, height) in [(376, 285), (707, 527), (1200, 800)] {
-        let config = Configure {
-            width,
-            height,
-            serial: 1,
-        };
-        for group in [
-            Group::Overview,
-            Group::Desktop,
-            Group::System,
-            Group::Drivers,
-        ] {
-            app.updates.open(group);
-            let layout = Layout::new(&app, config);
-            let has = |action| {
-                layout
-                    .controls
-                    .iter()
-                    .any(|(target, _)| *target == Target::Update(action))
+
+    fn sample() -> App {
+        let mut app = App::new();
+        app.page = Page::Updates;
+        app.updates.desktop.status = Status::Available("2.0.0".into());
+        app.updates.desktop.previous = Some("1.0.0".into());
+        app.updates.cards.push(senin_software::drivers::Card {
+            name: "Graphics".into(),
+            detail: "PCI".into(),
+            status: "Available".into(),
+            install: Some(Driver::Intel),
+        });
+        app
+    }
+
+    #[test]
+    fn all_sections_share_one_page_and_controls_scroll_into_view() {
+        let fonts = senin_ui::Fonts::load().unwrap();
+        for (width, height) in [(376, 285), (707, 527), (1200, 800)] {
+            let mut app = sample();
+            let config = Configure {
+                width,
+                height,
+                serial: 1,
             };
-            assert_eq!(has(Action::InstallDesktop), group == Group::Desktop);
-            assert_eq!(has(Action::Driver(0)), group == Group::Drivers);
-            assert_eq!(has(Action::Open(Group::System)), group == Group::Overview);
-            for (target, b) in &layout.controls {
+            let layout = Layout::new(&app, config);
+            assert_eq!(layout.updates.max_scroll > 0, height == 285);
+            for action in [
+                Action::CheckDesktop,
+                Action::InstallDesktop,
+                Action::Rollback,
+                Action::Refresh,
+                Action::Rescan,
+                Action::Driver(0),
+            ] {
+                let target = Target::Update(action);
+                app.focus = Some(target);
+                app.reveal_focused(&Layout::new(&app, config));
+                let layout = Layout::new(&app, config);
+                let (_, b) = layout.controls.iter().find(|(t, _)| *t == target).unwrap();
                 assert!(b.x >= layout.side && b.x + b.w <= width as f32);
                 assert!(b.y >= senin_ui::HEADER_HEIGHT && b.y + b.h <= height as f32);
-                assert!(layout.hit((b.x + b.w / 2., b.y + b.h / 2.)) == Some(*target));
+                assert!(layout.hit((b.x + b.w / 2., b.y + b.h / 2.)) == Some(target));
             }
-            super::paint(
+            let layout = Layout::new(&app, config);
+            super::super::paint(
                 &app,
                 &fonts,
                 &layout,
                 tiny_skia::Pixmap::new(width, height).unwrap(),
             );
         }
+    }
+
+    #[test]
+    fn clipped_controls_and_background_actions_do_not_receive_clicks() {
+        let mut app = sample();
+        let config = Configure {
+            width: 376,
+            height: 285,
+            serial: 1,
+        };
+        app.updates.scroll = 20;
+        let layout = Layout::new(&app, config);
+        let b = layout.controls[0].1;
+        assert!(layout.hit((b.x + 10., 38.)).is_none());
+        assert!(layout.hit((b.x + 10., 48.)) == Some(Target::Update(Action::CheckDesktop)));
+        app.updates.jump_to_drivers = true;
+        let layout = Layout::new(&app, config);
+        assert!(layout.update_start() > 0);
+        let (_, driver) = layout.controls.last().unwrap();
+        assert!(driver.y + driver.h <= layout.height);
+        app.updates.activate(Action::Driver(0));
+        let confirm = Layout::new(&app, config);
+        assert_eq!(confirm.controls.len(), 2);
+        assert!(confirm
+            .controls
+            .iter()
+            .all(|(t, _)| matches!(t, Target::Update(Action::Confirm | Action::Cancel))));
+        app.updates.activate(Action::Cancel);
+        assert_eq!(
+            layout.update_start(),
+            Layout::new(&app, config).update_start()
+        );
     }
 }

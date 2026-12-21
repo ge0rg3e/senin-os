@@ -143,6 +143,21 @@ impl Layout {
         self.updates.start
     }
 
+    pub fn scroll_updates(&self, delta: isize) -> usize {
+        self.updates
+            .start
+            .saturating_add_signed(delta)
+            .min(self.updates.max_scroll)
+    }
+
+    pub fn reveal_update(&self, target: Target) -> usize {
+        let Some((_, area)) = self.controls.iter().find(|(t, _)| *t == target) else {
+            return self.update_start();
+        };
+        let delta = (area.y - 50.).min(0.) + (area.y + area.h + 10. - self.height).max(0.);
+        self.scroll_updates(delta.ceil() as isize)
+    }
+
     pub fn service_start(&self) -> usize {
         self.panel.start
     }
@@ -465,7 +480,11 @@ impl Layout {
             .iter()
             .map(|&(page, area)| (Target::Page(page), area))
             .chain(self.controls.iter().copied())
-            .find_map(|(target, area)| area.contains(point).then_some(target))
+            .find_map(|(target, area)| {
+                (area.contains(point)
+                    && (!matches!(target, Target::Update(_)) || point.1 >= senin_ui::HEADER_HEIGHT))
+                    .then_some(target)
+            })
     }
 }
 
@@ -728,6 +747,18 @@ fn sidebar(
     }
 }
 
+fn section_heading(canvas: &mut Canvas, palette: &Palette, area: Area, heading: &str) {
+    let inset = canvas.label_width(heading, 12.5) + 18.;
+    canvas.text(area, heading, 12.5, palette.text, true, false);
+    if area.w > inset {
+        canvas.fill(
+            Area::new(area.x + inset, area.y + area.h * 0.5, area.w - inset, 1.),
+            0.,
+            palette.line,
+        );
+    }
+}
+
 fn pane(
     canvas: &mut Canvas<'_>,
     app: &App,
@@ -736,6 +767,9 @@ fn pane(
     hover: Option<Target>,
 ) {
     let card = layout.card;
+    if app.page == Page::Updates {
+        layout.updates.paint(canvas, app, layout, palette, hover);
+    }
     canvas.text(
         Area::new(
             card.x,
@@ -750,7 +784,6 @@ fn pane(
         false,
     );
     if app.page == Page::Updates {
-        layout.updates.paint(canvas, app, layout, palette, hover);
         return;
     }
     if app.page == Page::Wallpaper {
@@ -776,22 +809,12 @@ fn pane(
             Page::Defaults => "File and link handlers",
             Page::Appearance => unreachable!(),
         };
-        let inset = canvas.label_width(heading, 12.5) + 18.;
-        canvas.text(
+        section_heading(
+            canvas,
+            palette,
             Area::new(card.x, 50., card.w, 24.),
             heading,
-            12.5,
-            palette.text,
-            true,
-            false,
         );
-        if card.w > inset {
-            canvas.fill(
-                Area::new(card.x + inset, 62., card.w - inset, 1.),
-                0.,
-                palette.line,
-            );
-        }
         if !app.page.service() {
             canvas.fill(card, 14., palette.card);
             canvas.outline_alpha(card, 14., palette.text, 18);

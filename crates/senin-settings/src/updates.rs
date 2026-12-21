@@ -9,35 +9,16 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum Group {
-    #[default]
-    Overview,
-    Desktop,
-    System,
-    Drivers,
-}
-
-impl Group {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Overview => "Updates",
-            Self::Desktop => "Senin Desktop",
-            Self::System => "Operating system",
-            Self::Drivers => "Drivers",
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
-    Open(Group),
     Refresh,
     CheckDesktop,
     Rescan,
     InstallDesktop,
     Rollback,
-    Upgrade(Option<usize>),
+    UpgradeAll,
+    Upgrade(usize),
+    UpgradeDriver(usize),
     Driver(usize),
     Confirm,
     Cancel,
@@ -46,14 +27,12 @@ pub enum Action {
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Open(Group::Overview) => "Back",
-            Self::Open(group) => group.title(),
-            Self::Refresh => "Check for updates",
+            Self::Refresh => "Refresh",
             Self::CheckDesktop => "Check",
             Self::Rescan => "Rescan",
-            Self::InstallDesktop | Self::Upgrade(Some(_)) => "Update",
+            Self::InstallDesktop | Self::Upgrade(_) | Self::UpgradeDriver(_) => "Update",
             Self::Rollback => "Roll back",
-            Self::Upgrade(None) => "Update all",
+            Self::UpgradeAll => "Update all",
             Self::Driver(_) => "Install",
             Self::Confirm => "Confirm",
             Self::Cancel => "Cancel",
@@ -63,7 +42,7 @@ impl Action {
 
 #[derive(Default)]
 pub struct Updates {
-    pub group: Group,
+    pub jump_to_drivers: bool,
     pub scroll: usize,
     pub desktop: Desktop,
     pub system: Vec<Package>,
@@ -88,12 +67,6 @@ fn finished<T>(job: &mut Option<JoinHandle<T>>) -> Option<thread::Result<T>> {
 }
 
 impl Updates {
-    pub fn open(&mut self, group: Group) {
-        self.group = group;
-        self.scroll = 0;
-        self.confirm = None;
-    }
-
     pub fn load(&mut self) {
         if self.busy() {
             return;
@@ -133,11 +106,11 @@ impl Updates {
         self.operation.as_ref().map(|(task, _)| task)
     }
 
-    pub fn listed(&self) -> &[Package] {
-        match self.group {
-            Group::System => &self.system,
-            Group::Drivers => &self.driver_packages,
-            _ => &[],
+    fn package(&self, action: Action) -> Option<&Package> {
+        match action {
+            Action::Upgrade(i) => self.system.get(i),
+            Action::UpgradeDriver(i) => self.driver_packages.get(i),
+            _ => None,
         }
     }
 
@@ -194,10 +167,6 @@ impl Updates {
     }
 
     pub fn activate(&mut self, action: Action) {
-        if let Action::Open(group) = action {
-            self.open(group);
-            return;
-        }
         if action == Action::Cancel {
             self.confirm = None;
             return;
@@ -223,31 +192,23 @@ impl Updates {
             Action::Rescan if !self.scanning() => {
                 self.scan = Some(thread::spawn(drivers::scan));
             }
-            Action::InstallDesktop
-                if self.group == Group::Desktop
-                    && matches!(self.desktop.status, Status::Available(_)) =>
-            {
+            Action::InstallDesktop if matches!(self.desktop.status, Status::Available(_)) => {
                 self.confirm = Some(Task::UpdateDesktop);
             }
-            Action::Rollback
-                if self.group == Group::Desktop
-                    && self.desktop.can_check()
-                    && self.desktop.previous.is_some() =>
-            {
+            Action::Rollback if self.desktop.can_check() && self.desktop.previous.is_some() => {
                 self.confirm = Some(Task::RollbackDesktop);
             }
-            Action::Upgrade(index) if !self.loading() => {
-                let packages = self.listed();
-                let chosen = match index {
-                    Some(i) => packages.get(i..=i).unwrap_or_default(),
-                    None => packages,
-                };
-                let ids: Vec<_> = chosen.iter().map(|p| p.id.clone()).collect();
-                if !ids.is_empty() {
-                    self.confirm = Some(Task::Upgrade(ids));
-                }
+            Action::UpgradeAll if !self.loading() && !self.system.is_empty() => {
+                self.confirm = Some(Task::Upgrade(
+                    self.system.iter().map(|p| p.id.clone()).collect(),
+                ));
             }
-            Action::Driver(index) if self.group == Group::Drivers && !self.scanning() => {
+            Action::Upgrade(_) | Action::UpgradeDriver(_) if !self.loading() => {
+                self.confirm = self
+                    .package(action)
+                    .map(|p| Task::Upgrade(vec![p.id.clone()]));
+            }
+            Action::Driver(index) if !self.scanning() => {
                 self.confirm = self
                     .cards
                     .get(index)
@@ -260,18 +221,11 @@ impl Updates {
 
     pub fn description(&self, action: Action) -> String {
         match action {
-            Action::Open(Group::Desktop) => {
-                Some(format!("Senin Desktop. {}", self.desktop.description()))
-            }
-            Action::Open(Group::System) => {
-                Some(format!("Operating system. {} updates", self.system.len()))
-            }
-            Action::Open(Group::Drivers) => {
-                Some(format!("Drivers. {} graphics adapters", self.cards.len()))
-            }
-            Action::Upgrade(Some(i)) => self
-                .listed()
-                .get(i)
+            Action::Refresh => Some("Refresh package lists".into()),
+            Action::CheckDesktop => Some("Check for Senin Desktop updates".into()),
+            Action::UpgradeAll => Some("Update all operating system packages".into()),
+            Action::Upgrade(_) | Action::UpgradeDriver(_) => self
+                .package(action)
                 .map(|p| format!("Update {} to {}", p.id, p.version)),
             Action::Driver(i) => self
                 .cards
@@ -309,14 +263,13 @@ mod tests {
     }
 
     #[test]
-    fn package_actions_stay_in_the_selected_group() {
+    fn package_actions_target_their_own_section() {
         let mut u = Updates {
             system: vec![package("linux-image-amd64"), package("libc6")],
             driver_packages: vec![package("firmware-amd-graphics")],
             ..Default::default()
         };
-        u.open(Group::System);
-        u.activate(Action::Upgrade(None));
+        u.activate(Action::UpgradeAll);
         assert_eq!(
             u.confirm,
             Some(Task::Upgrade(vec![
@@ -325,13 +278,13 @@ mod tests {
             ]))
         );
         u.activate(Action::Cancel);
-        u.activate(Action::Upgrade(Some(1)));
+        u.activate(Action::Upgrade(1));
         assert_eq!(u.confirm, Some(Task::Upgrade(vec!["libc6".into()])));
-        u.open(Group::Drivers);
+        u.activate(Action::Cancel);
         assert!(u.confirm.is_none());
-        u.activate(Action::Upgrade(Some(1)));
+        u.activate(Action::UpgradeDriver(1));
         assert!(u.confirm.is_none());
-        u.activate(Action::Upgrade(Some(0)));
+        u.activate(Action::UpgradeDriver(0));
         assert_eq!(
             u.confirm,
             Some(Task::Upgrade(vec!["firmware-amd-graphics".into()]))
@@ -345,7 +298,6 @@ mod tests {
             package_error: true,
             ..Default::default()
         };
-        u.open(Group::Desktop);
         u.desktop.version = Some("1.0.0".into());
         u.desktop.status = Status::MissingKey;
         u.activate(Action::InstallDesktop);
@@ -369,7 +321,6 @@ mod tests {
     #[test]
     fn only_recommended_drivers_offer_installation() {
         let mut u = Updates::default();
-        u.open(Group::Drivers);
         u.cards.push(Card {
             name: "NVIDIA".into(),
             detail: String::new(),
