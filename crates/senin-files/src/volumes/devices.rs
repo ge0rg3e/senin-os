@@ -4,7 +4,7 @@ use std::{
     fs, io,
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 const UDISKS: &str = "/usr/bin/udisksctl";
@@ -17,6 +17,7 @@ pub struct Device {
     pub mounted: Option<PathBuf>,
     node: PathBuf,
     uuid: String,
+    ntfs: bool,
 }
 
 pub(super) fn list() -> io::Result<Vec<Device>> {
@@ -107,44 +108,95 @@ fn device(line: &str) -> Option<Device> {
         mounted: (!mount.is_empty()).then(|| decode(mount).into()),
         node,
         uuid: uuid.into(),
+        ntfs: fs == "ntfs",
     })
 }
 
 impl Device {
-    pub fn mount(&self) -> io::Result<PathBuf> {
+    fn checked_id(&self) -> io::Result<PathBuf> {
         // A newly attached disk can reuse the same /dev/sdX name.
         let id = Path::new(UUIDS).join(&self.uuid);
         if fs::canonicalize(&id)? != fs::canonicalize(&self.node)? {
             return Err(io::Error::other("The drive has changed"));
         }
-        let output = Command::new(UDISKS)
-            .args(["mount", "--no-user-interaction", "-b"])
-            .arg(&id)
-            .output()?;
-        let error = String::from_utf8_lossy(&output.stderr);
-        if !output.status.success() && error.contains("NotAuthorizedCanObtain") {
-            // Let UDisks and its text authentication agent own the password prompt.
-            Command::new(env::current_exe()?.with_file_name("senin-terminal"))
-                .args(["--exec", UDISKS, "mount", "-b"])
-                .arg(&id)
-                .status()?;
+        Ok(id)
+    }
+
+    fn try_mount(&self, interactive: bool, read_only: bool) -> io::Result<()> {
+        let id = self.checked_id()?;
+        let mut command = Command::new(UDISKS);
+        command.arg("mount");
+        if interactive {
+            // The polkit agent prompts directly on the terminal's controlling tty.
+            command.stdin(Stdio::inherit()).stdout(Stdio::inherit());
+        } else {
+            command.arg("--no-user-interaction");
         }
-        // Read the actual mount point, independent of the locale or a concurrent mount.
-        list()?
+        if read_only {
+            command.args(["-o", "ro"]);
+        }
+        let output = command.arg("-b").arg(&id).output()?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let error = String::from_utf8_lossy(&output.stderr);
+        if !interactive && error.contains("NotAuthorizedCanObtain") {
+            // Re-run the same mount logic with a terminal, including the NTFS
+            // fallback. The first authorization request says nothing about
+            // whether the eventual interactive mount succeeded.
+            Command::new(super::super::bundled_program("senin-terminal"))
+                .arg("--exec")
+                .arg(env::current_exe()?)
+                .arg("--mount-device")
+                .arg(&self.uuid)
+                .arg(&self.node)
+                .status()?;
+            return Ok(());
+        }
+        if retry_read_only(self.ntfs, read_only, &error) {
+            if interactive {
+                println!("Could not open NTFS for writing. Retrying read-only.");
+            }
+            return self.try_mount(interactive, true);
+        }
+        Err(io::Error::other(if error.contains("NotAuthorized") {
+            "Mount permission was not granted".to_owned()
+        } else if error.contains("DeviceBusy") {
+            "The drive is busy".to_owned()
+        } else {
+            error.trim().to_owned()
+        }))
+    }
+
+    pub fn mount(&self) -> io::Result<PathBuf> {
+        let result = self.try_mount(false, false);
+        // Use the actual mount point, independent of locale or a concurrent mount.
+        if let Some(path) = list()?
             .into_iter()
             .find(|d| d.uuid == self.uuid && d.node == self.node)
             .and_then(|d| d.mounted)
             .filter(|path| path.is_absolute())
-            .ok_or_else(|| {
-                io::Error::other(if error.contains("NotAuthorized") {
-                    "Mount permission was not granted"
-                } else if error.contains("DeviceBusy") {
-                    "The drive is busy"
-                } else {
-                    "Could not mount the drive"
-                })
-            })
+        {
+            return Ok(path);
+        }
+        result?;
+        Err(io::Error::other("The drive was not mounted"))
     }
+}
+
+fn retry_read_only(ntfs: bool, read_only: bool, error: &str) -> bool {
+    ntfs && !read_only && error.contains("org.freedesktop.UDisks2.Error.Failed:")
+}
+
+pub fn mount_in_terminal(uuid: &str, node: &Path) -> io::Result<()> {
+    let device = list()?
+        .into_iter()
+        .find(|d| d.uuid == uuid && d.node == node)
+        .ok_or_else(|| io::Error::other("The drive has changed"))?;
+    if device.mounted.is_none() {
+        device.try_mount(true, false)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -166,6 +218,24 @@ mod tests {
         assert_eq!(usb.title, "Senin OS");
         assert!(usb.mounted.is_none());
         assert_eq!(decode(r"a\x5cx20\xff").as_encoded_bytes(), b"a\\x20\xff");
+    }
+
+    #[test]
+    fn only_retry_a_failed_ntfs_mount_once() {
+        let failed = "GDBus.Error:org.freedesktop.UDisks2.Error.Failed: Error mounting /dev/sda1";
+        assert!(retry_read_only(true, false, failed));
+        assert!(!retry_read_only(true, true, failed));
+        assert!(!retry_read_only(false, false, failed));
+        assert!(!retry_read_only(
+            true,
+            false,
+            "org.freedesktop.UDisks2.Error.NotAuthorizedDismissed: canceled"
+        ));
+        assert!(!retry_read_only(
+            true,
+            false,
+            "org.freedesktop.UDisks2.Error.DeviceBusy: busy"
+        ));
     }
 
     #[test]

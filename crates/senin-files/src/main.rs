@@ -1964,6 +1964,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var_os(DISPLAY_ENV).ok_or("start Senin Files from a Senin desktop session")?;
     let mut args = env::args_os().skip(1);
     let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--mount-device")) {
+        let uuid = args.next().ok_or("missing device UUID")?;
+        let node = args.next().ok_or("missing device path")?;
+        if let Err(error) = volumes::mount_in_terminal(&uuid.to_string_lossy(), Path::new(&node)) {
+            eprintln!("{error}\nPress Enter to close.");
+            io::stdin().read_line(&mut String::new())?;
+        }
+        return Ok(());
+    }
     let picker = Picker::parse(first.as_deref(), &mut args);
     let picking = picker.active();
     let prompt = match first.as_deref().and_then(std::ffi::OsStr::to_str) {

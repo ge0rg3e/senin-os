@@ -1,5 +1,5 @@
 mod devices;
-pub use devices::Device;
+pub use devices::{mount_in_terminal, Device};
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use std::{
