@@ -95,9 +95,11 @@ To inspect the boot entries without starting a VM, run the following. Expect a B
 xorriso -indev dist/iso/senin-amd64.iso -report_el_torito plain
 ```
 
-Check the filesystem that Debian Installer will copy. This reads the ISO
-without mounting it and compares the embedded display service with this
-checkout. It also checks ownership and permissions for `/` and `/tmp`.
+The builder checks the filesystem before publishing the ISO. It verifies
+the display recovery units, NVIDIA check, persistent journal settings,
+GRUB recovery entries, Noto Color Emoji, the X11 keyboard library, the
+login keyring, matching headers for each kernel and permissions for `/`
+and `/tmp`. To repeat the check without mounting the ISO, run
 
 ```bash
 bash tests/iso-payload.sh dist/iso/senin-amd64.iso

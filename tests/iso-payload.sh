@@ -10,13 +10,46 @@ lba=$(xorriso -indev "$iso" -find /live/filesystem.squashfs -exec report_lba -- 
 [[ $lba =~ ^[1-9][0-9]*$ ]] || { echo "Expected a single SquashFS extent" >&2; exit 1; }
 image=(unsquashfs -offset "$((lba * 2048))")
 "${image[@]}" -lln "$iso" | awk '
+    BEGIN {
+        libdir = "squashfs-root/usr/lib/x86_64-linux-gnu/"
+        xkb_path = libdir "libxkbcommon-x11.so.0"
+    }
     $NF == "squashfs-root"     { root = ($1 == "drwxr-xr-x" && $2 == "0/0") }
     $NF == "squashfs-root/tmp" { tmp  = ($1 == "drwxrwxrwt" && $2 == "0/0") }
+    $NF == "squashfs-root/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf" { emoji = ($3+0 > 0) }
+    $NF == "squashfs-root/usr/share/nvidia/nvidia.ids" { gpu_ids = ($3+0 > 0) }
+    $NF == "squashfs-root/usr/bin/lspci" { lspci = ($3+0 > 0) }
+    $NF == "squashfs-root/usr/bin/gnome-keyring-daemon" { keyring = ($3+0 > 0) }
+    $NF == libdir "security/pam_gnome_keyring.so" { keyring_pam = ($3+0 > 0) }
+    index($NF, libdir "libsecret-1.so.0.") == 1 && $1 ~ /^-/ && $3+0 > 0 { libsecret = 1 }
+    index($NF, xkb_path ".") == 1 && $1 ~ /^-/ && $3+0 > 0 { libs[$NF] = 1 }
+    NF >= 3 && $(NF-2) == xkb_path && $(NF-1) == "->" { xkb_target = $NF }
     END {
+        keyboard = libs[libdir xkb_target]
+        secrets = keyring && keyring_pam && libsecret
+        if (!secrets) print "Missing keyring daemon, PAM module or libsecret" > "/dev/stderr"
+        if (!keyboard) print "Missing or broken libxkbcommon-x11.so.0" > "/dev/stderr"
+        if (!gpu_ids || !lspci) print "Missing GPU detection data or pciutils" > "/dev/stderr"
+        if (!emoji) print "Missing Noto Color Emoji font" > "/dev/stderr"
         if (!root) print "Expected root-owned / mode 0755" > "/dev/stderr"
         if (!tmp) print "Expected root-owned /tmp mode 1777" > "/dev/stderr"
-        exit !(root && tmp)
+        exit !(root && tmp && emoji && gpu_ids && lspci && keyboard && secrets)
     }'
-"${image[@]}" -cat "$iso" etc/systemd/system/senin-display.service |
-    cmp "$(dirname "$0")/../distro/vm/senin-display.service" -
-echo "Installed directory modes and display service match the expected payload."
+repo=$(dirname "$0")/..
+"${image[@]}" -cat "$iso" usr/local/bin/senin-xclient | cmp "$repo/distro/vm/senin-xclient" -
+for unit in senin-display.service senin-display-failed.service; do
+    "${image[@]}" -cat "$iso" "etc/systemd/system/$unit" | cmp "$repo/distro/vm/$unit" -
+done
+for file in etc/grub.d/11_senin etc/apt/apt.conf.d/90senin-nvidia \
+            etc/systemd/journald.conf.d/60-senin.conf usr/local/sbin/senin-check-nvidia; do
+    "${image[@]}" -cat "$iso" "$file" | cmp "$repo/distro/iso/config/includes.chroot/$file" -
+done
+# A driver can disable Nouveau even if DKMS skipped the build. Check the
+# actual headers for each shipped kernel, including security updates.
+kernels=$("${image[@]}" -ls "$iso" boot | sed -n 's|^squashfs-root/boot/vmlinuz-||p')
+test -n "$kernels"
+for kernel in $kernels; do
+    "${image[@]}" -cat "$iso" "usr/src/linux-headers-$kernel/include/config/kernel.release" |
+        grep -Fx "$kernel"
+done
+echo "Senin directory modes, emoji font, X11 keyboard library, login keyring, display recovery, driver checks and kernel headers verified."

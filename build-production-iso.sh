@@ -23,7 +23,7 @@ if [[ -e "$output" || -L "$output" ]]; then
     exit 2
 fi
 
-required=(cargo cc pkg-config lb readelf rsvg-convert xorriso sha256sum)
+required=(cargo cc pkg-config lb readelf rsvg-convert xorriso unsquashfs sha256sum)
 declare -A package_for=(
     [cargo]=cargo
     [cc]=build-essential
@@ -32,6 +32,7 @@ declare -A package_for=(
     [readelf]=binutils
     [rsvg-convert]=librsvg2-bin
     [xorriso]=xorriso
+    [unsquashfs]=squashfs-tools
     [sha256sum]=coreutils
 )
 missing=()

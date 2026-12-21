@@ -113,6 +113,7 @@ rsvg-convert --page-width=800 --page-height=600 --width=286 --left=76 --top=153 
 lb build
 built=$work/senin-amd64.hybrid.iso
 test -s "$built"
+bash "$repo/tests/iso-payload.sh" "$built"
 staged=$(mktemp -d "$(dirname "$output")/.senin-iso.XXXXXXXX")
 install -m 644 "$built" "$staged/senin-amd64.iso"
 (cd "$staged" && sha256sum senin-amd64.iso > SHA256SUMS && sha256sum -c SHA256SUMS)
