@@ -755,6 +755,23 @@ def test_native_resize_cursors(runtime):
         normal = cursor()
         files = subprocess.Popen([SERVER.with_name("senin-files"), home], env=env)
         try:
+            def outlined():
+                return capture(window)[2][(y + 100) * width + x] == 0x404143
+
+            until(outlined, "floating window outline")
+            mouse(window, right - 62, y + 22, "click", "1")
+
+            def edge_to_edge():
+                _, _, pixels = capture(window)
+                middle = height // 2 * width
+                bottom_row = (height - 45) * width
+                return (pixels[middle] == pixels[middle + 1] == 0x232426
+                        and pixels[middle + width - 1] == pixels[middle + width - 2] == 0x1C1D1F
+                        and pixels[width // 2] == pixels[bottom_row + width // 2] == 0x1C1D1F)
+
+            until(edge_to_edge, "maximized Files fills all four edges")
+            mouse(window, width - 62, 22, "click", "1")
+            until(outlined, "restored window outline")
             shapes = {normal}
             for first, opposite in [
                 ((x + 2, y + 100), (right - 2, y + 100)),

@@ -695,6 +695,12 @@ impl Window {
         pointer: Point,
         bounds: Rectangle,
     ) {
+        if self.peer.decorated && self.mode == Mode::Maximized {
+            if let Some(surface) = &self.peer.frame {
+                canvas.surface(self.id, bounds, surface, bounds, 255);
+            }
+            return;
+        }
         if self.peer.decorated && self.mode != Mode::Fullscreen {
             // Clip the original surface one pixel inside the outline, without
             // rescaling it or asking the client for a new frame on every move.
