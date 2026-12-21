@@ -1458,7 +1458,8 @@ impl Files {
             let active = &path == self.directory();
             rows.push((name.into(), icon, Some(Action::Open(path)), active));
         }
-        rows.push(("Devices".into(), "", None, false));
+        rows.push(("Storage".into(), "", None, false));
+        let mounted = volumes::active(&self.volumes, self.directory());
         rows.push((
             "File System".into(),
             "disk",
@@ -1473,7 +1474,7 @@ impl Files {
                     .into(),
                 "disk",
                 Some(Action::Open(path.clone())),
-                self.directory().starts_with(path),
+                mounted == Some(path),
             ));
         }
         if senin_files::trash_root().is_some() {
@@ -1487,9 +1488,22 @@ impl Files {
         let limit = ((h - HEADER_HEIGHT - 16.) / 30.).max(1.) as usize;
         let offset = self.sidebar_scroll.min(rows.len().saturating_sub(limit));
         let c = &mut view.canvas;
+        if rows.len() > limit {
+            let unit = (h - HEADER_HEIGHT - 8.) / rows.len() as f32;
+            c.fill(
+                Area::new(
+                    side - 5.,
+                    HEADER_HEIGHT + 4. + unit * offset as f32,
+                    3.,
+                    unit * limit as f32,
+                ),
+                1.5,
+                MUTED,
+            );
+        }
         let mut y = HEADER_HEIGHT;
         for (name, icon, action, active) in rows.into_iter().skip(offset).take(limit) {
-            if name == "Devices" {
+            if action.is_none() && name == "Storage" {
                 c.fill(Area::new(19., y + 10., side - 38., 1.), 0., 0x343537);
                 y += 15.;
             }
@@ -1594,12 +1608,9 @@ impl Files {
         }
         match message {
             Message::Volumes(paths) => {
-                let removed = self
-                    .volumes
-                    .iter()
-                    .any(|path| self.directory().starts_with(path) && !paths.contains(path));
+                let removed = volumes::active(&self.volumes, self.directory())
+                    .is_some_and(|path| !paths.contains(path));
                 self.volumes = paths;
-                self.sidebar_scroll = 0;
                 if removed {
                     self.input = None;
                     self.preview = None;

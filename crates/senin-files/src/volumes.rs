@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io,
     os::unix::ffi::OsStringExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::Sender,
 };
 
@@ -36,17 +36,76 @@ pub fn watch(updates: Sender<Message>) -> io::Result<()> {
 fn parse(data: &[u8]) -> Vec<PathBuf> {
     let mut paths: Vec<_> = data
         .split(|&b| b == b'\n')
-        .filter_map(|line| line.split(|&b| b == b' ').nth(4))
-        .filter(|field| {
-            [b"/media/".as_slice(), b"/run/media/", b"/mnt/"]
-                .iter()
-                .any(|prefix| field.starts_with(prefix))
-        })
-        .map(unescape)
+        .filter_map(mounted_storage)
         .collect();
     paths.sort();
     paths.dedup();
     paths
+}
+
+fn mounted_storage(line: &[u8]) -> Option<PathBuf> {
+    let mut fields = line.split(|&b| b == b' ');
+    let root = fields.nth(3)?;
+    let path = unescape(fields.next()?);
+    fields.find(|field| *field == b"-")?;
+    let filesystem = fields.next()?;
+    let source = fields.next()?;
+
+    // Keep bind mounts and userspace filesystems in the usual media directories.
+    if ["/media", "/run/media", "/mnt"]
+        .iter()
+        .any(|base| path.starts_with(base))
+    {
+        return Some(path);
+    }
+    // A data partition or network share can also be mounted at a custom path.
+    // Avoid system partitions, individual bind-mounted files and snap images.
+    if !path.is_absolute()
+        || path == Path::new("/")
+        || [
+            "/boot",
+            "/efi",
+            "/dev",
+            "/proc",
+            "/sys",
+            "/snap",
+            "/usr",
+            "/etc",
+            "/var/lib",
+            "/run/credentials",
+        ]
+        .iter()
+        .any(|base| path.starts_with(base))
+        || matches!(
+            path.to_str(),
+            Some("/home" | "/var" | "/tmp" | "/run" | "/opt" | "/root")
+        )
+    {
+        return None;
+    }
+    let disk = source.starts_with(b"/dev/") && (root == b"/" || filesystem == b"btrfs");
+    let share = matches!(
+        filesystem,
+        b"nfs"
+            | b"nfs4"
+            | b"cifs"
+            | b"smb3"
+            | b"fuse.sshfs"
+            | b"fuse.rclone"
+            | b"fuse.davfs"
+            | b"9p"
+            | b"virtiofs"
+            | b"vboxsf"
+            | b"zfs"
+    );
+    (disk || share).then_some(path)
+}
+
+pub fn active<'a>(paths: &'a [PathBuf], directory: &Path) -> Option<&'a PathBuf> {
+    paths
+        .iter()
+        .filter(|path| directory.starts_with(path))
+        .max_by_key(|path| path.as_os_str().len())
 }
 
 // Linux escapes whitespace and backslashes in mountinfo. Keep non-UTF8 paths
@@ -76,7 +135,7 @@ mod tests {
                      3 1 8:2 / /run/media/senin/Backup rw - vfat /dev/sdb rw\n\
                      4 1 8:3 / /mnt/Data rw - ext4 /dev/sdc rw\n\
                      5 1 8:4 / /mnt/Data rw - ext4 /dev/sdd rw\n\
-                     6 1 8:5 / /mnt-other rw - ext4 /dev/sde rw\n";
+                     6 1 0:5 / /mnt-other rw - tmpfs tmpfs rw\n";
         assert_eq!(
             parse(data),
             [
@@ -91,5 +150,27 @@ mod tests {
                 .as_encoded_bytes(),
             b"/mnt/a\\040\xff"
         );
+    }
+
+    #[test]
+    fn discover_custom_mounts_and_ignore_system_filesystems() {
+        let data = b"1 0 8:1 / /boot/efi rw - vfat /dev/sda1 rw\n\
+                     2 0 8:2 / /data rw shared:3 - ext4 /dev/mapper/store rw\n\
+                     3 0 0:3 / /home/me/Team\\040Share rw - cifs //server/share rw\n\
+                     4 0 0:4 / /run/user/1000/doc rw - fuse.portal portal rw\n\
+                     5 0 0:5 / /mnt rw - fuse.sshfs me@host:/ rw\n\
+                     6 0 0:6 /@archive /data/archive rw - btrfs /dev/sdb rw\n\
+                     7 0 8:1 /file /home/me/file rw - ext4 /dev/sda1 rw\n\
+                     8 0 0:0 / /media/broken rw\n";
+        let paths = parse(data);
+        assert_eq!(
+            paths,
+            ["/data", "/data/archive", "/home/me/Team Share", "/mnt"].map(PathBuf::from)
+        );
+        assert_eq!(
+            active(&paths, Path::new("/data/archive/2026")),
+            Some(&paths[1])
+        );
+        assert_eq!(active(&paths, Path::new("/database")), None);
     }
 }
