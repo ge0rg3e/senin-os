@@ -29,10 +29,10 @@ fn example() -> App {
 #[test]
 fn enter_only_opens_an_active_search_result() {
     let mut app = example();
-    app.key(Key::Named(K::Enter), false);
+    app.key(Key::Named(K::Enter), Default::default(), &mut Vec::new());
     assert_eq!(app.detail, None);
-    app.key(Key::Text('v'), false);
-    app.key(Key::Named(K::Enter), false);
+    app.key(Key::Text('v'), Default::default(), &mut Vec::new());
+    app.key(Key::Named(K::Enter), Default::default(), &mut Vec::new());
     assert_eq!(app.detail, Some(2));
 }
 
@@ -41,7 +41,7 @@ fn filter_before_upgrading_and_never_assume_success() {
     let mut app = example();
     app.activate(Hit::Page(2));
     for ch in "Mouse".chars() {
-        app.key(Key::Text(ch), false);
+        app.key(Key::Text(ch), Default::default(), &mut Vec::new());
     }
     app.activate(Hit::All);
     assert_eq!(app.confirm, Some(Task::Upgrade(vec!["mousepad".into()])));
@@ -57,7 +57,7 @@ fn filter_before_upgrading_and_never_assume_success() {
 #[test]
 fn refresh_is_immediate_and_single_flight() {
     let mut app = example();
-    app.key(Key::Named(K::F5), false);
+    app.key(Key::Named(K::F5), Default::default(), &mut Vec::new());
     assert!(app.confirm.is_none() && app.busy && app.refreshing);
     assert_eq!(app.request.take(), Some(Task::Refresh));
     app.activate(Hit::Refresh);
@@ -94,12 +94,12 @@ fn gallery_wraps_and_back_restores_list() {
     ];
     app.scroll = 60;
     app.activate(Hit::Open(0));
-    app.key(Key::Named(K::Left), false);
+    app.key(Key::Named(K::Left), Default::default(), &mut Vec::new());
     assert_eq!(app.shot, 1);
     app.activate(Hit::Zoom);
-    app.key(Key::Named(K::Right), false);
+    app.key(Key::Named(K::Right), Default::default(), &mut Vec::new());
     assert_eq!(app.shot, 0);
-    app.key(Key::Named(K::Escape), false);
+    app.key(Key::Named(K::Escape), Default::default(), &mut Vec::new());
     assert!(!app.zoom);
     app.activate(Hit::Back);
     assert_eq!(app.scroll, 60);

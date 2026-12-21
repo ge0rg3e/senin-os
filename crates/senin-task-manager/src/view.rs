@@ -584,21 +584,13 @@ fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         if app.searching { 180 } else { 48 },
     );
     c.icon(30., 66., 16., "search", MUTED);
-    let placeholder = app.query.is_empty() && !app.searching;
-    let text = if placeholder {
-        "Search by name or PID".into()
-    } else if app.searching {
-        format!("{}│", app.query)
-    } else {
-        app.query.clone()
-    };
-    label(
+    app.query_input.paint(
         c,
-        A::new(45., input.y, input.w - 61., input.h),
-        &text,
+        A::new(45., input.y, input.w - 68., input.h),
+        &app.query,
+        "Search by name or PID",
         13.,
-        if placeholder { MUTED } else { TEXT },
-        false,
+        app.searching,
     );
     app.hits.push((input, Hit::Search));
     if !app.query.is_empty() {

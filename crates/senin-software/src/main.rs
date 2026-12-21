@@ -39,6 +39,7 @@ struct App {
     hover: Option<Hit>,
     page: usize,
     query: String,
+    query_input: senin_ui::TextInput,
     search: bool,
     scroll: i32,
     limit: i32,
@@ -60,6 +61,7 @@ impl App {
     fn new() -> Self {
         Self {
             busy: true,
+            query_input: senin_ui::TextInput::bytes(100),
             ..Self::default()
         }
     }
@@ -112,11 +114,13 @@ impl App {
             Hit::Page(n) => {
                 self.reset();
                 self.page = n;
+                self.query_input.reset();
                 self.query.clear()
             }
             Hit::Search => {}
             Hit::Clear => {
                 self.reset();
+                self.query_input.reset();
                 self.query.clear()
             }
             Hit::Open(i) => {
@@ -190,7 +194,8 @@ impl App {
         }
         self.hover = None;
     }
-    fn key(&mut self, key: Key, ctrl: bool) {
+    fn key(&mut self, key: Key, mods: senin_display::Modifiers, stream: &mut impl io::Write) {
+        let ctrl = mods.ctrl;
         if self.confirm.is_some() {
             match key {
                 Key::Named(K::Escape) => self.confirm = None,
@@ -210,24 +215,36 @@ impl App {
                 Key::Named(K::Left) => self.step(-1),
                 Key::Named(K::Right) => self.step(1),
                 Key::Named(K::Enter) if !self.photos.is_empty() => self.zoom = !self.zoom,
-                Key::Text('f') if ctrl && !self.zoom => self.search = true,
+                Key::Text('f' | 'F') if ctrl && !self.zoom => {
+                    self.search = true;
+                    self.query_input.select_all()
+                }
                 _ => {}
             }
             return;
         }
         match key {
-            Key::Text('f') if ctrl => self.search = true,
-            Key::Text(ch) if !ctrl && !ch.is_control() && self.query.len() < 100 => {
-                self.reset();
+            Key::Text('f' | 'F') if ctrl => {
                 self.search = true;
-                self.query.push(ch)
+                self.query_input.select_all()
             }
-            Key::Named(K::Backspace) => {
-                self.reset();
-                self.query.pop();
+            Key::Text(_) if !ctrl && !mods.alt && !mods.logo => {
+                self.search = true;
+                if self.query_input.key(&mut self.query, key, mods, stream) {
+                    self.reset();
+                }
+            }
+            Key::Text(_)
+            | Key::Named(K::Backspace | K::Delete | K::Home | K::End | K::Left | K::Right)
+                if self.search =>
+            {
+                if self.query_input.key(&mut self.query, key, mods, stream) {
+                    self.reset();
+                }
             }
             Key::Named(K::Escape) => {
                 self.search = false;
+                self.query_input.reset();
                 self.query.clear();
                 self.scroll = 0
             }
@@ -251,6 +268,22 @@ impl App {
                 .map(|(_, h)| *h),
             _ => None,
         };
+        if self.confirm.is_none() && !self.zoom {
+            if self.query_input.pointer(&event, hit == Some(Hit::Search)) {
+                self.search = true;
+                self.pressed = None;
+                return Ok(true);
+            }
+            match &event {
+                Event::ClipboardText(value) if self.search => {
+                    if self.query_input.paste(&mut self.query, value) {
+                        self.reset();
+                    }
+                    return Ok(true);
+                }
+                _ => {}
+            }
+        }
         if let Some(cfg) = self.config.filter(|_| !self.zoom && self.confirm.is_none()) {
             let w = cfg.width as f32;
             let drag = Area::new(
@@ -287,7 +320,7 @@ impl App {
                     self.activate(h)
                 }
             }
-            Event::Key { key, modifiers } => self.key(key, modifiers.ctrl),
+            Event::Key { key, modifiers } => self.key(key, modifiers, stream),
             Event::Scroll { lines } if self.confirm.is_none() => {
                 if self.zoom {
                     self.step(-lines.signum())

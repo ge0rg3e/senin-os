@@ -133,25 +133,18 @@ fn sidebar(c: &mut Canvas, app: &mut App, side: f32, h: f32) {
     );
     if !compact {
         let empty = app.query.is_empty();
-        let value = if app.search {
-            format!("{}|", app.query)
-        } else if empty {
-            "Search apps".into()
-        } else {
-            app.query.clone()
-        };
-        c.text(
+        app.query_input.paint(
+            c,
             A::new(
                 field.x + 35.,
                 field.y,
-                field.w - if empty { 42. } else { 63. },
+                field.w - if empty { 42. } else { 65. },
                 field.h,
             ),
-            &value,
+            &app.query,
+            "Search apps",
             12.5,
-            if empty && !app.search { MUTED } else { TEXT },
-            false,
-            false,
+            app.search,
         );
         if !empty {
             let a = A::new(field.x + field.w - 28., field.y, 26., field.h);
@@ -596,14 +589,7 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
     c.fill(A::new(0., 0., w, HEADER_HEIGHT), 0., BG);
     sidebar(&mut c, app, side, h);
     let (name, left) = if side <= 100. && app.search {
-        (
-            if app.query.is_empty() {
-                "Search apps"
-            } else {
-                app.query.as_str()
-            },
-            x,
-        )
+        ("", x)
     } else if let Some(i) = app.detail {
         let a = A::new(x - 5., 7., 30., 30.);
         app.hits.push((a, Hit::Back));
@@ -622,14 +608,14 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
         34.
     };
     let status = A::new(w - WINDOW_GUTTER - 4. - width, 5., width, 34.);
-    c.text(
-        A::new(left, 0., status.x - left - 6., HEADER_HEIGHT),
-        name,
-        16.,
-        TEXT,
-        true,
-        false,
-    );
+    let heading = A::new(left, 0., status.x - left - 6., HEADER_HEIGHT);
+    if side <= 100. && app.search {
+        app.hits.push((heading, Hit::Search));
+        app.query_input
+            .paint(&mut c, heading, &app.query, "Search apps", 14., true);
+    } else {
+        c.text(heading, name, 16., TEXT, true, false);
+    }
     if !app.busy {
         app.hits.push((status, Hit::Refresh));
         if app.hover == Some(Hit::Refresh) {

@@ -753,26 +753,18 @@ fn sidebar(
     }
     symbols::search(canvas, search.x + 17.0, search.y + 15.0, palette.muted);
     let populated = !app.query.is_empty();
-    canvas.text(
+    app.query_input.paint(
+        canvas,
         Area::new(
-            search.x + 32.0,
+            search.x + 32.,
             search.y,
-            search.w - if populated { 57.0 } else { 38.0 },
+            search.w - if populated { 57. } else { 38. },
             search.h,
         ),
-        if populated {
-            &app.query
-        } else {
-            "Search settings"
-        },
-        12.0,
-        if populated {
-            palette.text
-        } else {
-            palette.muted
-        },
-        false,
-        false,
+        &app.query,
+        "Search settings",
+        12.,
+        app.focus == Some(Target::Search),
     );
     if populated {
         let x = layout.clear.x + layout.clear.w * 0.5;

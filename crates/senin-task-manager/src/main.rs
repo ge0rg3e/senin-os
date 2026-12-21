@@ -51,6 +51,7 @@ struct App {
     selected: Option<Id>,
     searching: bool,
     query: String,
+    query_input: senin_ui::TextInput,
     scroll: usize,
     core_scroll: usize,
     rows: usize,
@@ -82,6 +83,7 @@ impl Default for App {
             selected: None,
             searching: false,
             query: String::new(),
+            query_input: senin_ui::TextInput::bytes(160),
             scroll: 0,
             core_scroll: 0,
             rows: 1,
@@ -226,6 +228,7 @@ impl App {
                 self.notice.clear();
             }
             Hit::Clear => {
+                self.query_input.reset();
                 self.query.clear();
                 self.filter()
             }
@@ -258,7 +261,8 @@ impl App {
             _ => {}
         }
     }
-    fn key(&mut self, key: Key, ctrl: bool) {
+    fn key(&mut self, key: Key, mods: senin_display::Modifiers, stream: &mut impl io::Write) {
+        let ctrl = mods.ctrl;
         if self.confirm.is_some() {
             match key {
                 Key::Named(K::Escape) => self.activate(Hit::Cancel),
@@ -278,6 +282,7 @@ impl App {
         if ctrl && matches!(key, Key::Text('f' | 'F')) {
             self.processes = true;
             self.searching = true;
+            self.query_input.select_all();
             return;
         }
         if key == Key::Named(K::F5) {
@@ -287,18 +292,24 @@ impl App {
         if self.processes {
             match key {
                 Key::Named(K::Escape) => {
+                    self.query_input.reset();
                     self.query.clear();
                     self.searching = false;
                     self.filter()
                 }
-                Key::Named(K::Backspace) if self.searching => {
-                    self.query.pop();
-                    self.filter()
-                }
-                Key::Text(ch) if !ctrl && !ch.is_control() && self.query.len() < 160 => {
+                Key::Text(_) if !ctrl && !mods.alt && !mods.logo => {
                     self.searching = true;
-                    self.query.push(ch);
-                    self.filter()
+                    if self.query_input.key(&mut self.query, key, mods, stream) {
+                        self.filter();
+                    }
+                }
+                Key::Text(_)
+                | Key::Named(K::Backspace | K::Delete | K::Home | K::End | K::Left | K::Right)
+                    if self.searching =>
+                {
+                    if self.query_input.key(&mut self.query, key, mods, stream) {
+                        self.filter();
+                    }
                 }
                 Key::Named(K::Delete) if !self.searching => self.activate(Hit::End),
                 Key::Named(K::Down | K::Up | K::Enter) if !self.order.is_empty() => {
@@ -353,6 +364,22 @@ impl App {
             self.pointer = (x as f32, y as f32)
         }
         let hit = self.hit();
+        if self.confirm.is_none() && !self.popup && self.processes {
+            if self.query_input.pointer(&event, hit == Some(Hit::Search)) {
+                self.searching = true;
+                self.pressed = None;
+                return Ok(true);
+            }
+            match &event {
+                Event::ClipboardText(value) if self.searching => {
+                    if self.query_input.paste(&mut self.query, value) {
+                        self.filter();
+                    }
+                    return Ok(true);
+                }
+                _ => {}
+            }
+        }
         if let Some(cfg) = self.config.filter(|_| self.confirm.is_none()) {
             let w = cfg.width as f32;
             let drag = if hit.is_none() {
@@ -386,7 +413,7 @@ impl App {
                     self.activate(action)
                 }
             }
-            Event::Key { key, modifiers } => self.key(key, modifiers.ctrl),
+            Event::Key { key, modifiers } => self.key(key, modifiers, stream),
             Event::Scroll { lines } if self.confirm.is_none() => {
                 if self.processes {
                     self.scroll = self
@@ -525,9 +552,9 @@ mod tests {
         for w in [700., 1024.] {
             assert_eq!(app.process_columns(w), &[0, 1, 2, 3, 6]);
         }
-        app.key(Key::Named(K::Down), false);
+        app.key(Key::Named(K::Down), Default::default(), &mut Vec::new());
         assert_eq!(app.device, 2);
-        app.key(Key::Named(K::Up), false);
+        app.key(Key::Named(K::Up), Default::default(), &mut Vec::new());
         assert_eq!(app.device, 0);
     }
 
@@ -537,7 +564,7 @@ mod tests {
         let mut idle = Snapshot::default();
         idle.resources[1].usage = Some(0.);
         app.sample(idle, vec![]);
-        app.key(Key::Named(K::Down), false);
+        app.key(Key::Named(K::Down), Default::default(), &mut Vec::new());
         assert_eq!(app.device, 1);
         assert_eq!(app.process_columns(1024.), &[0, 1, 2, 3, 4, 5, 6]);
         app.activate(Hit::Column(5));

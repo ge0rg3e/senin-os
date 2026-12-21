@@ -72,7 +72,7 @@ struct App {
     account: Account,
     page: Page,
     query: String,
-    replace_query: bool,
+    query_input: senin_ui::TextInput,
     scroll: usize,
     pane_scroll: usize,
     focus: Option<Target>,
@@ -211,7 +211,7 @@ impl App {
             updates: Updates::default(),
             page: Page::Appearance,
             query: String::new(),
-            replace_query: false,
+            query_input: senin_ui::TextInput::chars(80),
             scroll: 0,
             pane_scroll: 0,
             focus: None,
@@ -262,7 +262,7 @@ impl App {
             self.query.clear();
             self.scroll = 0;
         }
-        self.replace_query = false;
+        self.query_input.reset();
         self.focus = Some(Target::Page(page));
         if let Some(config) = self.config {
             self.reveal_focused(&Layout::new(self, config));
@@ -313,6 +313,7 @@ impl App {
             }
             Target::Search => self.focus = Some(target),
             Target::Clear => {
+                self.query_input.reset();
                 self.query.clear();
                 self.scroll = 0;
                 self.focus = Some(Target::Search);
@@ -388,7 +389,7 @@ impl App {
         }
         if modifiers.ctrl && matches!(key, Key::Text('f' | 'F')) {
             self.focus = Some(Target::Search);
-            self.replace_query = true;
+            self.query_input.select_all();
             return Ok(true);
         }
         if key == Key::Named(NamedKey::Escape) {
@@ -401,7 +402,7 @@ impl App {
                 return Ok(true);
             }
             self.query.clear();
-            self.replace_query = false;
+            self.query_input.reset();
             self.focus = None;
             self.scroll = 0;
             return Ok(true);
@@ -427,27 +428,7 @@ impl App {
             return Ok(true);
         }
         if self.focus == Some(Target::Search) {
-            if modifiers.ctrl && matches!(key, Key::Text('a' | 'A')) {
-                self.replace_query = true;
-                return Ok(true);
-            }
-            if modifiers.ctrl || modifiers.alt || modifiers.logo {
-                return Ok(false);
-            }
             match key {
-                Key::Text(ch) if self.query.chars().count() < 80 || self.replace_query => {
-                    if std::mem::take(&mut self.replace_query) {
-                        self.query.clear();
-                    }
-                    self.query.push(ch);
-                }
-                Key::Named(NamedKey::Backspace) => {
-                    if std::mem::take(&mut self.replace_query) {
-                        self.query.clear();
-                    } else {
-                        self.query.pop();
-                    }
-                }
                 Key::Named(NamedKey::Enter) => {
                     if let Some(&page) = pages.first() {
                         self.change = Change::Instant;
@@ -459,7 +440,10 @@ impl App {
                     self.reveal_focused(layout);
                     return Ok(true);
                 }
-                _ => return Ok(false),
+                _ => {
+                    self.query_input
+                        .key(&mut self.query, key, modifiers, stream);
+                }
             }
             return Ok(true);
         }
@@ -604,6 +588,14 @@ impl App {
             return Ok(true);
         }
         let hover_changed = old_hover != layout.hover(self, self.pointer);
+        if self
+            .query_input
+            .pointer(&event, layout.hit(self.pointer) == Some(Target::Search))
+        {
+            self.focus = Some(Target::Search);
+            self.pressed = None;
+            return Ok(true);
+        }
         let window_input = self
             .chrome
             .input(stream, &event, layout.titlebar(), layout.width)?;
@@ -611,7 +603,7 @@ impl App {
             if !focused {
                 self.pressed = None;
                 self.pointer = (-1.0, -1.0);
-                self.replace_query = false;
+                self.query_input.reset();
             }
             return Ok(true);
         }
@@ -627,7 +619,7 @@ impl App {
                 let target = layout.hit(self.pointer);
                 if pressed {
                     self.focus = None;
-                    self.replace_query = false;
+                    self.query_input.reset();
                     self.pressed = target;
                 } else if let Some(target) =
                     self.pressed.take().filter(|item| Some(*item) == target)
@@ -635,6 +627,9 @@ impl App {
                     self.activate(stream, target, true)?;
                 }
                 Ok(true)
+            }
+            Event::ClipboardText(text) if self.focus == Some(Target::Search) => {
+                Ok(self.query_input.paste(&mut self.query, &text))
             }
             Event::Key { key, modifiers } => self.keyboard(stream, &layout, key, modifiers),
             Event::Scroll { lines } if self.pointer.0 < layout.side => {
