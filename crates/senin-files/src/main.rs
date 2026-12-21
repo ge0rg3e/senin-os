@@ -118,7 +118,6 @@ enum Input {
         source: Option<PathBuf>,
         folder: bool,
         value: String,
-        replace: bool,
     },
 }
 
@@ -155,6 +154,7 @@ struct Files {
     pointer: (f32, f32),
     targets: Vec<(Area, Action)>,
     input: Option<Input>,
+    field: senin_ui::TextInput,
     status: Option<String>,
     request_id: u64,
     requests: Sender<Request>,
@@ -251,6 +251,7 @@ impl Files {
             pointer: (-1.0, -1.0),
             targets: Vec::new(),
             input: None,
+            field: senin_ui::TextInput::bytes(1024),
             status: None,
             request_id: 0,
             requests,
@@ -346,7 +347,7 @@ impl Files {
                 if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
                     self.picker.name = name.to_string_lossy().into_owned();
                     self.picker.editing = true;
-                    self.picker.replace = true;
+                    self.picker.field.select_all();
                     self.picker.overwrite = None;
                     self.selected = None;
                     self.show(parent.to_path_buf());
@@ -377,7 +378,7 @@ impl Files {
             Action::Choose => self.choose(),
             Action::EditSaveName => {
                 self.picker.editing = true;
-                self.picker.replace = true;
+                self.picker.field.select_all();
                 self.input = None;
             }
             Action::Filter => {
@@ -414,6 +415,7 @@ impl Files {
                 }
             }
             Action::Search => {
+                self.field.reset();
                 self.input = Some(Input::Search(String::new()));
             }
             Action::Open(path) => self.show(path),
@@ -464,6 +466,8 @@ impl Files {
                 }
             }
             Action::Location => {
+                self.field.reset();
+                self.field.select_all();
                 self.input = Some(Input::Path(self.directory().to_string_lossy().into()))
             }
 
@@ -598,18 +602,6 @@ impl Files {
             }
         }
         if let Some(mut input) = self.input.take() {
-            if matches!(
-                (&input, key, mods.ctrl, mods.alt, mods.logo),
-                (Input::Name { .. }, Key::Text('c' | 'C'), true, false, false)
-            ) {
-                if let Input::Name { value, .. } = &input {
-                    if let Err(error) = senin_display::copy_text(stream, value) {
-                        self.status = Some(format!("Could not copy name: {error}"));
-                    }
-                }
-                self.input = Some(input);
-                return;
-            }
             match key {
                 Key::Named(NamedKey::Escape) => self.status = None,
                 Key::Named(NamedKey::Enter) => {
@@ -617,37 +609,14 @@ impl Files {
                     self.submit_input();
                 }
                 _ => {
-                    if let Input::Name { value, replace, .. } = &mut input {
-                        if *replace
-                            && !mods.ctrl
-                            && !mods.alt
-                            && !mods.logo
-                            && matches!(key, Key::Text(_) | Key::Named(NamedKey::Backspace))
-                        {
-                            value.clear();
-                            *replace = false;
-                        }
-                    }
-                    let value = input.value();
-                    match key {
-                        Key::Named(NamedKey::Backspace) => {
-                            value.pop();
-                        }
-                        Key::Text('a' | 'A') if mods.ctrl => value.clear(),
-                        Key::Text(ch)
-                            if !mods.ctrl && !mods.alt && !mods.logo && value.len() < 1024 =>
-                        {
-                            value.push(ch)
-                        }
-                        _ => {}
-                    }
+                    self.field.key(input.value(), key, mods, stream);
                     self.input = Some(input);
                 }
             }
             return;
         }
 
-        if self.picker.active() && self.picker_key(key, mods) {
+        if self.picker.active() && self.picker_key(key, mods, stream) {
             return;
         }
         if self.picker.active() && matches!(key, Key::Named(NamedKey::Escape)) {
@@ -719,9 +688,13 @@ impl Files {
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        self.field.reset();
+        if source.is_some() {
+            self.field.select_all();
+        }
         self.input = Some(Input::Name {
             parent,
-            replace: source.is_some(),
+
             source,
             folder,
             value,
@@ -1123,21 +1096,13 @@ impl Files {
             let field = Area::new(x + 20.0, y + 56.0, 320.0, 38.0);
             view.canvas.fill(field, 9.0, TEAL);
             view.canvas.fill(field.inset(1.0), 8.0, BG);
-            view.canvas.text(
-                Area::new(x + 32.0, y + 56.0, 298.0, 38.0),
-                if name.is_empty() {
-                    if *folder {
-                        "Folder name"
-                    } else {
-                        "File name"
-                    }
-                } else {
-                    name
-                },
-                14.0,
-                if name.is_empty() { MUTED } else { TEXT },
-                false,
-                false,
+            self.field.paint(
+                &mut view.canvas,
+                Area::new(x + 32., y + 56., 298., 38.),
+                name,
+                if *folder { "Folder name" } else { "File name" },
+                14.,
+                true,
             );
             if let Some(error) = &self.status {
                 view.canvas.text(
@@ -1339,7 +1304,7 @@ impl Files {
             }
             let value = match (&action, &self.input) {
                 (Action::Search, Some(Input::Search(s)))
-                | (Action::Location, Some(Input::Path(s))) => Some(format!("{s}|")),
+                | (Action::Location, Some(Input::Path(s))) => Some(s),
                 _ => None,
             };
             c.fill(a, 10., WELL);
@@ -1362,14 +1327,12 @@ impl Files {
                 title.to_string()
             };
             if a.w > 50. {
-                c.text(
-                    Area::new(a.x + 35., a.y, a.w - 42., a.h),
-                    value.as_ref().unwrap_or(&label),
-                    12.5,
-                    TEXT,
-                    false,
-                    false,
-                );
+                let area = Area::new(a.x + 35., a.y, a.w - 42., a.h);
+                if let Some(value) = value {
+                    self.field.paint(c, area, value, &label, 12.5, true);
+                } else {
+                    c.text(area, &label, 12.5, TEXT, false, false);
+                }
             }
             view.targets.push((a, action));
         }
@@ -1566,6 +1529,57 @@ impl Files {
 
     fn update(&mut self, message: Message, stream: &mut UnixStream) -> io::Result<bool> {
         if let Message::Display(Ok(event)) = &message {
+            if let Some(dialog) = &mut self.mount_dialog {
+                if dialog.pointer(event) {
+                    return Ok(true);
+                }
+            } else if self.properties.is_none() && self.menu.is_none() {
+                let target = match event {
+                    Event::Button {
+                        x,
+                        y,
+                        pressed: true,
+                    } => self.target_at((*x as f32, *y as f32)),
+                    _ => None,
+                };
+                if let Some(input) = &mut self.input {
+                    if !(self.busy && matches!(input, Input::Name { .. })) {
+                        let hit = matches!(
+                            (&input, &target),
+                            (Input::Search(_), Some(Action::Search))
+                                | (Input::Path(_), Some(Action::Location))
+                        );
+                        if self.field.pointer(event, hit)
+                            || (matches!(input, Input::Name { .. })
+                                && self.field.pointer_inside(event))
+                        {
+                            return Ok(true);
+                        }
+                        if let Event::ClipboardText(value) = event {
+                            return Ok(self.field.paste(input.value(), value));
+                        }
+                    }
+                } else if self.picker.mode == Mode::Save {
+                    if self
+                        .picker
+                        .field
+                        .pointer(event, matches!(target, Some(Action::EditSaveName)))
+                    {
+                        self.picker.editing = true;
+                        return Ok(true);
+                    }
+                    if let Event::ClipboardText(value) = event {
+                        if self.picker.editing
+                            && !value.contains('/')
+                            && self.picker.field.paste(&mut self.picker.name, value)
+                        {
+                            self.picker.overwrite = None;
+                            self.status = None;
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
             let width = self.config.map_or(900.0, |c| c.width as f32);
             let hit = matches!(event,Event::Button{x,y,..}if self.target_at((*x as f32,*y as f32)).is_some());
             let title = Area::new(
@@ -1693,7 +1707,7 @@ impl Files {
                         }
                         if self.picker.mode == Mode::Save && !self.picker.editing {
                             self.picker.editing = true;
-                            self.picker.replace = true;
+                            self.picker.field.select_all();
                         }
                         self.directory_watch = Some(watch);
                         self.entries = entries;

@@ -26,7 +26,7 @@ pub(super) struct Picker {
     patterns: Vec<String>,
     pub name: String,
     pub editing: bool,
-    pub replace: bool,
+    pub field: senin_ui::TextInput,
     pub overwrite: Option<PathBuf>,
     batch: Option<usize>,
 }
@@ -64,7 +64,8 @@ impl Picker {
                     .to_string_lossy()
                     .into_owned();
                 p.editing = true;
-                p.replace = true;
+                p.field = senin_ui::TextInput::bytes(255);
+                p.field.select_all();
                 Mode::Save
             }
             _ => Mode::Browse,
@@ -172,6 +173,7 @@ impl Files {
             }
         } else if self.picker.mode == Mode::Save && !e.folder {
             self.picker.name = e.name.clone();
+            self.picker.field.select_all();
             if double {
                 self.choose();
             }
@@ -246,7 +248,12 @@ impl Files {
         }
     }
 
-    pub(super) fn picker_key(&mut self, key: Key, mods: Modifiers) -> bool {
+    pub(super) fn picker_key(
+        &mut self,
+        key: Key,
+        mods: Modifiers,
+        stream: &mut UnixStream,
+    ) -> bool {
         if matches!(key, Key::Named(NamedKey::Enter)) {
             if self.picker.mode == Mode::Folder
                 && self.selected.is_some()
@@ -275,32 +282,29 @@ impl Files {
         if !self.picker.editing {
             return false;
         }
-        match key {
-            Key::Text('a' | 'A') if mods.ctrl => self.picker.replace = true,
-            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
-                if self.picker.replace {
-                    self.picker.name.clear();
-                } else {
-                    self.picker.name.pop();
-                }
-                self.picker.replace = false;
-            }
-            Key::Text(ch)
-                if !mods.ctrl && !mods.alt && !mods.logo && !ch.is_control() && ch != '/' =>
-            {
-                if self.picker.replace {
-                    self.picker.name.clear();
-                    self.picker.replace = false;
-                }
-                if self.picker.name.len() + ch.len_utf8() <= 255 {
-                    self.picker.name.push(ch);
-                }
-            }
-            Key::Named(NamedKey::End | NamedKey::Right) => self.picker.replace = false,
-            _ => return false,
+        if !matches!(
+            key,
+            Key::Text(_)
+                | Key::Named(
+                    NamedKey::Left
+                        | NamedKey::Right
+                        | NamedKey::Home
+                        | NamedKey::End
+                        | NamedKey::Backspace
+                        | NamedKey::Delete
+                )
+        ) {
+            return false;
         }
-        self.picker.overwrite = None;
-        self.status = None;
+        if key != Key::Text('/')
+            && self
+                .picker
+                .field
+                .key(&mut self.picker.name, key, mods, stream)
+        {
+            self.picker.overwrite = None;
+            self.status = None;
+        }
         true
     }
 
@@ -355,16 +359,14 @@ impl Files {
                 left += 110.;
             }
             let area = Area::new(left, y, (w - left - 196.).max(1.), 30.);
-            view.canvas
-                .fill(area, 8., if p.editing && p.replace { SELECT } else { WELL });
-            let caret = if p.editing && !p.replace { "|" } else { "" };
-            view.canvas.text(
+            view.canvas.fill(area, 8., WELL);
+            p.field.paint(
+                &mut view.canvas,
                 area.inset(6.),
-                &format!("{}{caret}", p.name),
+                &p.name,
+                "File name",
                 13.,
-                TEXT,
-                false,
-                false,
+                p.editing && self.input.is_none(),
             );
             view.targets.push((area, Action::EditSaveName));
         } else {

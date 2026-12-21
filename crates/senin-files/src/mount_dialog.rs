@@ -9,6 +9,7 @@ use std::sync::mpsc::Sender;
 pub(super) struct MountDialog {
     prompt: Prompt,
     value: Password,
+    field: senin_ui::TextInput,
     reply: Option<Sender<Password>>,
 }
 
@@ -16,6 +17,7 @@ impl MountDialog {
     pub fn new(prompt: Prompt, reply: Sender<Password>) -> Self {
         Self {
             prompt,
+            field: senin_ui::TextInput::password(512),
             value: Password::new(String::with_capacity(512)),
             reply: Some(reply),
         }
@@ -26,21 +28,15 @@ impl MountDialog {
         match key {
             Key::Named(NamedKey::Escape) => return Some(Action::CancelMount),
             Key::Named(NamedKey::Enter) => return Some(Action::ConfirmMount),
-            Key::Named(NamedKey::Backspace) => {
-                self.value.pop();
+            _ => {
+                self.field.edit(&mut self.value, key, mods);
             }
-            Key::Text(ch)
-                if !mods.ctrl
-                    && !mods.alt
-                    && !mods.logo
-                    && !ch.is_control()
-                    && self.value.len() + ch.len_utf8() <= self.value.capacity() =>
-            {
-                self.value.push(ch)
-            }
-            _ => {}
         }
         None
+    }
+
+    pub fn pointer(&mut self, event: &senin_display::Event) -> bool {
+        self.reply.is_some() && self.field.pointer_inside(event)
     }
 
     pub fn submit(&mut self) {
@@ -95,15 +91,14 @@ impl MountDialog {
         let field = Area::new(x + 20., y + 73., w - 40., 40.);
         c.fill(field, 9., if waiting { TEAL } else { HOVER });
         c.fill(field.inset(1.5), 8., WELL);
-        let dots = "•".repeat(self.value.chars().count());
         if waiting {
-            c.text(
+            self.field.paint(
+                c,
                 Area::new(field.x + 12., field.y, field.w - 24., field.h),
-                if dots.is_empty() { "Password" } else { &dots },
+                &self.value,
+                "Password",
                 14.,
-                if dots.is_empty() { MUTED } else { TEXT },
-                false,
-                false,
+                true,
             );
         }
         view.button(
@@ -117,8 +112,8 @@ impl MountDialog {
             Area::new(x + w - 115., y + 133., 95., 35.),
             "Mount",
             Action::ConfirmMount,
-            !dots.is_empty(),
-            !dots.is_empty(),
+            !self.value.is_empty(),
+            !self.value.is_empty(),
         );
     }
 }

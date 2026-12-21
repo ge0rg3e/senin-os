@@ -268,6 +268,12 @@ impl TextInput {
         y >= g.top && y < g.bottom && x <= g.right && g.stops.get(g.first).is_some_and(|p| x >= p.0)
     }
 
+    /// Handle a field that uses its painted text area as the click target.
+    pub fn pointer_inside(&mut self, event: &Event) -> bool {
+        let hit = matches!(*event, Event::Button {x,y,..} if self.contains(x as f32,y as f32));
+        self.pointer(event, hit)
+    }
+
     /// Pass the field's outer hit target to include padding and search icons.
     pub fn pointer(&mut self, event: &Event, hit: bool) -> bool {
         match *event {
