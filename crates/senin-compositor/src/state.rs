@@ -1570,6 +1570,41 @@ impl Desktop {
         true
     }
 
+    fn drop_desktop_to_external(&mut self, point: Point) -> bool {
+        if self.hit(point).is_some()
+            || !self
+                .external_windows
+                .iter()
+                .any(|bounds| bounds.contains(point))
+        {
+            return false;
+        }
+        let Some(shell) = &mut self.shell else {
+            return false;
+        };
+        let paths: Vec<_> = shell
+            .desktop_files
+            .selection()
+            .iter()
+            .map(|path| path.as_os_str().as_bytes().to_vec())
+            .collect();
+        if paths.is_empty() {
+            return false;
+        }
+        if paths.iter().map(|path| path.len() + 1).sum::<usize>() + 7
+            > senin_display::MAX_DROP_BYTES
+        {
+            shell
+                .desktop_files
+                .notify("Too many items to drag at once".into());
+            self.redraw = true;
+            return true;
+        }
+        self.external_commands
+            .push(ExternalCommand::DropFiles(point, paths));
+        true
+    }
+
     pub fn leave(&mut self) {
         self.finish_switch(false);
         self.cancel_move();
@@ -1788,6 +1823,9 @@ impl Desktop {
                     self.redraw |= lifted;
                     let moved = lifted || delta.x.abs().max(delta.y.abs()) >= 8;
                     if moved && self.drop_into_files(point) {
+                        return;
+                    }
+                    if moved && self.drop_desktop_to_external(point) {
                         return;
                     }
                     if self.hit(point).is_none() {
