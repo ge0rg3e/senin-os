@@ -434,6 +434,7 @@ impl Shell {
                     }
                 } else {
                     let mark = match &item.action {
+                        Action::DesktopUpdates => Some(Mark::Settings),
                         Action::App(app) | Action::OpenPath(app, _) => match app {
                             App::Files => Some(Mark::Files),
                             App::Terminal => Some(Mark::Terminal),
@@ -465,6 +466,7 @@ impl Shell {
                         false,
                     );
                     let kind = match &item.action {
+                        Action::DesktopUpdates => "Settings",
                         Action::OpenPath(App::Files, _) => "Folder",
                         Action::OpenPath(_, _) => "File",
                         _ => "Application",

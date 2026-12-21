@@ -78,7 +78,7 @@ impl Driver {
         // and boot conditions here, independently of the original UI selection.
         if !scan()?.iter().any(|card| card.install == Some(self)) {
             return Err(io::Error::other(
-                "This driver is not currently recommended. Rescan in Software.",
+                "This driver is not currently recommended. Rescan in Settings.",
             ));
         }
         let packages = self.packages();
@@ -142,7 +142,7 @@ fn preflight(headers: &[String], packages: &[&str]) -> io::Result<()> {
             String::from_utf8_lossy(&plan.stderr)
         );
         return Err(io::Error::other(
-            "Cannot install these packages together. Refresh Software and check the Debian mirror components."
+            "Cannot install these packages together. Refresh the package lists and check the Debian mirror components."
         ));
     }
     Ok(())
@@ -375,7 +375,7 @@ fn nvidia_offer(
             None,
         );
     }
-    ("NVIDIA proprietary driver with Vulkan recommended. Software will install headers first and verify the modules.".into(), Some(Driver::Nvidia))
+    ("NVIDIA proprietary driver with Vulkan recommended. Settings will install headers first and verify the modules.".into(), Some(Driver::Nvidia))
 }
 
 fn mesa(driver: Driver, installed: impl Fn(&str) -> bool) -> (String, Option<Driver>) {
@@ -407,10 +407,7 @@ pub fn scan() -> io::Result<Vec<Card>> {
                 ("10de", _) => nv.get_or_insert_with(|| nvidia(&gpus)).clone(),
                 ("1002", "amdgpu" | "radeon" | "None") => mesa(Driver::Amd, installed),
                 ("8086", "i915" | "xe" | "None") => mesa(Driver::Intel, installed),
-                _ => (
-                    "No additional driver is available from Software.".into(),
-                    None,
-                ),
+                _ => ("No additional driver is available.".into(), None),
             };
             if live {
                 status = "Install Senin OS before changing graphics drivers.".into();

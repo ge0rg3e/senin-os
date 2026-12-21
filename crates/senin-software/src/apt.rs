@@ -81,9 +81,9 @@ impl Task {
                 ))
             };
         }
-        let software = std::env::current_exe()?;
-        let mut terminal = Command::new(software.with_file_name("senin-terminal"));
-        terminal.arg("--exec").arg(software);
+        let executable = std::env::current_exe()?;
+        let mut terminal = Command::new(executable.with_file_name("senin-terminal"));
+        terminal.arg("--exec").arg(executable);
         if let Self::Driver(driver) = self {
             terminal.args(["--apt", "Driver", driver.id()]);
         } else {
@@ -157,20 +157,20 @@ fn single_removal(plan: &str, id: &str) -> bool {
     removals.next() == Some(id) && removals.next().is_none()
 }
 /// Run as the session user on Terminal's PTY. Only sudo reads credentials.
-pub fn interactive(args: &[String]) -> io::Result<()> {
+pub fn interactive(args: &[String], caller: &str) -> io::Result<()> {
     let task = match args {
         [op, label] if op == "--desktop" && label == "Update" => Task::UpdateDesktop,
         [op, label] if op == "--desktop" && label == "Roll back" => Task::RollbackDesktop,
         [op, args @ ..] if op == "--apt" => Task::parse(args)?,
         _ => return Err(io::Error::other("Unknown software action")),
     };
-    println!("Senin Software · {} {}", task.label(), task.ids().join(" "));
+    println!("{caller} · {} {}", task.label(), task.ids().join(" "));
     if let Err(e) = task.run() {
         eprintln!("{e}");
     } else {
         println!("Operation completed.");
     }
-    println!("Press Enter to return to Software.");
+    println!("Press Enter to return to {caller}.");
     io::stdin().read_line(&mut String::new())?;
     Ok(())
 }

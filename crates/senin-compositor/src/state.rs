@@ -1009,7 +1009,7 @@ impl Desktop {
                 }
             }
             Action::DesktopUpdates => {
-                App::Software.launch_with(self.socket.as_os_str(), ["--updates"])
+                App::Settings.launch_with(self.socket.as_os_str(), ["--updates"])
             }
             Action::App(app) => app.launch(self.socket.as_os_str(), None),
             Action::OpenPath(app, path) => app.launch(self.socket.as_os_str(), Some(&path)),

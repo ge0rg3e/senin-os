@@ -1,9 +1,16 @@
 # Desktop updates
 
-Open **Software → Updates** to check for a new Senin Desktop. Choose **Update**
-on the desktop card, confirm, then authorize the change in Terminal. Save your
+Open **Settings → Updates** and select **Check for updates** to refresh package lists, scan graphics hardware and check for a new desktop release.
+
+- **Senin Desktop** shows the installed version, available releases and the previous version.
+- **Operating system** lists system packages. Select **Update** on an individual package or **Update all** for this group.
+- **Drivers** shows graphics adapters, recommended installations and driver package updates.
+
+Application updates are in **App Center → App Updates**.
+
+To install a desktop release, open **Senin Desktop**, select **Update**, confirm and authorize the change in Terminal. Save your
 work and sign out and back in. **Roll back** switches to the previous desktop
-without a network connection. **Update listed** applies only to APT packages.
+without a network connection.
 
 In a normal installed session the compositor checks 45 seconds after sign-in,
 then every six hours. It retries failed checks after 30 minutes. Clicking an

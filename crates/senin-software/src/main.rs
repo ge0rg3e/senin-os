@@ -1,8 +1,5 @@
-mod apt;
+use senin_software::{apt, catalog, desktop, drivers};
 mod assets;
-mod catalog;
-mod desktop;
-mod drivers;
 mod photo;
 #[cfg(test)]
 mod tests;
@@ -370,7 +367,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .first()
         .is_some_and(|s| s == "--apt" || s == "--desktop")
     {
-        return Ok(apt::interactive(&args)?);
+        return Ok(apt::interactive(&args, "Software")?);
     }
     let mut stream = UnixStream::connect(
         std::env::var_os(senin_display::DISPLAY_ENV).ok_or("Start Software from Senin")?,

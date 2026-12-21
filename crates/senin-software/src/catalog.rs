@@ -37,6 +37,9 @@ pub struct Package {
     pub shots: &'static [(&'static str, &'static [u8])],
 }
 impl Package {
+    pub fn driver(&self) -> bool {
+        driver_package(&self.id)
+    }
     pub fn native(&self) -> bool {
         matches!(self.icon, Icon::Native(_))
     }
@@ -102,6 +105,31 @@ pub const PICKS: &[(&str, &str, usize)] = &[
     ("obs-studio", "OBS Studio", 5),
     ("qbittorrent", "qBittorrent", 3),
 ];
+fn driver_package(id: &str) -> bool {
+    [
+        "firmware-",
+        "xserver-xorg-video-",
+        "nvidia-driver",
+        "nvidia-kernel-",
+        "libnvidia-",
+        "nvidia-vulkan-",
+        "mesa-vulkan-",
+        "mesa-va-",
+        "mesa-vdpau-",
+    ]
+    .iter()
+    .any(|prefix| id.starts_with(prefix))
+        || matches!(
+            id,
+            "intel-microcode"
+                | "amd64-microcode"
+                | "libgl1-mesa-dri"
+                | "libegl-mesa0"
+                | "nvidia-smi"
+                | "nvidia-detect"
+        )
+}
+
 fn category(section: &str) -> usize {
     match section.rsplit('/').next().unwrap_or_default() {
         "web" | "net" | "mail" | "comm" | "news" => 3,
@@ -247,10 +275,11 @@ impl Index {
             return;
         }
         let pick = PICKS.iter().find(|p| p.0 == id);
-        let desktop = pick.is_some()
-            || self.desktop.contains(id)
-            || record.contains("x11::application")
-            || record.contains("interface::graphical") && record.contains("role::program");
+        let desktop = !driver_package(id)
+            && (pick.is_some()
+                || self.desktop.contains(id)
+                || record.contains("x11::application")
+                || record.contains("interface::graphical") && record.contains("role::program"));
         if !desktop && !self.upgrades.contains_key(id) {
             return;
         }
@@ -293,7 +322,7 @@ impl Index {
             if !valid_id(&id) || self.packages.contains_key(&id) {
                 continue;
             }
-            let desktop = self.desktop.contains(&id);
+            let desktop = self.desktop.contains(&id) && !driver_package(&id);
             let pending = self.upgrades.contains_key(&id);
             if !desktop && !pending {
                 continue;
@@ -319,11 +348,22 @@ impl Index {
         }
         let mut apps: Vec<_> = self.packages.into_values().collect();
         apps.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-        apps.extend(native());
         apps
     }
 }
 pub fn load() -> io::Result<Vec<Package>> {
+    let mut packages = packages()?;
+    packages.extend(native());
+    Ok(packages)
+}
+
+pub fn system_updates() -> io::Result<Vec<Package>> {
+    let mut packages = packages()?;
+    packages.retain(|p| p.pending && !p.desktop);
+    Ok(packages)
+}
+
+fn packages() -> io::Result<Vec<Package>> {
     let mut index = Index::default();
     let status = read(
         "/usr/bin/dpkg-query",

@@ -1,5 +1,6 @@
 mod panel;
 mod symbols;
+mod updates;
 mod wallpaper;
 
 use senin_display::{Configure, DisplayAction as Mode, Region, Setting};
@@ -12,6 +13,7 @@ use crate::{select::Choice, App};
 pub(super) enum Page {
     Account,
     General,
+    Updates,
     Appearance,
     Wallpaper,
     Desktop,
@@ -28,7 +30,7 @@ pub(super) enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::General,
         Self::Appearance,
         Self::Desktop,
@@ -44,6 +46,7 @@ impl Page {
         Self::Printers,
         Self::Defaults,
         Self::Storage,
+        Self::Updates,
     ];
 
     pub fn service(self) -> bool {
@@ -62,6 +65,7 @@ impl Page {
         match self {
             Self::Account => "Account",
             Self::General => "General",
+            Self::Updates => "Updates",
             Self::Appearance => "Appearance",
             Self::Desktop => "Desktop & Taskbar",
             Self::Wallpaper => "Wallpaper",
@@ -80,6 +84,7 @@ impl Page {
 
     pub fn keywords(self) -> &'static str {
         match self {
+            Self::Updates => "system updates senin desktop operating system os packages security apt drivers graphics firmware nvidia intel amd rollback roll back",
             Self::Account => "profile user username local account home",
             Self::General => "contrast opaque transparency accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
             Self::Appearance => "theme dark light reduced motion animations accent color",
@@ -101,6 +106,7 @@ impl Page {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
     Wallpaper(crate::wallpaper::Action),
+    Update(crate::updates::Action),
     Search,
     Clear,
     Page(Page),
@@ -124,6 +130,7 @@ pub(super) struct Layout {
     nav: Vec<(Page, Area)>,
     card: Area,
     panel: panel::Panel,
+    updates: updates::Panel,
     pub controls: Vec<(Target, Area)>,
 }
 
@@ -132,6 +139,10 @@ fn theme_chip_width(card_width: f32) -> f32 {
 }
 
 impl Layout {
+    pub fn update_start(&self) -> usize {
+        self.updates.start
+    }
+
     pub fn service_start(&self) -> usize {
         self.panel.start
     }
@@ -149,7 +160,7 @@ impl Layout {
         let pitch = if app.settings.get(Setting::Compact) != 0 {
             27.
         } else {
-            (available / Page::ALL.len() as f32).floor().clamp(29., 30.)
+            (available / Page::ALL.len() as f32).floor().clamp(27., 30.)
         };
         let rows = (available / pitch).floor() as usize;
         let max_scroll = pages.len().saturating_sub(rows);
@@ -184,6 +195,7 @@ impl Layout {
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
             Page::Displays => 156.0,
             Page::Desktop => 114.,
+            Page::Updates => height - 60.,
             Page::Wallpaper => height - 104.,
             Page::General if app.settings.idle.is_some() => 342.,
             Page::General => 228.0,
@@ -211,6 +223,7 @@ impl Layout {
             )
         };
         let mut controls = Vec::new();
+        let updates = updates::Panel::new(app, Area::new(x, 50., w, height - 60.), &mut controls);
         if app.settings.available {
             let mut toggle = |setting, top, height| {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
@@ -341,7 +354,7 @@ impl Layout {
                     }
                 }
                 Page::Wallpaper => wallpaper::controls(app, card, &mut controls),
-                Page::Account => {}
+                Page::Account | Page::Updates => {}
             }
         }
         if app.page != Page::Appearance {
@@ -363,6 +376,7 @@ impl Layout {
             nav,
             card,
             panel,
+            updates,
             controls,
         }
     }
@@ -428,6 +442,7 @@ impl Layout {
                 target,
                 Target::Page(_)
                     | Target::Service(_)
+                    | Target::Update(_)
                     | Target::Wallpaper(_)
                     | Target::Choose(_)
                     | Target::Next(_)
@@ -670,6 +685,7 @@ fn sidebar(
         }
         let icon = match page {
             Page::General => "sliders",
+            Page::Updates => "updates",
             Page::Appearance => "look",
             Page::Desktop => "apps",
             Page::Wallpaper => "photo",
@@ -733,6 +749,10 @@ fn pane(
         true,
         false,
     );
+    if app.page == Page::Updates {
+        layout.updates.paint(canvas, app, layout, palette, hover);
+        return;
+    }
     if app.page == Page::Wallpaper {
         wallpaper::paint(canvas, app, layout, palette, hover);
         return;
@@ -742,7 +762,7 @@ fn pane(
             Page::General if app.settings.idle.is_some() => "Accessibility and power",
             Page::General => "Accessibility",
             Page::Desktop => "Desktop and clock",
-            Page::Wallpaper => unreachable!(),
+            Page::Wallpaper | Page::Updates => unreachable!(),
             Page::Displays => "Screen",
             Page::Input => "Input devices",
             Page::Shortcuts => "System shortcuts",
@@ -865,7 +885,7 @@ fn pane(
                 }
             }
         }
-        Page::Wallpaper => unreachable!(),
+        Page::Wallpaper | Page::Updates => unreachable!(),
         Page::Desktop => {
             label(
                 canvas,

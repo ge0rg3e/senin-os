@@ -1,6 +1,7 @@
 mod frame;
 mod select;
 mod services;
+mod updates;
 mod view;
 mod wallpaper;
 
@@ -15,6 +16,7 @@ use std::{
 use frame::Frames;
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, Setting, Settings};
 use senin_ui::{Fonts, WindowControls};
+use updates::{Action as Update, Group, Updates};
 use view::{Layout, Page, Target};
 
 type Error = Box<dyn std::error::Error>;
@@ -66,6 +68,7 @@ struct App {
     wallpaper: wallpaper::Gallery,
     menu: Option<select::Menu>,
     services: services::Services,
+    updates: Updates,
     account: Account,
     page: Page,
     query: String,
@@ -94,6 +97,7 @@ impl App {
 
         match self.focus {
             Some(Target::Wallpaper(action)) => self.wallpaper.label(action),
+            Some(Target::Update(action)) => self.updates.description(action),
             Some(Target::Search) => format!("Search. {} results", self.pages().len()),
             Some(Target::Clear) => "Clear search".into(),
             Some(Target::Page(page)) => format!("{} page", page.title()),
@@ -203,6 +207,7 @@ impl App {
             services: Default::default(),
             menu: None,
             account: Account::current(),
+            updates: Updates::default(),
             page: Page::Appearance,
             query: String::new(),
             replace_query: false,
@@ -238,6 +243,10 @@ impl App {
             if page == Page::Wallpaper {
                 self.wallpaper.refresh();
             }
+            self.updates.open(Group::Overview);
+            if page == Page::Updates {
+                self.updates.load();
+            }
             self.services = Default::default();
             if page.service() {
                 self.services.activate(page, None);
@@ -250,6 +259,9 @@ impl App {
         }
         self.replace_query = false;
         self.focus = Some(Target::Page(page));
+        if let Some(config) = self.config {
+            self.reveal_focused(&Layout::new(self, config));
+        }
     }
 
     fn activate(
@@ -259,6 +271,14 @@ impl App {
         pointer: bool,
     ) -> io::Result<()> {
         match target {
+            Target::Update(action) => {
+                self.updates.activate(action);
+                self.focus = if self.updates.confirm.is_some() {
+                    Some(Target::Update(Update::Cancel))
+                } else {
+                    None
+                };
+            }
             Target::Wallpaper(action) => {
                 self.wallpaper.activate(action);
                 self.focus = None;
@@ -276,6 +296,13 @@ impl App {
                     0
                 };
                 self.focus = Some(target);
+            }
+            Target::Next(forward) if self.page == Page::Updates => {
+                self.updates.scroll =
+                    self.updates
+                        .scroll
+                        .saturating_add_signed(if forward { 1 } else { -1 });
+                self.focus = None;
             }
             Target::Next(forward) => {
                 self.services.offset = if forward {
@@ -335,6 +362,28 @@ impl App {
         key: Key,
         modifiers: Modifiers,
     ) -> io::Result<bool> {
+        if self.page == Page::Updates {
+            match key {
+                Key::Named(NamedKey::F5) => {
+                    self.updates.activate(Update::Refresh);
+                    return Ok(true);
+                }
+                Key::Named(NamedKey::Escape) if self.updates.confirm.is_some() => {
+                    self.updates.activate(Update::Cancel);
+                    self.focus = None;
+                    return Ok(true);
+                }
+                Key::Named(NamedKey::Escape)
+                    if self.updates.group != Group::Overview
+                        && self.focus != Some(Target::Search) =>
+                {
+                    self.updates.open(Group::Overview);
+                    self.focus = None;
+                    return Ok(true);
+                }
+                _ => {}
+            }
+        }
         if modifiers.ctrl && matches!(key, Key::Text('f' | 'F')) {
             self.focus = Some(Target::Search);
             self.replace_query = true;
@@ -457,6 +506,9 @@ impl App {
         if let Event::Configure(config) = event {
             self.menu = None;
             self.config = Some(config);
+            if self.page == Page::Updates && self.query.is_empty() {
+                self.scroll = Layout::new(self, config).max_scroll;
+            }
             self.pressed = None;
             self.change = Change::Instant;
             return Ok(true);
@@ -490,6 +542,7 @@ impl App {
         };
         let layout = Layout::new(self, config);
         self.services.offset = layout.service_start();
+        self.updates.scroll = layout.update_start();
         let old_hover = layout.hover(self, self.pointer);
         if let Event::Motion { x, y } | Event::Button { x, y, .. } = event {
             self.pointer = (x as f32, y as f32);
@@ -582,7 +635,9 @@ impl App {
                     .min(layout.max_scroll);
                 Ok(std::mem::replace(&mut self.scroll, scroll) != scroll)
             }
-            Event::Scroll { lines } if self.page.service() && lines != 0 => {
+            Event::Scroll { lines }
+                if (self.page.service() || self.page == Page::Updates) && lines != 0 =>
+            {
                 let next = Target::Next(lines < 0);
                 if layout.controls.iter().any(|(target, _)| *target == next) {
                     self.activate(stream, next, true)?;
@@ -599,10 +654,23 @@ fn main() -> Result<(), Error> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--account-task")) {
         return services::account_task();
     }
+    let args: Vec<_> = env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--apt" | "--desktop")
+    ) {
+        return Ok(senin_software::apt::interactive(&args, "Settings")?);
+    }
     let path = env::var_os(senin_display::DISPLAY_ENV).ok_or("start Settings from Senin")?;
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
+    if args == ["--updates"] || args == ["--drivers"] {
+        app.show(Page::Updates);
+        if args == ["--drivers"] {
+            app.updates.open(Group::Drivers);
+        }
+    }
     senin_display::hello_idle(&mut stream)?;
     let mut speech = senin_display::FocusLabel::default();
     senin_display::title(&mut stream, "Settings")?;
@@ -619,7 +687,11 @@ fn main() -> Result<(), Error> {
     let mut frames = Frames::default();
     let mut next_frame = Instant::now();
     'display: loop {
-        let first = if frames.animating() || app.services.busy() || app.wallpaper.busy() {
+        let first = if frames.animating()
+            || app.services.busy()
+            || app.wallpaper.busy()
+            || app.updates.busy()
+        {
             let wait = if frames.animating() {
                 next_frame.saturating_duration_since(Instant::now())
             } else {
@@ -646,6 +718,12 @@ fn main() -> Result<(), Error> {
             ) {
                 app.focus = Some(Target::Page(app.page));
             }
+        }
+        if app.updates.poll() && app.page == Page::Updates {
+            if matches!(app.pressed, Some(Target::Update(_) | Target::Next(_))) {
+                app.pressed = None;
+            }
+            dirty = true;
         }
         dirty |= app.wallpaper.poll() && app.page == Page::Wallpaper;
         for event in first.into_iter().chain(events.try_iter()).take(32) {

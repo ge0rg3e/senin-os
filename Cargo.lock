@@ -653,7 +653,9 @@ dependencies = [
  "rustix",
  "senin-display",
  "senin-files",
+ "senin-software",
  "senin-ui",
+ "senin-update",
  "tiny-skia",
 ]
 

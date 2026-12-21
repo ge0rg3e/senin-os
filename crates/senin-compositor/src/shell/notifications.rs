@@ -63,9 +63,9 @@ fn watch_updates(tx: mpsc::SyncSender<Message>) {
                     let message = match &available {
                         Some(version) => Message::New(
                             DESKTOP_UPDATE,
-                            "Software".into(),
+                            "Settings".into(),
                             format!("Senin Desktop {version} available"),
-                            "Open Software to review the update.".into(),
+                            "Open Settings to review the update.".into(),
                         ),
                         None => Message::Close(DESKTOP_UPDATE),
                     };
@@ -684,7 +684,7 @@ mod tests {
         for version in ["1.0.0", "1.1.0"] {
             tx.send(Message::New(
                 DESKTOP_UPDATE,
-                "Software".into(),
+                "Settings".into(),
                 version.into(),
                 String::new(),
             ))

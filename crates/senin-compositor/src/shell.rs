@@ -764,6 +764,21 @@ impl Shell {
             if app == App::Browser && !self.browser_available {
                 continue;
             }
+            if app == App::Settings
+                && query.len() >= 2
+                && [
+                    "updates",
+                    "system updates",
+                    "desktop updates",
+                    "operating system",
+                    "drivers",
+                    "firmware",
+                ]
+                .iter()
+                .any(|keyword| keyword.starts_with(&query))
+            {
+                results.push((Action::DesktopUpdates, "Updates".into()));
+            }
             let settings_match = app == App::Settings
                 && [
                     "appearance",
@@ -787,7 +802,7 @@ impl Shell {
             if app.name().to_lowercase().contains(&query)
                 || app.executable().contains(&query)
                 || (app == App::Software
-                    && ["install", "updates", "store", "packages"]
+                    && ["install", "store", "packages"]
                         .iter()
                         .any(|keyword| keyword.contains(&query)))
                 || (app == App::TaskManager

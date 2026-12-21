@@ -63,10 +63,10 @@ causes. The fix in the source tree only reaches new media after rebuilding.
 
 ## Graphics drivers
 
-Open **Software → Drivers** on an installed system to scan PCI graphics
+Open **Settings → Updates → Drivers** on an installed system to scan PCI graphics
 adapters. Choose **Install driver**, review the packages in Terminal and
 authorize the installation there. **Rescan** reads local hardware and package
-state again. The refresh icon or F5 updates the package lists.
+state again. Select **Check for updates** in Updates or press **F5** to refresh package lists.
 
 New images include PCI names and the [Debian NVIDIA compatibility database](https://packages.debian.org/trixie/nvidia-detect).
 The installer enables the Debian mirror components for optional drivers.
@@ -74,7 +74,7 @@ Older installations may need to enable `contrib`, `non-free` and
 `non-free-firmware`, refresh the package lists and choose **Set up detection**.
 No GPU driver is changed during detection or in a live session.
 
-For Intel and AMD, Software checks the kernel driver and offers missing
+For Intel and AMD, Settings checks the kernel driver and offers missing
 Mesa and firmware packages. For NVIDIA, every NVIDIA GPU must match the
 standard Debian driver. Secure Boot systems require manual key enrollment
 and unsupported GPUs keep their existing drivers. Review the module check
@@ -97,7 +97,7 @@ sudo apt-get install build-essential linux-headers-amd64 "linux-headers-$(uname 
 sudo apt-get install nvidia-driver nvidia-kernel-dkms nvidia-smi nvidia-vulkan-icd
 ```
 
-If the NVIDIA driver is already active, **Software → Drivers** offers
+If the NVIDIA driver is already active, **Settings → Updates → Drivers** offers
 **Install Vulkan** when the 64-bit `nvidia-vulkan-icd` package is missing.
 Reopen the affected application after installation. With `vulkan-tools`
 installed, run `vulkaninfo --summary` and check for the NVIDIA GPU.
