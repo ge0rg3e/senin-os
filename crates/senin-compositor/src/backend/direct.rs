@@ -27,11 +27,12 @@ use rustix::event::{PollFd, PollFlags};
 
 use crate::{
     geometry::{Point, Rectangle, Size},
-    render::Canvas,
+    render::{Canvas, Image},
     state::{
         capture::{Selection, Shortcut},
         ClipboardRequest, Desktop,
     },
+    windows::ResizeCursor,
     Error,
 };
 
@@ -71,6 +72,7 @@ pub(super) struct Direct {
     events: mpsc::Receiver<SeatEvent>,
     size: Size,
     pointer: Point<f64>,
+    resize_cursor: Option<ResizeCursor>,
     scroll: f64,
     clipboard: String,
     selection: Option<Selection>,
@@ -113,6 +115,7 @@ impl Direct {
             size,
             pointer: (f64::from(size.w) / 2.0, f64::from(size.h) / 2.0).into(),
             scroll: 0.0,
+            resize_cursor: None,
             clipboard: String::new(),
             selection: None,
             stopping,
@@ -319,6 +322,52 @@ impl Direct {
     }
 }
 
+// The direct backend owns the pointer pixels. Rasterize each orientation
+// once, with the hotspot at the middle of the double arrow.
+fn resize_pointer(shape: ResizeCursor) -> &'static Image {
+    use std::sync::OnceLock;
+    use tiny_skia::{FillRule, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+    static CURSORS: [OnceLock<Image>; 4] = [const { OnceLock::new() }; 4];
+    CURSORS[shape as usize].get_or_init(|| {
+        let angle = match shape {
+            ResizeCursor::Horizontal => 0.,
+            ResizeCursor::Vertical => 90.,
+            ResizeCursor::NwSe => 45.,
+            ResizeCursor::NeSw => -45.,
+        };
+        let mut path = PathBuilder::new();
+        path.move_to(2., 12.);
+        for (x, y) in [
+            (8., 6.),
+            (8., 10.5),
+            (16., 10.5),
+            (16., 6.),
+            (22., 12.),
+            (16., 18.),
+            (16., 13.5),
+            (8., 13.5),
+            (8., 18.),
+        ] {
+            path.line_to(x, y);
+        }
+        path.close();
+        let path = path.finish().unwrap();
+        let mut pixels = Pixmap::new(24, 24).unwrap();
+        let rotation = Transform::from_rotate_at(angle, 12., 12.);
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(12, 12, 12, 255);
+        let outline = Stroke {
+            width: 2.,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        pixels.stroke_path(&path, &paint, &outline, rotation, None);
+        paint.set_color_rgba8(250, 250, 250, 255);
+        pixels.fill_path(&path, &paint, FillRule::Winding, rotation, None);
+        Image::new((24, 24).into(), pixels.take())
+    })
+}
+
 impl Backend for Direct {
     fn size(&self) -> Size {
         self.size
@@ -394,6 +443,15 @@ impl Backend for Direct {
         self.input(desktop)
     }
 
+    fn update_cursor(&mut self, desktop: &mut Desktop) -> Result<(), Error> {
+        let shape = desktop.resize_cursor().filter(|_| self.selection.is_none());
+        if shape != self.resize_cursor {
+            self.resize_cursor = shape;
+            desktop.redraw = true;
+        }
+        Ok(())
+    }
+
     fn paint(
         &mut self,
         desktop: &mut Desktop,
@@ -409,7 +467,13 @@ impl Backend for Direct {
         } else {
             desktop.render(canvas, None);
         }
-        self.draw_cursor(canvas);
+        if let Some(shape) = self.resize_cursor {
+            let arrow = resize_pointer(shape);
+            let origin = self.point() - (arrow.size.w / 2, arrow.size.h / 2).into();
+            canvas.overlay(Rectangle::new(origin, arrow.size), arrow, 255);
+        } else {
+            self.draw_cursor(canvas);
+        }
         if let Some(active) = &mut self.active {
             active.display.paint(canvas)?;
         }
@@ -452,5 +516,22 @@ impl Backend for Direct {
                 desktop.record_clip(clip);
             }
         }
+    }
+}
+
+#[test]
+fn resize_arrows_cross_the_hotspot_in_the_drag_direction() {
+    use ResizeCursor::*;
+    for (shape, dx, dy) in [
+        (Horizontal, 7, 0),
+        (Vertical, 0, 7),
+        (NwSe, 5, 5),
+        (NeSw, -5, 5),
+    ] {
+        let arrow = resize_pointer(shape);
+        let alpha = |x: i32, y: i32| arrow.bgra[((y + 12) * 24 + x + 12) as usize * 4 + 3];
+        assert_eq!(alpha(0, 0), 255);
+        assert!(alpha(dx, dy) > 0 && alpha(-dx, -dy) > 0);
+        assert_eq!(alpha(-dy, dx), 0);
     }
 }

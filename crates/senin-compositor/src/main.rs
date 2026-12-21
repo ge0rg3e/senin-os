@@ -259,7 +259,7 @@ fn main() -> Result<(), Error> {
         }
         // Pointer shape can change without any damaged pixels, or because a
         // client changed its window state under a stationary pointer.
-        host.update_cursor(&desktop)?;
+        host.update_cursor(&mut desktop)?;
         let frame_start = Instant::now();
         if host.can_present() && desktop.needs_frame() && frame_start >= next_frame {
             let damage = desktop.advance_shell(frame_start);
