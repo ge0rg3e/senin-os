@@ -6,6 +6,8 @@ use tiny_skia::{
 mod context_menu;
 pub mod emoji;
 pub mod fallback;
+mod input;
+pub use input::{InputLayout, TextInput};
 mod mark;
 mod picker;
 pub use picker::{FilePicker, Pick, Selection};
