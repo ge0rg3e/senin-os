@@ -776,13 +776,16 @@ impl Host {
                     self.keyboard_focus = false;
                     desktop.speech_active(false);
                     desktop.stop_recording();
-                    desktop.leave();
+                    if !desktop.pointer_grab_active() {
+                        desktop.leave();
+                    }
                 }
                 // Mapping the switcher over the pointer can itself produce LeaveNotify.
                 Event::LeaveNotify(event)
                     if event.mode != NotifyMode::GRAB
                         && event.event == self.window
                         && desktop.drag_window().is_none()
+                        && !desktop.pointer_grab_active()
                         && !desktop.switching() =>
                 {
                     desktop.leave()
