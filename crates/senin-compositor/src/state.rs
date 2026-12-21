@@ -377,6 +377,10 @@ impl Desktop {
         self.redraw = true;
     }
 
+    pub fn pointer_grab_active(&self) -> bool {
+        self.grab.is_some()
+    }
+
     pub fn native_regions(&self, omit: Option<WindowId>) -> impl Iterator<Item = Rectangle> + '_ {
         self.windows
             .iter()

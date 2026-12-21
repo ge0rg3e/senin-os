@@ -259,7 +259,8 @@ fn watch_devices(c: &RustConnection, root: u32) -> Result<(), Error> {
                 mask: vec![
                     xi::XIEventMask::RAW_KEY_PRESS
                         | xi::XIEventMask::RAW_KEY_RELEASE
-                        | xi::XIEventMask::RAW_BUTTON_PRESS,
+                        | xi::XIEventMask::RAW_BUTTON_PRESS
+                        | xi::XIEventMask::RAW_BUTTON_RELEASE,
                 ],
             },
         ],

@@ -825,6 +825,17 @@ impl Host {
                         }
                     }
                 }
+                Event::XinputRawButtonRelease(event) if event.detail == 1 => {
+                    // A drag that leaves the desktop window no longer produces a
+                    // normal ButtonRelease for us. Use the raw release and the
+                    // current root pointer position to finish the drag over an
+                    // external X11 client.
+                    if desktop.pointer_grab_active() {
+                        let pos = self.connection.query_pointer(self.root)?.reply()?;
+                        desktop.motion(self.logical_point(pos.root_x, pos.root_y));
+                        desktop.button(false);
+                    }
+                }
                 Event::ButtonPress(event) => {
                     self.super_tap.cancel();
                     // ButtonPress is the path used for clicks delivered to
