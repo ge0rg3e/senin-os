@@ -16,7 +16,6 @@ pub(super) enum Page {
     Updates,
     Appearance,
     Wallpaper,
-    Desktop,
     Displays,
     Input,
     Shortcuts,
@@ -30,10 +29,9 @@ pub(super) enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 15] = [
         Self::General,
         Self::Appearance,
-        Self::Desktop,
         Self::Wallpaper,
         Self::Displays,
         Self::Input,
@@ -67,7 +65,6 @@ impl Page {
             Self::General => "General",
             Self::Updates => "Updates",
             Self::Appearance => "Appearance",
-            Self::Desktop => "Desktop & Taskbar",
             Self::Wallpaper => "Wallpaper",
             Self::Displays => "Displays",
             Self::Input => "Keyboard & Mouse",
@@ -86,9 +83,8 @@ impl Page {
         match self {
             Self::Updates => "system updates senin desktop operating system os packages security apt drivers graphics firmware nvidia intel amd rollback roll back",
             Self::Account => "profile user username local account home",
-            Self::General => "contrast opaque transparency accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
+            Self::General => "desktop icons taskbar clock time 24 hour accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
             Self::Appearance => "theme dark light reduced motion animations accent color",
-            Self::Desktop => "desktop icons taskbar clock time",
             Self::Wallpaper => "wallpaper background pictures photos images downloads fundal",
             Self::Sound=>"sound speaker volume audio microphone mute output",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",
@@ -127,6 +123,8 @@ pub(super) struct Layout {
     populated: bool,
     pub rows: usize,
     pub max_scroll: usize,
+    pub pane_scroll: usize,
+    pub pane_max: usize,
     nav: Vec<(Page, Area)>,
     card: Area,
     panel: panel::Panel,
@@ -139,23 +137,18 @@ fn theme_chip_width(card_width: f32) -> f32 {
 }
 
 impl Layout {
-    pub fn update_start(&self) -> usize {
-        self.updates.start
-    }
-
-    pub fn scroll_updates(&self, delta: isize) -> usize {
-        self.updates
-            .start
+    pub fn scroll_pane(&self, delta: isize) -> usize {
+        self.pane_scroll
             .saturating_add_signed(delta)
-            .min(self.updates.max_scroll)
+            .min(self.pane_max)
     }
 
-    pub fn reveal_update(&self, target: Target) -> usize {
+    pub fn reveal_control(&self, target: Target) -> usize {
         let Some((_, area)) = self.controls.iter().find(|(t, _)| *t == target) else {
-            return self.update_start();
+            return self.pane_scroll;
         };
         let delta = (area.y - 50.).min(0.) + (area.y + area.h + 10. - self.height).max(0.);
-        self.scroll_updates(delta.ceil() as isize)
+        self.scroll_pane(delta.ceil() as isize)
     }
 
     pub fn service_start(&self) -> usize {
@@ -209,18 +202,28 @@ impl Layout {
             Page::Account => 186.,
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
             Page::Displays => 156.0,
-            Page::Desktop => 114.,
             Page::Updates => height - 60.,
             Page::Wallpaper => height - 104.,
-            Page::General if app.settings.idle.is_some() => 342.,
-            Page::General => 228.0,
+            Page::General if app.settings.idle.is_some() => 438.,
+            Page::General => 276.,
+        };
+        let mut controls = Vec::new();
+        let updates = updates::Panel::new(app, Area::new(x, 50., w, height - 60.), &mut controls);
+        let pane_max = match app.page {
+            Page::General => (82. + h + 7. - height).max(0.) as usize,
+            _ => updates.max_scroll,
+        };
+        let pane_scroll = if app.page == Page::Updates {
+            updates.start
+        } else {
+            app.pane_scroll.min(pane_max)
         };
         let card = Area::new(
             x,
             if app.page == Page::Appearance {
                 51.
             } else {
-                82.
+                82. - pane_scroll as f32
             },
             w,
             h,
@@ -237,8 +240,6 @@ impl Layout {
                 ),
             )
         };
-        let mut controls = Vec::new();
-        let updates = updates::Panel::new(app, Area::new(x, 50., w, height - 60.), &mut controls);
         if app.settings.available {
             let mut toggle = |setting, top, height| {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
@@ -328,18 +329,14 @@ impl Layout {
                     }
                 }
                 Page::General => {
-                    toggle(Setting::OpaquePanels, card.y, 57.0);
-                    toggle(Setting::HighContrast, card.y + 57., 57.0);
-                    toggle(Setting::LargeText, card.y + 114., 57.);
-                    toggle(Setting::ScreenReader, card.y + 171., 57.);
+                    toggle(Setting::HideDesktopItems, card.y, 57.);
+                    toggle(Setting::Clock24Hour, card.y + 57., 57.);
+                    toggle(Setting::LargeText, card.y + 162., 57.);
+                    toggle(Setting::ScreenReader, card.y + 219., 57.);
                     if app.settings.idle.is_some() {
-                        controls.push(select(Choice::Input(Setting::LockMinutes), 228., 57.));
-                        controls.push(select(Choice::Input(Setting::SleepMinutes), 285., 57.));
+                        controls.push(select(Choice::Input(Setting::LockMinutes), 324., 57.));
+                        controls.push(select(Choice::Input(Setting::SleepMinutes), 381., 57.));
                     }
-                }
-                Page::Desktop => {
-                    toggle(Setting::HideDesktopItems, card.y, 57.0);
-                    toggle(Setting::Clock24Hour, card.y + 57., 57.0);
                 }
                 Page::Displays => {
                     let display = app.settings.display;
@@ -388,6 +385,8 @@ impl Layout {
             populated: !app.query.is_empty(),
             rows,
             max_scroll,
+            pane_scroll,
+            pane_max,
             nav,
             card,
             panel,
@@ -425,6 +424,9 @@ impl Layout {
             ),
             _ => return None,
         };
+        if y < senin_ui::HEADER_HEIGHT || y + height > self.height {
+            return None;
+        }
         Some(Region {
             x: x.floor() as u16,
             y: y.floor() as u16,
@@ -481,8 +483,7 @@ impl Layout {
             .map(|&(page, area)| (Target::Page(page), area))
             .chain(self.controls.iter().copied())
             .find_map(|(target, area)| {
-                (area.contains(point)
-                    && (!matches!(target, Target::Update(_)) || point.1 >= senin_ui::HEADER_HEIGHT))
+                (area.contains(point) && (self.pane_max == 0 || point.1 >= senin_ui::HEADER_HEIGHT))
                     .then_some(target)
             })
     }
@@ -529,6 +530,44 @@ impl Switch {
         );
         canvas.pixels
     }
+}
+
+#[test]
+fn general_keeps_desktop_accessibility_and_power_controls_reachable() {
+    let mut app = App::new();
+    app.page = Page::General;
+    app.settings.available = true;
+    app.settings.idle = Some([5, 15]);
+    for query in ["desktop icons", "taskbar", "clock"] {
+        app.query = query.into();
+        assert!(app.pages().contains(&Page::General));
+    }
+    app.query.clear();
+    let config = Configure {
+        width: 376,
+        height: 285,
+        serial: 1,
+    };
+    let layout = Layout::new(&app, config);
+    assert_eq!(layout.controls.len(), 6);
+    for (i, key) in [
+        Setting::HideDesktopItems,
+        Setting::Clock24Hour,
+        Setting::LargeText,
+        Setting::ScreenReader,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(layout.controls[i].0 == Target::Value(key, None));
+    }
+    let last = Target::Select(Choice::Input(Setting::SleepMinutes));
+    app.focus = Some(last);
+    app.reveal_focused(&layout);
+    let scrolled = Layout::new(&app, config);
+    let (_, b) = scrolled.controls.last().unwrap();
+    assert!(b.y + b.h <= scrolled.height);
+    assert!(scrolled.hit((b.x + 10., b.y + 10.)) == Some(last));
 }
 
 #[test]
@@ -633,6 +672,41 @@ pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -
     let hover = layout.hover(app, app.pointer);
     sidebar(&mut canvas, app, layout, &palette, hover);
     pane(&mut canvas, app, layout, &palette, hover);
+    if layout.pane_max > 0 {
+        let h = layout.height - 60.;
+        let thumb = (h * h / (h + layout.pane_max as f32)).max(24.);
+        let y = 50. + (h - thumb) * layout.pane_scroll as f32 / layout.pane_max as f32;
+        canvas.fill_alpha(
+            Area::new(layout.width - 8., y, 4., thumb),
+            2.,
+            palette.muted,
+            140,
+        );
+        // Keep scrolled content below the window title and controls.
+        canvas.fill(
+            Area::new(
+                layout.side + 1.,
+                0.,
+                layout.width - layout.side - 1.,
+                senin_ui::HEADER_HEIGHT,
+            ),
+            0.,
+            palette.main,
+        );
+    }
+    canvas.text(
+        Area::new(
+            layout.card.x,
+            8.5,
+            layout.width - layout.card.x - senin_ui::WINDOW_GUTTER,
+            27.0,
+        ),
+        app.page.title(),
+        16.5,
+        palette.text,
+        true,
+        false,
+    );
     app.chrome.paint(
         canvas.pixels.data_mut(),
         width,
@@ -706,7 +780,6 @@ fn sidebar(
             Page::General => "sliders",
             Page::Updates => "updates",
             Page::Appearance => "look",
-            Page::Desktop => "apps",
             Page::Wallpaper => "photo",
             Page::Displays => "desk",
             Page::Input | Page::Shortcuts => "keys",
@@ -769,32 +842,15 @@ fn pane(
     let card = layout.card;
     if app.page == Page::Updates {
         layout.updates.paint(canvas, app, layout, palette, hover);
-    }
-    canvas.text(
-        Area::new(
-            card.x,
-            8.5,
-            layout.width - card.x - senin_ui::WINDOW_GUTTER,
-            27.0,
-        ),
-        app.page.title(),
-        16.5,
-        palette.text,
-        true,
-        false,
-    );
-    if app.page == Page::Updates {
         return;
     }
     if app.page == Page::Wallpaper {
         wallpaper::paint(canvas, app, layout, palette, hover);
         return;
     }
-    if app.page != Page::Appearance {
+    if !matches!(app.page, Page::Appearance | Page::General) {
         let heading = match app.page {
-            Page::General if app.settings.idle.is_some() => "Accessibility and power",
-            Page::General => "Accessibility",
-            Page::Desktop => "Desktop and clock",
+            Page::General => unreachable!(),
             Page::Wallpaper | Page::Updates => unreachable!(),
             Page::Displays => "Screen",
             Page::Input => "Input devices",
@@ -859,44 +915,39 @@ fn pane(
             }
         }
         Page::General => {
-            label(
-                canvas,
-                palette,
-                row(0.0, 57.0),
-                55.0,
-                "Opaque panels",
-                "Use solid panel backgrounds.",
-            );
-            divider(canvas, palette, row(57.0, 0.0));
-            label(
-                canvas,
-                palette,
-                row(57.0, 57.0),
-                55.0,
-                "Increase contrast",
-                "Strengthen panel borders and text.",
-            );
-            divider(canvas, palette, row(114., 0.));
-            label(
-                canvas,
-                palette,
-                row(114., 57.),
-                55.,
-                "Larger text",
-                "Enlarge labels in Settings and desktop panels.",
-            );
-            divider(canvas, palette, row(171., 0.));
-            label(
-                canvas,
-                palette,
-                row(171., 57.),
-                55.,
-                "Screen reader",
-                "Super+Alt+S toggles speech. Super+Alt+R repeats.",
-            );
+            let mut section = |top, heading| {
+                section_heading(canvas, palette, row(top - 32., 24.), heading);
+                canvas.fill(row(top, 114.), 14., palette.card);
+                canvas.outline_alpha(row(top, 114.), 14., palette.text, 18);
+                divider(canvas, palette, row(top + 57., 0.));
+            };
+            section(0., "Desktop & Taskbar");
+            section(162., "Accessibility");
             if app.settings.idle.is_some() {
-                for (y, title) in [(228., "Lock screen"), (285., "Suspend")] {
-                    divider(canvas, palette, row(y, 0.));
+                section(324., "Power");
+            }
+            for (top, title, detail) in [
+                (
+                    0.,
+                    "Show desktop items",
+                    "Show files and folders on the desktop.",
+                ),
+                (57., "24-hour clock", "Show 24-hour time on the taskbar."),
+                (
+                    162.,
+                    "Larger text",
+                    "Enlarge labels in Settings and desktop panels.",
+                ),
+                (
+                    219.,
+                    "Screen reader",
+                    "Super+Alt+S toggles speech. Super+Alt+R repeats.",
+                ),
+            ] {
+                label(canvas, palette, row(top, 57.), 55., title, detail);
+            }
+            if app.settings.idle.is_some() {
+                for (y, title) in [(324., "Lock screen"), (381., "Suspend")] {
                     label(
                         canvas,
                         palette,
@@ -909,25 +960,6 @@ fn pane(
             }
         }
         Page::Wallpaper | Page::Updates => unreachable!(),
-        Page::Desktop => {
-            label(
-                canvas,
-                palette,
-                row(0.0, 57.0),
-                55.0,
-                "Show desktop items",
-                "Show files and folders on the desktop.",
-            );
-            divider(canvas, palette, row(57.0, 0.0));
-            label(
-                canvas,
-                palette,
-                row(57.0, 57.0),
-                55.0,
-                "24-hour clock",
-                "Show 24-hour time on the taskbar.",
-            );
-        }
         Page::Sound
         | Page::Bluetooth
         | Page::Printers

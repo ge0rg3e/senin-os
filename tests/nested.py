@@ -1219,10 +1219,10 @@ def test_settings(runtime):
         until(lambda: saved("light_theme=true", "reduce_motion=true", "unpinned_apps=34",
                             "dock_order=3,1,0,2,4,5"), "appearance preferences and existing dock order")
 
-        mouse(window, left + 95, top + 146, "click", "1")
-        mouse(window, left + 840, top + 92, "click", "1")
-        mouse(window, left + 840, top + 148, "click", "1")
-        until(lambda: saved("opaque_panels=true", "high_contrast=true"), "General panel preferences")
+        mouse(window, left + 95, top + 100, "click", "1")
+        mouse(window, left + 657, top + 110, "click", "1")
+        mouse(window, left + 657, top + 167, "click", "1")
+        until(lambda: saved("hide_desktop_items=true", "clock_24_hour=true"), "General desktop preferences")
 
         run("xdotool", "key", "ctrl+f")
         run("xdotool", "type", "refresh rate")

@@ -74,6 +74,7 @@ struct App {
     query: String,
     replace_query: bool,
     scroll: usize,
+    pane_scroll: usize,
     focus: Option<Target>,
     pressed: Option<Target>,
     pointer: (f32, f32),
@@ -212,6 +213,7 @@ impl App {
             query: String::new(),
             replace_query: false,
             scroll: 0,
+            pane_scroll: 0,
             focus: None,
             pressed: None,
             pointer: (-1.0, -1.0),
@@ -244,7 +246,7 @@ impl App {
                 self.wallpaper.refresh();
             }
             self.updates.confirm = None;
-            self.updates.scroll = 0;
+            self.pane_scroll = 0;
             self.updates.jump_to_drivers = false;
             if page == Page::Updates {
                 self.updates.load();
@@ -357,21 +359,21 @@ impl App {
         key: Key,
         modifiers: Modifiers,
     ) -> io::Result<bool> {
-        if self.page == Page::Updates {
+        if self.page == Page::Updates || layout.pane_max > 0 {
             match key {
                 Key::Named(NamedKey::Home | NamedKey::End)
                     if self.focus != Some(Target::Search) && self.updates.confirm.is_none() =>
                 {
-                    self.updates.scroll = if key == Key::Named(NamedKey::Home) {
+                    self.pane_scroll = if key == Key::Named(NamedKey::Home) {
                         0
                     } else {
-                        layout.scroll_updates(isize::MAX)
+                        layout.scroll_pane(isize::MAX)
                     };
                     self.updates.jump_to_drivers = false;
                     self.focus = None;
                     return Ok(true);
                 }
-                Key::Named(NamedKey::F5) => {
+                Key::Named(NamedKey::F5) if self.page == Page::Updates => {
                     self.updates.activate(Update::Refresh);
                     return Ok(true);
                 }
@@ -490,9 +492,9 @@ impl App {
     }
 
     fn reveal_focused(&mut self, layout: &Layout) {
-        if let Some(target @ Target::Update(_)) = self.focus {
+        if let Some(target) = self.focus.filter(|_| layout.pane_max > 0) {
             if self.updates.confirm.is_none() {
-                self.updates.scroll = layout.reveal_update(target);
+                self.pane_scroll = layout.reveal_control(target);
                 self.updates.jump_to_drivers = false;
             }
         }
@@ -547,7 +549,7 @@ impl App {
         };
         let layout = Layout::new(self, config);
         self.services.offset = layout.service_start();
-        self.updates.scroll = layout.update_start();
+        self.pane_scroll = layout.pane_scroll;
         if !self.updates.busy() {
             self.updates.jump_to_drivers = false;
         }
@@ -643,12 +645,10 @@ impl App {
                     .min(layout.max_scroll);
                 Ok(std::mem::replace(&mut self.scroll, scroll) != scroll)
             }
-            Event::Scroll { lines }
-                if self.page == Page::Updates && self.updates.confirm.is_none() =>
-            {
+            Event::Scroll { lines } if layout.pane_max > 0 && self.updates.confirm.is_none() => {
                 self.updates.jump_to_drivers = false;
-                let next = layout.scroll_updates(-(lines as isize) * 40);
-                Ok(std::mem::replace(&mut self.updates.scroll, next) != next)
+                let next = layout.scroll_pane(-(lines as isize) * 40);
+                Ok(std::mem::replace(&mut self.pane_scroll, next) != next)
             }
             Event::Scroll { lines } if self.page.service() && lines != 0 => {
                 let next = Target::Next(lines < 0);

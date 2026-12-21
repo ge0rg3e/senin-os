@@ -41,7 +41,6 @@ impl Action {
 #[derive(Default)]
 pub struct Updates {
     pub jump_to_drivers: bool,
-    pub scroll: usize,
     pub desktop: Desktop,
     pub system: Vec<Package>,
     pub driver_packages: Vec<Package>,

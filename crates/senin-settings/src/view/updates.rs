@@ -217,7 +217,7 @@ impl Panel {
         let start = if u.jump_to_drivers {
             (drivers.heading.y - a.y) as usize
         } else {
-            u.scroll
+            app.pane_scroll
         }
         .min(max_scroll);
         let mut sections = vec![system, drivers];
@@ -311,12 +311,6 @@ impl Panel {
                 item.paint(c, app, p, *area);
             }
         }
-        if self.max_scroll > 0 {
-            let h = layout.height - 60.;
-            let thumb = (h * h / (h + self.max_scroll as f32)).max(24.);
-            let y = 50. + (h - thumb) * self.start as f32 / self.max_scroll as f32;
-            c.fill_alpha(Area::new(layout.width - 8., y, 4., thumb), 2., p.muted, 140);
-        }
         if let (Some(task), Some(area)) = (&u.confirm, self.dialog) {
             c.fill_alpha(
                 Area::new(
@@ -376,19 +370,6 @@ impl Panel {
                 if primary { p.blue } else { p.text },
                 true,
                 true,
-            );
-        }
-        if self.start > 0 {
-            // Clip both labels and buttons below the fixed title bar.
-            c.fill(
-                Area::new(
-                    layout.side + 1.,
-                    0.,
-                    layout.width - layout.side - 1.,
-                    senin_ui::HEADER_HEIGHT,
-                ),
-                0.,
-                p.main,
             );
         }
     }
@@ -573,14 +554,14 @@ mod tests {
             height: 285,
             serial: 1,
         };
-        app.updates.scroll = 52;
+        app.pane_scroll = 52;
         let layout = Layout::new(&app, config);
         let b = layout.controls[0].1;
         assert!(layout.hit((b.x + 10., 38.)).is_none());
         assert!(layout.hit((b.x + 10., 48.)) == Some(Target::Update(Action::Refresh)));
         app.updates.jump_to_drivers = true;
         let layout = Layout::new(&app, config);
-        assert!(layout.update_start() > 0);
+        assert!(layout.pane_scroll > 0);
         let (_, driver) = layout.controls.last().unwrap();
         assert!(driver.y + driver.h <= layout.height);
         app.updates.activate(Action::Driver(0));
@@ -591,9 +572,6 @@ mod tests {
             .iter()
             .all(|(t, _)| matches!(t, Target::Update(Action::Confirm | Action::Cancel))));
         app.updates.activate(Action::Cancel);
-        assert_eq!(
-            layout.update_start(),
-            Layout::new(&app, config).update_start()
-        );
+        assert_eq!(layout.pane_scroll, Layout::new(&app, config).pane_scroll);
     }
 }
