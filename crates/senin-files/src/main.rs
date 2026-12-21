@@ -3,11 +3,13 @@ mod mount_dialog;
 use mount_dialog::MountDialog;
 mod picker;
 use picker::{Mode, Picker};
+mod properties;
+use properties::Properties;
 mod volumes;
 
 use std::{
     env, io,
-    os::unix::{ffi::OsStringExt, fs::PermissionsExt, net::UnixStream, process::CommandExt},
+    os::unix::{ffi::OsStringExt, net::UnixStream, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Sender},
@@ -49,21 +51,6 @@ fn draw_entry_icon(
         Area::new((cx - w / 2.).round(), (cy - h / 2.).round(), w, h),
         image,
     );
-}
-
-fn format_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {} ({bytes} bytes)", UNITS[unit])
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -117,6 +104,8 @@ enum Action {
     CancelInput,
     ToggleView,
     Entry(usize),
+    CloseProperties,
+    CopyPropertyPath,
     ClosePreview,
     EditPreview,
     OpenTrash,
@@ -126,7 +115,6 @@ struct PreviewPane {
     path: PathBuf,
     name: String,
     content: String,
-    properties: bool,
 }
 
 #[derive(Clone)]
@@ -182,6 +170,7 @@ struct Files {
     fonts: Fonts,
     config: Option<Configure>,
     frame: Option<Pixmap>,
+    properties: Option<Properties>,
     preview: Option<PreviewPane>,
     preview_request: u64,
     preview_scroll: usize,
@@ -199,6 +188,9 @@ impl Files {
     fn spoken_focus(&self) -> String {
         if self.mount_dialog.is_some() {
             return "Mount drive. Authentication required.".into();
+        }
+        if let Some(properties) = &self.properties {
+            return properties.spoken_focus(self.settings);
         }
         if self.input.is_some() {
             return "Text field".into();
@@ -291,6 +283,7 @@ impl Files {
             fonts,
             config: None,
             frame: None,
+            properties: None,
             preview: None,
             preview_request: 0,
             preview_scroll: 0,
@@ -340,6 +333,9 @@ impl Files {
             self.picker.overwrite = None;
         }
         self.directory_watch = None;
+        if !matches!(visit, Visit::Refresh) {
+            self.properties = None;
+        }
         self.request_id += 1;
         self.preview_request += 1;
         self.status = Some("Loading…".into());
@@ -409,7 +405,7 @@ impl Files {
         }
     }
 
-    fn step(&mut self, action: Action) {
+    fn step(&mut self, action: Action, stream: &mut UnixStream) {
         match action {
             Action::Choose => self.choose(),
             Action::EditSaveName => {
@@ -426,11 +422,11 @@ impl Files {
             Action::Tab(i) | Action::CloseTab(i) if i >= self.tabs.len() => (),
             Action::NewTab => {
                 self.tabs.push((vec![self.home.clone()], 0));
-                self.step(Action::Tab(self.tabs.len() - 1));
+                self.step(Action::Tab(self.tabs.len() - 1), stream);
             }
             Action::CloseTab(i) if self.tabs.len() > 1 => {
                 if i == self.active {
-                    self.step(Action::Tab(if i == 0 { 1 } else { i - 1 }));
+                    self.step(Action::Tab(if i == 0 { 1 } else { i - 1 }), stream);
                 }
                 self.tabs.remove(i);
                 if self.active > i {
@@ -533,6 +529,12 @@ impl Files {
                 }
                 if double {
                     self.open_entry(index);
+                }
+            }
+            Action::CloseProperties => self.properties = None,
+            Action::CopyPropertyPath => {
+                if let Some(properties) = &mut self.properties {
+                    properties.copy_path(stream);
                 }
             }
             Action::ClosePreview => self.preview = None,
@@ -638,11 +640,11 @@ impl Files {
         if mods.ctrl && self.input.is_none() {
             match key {
                 Key::Named(NamedKey::Tab) => {
-                    return self.step(Action::Tab((self.active + 1) % self.tabs.len()))
+                    return self.step(Action::Tab((self.active + 1) % self.tabs.len()), stream)
                 }
-                Key::Text('t' | 'T') => return self.step(Action::NewTab),
-                Key::Text('w' | 'W') => return self.step(Action::CloseTab(self.active)),
-                Key::Text('f' | 'F') => return self.step(Action::Search),
+                Key::Text('t' | 'T') => return self.step(Action::NewTab, stream),
+                Key::Text('w' | 'W') => return self.step(Action::CloseTab(self.active), stream),
+                Key::Text('f' | 'F') => return self.step(Action::Search, stream),
                 _ => {}
             }
         }
@@ -723,14 +725,14 @@ impl Files {
         }
 
         match key {
-            Key::Text('l' | 'L') if mods.ctrl => self.step(Action::Location),
+            Key::Text('l' | 'L') if mods.ctrl => self.step(Action::Location, stream),
             Key::Text('h' | 'H') if mods.ctrl => {
                 self.hidden = !self.hidden;
                 self.request(self.directory().clone(), Visit::Refresh);
             }
-            Key::Named(NamedKey::Left) if mods.alt => self.step(Action::Back),
-            Key::Named(NamedKey::Right) if mods.alt => self.step(Action::Forward),
-            Key::Named(NamedKey::Up) if mods.alt => self.step(Action::Up),
+            Key::Named(NamedKey::Left) if mods.alt => self.step(Action::Back, stream),
+            Key::Named(NamedKey::Right) if mods.alt => self.step(Action::Forward, stream),
+            Key::Named(NamedKey::Up) if mods.alt => self.step(Action::Up, stream),
             Key::Named(NamedKey::Enter) => {
                 if let Some(index) = self.selected {
                     self.open_entry(index);
@@ -843,33 +845,10 @@ impl Files {
     }
 
     fn show_properties(&mut self, path: PathBuf) {
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                let kind = if metadata.is_dir() {
-                    "Folder"
-                } else if metadata.is_file() {
-                    "File"
-                } else {
-                    "Other"
-                };
-                let size = if metadata.is_dir() {
-                    "Directory size is not calculated".to_owned()
-                } else {
-                    format_size(metadata.len())
-                };
-                let modified = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|duration| duration.as_secs().to_string())
-                    .unwrap_or_else(|| "Unavailable".into());
-                self.preview = Some(PreviewPane {
-                    name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
-                    content: format!("Type: {kind}\nLocation: {}\nSize: {size}\nModified: {modified} seconds since 1970\nPermissions: {:o}", path.display(), metadata.permissions().mode() & 0o7777),
-                    path,
-                    properties: true,
-                });
-                self.preview_scroll = 0;
+        match Properties::read(path) {
+            Ok(properties) => {
+                self.preview_request += 1;
+                self.properties = Some(properties);
             }
             Err(error) => self.status = Some(format!("Could not read properties: {error}")),
         }
@@ -1269,6 +1248,8 @@ impl Files {
         }
         if let (Some(dialog), Some(device)) = (&self.mount_dialog, &self.mounting) {
             dialog.paint(&mut view, width, height, &device.title);
+        } else if let Some(properties) = &self.properties {
+            properties.paint(&mut view, width, height, self.settings);
         }
         self.targets = view.targets;
         self.chrome.paint(
@@ -1671,19 +1652,13 @@ impl Files {
             false,
             true,
         );
-        if !self
-            .preview
-            .as_ref()
-            .is_some_and(|preview| preview.properties)
-        {
-            view.button(
-                Area::new(w - 218.0, top + 7.0, 105.0, 32.0),
-                "Edit",
-                Action::EditPreview,
-                true,
-                true,
-            );
-        }
+        view.button(
+            Area::new(w - 218.0, top + 7.0, 105.0, 32.0),
+            "Edit",
+            Action::EditPreview,
+            true,
+            true,
+        );
         let rows = ((h - top - 75.0) / 22.0).max(0.0) as usize;
         for (i, line) in content
             .lines()
@@ -1715,30 +1690,45 @@ impl Files {
             if let Some(redraw) = self.chrome.input(stream, event, title, width)? {
                 return Ok(redraw);
             }
-        }
-        if let (Some(dialog), Message::Display(Ok(event))) = (&mut self.mount_dialog, &message) {
-            match event {
-                Event::Key { key, modifiers } => {
-                    if let Some(action) = dialog.key(*key, *modifiers) {
-                        self.step(action);
-                    }
-                    return Ok(true);
-                }
-                Event::Button { x, y, pressed } => {
-                    self.pointer = (*x as f32, *y as f32);
-                    if *pressed {
-                        if let Some(action @ (Action::ConfirmMount | Action::CancelMount)) =
-                            self.target_at(self.pointer)
-                        {
-                            self.step(action);
+            if self.mount_dialog.is_some() || self.properties.is_some() {
+                match event {
+                    Event::Key { key, modifiers } => {
+                        let action = match &mut self.mount_dialog {
+                            Some(dialog) => dialog.key(*key, *modifiers),
+                            None => Properties::key(*key, *modifiers),
+                        };
+                        if let Some(action) = action {
+                            self.step(action, stream);
                         }
+                        return Ok(true);
                     }
-                    return Ok(true);
+                    Event::Button { x, y, pressed } => {
+                        self.pointer = (*x as f32, *y as f32);
+                        if *pressed {
+                            let hit = self.target_at(self.pointer);
+                            // The targets can still belong to the previous frame.
+                            match (self.mount_dialog.is_some(), hit) {
+                                (
+                                    true,
+                                    Some(action @ (Action::ConfirmMount | Action::CancelMount)),
+                                )
+                                | (
+                                    false,
+                                    Some(
+                                        action @ (Action::CloseProperties
+                                        | Action::CopyPropertyPath),
+                                    ),
+                                ) => self.step(action, stream),
+                                _ => {}
+                            }
+                        }
+                        return Ok(true);
+                    }
+                    Event::ContextMenu { .. } | Event::FileDrop { .. } | Event::Scroll { .. } => {
+                        return Ok(false)
+                    }
+                    _ => {}
                 }
-                Event::ContextMenu { .. } | Event::FileDrop { .. } | Event::Scroll { .. } => {
-                    return Ok(false)
-                }
-                _ => {}
             }
         }
         match message {
@@ -1843,7 +1833,6 @@ impl Files {
                             path,
                             name,
                             content: preview,
-                            properties: false,
                         });
                         self.preview_scroll = 0;
                     }
@@ -1976,7 +1965,7 @@ impl Files {
                             .get(index)
                             .map(|entry| (entry.path.clone(), self.pointer));
                     } else if let Some(action) = hit {
-                        self.step(action);
+                        self.step(action, stream);
                     }
                 } else if let Some((path, start)) = self.drag.take() {
                     let moved = (start.0 - self.pointer.0).hypot(start.1 - self.pointer.1) >= 8.0;
@@ -2013,7 +2002,7 @@ impl Files {
                                 .get(index)
                                 .is_some_and(|entry| entry.path == path)
                             {
-                                self.step(Action::Entry(index));
+                                self.step(Action::Entry(index), stream);
                             }
                         }
                     }
