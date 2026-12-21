@@ -6,6 +6,9 @@ curl
 openssl
 cryptsetup-initramfs
 dbus-user-session
+gnome-keyring
+libpam-gnome-keyring
+libsecret-1-0
 espeak-ng
 ffmpeg
 firefox-esr

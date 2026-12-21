@@ -34,3 +34,11 @@ for name in greetd-greeter greetd; do
     grep -Fqx "$envhook" "$pam" || sed -i "/^@include login/i$envhook" "$pam"
     grep -Fqx "$hook" "$pam" || printf '\n%s\n' "$hook" >> "$pam"
 done
+
+# Debian's greetd normally includes both optional hooks. Preserve those and
+# add any missing hook only to the authenticated user stack, never the greeter.
+pam="$root/etc/pam.d/greetd"
+grep -Eq '^-?auth[[:space:]]+optional[[:space:]]+pam_gnome_keyring[.]so([[:space:]]|$)' "$pam" ||
+    printf '%s\n' '-auth optional pam_gnome_keyring.so' >> "$pam"
+grep -Eq '^-?session[[:space:]]+optional[[:space:]]+pam_gnome_keyring[.]so[[:space:]]+auto_start([[:space:]]|$)' "$pam" ||
+    printf '%s\n' '-session optional pam_gnome_keyring.so auto_start' >> "$pam"

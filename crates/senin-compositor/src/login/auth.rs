@@ -78,7 +78,7 @@ fn run(
                     ],
                     env: vec![
                         "XDG_SESSION_TYPE=x11".into(),
-                        "XDG_CURRENT_DESKTOP=Senin".into(),
+                        "XDG_CURRENT_DESKTOP=Senin:GNOME".into(),
                     ],
                 };
                 if matches!(exchange(&mut socket, start)?, Response::Success) {

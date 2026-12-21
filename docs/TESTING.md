@@ -12,6 +12,18 @@ Use disposable snapshots of the same powered-off disk and profile. Compare the f
 
 For a control run, create `~/.config/senin/no-preload` before signing in. Check the difference in sectors read in `/proc/diskstats` for `vda` across each launch. In the default run verify the file chooser works, the portal starts before launching Brave and `journalctl -b` shows no activation timeout for `org.bluez`.
 
+## Login keyring
+
+Run `bash tests/keyring.sh` for packaging, PAM hooks and desktop startup
+checks. With `gnome-keyring`, `libsecret-tools` and `dbus-daemon` installed,
+run `bash tests/keyring.sh --session` to store a disposable secret and read
+it from a fresh private bus and daemon. The test emulates PAM's login input
+in a temporary home. It leaves the signed-in user's keyring untouched.
+
+In an installed VM, log in through greetd with a disposable account.
+Check that a Secret Service client can store an item without a second
+password prompt and retrieve it after signing out and back in.
+
 ## Native desktop visual comparison
 
 Capture the guest output at 1600 by 900 with 100% scaling in the dark theme. Use QEMU monitor screendump and convert the PPM to PNG without resizing. Match the window positions in the reference scene. Name the four captures \`studioMENU.png\`, \`studioCAL.png\`, \`studioFILES.png\` and \`studioAPPS.png\`. Use Start, the date panel with two notifications, Files with Settings, and Terminal with Editor and Media respectively.

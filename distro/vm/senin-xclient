@@ -36,8 +36,15 @@ fi
 if [ "${1-}" = --greeter ]; then
     unset SENIN_X11_APPS
 else
-    export XDG_CURRENT_DESKTOP=Senin
+    # Keep Senin first for portals. Electron recognizes the GNOME fallback
+    # and selects libsecret for its encrypted credential store.
+    export XDG_CURRENT_DESKTOP=Senin:GNOME
     dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DISPLAY XAUTHORITY || true
+    # Finish initializing the login keyring unlocked by greetd's PAM stack.
+    # A missing or locked keyring must not prevent the desktop from starting.
+    if ! timeout 5s gnome-keyring-daemon --start --components=secrets >/dev/null; then
+        echo 'Senin: could not initialize the user keyring.' >&2
+    fi
     openbox --config-file /etc/xdg/senin/openbox.xml &
     export SENIN_X11_APPS=1
     if [ "$safe" = 0 ] && [ -x /usr/local/libexec/senin-preview-cache ]; then

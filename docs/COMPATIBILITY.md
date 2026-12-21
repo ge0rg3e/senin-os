@@ -15,6 +15,21 @@ The [engineering status](STATUS.md) records exact test outcomes and earlier desk
 
 In X11 compatibility sessions, Senin uses XComposite to retain the desktop pixels under external windows. When an X11 window moves, the server can restore the revealed pixels before the next Senin frame. This applies to both the CPU and EGL desktop renderers when the X server offers XComposite.
 
+## Remembering application sign-ins
+
+Installed Senin sessions include GNOME Keyring, its PAM module and
+`libsecret`. Password login through greetd unlocks the user's login keyring.
+The desktop starts the Secret Service before opening applications. Senin
+remains the first entry in `XDG_CURRENT_DESKTOP`, with GNOME as a fallback
+for [Electron secure storage](https://www.electronjs.org/docs/latest/api/safe-storage).
+
+An older installation needs the updated session launcher and the Debian
+packages `gnome-keyring`, `libpam-gnome-keyring` and `libsecret-1-0`.
+A desktop binary update alone cannot install these components. After
+upgrading, sign out of Senin and sign back in with your password. An app
+that could not save its previous sign-in may ask you to sign in once more.
+A live session does not preserve the keyring across reboots.
+
 ## Color emoji
 
 The live ISO, installed system and VM include Debian’s `fonts-noto-color-emoji`
