@@ -823,7 +823,10 @@ impl Shell {
     }
 
     pub fn panel_needs_keys(&self) -> bool {
-        self.launcher.open || self.quick.open
+        self.launcher.open
+            || self.quick.open
+            || self.dock_menu_open()
+            || self.desktop_files.has_menu()
     }
 
     fn visible_rows(size: Size<i32>) -> usize {

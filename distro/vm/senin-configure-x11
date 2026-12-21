@@ -23,11 +23,21 @@ done
 
 install -d "$root/etc/xdg/senin" "$root/etc/xdg/gtk-3.0" "$root/etc/xdg/gtk-4.0"
 # Leave native shortcuts available to Senin and use Super+Tab for X11 windows.
+# Senin handles right-click focus itself so opening the wallpaper menu does
+# not raise the shared surface containing all native windows.
 sed -e '/<keybind key="Print">/,/<\/keybind>/d' \
     -e 's/key="A-Tab"/key="W-Tab"/' \
     -e 's/key="A-S-Tab"/key="W-S-Tab"/' \
     -e 's/key="A-Escape"/key="W-Escape"/' \
     -e 's/key="A-F4"/key="C-W-F4"/' \
+    -e '/<context name="Client">/,/<\/context>/ {
+        /<mousebind button="Right" action="Press">/,/<\/mousebind>/ {
+            /<action name="Focus"\/>/i\
+      <action name="If"><query><class>Senin</class></query><else>
+            /<action name="Raise"\/>/a\
+      </else></action>
+        }
+    }' \
     -e 's#<name>Clearlooks</name>#<name>Senin</name>#' \
     -e 's#<titleLayout>[^<]*</titleLayout>#<titleLayout>NLIMC</titleLayout>#' \
     -e '/<font place="\(Active\|Inactive\)Window">/,/<\/font>/s#<name>[^<]*</name>#<name>Liberation Sans</name>#' \

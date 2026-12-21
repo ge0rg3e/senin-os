@@ -109,6 +109,8 @@ The desktop naming and drag test confirms that the icon follows the pointer whil
 
 The taskbar test uses an app entry with a custom action, selects it with the keyboard, and checks that its quoted argument arrives intact. It verifies unpinning, pinning, closing and reordering applications through the actual shell UI, including order after a session restart.
 
+The X11 desktop tests overlap a native client with an external window. Opening Start or a taskbar or desktop context menu must keep the external window active and visible. Escape and outside clicks dismiss the menu. Choosing the native window raises it.
+
 The Start power test opens the menu from the taskbar, clicks the power button, and confirms logout with Enter.
 
 On the X11 preview, launch and close Settings and Brave separately. Check that the entire window scales with its title and text, and that no desktop frame interrupts the closing animation. Switch focus during the effect, move a window, and verify there is no stale copy. Cancel an unsaved Editor close and verify the window stays open. Repeat with Reduced Motion enabled to check immediate presentation. Compare the taskbar with and without a connected network interface. The offline globe should change to a monitor for Ethernet or radio waves for Wi-Fi. Click the volume and clock areas separately.

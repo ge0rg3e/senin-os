@@ -152,6 +152,14 @@ impl Desktop {
         self.greeter.is_none() && self.shell.as_ref().is_some_and(|s| s.history.open)
     }
 
+    pub fn shell_needs_keyboard_grab(&self) -> bool {
+        self.history_open()
+            || (self.greeter.is_none()
+                && self.external_active()
+                && self.shell_visible()
+                && self.shell.as_ref().is_some_and(Shell::panel_needs_keys))
+    }
+
     fn history_visible(&self) -> bool {
         self.greeter.is_none()
             && self
@@ -881,7 +889,12 @@ impl Desktop {
         if (self.external_dock_blocked() || self.external_active())
             && match &action {
                 Action::DesktopUpdates => true,
-                Action::App(app) | Action::DockApp(app) => *app != App::Browser,
+                Action::App(app) | Action::DockApp(app) | Action::OpenPath(app, _) => {
+                    *app != App::Browser
+                }
+                Action::External(path) => {
+                    path == std::path::Path::new(crate::shell::installer::ENTRY)
+                }
                 Action::Window(TaskId::Native(_)) | Action::ToggleWindow(TaskId::Native(_)) => true,
                 _ => false,
             }
@@ -1080,9 +1093,6 @@ impl Desktop {
         }
         if let Some(shell) = &mut self.shell {
             shell.toggle_start();
-            if shell.panel_needs_keys() {
-                self.activate_desktop |= self.external_active();
-            }
             self.redraw = true;
         }
     }
@@ -1302,7 +1312,6 @@ impl Desktop {
         let visible = self.shell_visible();
         if let Some(shell) = &mut self.shell {
             if visible && shell.open_dock_menu(self.output, point) {
-                self.activate_desktop |= self.external_active();
                 self.redraw = true;
                 return;
             }
@@ -1323,6 +1332,8 @@ impl Desktop {
             if let Some(shell) = &mut self.shell {
                 shell.desktop_files.close_menu();
             }
+            // Openbox leaves right-click activation to us on the shared desktop.
+            self.activate_desktop |= self.external_active();
             self.focus(Some(id));
             if let Some(window) = self
                 .window_mut(id)
@@ -1349,6 +1360,7 @@ impl Desktop {
     }
 
     fn desktop_command(&mut self, command: FileCommand, target: Option<PathBuf>) {
+        let external = self.external_active();
         let Some(shell) = &mut self.shell else {
             return;
         };
@@ -1360,6 +1372,16 @@ impl Desktop {
             return;
         };
         let socket = self.socket.as_os_str();
+        // These actions launch a native client or start editing on the desktop.
+        self.activate_desktop |= external
+            && matches!(
+                command,
+                FileCommand::Open
+                    | FileCommand::Terminal
+                    | FileCommand::Rename
+                    | FileCommand::NewFile
+                    | FileCommand::NewFolder
+            );
         match (command, target) {
             (FileCommand::Wallpaper, Some(path)) => shell
                 .desktop_files
@@ -1729,9 +1751,6 @@ impl Desktop {
         if self.shell_visible() {
             if let Some(shell) = &mut self.shell {
                 let (consumed, action) = shell.click(self.output, point.to_f64(), pressed, true);
-                if consumed && !pressed && shell.panel_needs_keys() {
-                    self.activate_desktop |= self.external_active();
-                }
                 self.redraw = true;
                 if let Some(action) = action {
                     self.apply(action);

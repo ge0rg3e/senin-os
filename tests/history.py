@@ -95,7 +95,7 @@ def test_external(home):
 
     runtime = home / "gtk"
     runtime.mkdir(mode=0o700)
-    with server(runtime, "--session", home=home, desktop=True, x11_apps=True) as (_, _, desktop):
+    with server(runtime, "--session", home=home, desktop=True, x11_apps=True):
         pump(2.5)
         window = Gtk.Window(title="HistoryTarget")
         window.set_default_size(1200, 800)
@@ -144,11 +144,18 @@ def test_external(home):
         assert inserted and inserted.get_pixels()[:3] == b"\x33\xcc\x55"
         data = until(clipboard_png, "external PNG")
         assert struct.unpack_from(">II", data, 16) == (24, 16)
-        key("Super_L")
+        entry.grab_focus()
+        entry.set_text("")
         pump()
-        until(lambda: int(run("xdotool", "getactivewindow")) == int(desktop),
-              "Start takes focus from external app")
         key("Super_L")
+        key("z")
+        pump()
+        assert int(run("xdotool", "getactivewindow")) == int(other)
+        assert not entry.get_text(), "Start search key leaked to the external app"
+        key("Super_L")
+        key("q")
+        pump()
+        assert entry.get_text() == "q", "keyboard did not return to the external app"
         window.destroy()
         print("PASS external GTK text copy, auto-paste, Ctrl+V and PNG auto-paste")
 

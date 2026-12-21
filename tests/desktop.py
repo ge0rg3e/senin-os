@@ -113,6 +113,68 @@ def test_switcher(runtime):
     print("PASS Start excludes window titles, Alt+Tab preview, cancel and selection")
 
 
+def test_external_menus(runtime):
+    from nested import mouse
+    with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True) as (_, address, window), Client(address) as client:
+        root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
+        client.send(1, struct.pack("<I", 1))
+        client.send(2, b"Native test")
+        client.frame(bytes([222, 110, 70, 255]))
+        width, height, _ = capture(root)
+
+        def pixel(x, y):
+            return capture(root)[2][y * width + x]
+
+        # Sample the overlap above Start, where only the two clients can paint.
+        until(lambda: pixel(560, 320) == 0xDE6E46, "native window")
+        app = subprocess.Popen(["xmessage", "-title", "Menu test", "-bg", "#229977",
+                                "-geometry", "790x480+245+118", "External window"])
+        try:
+            other = until(lambda: run("xdotool", "search", "--onlyvisible", "--name",
+                                      "^Menu test$").decode().strip(), "external window")
+            run("xdotool", "windowactivate", "--sync", other)
+            until(lambda: pixel(560, 320) == 0x229977, "external window above native client")
+
+            def check_front():
+                assert run("xdotool", "getactivewindow").decode().strip() == other
+                assert pixel(560, 320) == 0x229977, "native desktop raised over external app"
+
+            # Start, three default pins, native test window and external test window.
+            start = width // 2 - 110
+            bar = height - 22
+            for name, action, x, y in [
+                ("Super", ("key", "Super_L"), 800, 805),
+                ("Start button", ("mousemove", str(start), str(bar), "click", "1"), 800, 805),
+                ("taskbar menu", ("mousemove", "40", str(bar), "click", "3"), 92, 909),
+                ("desktop menu", ("mousemove", "45", "185", "click", "3"), 70, 210),
+            ]:
+                before = pixel(x, y)
+                run("xdotool", *action)
+                until(lambda: pixel(x, y) != before, name)
+                check_front()
+                if name == "Start button":
+                    mouse(root, 320, 320, "click", "1")
+                else:
+                    run("xdotool", "key", "Escape")
+                until(lambda: pixel(x, y) == before, name + " dismissed")
+                check_front()
+
+            # An explicit menu selection should still activate its native window.
+            native = start + 4 * 44
+            before = pixel(native + 20, bar - 85)
+            mouse(root, native, bar, "click", "3")
+            until(lambda: pixel(native + 20, bar - 85) != before, "native task menu")
+            check_front()
+            mouse(root, native + 20, bar - 85, "click", "1")
+            until(lambda: pixel(560, 320) == 0xDE6E46, "selected native window raised")
+            mouse(root, 320, 320, "click", "3")
+            until(lambda: pixel(560, 320) == 0x229977, "regular X11 right-click activation")
+        finally:
+            app.terminate()
+            app.wait()
+    print("PASS shell menus preserve external focus and stacking until an app is selected")
+
+
 def test_external_preview(runtime):
     with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True):
         root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
@@ -361,6 +423,8 @@ if __name__ == "__main__":
         test_spaces(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_switcher(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_external_menus(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_external_preview(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:

@@ -62,7 +62,7 @@ pub(crate) struct Host {
     login_cursor: Option<cursor::LoginCursor>,
     selection: Option<screenshot::Overlay>,
     capture_keys: Vec<(u8, ModMask)>,
-    switch_grab: bool,
+    shell_grab: bool,
     tab_code: Option<u8>,
     manager_code: Option<u8>,
     shell_overlays: Vec<overlay::Overlay>,
@@ -256,7 +256,7 @@ impl Host {
             reduced_motion: Default::default(),
             selection: None,
             capture_keys: Vec::new(),
-            switch_grab: false,
+            shell_grab: false,
             tab_code: None,
             manager_code: None,
             clipboard: clipboard::Clipboard::default(),
@@ -804,7 +804,11 @@ impl Host {
                 Event::XinputRawButtonPress(_) => {
                     self.super_tap.cancel();
                     let pos = self.connection.query_pointer(self.root)?.reply()?;
-                    desktop.external_pointer_press(self.logical_point(pos.root_x, pos.root_y));
+                    // Context menus live in separate overlay windows. Let them
+                    // handle their own clicks before dismissing outside panels.
+                    if !self.is_shell_overlay(pos.child) {
+                        desktop.external_pointer_press(self.logical_point(pos.root_x, pos.root_y));
+                    }
                     if desktop.history_open() {
                         let p = self.logical_point(pos.root_x, pos.root_y);
                         let size = desktop.output;
@@ -821,10 +825,10 @@ impl Host {
                     // X11 clients. Raw button events are not guaranteed when
                     // an external window owns the pointer, so dismiss shell
                     // panels here as well.
-                    desktop.external_pointer_press(self.logical_point(
-                        event.root_x,
-                        event.root_y,
-                    ));
+                    if event.event == self.window {
+                        desktop
+                            .external_pointer_press(self.logical_point(event.root_x, event.root_y));
+                    }
                     desktop.motion(self.point(
                         event.event,
                         event.event_x,
@@ -937,40 +941,18 @@ impl Host {
         if let (Some(cursor), Some(position)) = (&mut self.login_cursor, login_position) {
             cursor.move_to(&self.connection, position)?;
         }
-        if self.window_updates.is_some() && desktop.switching() {
-            // The passive Tab grab ends when Tab goes up. Keep the switcher active
-            // until Alt is released, even when an external client owns the focus.
-            if !self.switch_grab {
+        // A focus request raises every native window together. Route keys to
+        // transient panels without changing the active X11 client or stacking.
+        let panel_grab = desktop.shell_needs_keyboard_grab();
+        if self.window_updates.is_some() && (desktop.switching() || panel_grab) && !self.shell_grab
+        {
+            if desktop.switching() {
                 // Capture on the X11 monitor thread, once per Alt+Tab session.
                 if let Some(requests) = &self.window_requests {
                     let _ = requests.send(&[]);
                 }
-                self.switch_grab = self
-                    .connection
-                    .grab_keyboard(
-                        false,
-                        self.root,
-                        x11rb::CURRENT_TIME,
-                        GrabMode::ASYNC,
-                        GrabMode::ASYNC,
-                    )?
-                    .reply()?
-                    .status
-                    == GrabStatus::SUCCESS;
             }
-            if !self.switch_grab
-                || !self
-                    .connection
-                    .query_pointer(self.root)?
-                    .reply()?
-                    .mask
-                    .contains(KeyButMask::MOD1)
-            {
-                desktop.finish_switch(true);
-            }
-        }
-        if desktop.history_open() && self.window_updates.is_some() && !self.switch_grab {
-            self.switch_grab = self
+            self.shell_grab = self
                 .connection
                 .grab_keyboard(
                     false,
@@ -983,9 +965,23 @@ impl Host {
                 .status
                 == GrabStatus::SUCCESS;
         }
-        if self.switch_grab && !desktop.switching() && !desktop.history_open() {
+        // The passive Tab grab ends when Tab goes up. Keep the switcher active
+        // until Alt is released, even when an external client owns the focus.
+        if self.window_updates.is_some()
+            && desktop.switching()
+            && (!self.shell_grab
+                || !self
+                    .connection
+                    .query_pointer(self.root)?
+                    .reply()?
+                    .mask
+                    .contains(KeyButMask::MOD1))
+        {
+            desktop.finish_switch(true);
+        }
+        if self.shell_grab && !desktop.switching() && !panel_grab {
             self.connection.ungrab_keyboard(x11rb::CURRENT_TIME)?;
-            self.switch_grab = false;
+            self.shell_grab = false;
         }
         if desktop.take_desktop_activation() {
             if let Err(error) = compat::focus(&self.connection, self.root, self.window) {

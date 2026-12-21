@@ -271,6 +271,12 @@ impl Host {
         Ok(Some(id))
     }
 
+    pub(super) fn is_shell_overlay(&self, window: u32) -> bool {
+        self.shell_overlays
+            .iter()
+            .any(|overlay| overlay.window == window)
+    }
+
     fn new_overlay(&self) -> Result<Overlay, Error> {
         let window = self.connection.generate_id()?;
         self.connection
