@@ -281,6 +281,14 @@ impl Control {
     const ALL: [Self; 3] = [Self::Close, Self::Maximize, Self::Minimize];
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResizeCursor {
+    Horizontal,
+    Vertical,
+    NwSe,
+    NeSw,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Edges {
     left: bool,
@@ -290,6 +298,37 @@ pub(crate) struct Edges {
 }
 
 impl Edges {
+    fn at(local: Point, size: Size) -> Option<Self> {
+        // Rounded windows clip the entire intersection of the two 5px borders.
+        // Leave a diagonal grip on the visible part of each corner.
+        let corner = 12;
+        let x = local.x.min(size.w - 1 - local.x);
+        let y = local.y.min(size.h - 1 - local.y);
+        let grip = if x < corner && y < corner {
+            corner
+        } else {
+            BORDER
+        };
+        (x < grip || y < grip).then_some(Self {
+            left: local.x < grip,
+            right: local.x >= size.w - grip,
+            top: local.y < grip,
+            bottom: local.y >= size.h - grip,
+        })
+    }
+
+    pub fn cursor(self) -> ResizeCursor {
+        if self.left && self.top || self.right && self.bottom {
+            ResizeCursor::NwSe
+        } else if self.right && self.top || self.left && self.bottom {
+            ResizeCursor::NeSw
+        } else if self.left || self.right {
+            ResizeCursor::Horizontal
+        } else {
+            ResizeCursor::Vertical
+        }
+    }
+
     pub fn resize(self, mut rect: Rectangle, delta: Point) -> Rectangle {
         let horizontal = if self.left {
             -delta.x
@@ -575,13 +614,7 @@ impl Window {
         }
         let local = point - self.bounds.loc;
         if self.mode == Mode::Floating {
-            let edges = Edges {
-                left: local.x < BORDER,
-                right: local.x >= self.bounds.size.w - BORDER,
-                top: local.y < BORDER,
-                bottom: local.y >= self.bounds.size.h - BORDER,
-            };
-            if edges.left || edges.right || edges.top || edges.bottom {
+            if let Some(edges) = Edges::at(local, self.bounds.size) {
                 return Hit::Resize(edges);
             }
         }
@@ -725,6 +758,34 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_resize_grips_match_the_axes_they_move() {
+        use ResizeCursor::*;
+        let bounds = Rectangle::from_size((500, 400).into());
+        let corners = Corners::uniform(CLIENT_RADIUS);
+        for (x, y, cursor, dw, dh) in [
+            (0, 100, Horizontal, -1, 0),
+            (499, 100, Horizontal, 1, 0),
+            (100, 0, Vertical, 0, -1),
+            (100, 399, Vertical, 0, 1),
+            (7, 7, NwSe, -1, -1),
+            (492, 392, NwSe, 1, 1),
+            (492, 7, NeSw, 1, -1),
+            (7, 392, NeSw, -1, 1),
+        ] {
+            let point = (x, y).into();
+            assert!(corners.contains(bounds, point));
+            let edges = Edges::at(point, bounds.size).unwrap();
+            assert_eq!(edges.cursor(), cursor);
+            assert_eq!(
+                edges.resize(bounds, (1, 1).into()).size,
+                (500 + dw, 400 + dh).into()
+            );
+        }
+        assert!(Edges::at((12, 12).into(), bounds.size).is_none());
+        assert!(Edges::at((BORDER, 100).into(), bounds.size).is_none());
+    }
 
     #[test]
     fn native_corners_follow_the_work_area() {

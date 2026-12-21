@@ -20,7 +20,7 @@ use crate::{
     peer::{Action as PeerAction, Peer},
     render::{Canvas, Image, Scene},
     shell::{launch_desktop_action, Action, App, DockCommand, Panel, Shell, Task, TaskId, FONT},
-    windows::{Control, Edges, Hit, Mode, MoveDrag, Row, Window, WindowId},
+    windows::{Control, Edges, Hit, Mode, MoveDrag, ResizeCursor, Row, Window, WindowId},
 };
 
 pub(crate) mod capture;
@@ -249,6 +249,31 @@ impl Desktop {
     pub fn resizing(&self) -> bool {
         matches!(self.grab, Some(Grab::Resize(..)))
     }
+
+    pub fn resize_cursor(&self) -> Option<ResizeCursor> {
+        match self.grab {
+            Some(Grab::Resize(_, _, _, edges)) => return Some(edges.cursor()),
+            Some(_) => return None,
+            None => {}
+        }
+        let Hit::Resize(edges) = self.hit(self.pointer)?.hit(self.pointer) else {
+            return None;
+        };
+        if self.greeter.is_some()
+            || self.switching()
+            || self.history_open()
+            || self.shell.as_ref().is_some_and(|shell| {
+                shell.dock_menu_open()
+                    || shell.desktop_files.has_menu()
+                    || (self.shell_visible()
+                        && shell.pointer_over(self.output, self.pointer.to_f64()))
+            })
+        {
+            return None;
+        }
+        Some(edges.cursor())
+    }
+
     pub fn advance_shell(&mut self, now: Instant) -> Option<Rectangle> {
         self.redraw |= self.magnifier;
         let immediate = self.reduced_motion();
@@ -514,7 +539,7 @@ impl Desktop {
                 }
             }
         });
-        if matches!(self.grab, Some(Grab::Files(id, ..)) if !self.windows.iter().any(|w| w.id == id))
+        if matches!(self.grab, Some(Grab::Files(id, ..) | Grab::Resize(id, ..)) if !self.windows.iter().any(|w| w.id == id))
         {
             self.grab = None;
             self.redraw = true;

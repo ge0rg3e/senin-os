@@ -715,6 +715,80 @@ def test_x11_window_move(runtime):
     print("PASS: X11 movement retains the desktop and the taskbar stays above the external window")
 
 
+def test_native_resize_cursors(runtime):
+    import ctypes as c
+
+    class CursorImage(c.Structure):
+        _fields_ = [(name, c.c_ushort) for name in ("x", "y", "w", "h", "xhot", "yhot")] + [
+            ("serial", c.c_ulong)
+        ]
+
+    # Window captures exclude the X server cursor. Query its serial directly
+    # so the test works with different installed pointer themes.
+    x11 = c.CDLL("libX11.so.6")
+    fixes = c.CDLL("libXfixes.so.3")
+    x11.XOpenDisplay.restype = c.c_void_p
+    fixes.XFixesGetCursorImage.restype = c.POINTER(CursorImage)
+    display = c.c_void_p(x11.XOpenDisplay(None))
+    assert display
+
+    def cursor():
+        image = fixes.XFixesGetCursorImage(display)
+        try:
+            return image.contents.serial
+        finally:
+            x11.XFree(image)
+
+    home = runtime / "cursor-home"
+    home.mkdir()
+    with server(runtime, home=home, desktop=True) as (process, address, window):
+        env = dict(os.environ, HOME=str(home), SENIN_DISPLAY=str(address),
+                   XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / ".config"))
+        width, height, _ = capture(window)
+        x, y = (width - 849) * 3 // 5, (height - 44 - 557) // 3
+        right, bottom = x + 848, y + 556
+        mouse(window, x + 200, y + 200)
+        normal = cursor()
+        files = subprocess.Popen([SERVER.with_name("senin-files"), home], env=env)
+        try:
+            shapes = {normal}
+            for first, opposite in [
+                ((x + 2, y + 100), (right - 2, y + 100)),
+                ((x + 200, y + 2), (x + 200, bottom - 2)),
+                ((right - 7, y + 7), (x + 7, bottom - 7)),
+                ((x + 7, y + 7), (right - 7, bottom - 7)),
+            ]:
+                mouse(window, *first)
+                until(lambda: cursor() not in shapes, "new resize cursor")
+                shape = cursor()
+                shapes.add(shape)
+                mouse(window, x + 200, y + 200)
+                until(lambda: cursor() == normal, "normal cursor over window content")
+                mouse(window, *opposite)
+                until(lambda: cursor() == shape, "matching cursor on opposite edge")
+            # Push past the minimum size so the pointer leaves the held corner.
+            run("xdotool", "mousedown", "1")
+            mouse(window, x + 240, y + 180)
+            time.sleep(0.15)
+            assert cursor() == shape
+            run("xdotool", "mouseup", "1")
+            until(lambda: cursor() == normal, "restore pointer when resize ends")
+            mouse(window, x + 2, y + 100)
+            until(lambda: cursor() != normal, "resize cursor after shrinking")
+            files.terminate()
+            files.wait(timeout=8)
+            until(lambda: cursor() == normal, "restore pointer when client exits")
+        finally:
+            run("xdotool", "mouseup", "1")
+            if files.poll() is None:
+                files.terminate()
+                files.wait(timeout=8)
+            x11.XCloseDisplay(display)
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS: native window edges, rounded corners and held resize cursors")
+
+
 def test_files_video_thumbnails(runtime):
     home = runtime / "video-home"
     desktop, documents = home / "Desktop", home / "Documents"
@@ -1251,6 +1325,7 @@ if __name__ == "__main__":
         test_desktop_items(runtime)
         test_file_actions(runtime)
         test_desktop_selection(runtime)
+        test_native_resize_cursors(runtime)
         test_files_video_thumbnails(runtime)
         test_file_drag_preview(runtime)
         test_desktop_inline(runtime)

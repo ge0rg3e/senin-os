@@ -28,6 +28,9 @@ pub(crate) trait Backend {
     ) -> Result<(), Error>;
     fn update_clipboard(&mut self, desktop: &mut Desktop, requests: Vec<ClipboardRequest>);
 
+    fn update_cursor(&mut self, _desktop: &Desktop) -> Result<(), Error> {
+        Ok(())
+    }
     fn uses_egl(&self) -> bool {
         false
     }
@@ -84,6 +87,9 @@ impl Backend for Host {
     }
     fn update_clipboard(&mut self, desktop: &mut Desktop, requests: Vec<ClipboardRequest>) {
         self.update_clipboard(desktop, requests);
+    }
+    fn update_cursor(&mut self, desktop: &Desktop) -> Result<(), Error> {
+        self.update_cursor(desktop)
     }
     fn uses_egl(&self) -> bool {
         self.uses_egl()

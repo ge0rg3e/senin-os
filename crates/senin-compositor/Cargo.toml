@@ -12,7 +12,7 @@ senin-update = { path = "../senin-update" }
 senin-display = { path = "../senin-display" }
 senin-files = { path = "../senin-files" }
 senin-ui = { path = "../senin-ui" }
-x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "randr", "shape", "screensaver", "xinput", "xtest", "xfixes"] }
+x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "cursor", "randr", "shape", "screensaver", "xinput", "xtest", "xfixes"] }
 bytemuck = "1"
 libm = "0.2"
 glow = "=0.16.0"

@@ -62,6 +62,7 @@ pub(crate) struct Host {
     login_background: bool,
     root_wallpaper: Option<(u64, Size, Size)>,
     login_cursor: Option<cursor::LoginCursor>,
+    resize_cursors: cursor::ResizeCursors,
     selection: Option<screenshot::Overlay>,
     capture_keys: Vec<(u8, ModMask)>,
     shell_grab: bool,
@@ -238,6 +239,12 @@ impl Host {
         let min_keycode = setup.min_keycode;
         let root = screen.root;
         let mut host = Self {
+            resize_cursors: cursor::ResizeCursors::new(&connection, screen_number).unwrap_or_else(
+                |error| {
+                    tracing::warn!(%error, "could not load resize cursors");
+                    Default::default()
+                },
+            ),
             connection,
             window,
             root,
@@ -626,6 +633,19 @@ impl Host {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    pub fn update_cursor(&mut self, desktop: &Desktop) -> Result<(), Error> {
+        if self.login_cursor.is_none() {
+            let shape = if self.selection.is_some() {
+                None
+            } else {
+                desktop.resize_cursor()
+            };
+            self.resize_cursors
+                .set(&self.connection, self.window, shape)?;
         }
         Ok(())
     }

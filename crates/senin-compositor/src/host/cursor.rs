@@ -1,4 +1,4 @@
-use crate::{geometry::Point, Error};
+use crate::{geometry::Point, windows::ResizeCursor, Error};
 use x11rb::{
     connection::Connection,
     protocol::{
@@ -127,6 +127,77 @@ impl LoginCursor {
         }
         self.position = Some(point);
         c.flush()?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ResizeCursors {
+    horizontal: u32,
+    vertical: u32,
+    nwse: u32,
+    nesw: u32,
+    current: u32,
+}
+
+impl ResizeCursors {
+    pub fn new(c: &RustConnection, screen: usize) -> Result<Self, Error> {
+        let resources = x11rb::resource_manager::new_from_default(c)?;
+        let theme = x11rb::cursor::Handle::new(c, screen, &resources)?.reply()?;
+        let load = |name, glyph| -> Result<u32, Error> {
+            if let Ok(cursor) = theme.load_cursor(c, name) {
+                if cursor != x11rb::NONE {
+                    return Ok(cursor);
+                }
+            }
+            // Minimal X servers may only provide the standard X cursor font.
+            let font = c.generate_id()?;
+            c.open_font(font, b"cursor")?.check()?;
+            let cursor = c.generate_id()?;
+            c.create_glyph_cursor(
+                cursor,
+                font,
+                font,
+                glyph,
+                glyph + 1,
+                0,
+                0,
+                0,
+                u16::MAX,
+                u16::MAX,
+                u16::MAX,
+            )?
+            .check()?;
+            c.close_font(font)?;
+            Ok(cursor)
+        };
+        Ok(Self {
+            horizontal: load("ew-resize", 108)?,
+            vertical: load("ns-resize", 116)?,
+            nwse: load("nwse-resize", 14)?,
+            nesw: load("nesw-resize", 12)?,
+            current: x11rb::NONE,
+        })
+    }
+
+    pub fn set(
+        &mut self,
+        c: &RustConnection,
+        window: Window,
+        shape: Option<ResizeCursor>,
+    ) -> Result<(), Error> {
+        let cursor = match shape {
+            Some(ResizeCursor::Horizontal) => self.horizontal,
+            Some(ResizeCursor::Vertical) => self.vertical,
+            Some(ResizeCursor::NwSe) => self.nwse,
+            Some(ResizeCursor::NeSw) => self.nesw,
+            None => x11rb::NONE,
+        };
+        if self.current != cursor {
+            c.change_window_attributes(window, &ChangeWindowAttributesAux::new().cursor(cursor))?;
+            c.flush()?;
+            self.current = cursor;
+        }
         Ok(())
     }
 }
