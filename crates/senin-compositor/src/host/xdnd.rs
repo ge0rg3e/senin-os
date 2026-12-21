@@ -14,9 +14,13 @@ pub(crate) const XDND_PROTOCOL: u32 = 5;
 
 pub(crate) struct Source {
     pub window: Window,
+    pub target: Window,
     pub selection: Atom,
     pub uri_atom: Atom,
     pub finished: Atom,
+    pub status: Atom,
+    pub drop: Atom,
+    pub time: u32,
     pub data: Vec<u8>,
 }
 
@@ -46,6 +50,7 @@ pub(crate) fn start(
     let enter = atom(conn, b"XdndEnter")?;
     let position = atom(conn, b"XdndPosition")?;
     let drop = atom(conn, b"XdndDrop")?;
+    let status = atom(conn, b"XdndStatus")?;
     let finished = atom(conn, b"XdndFinished")?;
     let uri_atom = atom(conn, URI_LIST.as_bytes())?;
     let mut data = Vec::new();
@@ -84,13 +89,16 @@ pub(crate) fn start(
     )?;
     let packed = ((point.x.clamp(0, 65535) as u32) << 16) | point.y.clamp(0, 65535) as u32;
     send(conn, target, position, [source, 0, packed, CURRENT_TIME, 0])?;
-    send(conn, target, drop, [source, 0, CURRENT_TIME, 0, 0])?;
     conn.flush()?;
     Ok(Some(Source {
         window: source,
+        target,
         selection,
         uri_atom,
         finished,
+        status,
+        drop,
+        time: CURRENT_TIME,
         data,
     }))
 }
@@ -160,6 +168,23 @@ pub(crate) fn event(
             )?
             .ignore_error();
             conn.flush()?;
+            Ok(true)
+        }
+        Event::ClientMessage(message)
+            if message.type_ == active.status && message.window == active.window =>
+        {
+            if message.data.as_data32()[1] & 1 != 0 {
+                send(
+                    conn,
+                    active.target,
+                    active.drop,
+                    [active.window, 0, active.time, 0, 0],
+                )?;
+                conn.flush()?;
+            } else {
+                conn.destroy_window(active.window)?.ignore_error();
+                *source = None;
+            }
             Ok(true)
         }
         Event::ClientMessage(message) if message.type_ == active.finished => {
