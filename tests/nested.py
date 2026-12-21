@@ -644,7 +644,7 @@ def test_x11_window_move(runtime):
 
         def mapped_taskbar():
             children = run("xwininfo", "-root", "-children").decode(errors="replace")
-            geometry = rf"{width}x48\+0\+{height - 48}"
+            geometry = rf"{width}x44\+0\+{height - 44}"
             for bar in re.findall(rf"(?m)^\s*(0x[0-9a-f]+).*?{geometry}\s", children):
                 if b"Map State: IsViewable" in run("xwininfo", "-id", bar):
                     return bar
@@ -684,15 +684,14 @@ def test_x11_window_move(runtime):
                 run("xdotool", "mousemove", str(width // 2), str(height - 130))
                 until(lambda: capture(root)[2][sample] == 0x151618, "taskbar visible above X11")
                 assert mapped_taskbar() == taskbar
-                # The external task adds a 38px button and a 6px gap to the centered dock.
-                browser = any(pathlib.Path(path).is_file() for path in
-                              ("/usr/bin/brave-origin", "/usr/bin/firefox-esr"))
-                terminal_x = width // 2 - 22 - (22 if browser else 0)
+                # Start, Terminal, Files, Settings and the external task.
+                terminal_x = width // 2 - 44
                 run("xdotool", "mousemove", str(terminal_x), str(height - 24), "click", "1")
                 until(lambda: run("xdotool", "getactivewindow").decode().strip() == window,
                       "selecting Terminal raises the native desktop")
-                until(lambda: bounds(window, 0x111719), "Terminal opens from the X11 overlay")
-                task_x = width // 2 + 110 + (22 if browser else 0)
+                until(lambda: capture(root)[2][(height // 2) * width + width // 2] == 0x1C1D1F,
+                      "Terminal opens from the X11 overlay")
+                task_x = width // 2 + 88
 
                 def click_external_task():
                     run("xdotool", "mousemove", str(task_x), str(height - 1))

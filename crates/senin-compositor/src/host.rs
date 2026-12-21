@@ -74,6 +74,7 @@ pub(crate) struct Host {
     file_drag_overlay: Option<overlay::Overlay>,
     desktop_frame: Option<u32>,
     external_frames: Vec<(Window, Rectangle, i32)>,
+    frames_below_desktop: usize,
     desktop_shape: Option<Vec<Rectangle>>,
     last_poll: SystemTime,
     pub frame_interval: Duration,
@@ -286,6 +287,7 @@ impl Host {
             file_drag_overlay: None,
             desktop_frame: None,
             external_frames: Vec::new(),
+            frames_below_desktop: 0,
             desktop_shape: None,
             last_poll: SystemTime::now(),
             frame_interval: Duration::from_secs_f64(1.0 / DEFAULT_HZ),
@@ -711,6 +713,9 @@ impl Host {
                 self.desktop_shape = None;
             }
             self.external_frames = windows.external_frames;
+            // QueryTree returns siblings bottom to top. The frames above the
+            // desktop form a suffix, even when two windows have equal bounds.
+            self.frames_below_desktop = self.external_frames.len() - windows.above_desktop.len();
             desktop.has_external_frames = !self.external_frames.is_empty();
             desktop.set_external_tasks(windows.tasks);
             desktop.set_external_windows(
@@ -1041,6 +1046,7 @@ impl Host {
         }
         if desktop.take_desktop_activation() {
             // Install the cutouts before Openbox raises the shared native surface.
+            self.frames_below_desktop = self.external_frames.len();
             self.shape_desktop(desktop, None)?;
             if let Err(error) = compat::focus(&self.connection, self.root, self.window) {
                 tracing::debug!(%error, "could not focus the native desktop");

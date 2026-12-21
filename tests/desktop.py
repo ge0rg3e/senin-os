@@ -167,6 +167,49 @@ def test_external_switch_order(runtime):
     print("PASS switching to one native window above a maximized external app")
 
 
+def test_external_native_exposure(runtime):
+    import os
+    import signal
+    import time
+
+    with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True) as (desktop, address, _), Client(address) as client:
+        root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
+        client.send(1, struct.pack("<I", 1))
+        client.frame(bytes.fromhex("de6e46ff"))
+        width, _, _ = capture(root)
+        samples = [320 * width + x for x in (560, 840)]
+
+        def covered_by(color):
+            pixels = capture(root)[2]
+            return all(pixels[i] == color for i in samples)
+
+        until(lambda: covered_by(0xDE6E46), "native pixels behind both edges")
+        app = subprocess.Popen(["xmessage", "-title", "Exposure test", "-bg", "#229977",
+                                "-geometry", "520x300+460+200", "External window"])
+        try:
+            other = until(lambda: run("xdotool", "search", "--onlyvisible", "--name",
+                                      "^Exposure test$").decode().strip(), "external window")
+            run("xdotool", "windowactivate", "--sync", other)
+            until(lambda: covered_by(0x229977), "X11 window over native content")
+            time.sleep(0.4)  # Let the opening animation and stacking updates settle.
+            # Freeze presentation so a later desktop redraw cannot hide a stale cutout.
+            desktop.send_signal(signal.SIGSTOP)
+            try:
+                assert os.WIFSTOPPED(os.waitpid(desktop.pid, os.WUNTRACED)[1])
+                run("xdotool", "windowsize", "--sync", other, "230", "300")
+                pixels = capture(root)[2]
+                assert pixels[samples[1]] == 0xDE6E46, "resize exposed a hole in the native window"
+                assert pixels[samples[0]] == 0x229977
+                run("xdotool", "windowmove", "--sync", other, "1100", "200")
+                assert covered_by(0xDE6E46), "move exposed a hole in the native window"
+            finally:
+                desktop.send_signal(signal.SIGCONT)
+        finally:
+            app.terminate()
+            app.wait(timeout=8)
+    print("PASS native pixels survive X11 resize and movement without a desktop repaint")
+
+
 def test_external_menus(runtime):
     from nested import mouse
     with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True) as (_, address, window), Client(address) as client:
@@ -531,6 +574,8 @@ if __name__ == "__main__":
         test_switcher(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_external_switch_order(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_external_native_exposure(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_external_menus(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:

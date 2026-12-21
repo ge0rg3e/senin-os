@@ -161,7 +161,11 @@ impl Host {
         let Some(frame) = self.desktop_frame else {
             return Ok(());
         };
-        if self.external_frames.is_empty() {
+        // X already clips the desktop under higher siblings. Cutting those
+        // out a second time exposes whatever is below Senin at the old bounds
+        // between a move/resize and the next ConfigureNotify.
+        let below = &self.external_frames[..self.frames_below_desktop];
+        if below.is_empty() {
             if self.desktop_shape.is_some() {
                 self.connection
                     .shape_mask(SO::SET, SK::BOUNDING, frame, 0, 0, x11rb::NONE)?;
@@ -180,10 +184,8 @@ impl Host {
                     regions.extend(desktop.native_regions(id).into_iter().filter_map(physical));
                 }
                 TaskId::X11(id) => {
-                    if let Some(&(_, bounds, radius)) = self
-                        .external_frames
-                        .iter()
-                        .find(|(window, ..)| *window == id)
+                    if let Some(&(_, bounds, radius)) =
+                        below.iter().find(|(window, ..)| *window == id)
                     {
                         for cut in crate::windows::window_regions(bounds, radius) {
                             subtract(&mut regions, cut);

@@ -382,8 +382,7 @@ fn overlapping_windows(
         if i > index {
             result.above_desktop.push(bounds);
         }
-        // Openbox raises the desktop before its stacking notification arrives.
-        // Keep the cutout ready on either side of the focus change.
+        // Keep both sides in stacking order for hit testing and focus changes.
         result.external_frames.push((
             client.window,
             bounds,
