@@ -712,7 +712,7 @@ impl Wizard {
             }
             Button::Reveal => {
                 self.reveal = !self.reveal;
-                self.field.set_masked(!self.reveal);
+                self.field.set_revealed(self.reveal);
             }
             Button::Details => {
                 self.details = !self.details;

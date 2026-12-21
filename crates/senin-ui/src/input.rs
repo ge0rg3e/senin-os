@@ -2,7 +2,12 @@
 //! their own storage (including zeroizing password buffers).
 use crate::{Area, Canvas, MUTED, TEAL, TEXT};
 use senin_display::{Event, Key, Modifiers, NamedKey as K};
-use std::{borrow::Cow, cell::RefCell, io::Write, ops::Range};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    io::Write,
+    ops::Range,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, Default)]
@@ -20,7 +25,8 @@ pub struct TextInput {
     anchor: usize,
     cursor: usize,
     dragging: bool,
-    masked: bool,
+    secret: bool,
+    revealed: Cell<bool>,
     max_bytes: usize,
     max_chars: usize,
     // Use exactly the spacing from the last paint for pointer hit testing.
@@ -39,7 +45,8 @@ impl Default for TextInput {
             anchor: usize::MAX,
             cursor: usize::MAX,
             dragging: false,
-            masked: false,
+            secret: false,
+            revealed: Cell::new(false),
             max_bytes: usize::MAX,
             max_chars: usize::MAX,
             geometry: Default::default(),
@@ -64,13 +71,14 @@ impl TextInput {
 
     pub fn password(limit: usize) -> Self {
         Self {
-            masked: true,
+            secret: true,
             ..Self::bytes(limit)
         }
     }
 
-    pub fn set_masked(&mut self, masked: bool) {
-        self.masked = masked;
+    /// Revealing a password never enables clipboard export.
+    pub fn set_revealed(&self, revealed: bool) {
+        self.revealed.set(revealed);
     }
 
     pub fn reset(&mut self) {
@@ -109,7 +117,7 @@ impl TextInput {
     }
 
     pub fn selected<'a>(&self, text: &'a str) -> Option<&'a str> {
-        if self.masked {
+        if self.secret {
             return None;
         }
         let value = &text[self.range(text)];
@@ -133,7 +141,7 @@ impl TextInput {
     }
 
     pub fn paste(&mut self, text: &mut String, value: &str) -> bool {
-        if self.masked {
+        if self.secret {
             return false;
         }
         let line = value.lines().next().unwrap_or("").trim_end_matches('\r');
@@ -163,7 +171,7 @@ impl TextInput {
                     }
                     return false;
                 }
-                Key::Text('v' | 'V') if !self.masked => {
+                Key::Text('v' | 'V') if !self.secret => {
                     let _ = senin_display::paste_text(stream);
                     return false;
                 }
@@ -306,12 +314,13 @@ impl TextInput {
         height: f32,
         measure: impl Fn(&str) -> f32,
     ) -> InputLayout<'a> {
+        let masked = self.secret && !self.revealed.get();
         let mut g = self.geometry.borrow_mut();
         let mut x = area.x;
         g.stops.clear();
         for (i, cluster) in text.grapheme_indices(true) {
             g.stops.push((x, i));
-            x += measure(if self.masked { "•" } else { cluster });
+            x += measure(if masked { "•" } else { cluster });
         }
         g.stops.push((x, text.len()));
         let index = |offset: usize| g.stops.partition_point(|p| p.1 < offset.min(text.len()));
@@ -343,7 +352,7 @@ impl TextInput {
         let caret_x = g.stops[cursor].0;
         let anchor_x = g.stops[anchor.clamp(first, last)].0;
         InputLayout {
-            text: if self.masked {
+            text: if masked {
                 Cow::Owned("•".repeat(last - first))
             } else {
                 Cow::Borrowed(&text[g.stops[first].1..g.stops[last].1])
@@ -463,6 +472,9 @@ mod tests {
             assert!(!secret.key(&mut value, Key::Text(ch), CTRL, &mut stream));
         }
         assert!(stream.is_empty());
+        secret.set_revealed(true);
+        assert!(secret.selected(&value).is_none());
+        secret.set_revealed(false);
         assert_eq!(
             secret
                 .layout(Area::new(0., 0., 100., 20.), &value, true, 18., |_| 10.)
