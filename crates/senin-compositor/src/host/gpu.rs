@@ -403,6 +403,41 @@ impl Scene for Renderer {
         }
     }
 
+    fn surface_native(
+        &mut self,
+        window: u64,
+        bounds: Rectangle,
+        surface: &Surface,
+        clip: Rectangle,
+        opacity: u8,
+    ) {
+        let native = Rectangle::new(bounds.loc, surface.size);
+        let Some(region) = native.intersection(clip) else {
+            return;
+        };
+        let offset = region.loc - bounds.loc;
+        if let Some(texture) = self.texture(
+            Key::Window(window),
+            surface.size,
+            surface.revision,
+            bytemuck::cast_slice(&surface.pixels),
+            true,
+        ) {
+            self.quad(
+                texture,
+                region,
+                [
+                    offset.x as f32 / surface.size.w as f32,
+                    offset.y as f32 / surface.size.h as f32,
+                    region.size.w as f32 / surface.size.w as f32,
+                    region.size.h as f32 / surface.size.h as f32,
+                ],
+                [f32::from(opacity) / 255.0; 4],
+                true,
+            );
+        }
+    }
+
     fn label(&mut self, font: &Font, bounds: Rectangle, text: &str, color: u32, size: f32) {
         // Legacy server decorations have small text masks. Native decorated windows
         // already include their glyphs in the retained client texture.

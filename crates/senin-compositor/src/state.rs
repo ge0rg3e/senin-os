@@ -2403,6 +2403,7 @@ impl Desktop {
                 } else {
                     self.pointer
                 },
+                matches!(self.grab, Some(Grab::Resize(id, ..)) if id == window.id),
             );
         }
         if let Some(t) = &self.lifecycle {

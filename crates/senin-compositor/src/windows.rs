@@ -669,12 +669,13 @@ impl Window {
         font: &Font,
         active: bool,
         pointer: Point,
+        resizing: bool,
     ) {
         let corners = self.corners();
         if shadows && corners != Corners::default() {
             paint_shadow(canvas, self.bounds, self.shadow_strength(active), corners);
         }
-        self.draw_at(canvas, font, active, pointer, self.bounds);
+        self.draw_at(canvas, font, active, pointer, self.bounds, resizing);
     }
 
     pub fn draw_layer(&self, canvas: &mut Canvas, font: &Font, active: bool) {
@@ -684,6 +685,7 @@ impl Window {
             active,
             (-1, -1).into(),
             Rectangle::from_size(self.bounds.size),
+            false,
         );
     }
 
@@ -694,10 +696,15 @@ impl Window {
         active: bool,
         pointer: Point,
         bounds: Rectangle,
+        resizing: bool,
     ) {
         if self.peer.decorated && self.mode == Mode::Maximized {
             if let Some(surface) = &self.peer.frame {
-                canvas.surface(self.id, bounds, surface, bounds, 255);
+                if resizing && surface.size != bounds.size {
+                    canvas.surface_native(self.id, bounds, surface, bounds, 255);
+                } else {
+                    canvas.surface(self.id, bounds, surface, bounds, 255);
+                }
             }
             return;
         }
@@ -715,7 +722,11 @@ impl Window {
                         (bounds.size.w - 2, bounds.size.h - 2).into(),
                     );
                     for region in corners.inner().regions(inner) {
-                        canvas.surface(self.id, bounds, surface, region, 255);
+                        if resizing && surface.size != bounds.size {
+                            canvas.surface_native(self.id, bounds, surface, region, 255);
+                        } else {
+                            canvas.surface(self.id, bounds, surface, region, 255);
+                        }
                     }
                 }
             }
@@ -756,7 +767,11 @@ impl Window {
         let content = self.content_at(bounds);
         canvas.fill(content, 0x151b21);
         if let Some(surface) = &self.peer.frame {
-            canvas.surface(self.id, content, surface, content, 255);
+            if resizing && surface.size != content.size {
+                canvas.surface_native(self.id, content, surface, content, 255);
+            } else {
+                canvas.surface(self.id, content, surface, content, 255);
+            }
         }
     }
 }

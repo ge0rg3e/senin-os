@@ -45,6 +45,14 @@ pub(crate) trait Scene {
         clip: Rectangle,
         opacity: u8,
     );
+    fn surface_native(
+        &mut self,
+        window: u64,
+        bounds: Rectangle,
+        surface: &Surface,
+        clip: Rectangle,
+        opacity: u8,
+    );
     fn label(&mut self, font: &Font, bounds: Rectangle, text: &str, color: u32, size: f32);
 }
 
@@ -110,6 +118,21 @@ impl Scene for Canvas {
             self.surface_clipped(bounds, surface.size, &surface.pixels, clip);
         } else {
             self.resample(bounds, clip, surface.size, &surface.pixels, opacity);
+        }
+    }
+
+    fn surface_native(
+        &mut self,
+        _: u64,
+        bounds: Rectangle,
+        surface: &Surface,
+        clip: Rectangle,
+        opacity: u8,
+    ) {
+        if opacity == 255 {
+            self.surface_clipped(bounds, surface.size, &surface.pixels, clip);
+        } else {
+            self.surface(0, bounds, surface, clip, opacity);
         }
     }
 
@@ -426,5 +449,26 @@ mod tests {
             },
         );
         assert!(red);
+    }
+
+    #[test]
+    fn native_surface_keeps_pixels_at_one_to_one_scale() {
+        let surface = Surface {
+            size: (2, 2).into(),
+            pixels: vec![0x112233, 0x445566, 0x778899, 0xaabbcc],
+            revision: 1,
+        };
+        let mut canvas = Canvas::new((4, 4).into());
+        canvas.surface_native(
+            1,
+            Rectangle::from_size(canvas.size),
+            &surface,
+            Rectangle::from_size(canvas.size),
+            255,
+        );
+        assert_eq!(&canvas.pixels[..2], &[0x112233, 0x445566]);
+        assert_eq!(canvas.pixels[2], 0);
+        assert_eq!(canvas.pixels[4], 0x778899);
+        assert_eq!(canvas.pixels[8], 0);
     }
 }
