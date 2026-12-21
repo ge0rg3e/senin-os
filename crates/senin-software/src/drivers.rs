@@ -44,18 +44,24 @@ impl Driver {
                 "nvidia-driver",
                 "nvidia-kernel-dkms",
                 "nvidia-smi",
+                "libvulkan1",
+                "vulkan-tools",
                 "nvidia-vulkan-icd",
             ],
             Self::Amd => &[
                 "firmware-amd-graphics",
                 "libgl1-mesa-dri",
                 "libegl-mesa0",
+                "libvulkan1",
+                "vulkan-tools",
                 "mesa-vulkan-drivers",
             ],
             Self::Intel => &[
                 "firmware-intel-graphics",
                 "libgl1-mesa-dri",
                 "libegl-mesa0",
+                "libvulkan1",
+                "vulkan-tools",
                 "mesa-vulkan-drivers",
             ],
             Self::Detector => &["nvidia-detect"],
@@ -457,7 +463,11 @@ mod tests {
     }
 
     #[test]
-    fn vulkan_is_only_part_of_the_full_nvidia_driver_install() {
+    fn graphics_driver_installs_include_the_vulkan_loader_and_tools() {
+        for driver in [Driver::Nvidia, Driver::Amd, Driver::Intel] {
+            assert!(driver.packages().contains(&"libvulkan1"));
+            assert!(driver.packages().contains(&"vulkan-tools"));
+        }
         assert!(Driver::Nvidia.packages().contains(&"nvidia-vulkan-icd"));
         assert_eq!(Driver::parse("nvidia-vulkan-icd"), None);
     }
