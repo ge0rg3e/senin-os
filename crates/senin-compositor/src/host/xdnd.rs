@@ -35,17 +35,11 @@ pub(crate) fn start(
     point: Point,
     paths: &[Vec<u8>],
 ) -> Result<Option<Source>, Box<dyn std::error::Error>> {
-    let target = conn.query_pointer(root)?.reply()?.child;
-    if target == NONE {
-        return Ok(None);
-    }
     let aware = atom(conn, b"XdndAware")?;
-    let version = conn
-        .get_property(false, target, aware, AtomEnum::ANY, 0, 1)?
-        .reply()?;
-    if version.value32().and_then(|mut v| v.next()).unwrap_or(0) < XDND_PROTOCOL {
+    let child = conn.query_pointer(root)?.reply()?.child;
+    let Some(target) = xdnd_target(conn, root, child, aware)? else {
         return Ok(None);
-    }
+    };
     let selection = atom(conn, b"XdndSelection")?;
     let enter = atom(conn, b"XdndEnter")?;
     let position = atom(conn, b"XdndPosition")?;
@@ -101,6 +95,30 @@ pub(crate) fn start(
         time: CURRENT_TIME,
         data,
     }))
+}
+
+fn xdnd_target(
+    conn: &RustConnection,
+    root: Window,
+    mut window: Window,
+    aware: Atom,
+) -> Result<Option<Window>, Box<dyn std::error::Error>> {
+    // Window managers can reparent an application's client into a decoration
+    // frame. The pointer often lands on a child without XdndAware, so walk up
+    // the tree until the actual XDND target is found.
+    for _ in 0..16 {
+        if window == NONE || window == root {
+            return Ok(None);
+        }
+        let version = conn
+            .get_property(false, window, aware, AtomEnum::ANY, 0, 1)?
+            .reply()?;
+        if version.value32().and_then(|mut v| v.next()).unwrap_or(0) >= XDND_PROTOCOL {
+            return Ok(Some(window));
+        }
+        window = conn.query_tree(window)?.reply()?.parent;
+    }
+    Ok(None)
 }
 
 fn send(
