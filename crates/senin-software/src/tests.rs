@@ -230,7 +230,7 @@ fn drivers_rescan_and_confirm_only_available_actions() {
         drivers::Card {
             name: "NVIDIA GeForce GTX 1050 Ti".into(),
             detail: "10de:1c82  ·  Kernel driver  nouveau".into(),
-            status: "NVIDIA proprietary driver recommended. Software will install headers first and verify the modules.".into(),
+            status: "NVIDIA proprietary driver with Vulkan recommended. Software will install headers first and verify the modules.".into(),
             install: Some(driver),
         },
         drivers::Card {

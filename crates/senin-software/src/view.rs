@@ -363,6 +363,7 @@ fn driver_list(c: &mut Canvas, app: &mut App, x: f32, w: f32, offset: f32) -> f3
             if let Some(driver) = card.install {
                 let label = match driver {
                     crate::drivers::Driver::Detector => "Set up detection",
+                    crate::drivers::Driver::NvidiaVulkan => "Install Vulkan",
                     _ => "Install driver",
                 };
                 let width = (c.label_width(label, 12.5) + 32.).ceil();
