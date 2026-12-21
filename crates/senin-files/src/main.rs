@@ -15,12 +15,39 @@ use std::{
 
 use disk::Entry;
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, DISPLAY_ENV};
-use senin_files::{Command as FileCommand, Operation};
+use senin_files::{icons::IconSize, thumbnails::Previews, Command as FileCommand, Operation};
 use senin_ui::{
     Area, Canvas, ContextMenu, Fonts, MenuInput, WindowControls, BAR, BG, HEADER_HEIGHT, HOVER,
     LINE, MUTED, SELECT, SIDE, TEAL, TEXT, WELL, WINDOW_GUTTER,
 };
 use tiny_skia::Pixmap;
+
+fn draw_entry_icon(
+    canvas: &mut Canvas<'_>,
+    tile: Area,
+    entry: &Entry,
+    previews: &Previews,
+    list: bool,
+) {
+    let size = if list {
+        IconSize::List
+    } else {
+        IconSize::Large
+    };
+    let image = previews
+        .artwork(&entry.path, entry.folder, entry.media, size)
+        .rgba();
+    let (cx, cy) = if list {
+        (tile.x + 23., tile.y + tile.h / 2.)
+    } else {
+        (tile.x + tile.w / 2., tile.y + 38.)
+    };
+    let (w, h) = (image.width() as f32, image.height() as f32);
+    canvas.photo(
+        Area::new((cx - w / 2.).round(), (cy - h / 2.).round(), w, h),
+        image,
+    );
+}
 
 fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
@@ -128,6 +155,7 @@ struct Files {
     history: Vec<PathBuf>,
     history_index: usize,
     entries: Vec<Entry>,
+    thumbnails: Previews,
     selected: Option<usize>,
     last_click: Option<(usize, Instant)>,
     list_view: bool,
@@ -231,6 +259,7 @@ impl Files {
             sidebar_scroll: 0,
             history_index: 0,
             entries: Vec::new(),
+            thumbnails: Previews::default(),
             selected: None,
             last_click: None,
             list_view: false,
@@ -984,6 +1013,13 @@ impl Files {
             );
         }
         let visible = self.visible_rows * self.columns;
+        self.thumbnails.request(
+            self.entries
+                .iter()
+                .skip(self.scroll * self.columns)
+                .take(visible)
+                .map(|entry| (entry.path.as_path(), entry.media)),
+        );
         for (cell, (index, entry)) in self
             .entries
             .iter()
@@ -1009,14 +1045,10 @@ impl Files {
                     if selected { 0x363027 } else { WELL },
                 );
             }
+            draw_entry_icon(view.canvas, tile, entry, &self.thumbnails, self.list_view);
             if self.list_view {
-                if entry.folder {
-                    view.canvas.folder(x + 10.0, y + 6.0, 24.0);
-                } else {
-                    view.canvas.file(x + 10.0, y + 6.0, 24.0);
-                }
                 view.canvas.text(
-                    Area::new(x + 46.0, y, tile.w - 56.0, tile.h),
+                    Area::new(x + 52.0, y, tile.w - 62.0, tile.h),
                     &entry.name,
                     14.0,
                     TEXT,
@@ -1024,29 +1056,8 @@ impl Files {
                     false,
                 );
             } else {
-                if let Some(photo) = &entry.thumbnail {
-                    let area = Area::new(tile.x + (tile.w - 68.) / 2., tile.y + 15., 68., 45.);
-                    view.canvas.fill(area, 6., 0xe9eff5);
-                    view.canvas.photo_rounded(area.inset(1.5), photo, 4.5);
-                } else if entry.folder {
-                    view.canvas.folder(x + (tile.w - 61.) / 2., y + 9., 61.);
-                    let symbol = match entry.name.as_str() {
-                        "Desktop" => "desk",
-                        "Documents" | "Templates" => "doc",
-                        "Downloads" => "down",
-                        "Pictures" => "photo",
-                        "Music" => "music",
-                        "Videos" => "film",
-                        "Public" => "user",
-                        _ => "",
-                    };
-                    view.canvas
-                        .icon(x + tile.w / 2., y + 44., 21., symbol, 0x366493);
-                } else {
-                    view.canvas.file(x + (tile.w - 41.) / 2., y + 18., 41.);
-                }
                 view.canvas.text(
-                    Area::new(x + 7.0, y + 70.0, tile.w - 14.0, 22.0),
+                    Area::new(x + 7.0, y + 65.0, tile.w - 14.0, 22.0),
                     &entry.name,
                     13.0,
                     TEXT,
@@ -1884,7 +1895,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let wait = files
             .next_directory_check
             .saturating_duration_since(Instant::now());
-        let first = match receiver.recv_timeout(if animating {
+        let first = match receiver.recv_timeout(if animating || files.thumbnails.pending() {
             Duration::from_millis(16)
         } else if wait.is_zero() {
             Duration::from_millis(250)
@@ -1895,7 +1906,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => None,
         };
-        let mut redraw = animating || files.poll_external_directory();
+        let mut redraw = files.thumbnails.poll() || animating || files.poll_external_directory();
         for message in first.into_iter().chain(receiver.try_iter().take(127)) {
             if let Message::Display(Ok(event)) = &message {
                 speech.event(event);

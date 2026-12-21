@@ -1,11 +1,11 @@
 use std::{
     fs::{self, File},
-    io::{self, BufReader, Error, ErrorKind, Read},
+    io::{self, Error, ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
-use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
+use senin_files::thumbnails::Source;
 
 // Watch before listing so a recording that finishes during the scan gets a
 // new thumbnail. Writing an existing file doesn't change the directory mtime.
@@ -45,7 +45,7 @@ pub(crate) struct Entry {
     pub name: String,
     pub folder: bool,
     pub bytes: Option<u64>,
-    pub thumbnail: Option<Pixmap>,
+    pub media: Option<Source>,
 }
 
 pub(crate) fn open_document(path: &Path) -> io::Result<Option<String>> {
@@ -113,17 +113,15 @@ pub(crate) fn list(path: &Path, show_hidden: bool) -> Result<Vec<Entry>, Error> 
         let path = dir_entry.path();
         let kind = dir_entry.file_type()?;
         let folder = kind.is_dir() || (kind.is_symlink() && path.is_dir());
-        let bytes = if !folder && kind.is_file() {
-            dir_entry.metadata().ok().map(|m| m.len())
-        } else {
-            None
-        };
+        let info = kind.is_file().then(|| dir_entry.metadata().ok()).flatten();
+        let bytes = info.as_ref().map(fs::Metadata::len);
+        let media = info.as_ref().and_then(|m| Source::from_metadata(&path, m));
         entries.push(Entry {
             bytes,
             path,
             name,
             folder,
-            thumbnail: None,
+            media,
         });
     }
     let home = std::env::var_os("HOME").is_some_and(|p| path == Path::new(&p));
@@ -155,13 +153,6 @@ pub(crate) fn list(path: &Path, show_hidden: bool) -> Result<Vec<Entry>, Error> 
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.path.cmp(&b.path))
     });
-    for entry in entries
-        .iter_mut()
-        .filter(|entry| !entry.folder && senin_files::wallpaper::supported(&entry.path))
-        .take(24)
-    {
-        entry.thumbnail = photo(&entry.path, 150, 100, 2 * 1024 * 1024);
-    }
     Ok(entries)
 }
 
@@ -169,60 +160,4 @@ fn is_jpeg(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
-}
-
-fn photo(path: &Path, width: u16, height: u16, budget: usize) -> Option<Pixmap> {
-    let metadata = fs::metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > 8 * 1024 * 1024 {
-        return None;
-    }
-    let original = if is_jpeg(path) {
-        jpeg(path, width, height, budget)?
-    } else {
-        let bytes = senin_files::wallpaper::read(path).ok()?;
-        senin_files::wallpaper::png(&bytes).ok()?
-    };
-    thumbnail(original, width, height)
-}
-
-fn jpeg(path: &Path, width: u16, height: u16, budget: usize) -> Option<Pixmap> {
-    let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(File::open(path).ok()?));
-    decoder.set_max_decoding_buffer_size(budget);
-    decoder.scale(width, height).ok()?;
-    let pixels = decoder.decode().ok()?;
-    let info = decoder.info()?;
-    if info.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
-        return None;
-    }
-    let rgba = pixels
-        .chunks_exact(3)
-        .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
-        .collect();
-    Pixmap::from_vec(
-        rgba,
-        IntSize::from_wh(info.width.into(), info.height.into())?,
-    )
-}
-fn thumbnail(original: Pixmap, width: u16, height: u16) -> Option<Pixmap> {
-    let scale = (f32::from(width) / original.width() as f32)
-        .min(f32::from(height) / original.height() as f32);
-    if scale >= 1.0 {
-        return Some(original);
-    }
-    let mut thumbnail = Pixmap::new(
-        (original.width() as f32 * scale).round().max(1.0) as u32,
-        (original.height() as f32 * scale).round().max(1.0) as u32,
-    )?;
-    thumbnail.draw_pixmap(
-        0,
-        0,
-        original.as_ref(),
-        &PixmapPaint {
-            quality: FilterQuality::Bilinear,
-            ..PixmapPaint::default()
-        },
-        Transform::from_scale(scale, scale),
-        None,
-    );
-    Some(thumbnail)
 }

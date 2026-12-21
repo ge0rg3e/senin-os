@@ -715,6 +715,54 @@ def test_x11_window_move(runtime):
     print("PASS: X11 movement retains the desktop and the taskbar stays above the external window")
 
 
+def test_files_video_thumbnails(runtime):
+    home = runtime / "video-home"
+    desktop, documents = home / "Desktop", home / "Documents"
+    desktop.mkdir(parents=True)
+    documents.mkdir()
+    clip = documents / "Clip.mkv"
+
+    def record(color):
+        run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=240x150:d=1",
+            "-c:v", "mpeg4", "-threads", "1", "-y", str(clip))
+
+    record("red")
+    shutil.copyfile(clip, desktop / "Original.mkv")
+    with server(runtime, home=home, desktop=True) as (process, address, window):
+        env = dict(os.environ, HOME=str(home), SENIN_DISPLAY=str(address),
+                   XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / ".config"))
+        width, height, _ = capture(window)
+        left, top = (width - 849) * 3 // 5, (height - 44 - 557) // 3
+        x, y = left + 253, top + 130
+
+        def channel(cx, cy, shift):
+            return (capture(window)[2][cy * width + cx] >> shift) & 255
+
+        files = subprocess.Popen([SERVER.with_name("senin-files"), documents], env=env)
+        try:
+            until(lambda: channel(74, 84, 16) > 245 and channel(x, y, 16) > 245,
+                  "video frame in Files and on the desktop")
+            time.sleep(0.25)
+            pixels = capture(window)[2]
+            # Both surfaces should show the same badge in the lower right.
+            def badge(cx, cy):
+                return [pixels[(cy + dy) * width + cx + dx]
+                        for dy in range(9, 20) for dx in range(21, 33)]
+            assert badge(x, y) == badge(74, 84)
+            assert any(color & 255 > 200 for color in badge(x, y))
+            record("lime")
+            until(lambda: channel(x, y, 8) > 245 and channel(x, y, 16) < 10,
+                  "thumbnail updates when an existing video is rewritten")
+            mouse(window, left + 822, top + 64, "click", "1")
+            until(lambda: channel(left + 219, top + 107, 8) > 245, "list video frame")
+        finally:
+            files.terminate()
+            files.wait(timeout=8)
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS: matching video frames, play badge, refresh and list view")
+
+
 def test_desktop_inline(runtime):
     home = runtime / "inline-home"
     desktop = home / "Desktop"
@@ -1129,6 +1177,7 @@ if __name__ == "__main__":
         test_desktop_items(runtime)
         test_file_actions(runtime)
         test_desktop_selection(runtime)
+        test_files_video_thumbnails(runtime)
         test_desktop_inline(runtime)
         test_dock_menu(runtime)
         test_quick_settings(runtime)
