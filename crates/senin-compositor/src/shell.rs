@@ -55,6 +55,7 @@ const GAP: i32 = 6;
 const CLOCK_WIDTH: i32 = 72;
 const NETWORK_WIDTH: i32 = 52;
 const QUICK_WIDTH: i32 = NETWORK_WIDTH + CLOCK_WIDTH;
+const SHOW_DESKTOP_WIDTH: i32 = 10;
 const TRAY_WIDTH: i32 = GAP + QUICK_WIDTH;
 const MENU_HEADER: i32 = 68;
 const MENU_FOOTER: i32 = 56;
@@ -221,6 +222,7 @@ pub(crate) enum Action {
     PowerMenu,
     OpenPath(App, std::path::PathBuf),
     ToggleQuick,
+    ShowDesktop,
     Clock,
     Tray(u64),
     Quick(quick::Change),
@@ -730,6 +732,15 @@ impl Shell {
             active: self.launcher.open,
         });
         self.tray_controls(size, &mut controls);
+        controls.push(Control {
+            action: Action::ShowDesktop,
+            bounds: Rectangle::new(
+                (size.w - INSET - SHOW_DESKTOP_WIDTH, 2).into(),
+                (SHOW_DESKTOP_WIDTH, HEIGHT - 4).into(),
+            ),
+            label: "Show desktop".into(),
+            active: false,
+        });
         controls
     }
 
@@ -1265,6 +1276,9 @@ impl Shell {
         if !dock.to_f64().contains(point) {
             return None;
         }
+        if point.x >= f64::from(dock.loc.x + dock.size.w - INSET - SHOW_DESKTOP_WIDTH) {
+            return Some(Action::ShowDesktop);
+        }
         if point.x >= f64::from(dock.loc.x + dock.size.w - INSET - CLOCK_WIDTH) {
             return Some(Action::Clock);
         }
@@ -1337,6 +1351,7 @@ impl Shell {
             hover,
             Some(
                 Action::ToggleQuick
+                    | Action::ShowDesktop
                     | Action::Clock
                     | Action::ToggleApps
                     | Action::DockApp(_)
@@ -1347,6 +1362,7 @@ impl Shell {
             self.hover,
             Some(
                 Action::ToggleQuick
+                    | Action::ShowDesktop
                     | Action::Clock
                     | Action::ToggleApps
                     | Action::DockApp(_)
@@ -2134,7 +2150,7 @@ impl Shell {
                     Action::Clock,
                     self.center.open,
                     status_x + NETWORK_WIDTH + 2,
-                    CLOCK_WIDTH - 2,
+                    CLOCK_WIDTH - SHOW_DESKTOP_WIDTH - 2,
                 ),
             ] {
                 if let Some(color) = self.task_hover(&action, active) {
@@ -2168,7 +2184,10 @@ impl Shell {
                     self.draw_text(
                         &mut pixels,
                         width,
-                        Rectangle::new((x, y).into(), (CLOCK_WIDTH, line_height).into()),
+                        Rectangle::new(
+                            (x, y).into(),
+                            (CLOCK_WIDTH - SHOW_DESKTOP_WIDTH, line_height).into(),
+                        ),
                         label,
                         LabelStyle {
                             size: 12.0,
@@ -2308,7 +2327,15 @@ impl Shell {
                     true,
                 );
             } else {
-                if let Action::Tray(id) = item.action {
+                if item.action == Action::ShowDesktop {
+                    rounded(
+                        &mut pixels,
+                        width,
+                        Rectangle::new((x + w - 2, y + 4).into(), (1, h - 8).into()),
+                        1,
+                        self.dock_ink([132, 145, 162, 190]),
+                    );
+                } else if let Action::Tray(id) = item.action {
                     if let Some(entry) = self.tray.items.iter().find(|entry| entry.id == id) {
                         let d = assets::STATUS_SIZE;
                         if let Some(icon) = &entry.pixels {

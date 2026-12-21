@@ -102,6 +102,7 @@ pub(crate) struct Desktop {
     stack: Vec<TaskId>,
     external_fullscreen: bool,
     activate_desktop: bool,
+    show_desktop_windows: Option<Vec<TaskId>>,
     picker_parent: Option<(WindowId, u32)>,
     external_commands: Vec<ExternalCommand>,
     clipboard_pick: Option<Clip>,
@@ -147,6 +148,7 @@ impl Desktop {
             stack: Vec::new(),
             external_fullscreen: false,
             activate_desktop: false,
+            show_desktop_windows: None,
             picker_parent: None,
             external_commands: Vec::new(),
             clipboard_pick: None,
@@ -1097,6 +1099,72 @@ impl Desktop {
         }
     }
 
+    fn show_desktop(&mut self) {
+        if let Some(saved) = self.show_desktop_windows.take() {
+            let mut native_focus = None;
+            let mut external_focus = None;
+            for task in saved {
+                match task {
+                    TaskId::Native(id) => {
+                        if let Some(window) = self.window_mut(id) {
+                            window.minimized = false;
+                            native_focus = Some(id);
+                        }
+                    }
+                    TaskId::X11(id) => {
+                        if self
+                            .external_tasks
+                            .iter()
+                            .any(|task| task.window == TaskId::X11(id))
+                        {
+                            self.external_commands.push(ExternalCommand::Focus(id));
+                            external_focus = Some(id);
+                        }
+                    }
+                }
+            }
+            if external_focus.is_some() {
+                self.set_native_focus(None);
+            } else if let Some(id) = native_focus {
+                self.focus(Some(id));
+            }
+            self.redraw = true;
+            return;
+        }
+
+        let windows: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|window| {
+                window.space == self.space && window.peer.frame.is_some() && !window.minimized
+            })
+            .map(|window| TaskId::Native(window.id))
+            .chain(
+                self.external_tasks
+                    .iter()
+                    .filter(|task| !task.minimized)
+                    .map(|task| task.window),
+            )
+            .collect();
+        if windows.is_empty() {
+            return;
+        }
+        self.show_desktop_windows = Some(windows.clone());
+        for task in windows {
+            match task {
+                TaskId::Native(id) => {
+                    if let Some(window) = self.window_mut(id) {
+                        window.end_transition();
+                        window.minimized = true;
+                    }
+                }
+                TaskId::X11(id) => self.external_commands.push(ExternalCommand::Minimize(id)),
+            }
+        }
+        self.set_native_focus(None);
+        self.redraw = true;
+    }
+
     fn apply(&mut self, action: Action) {
         if (self.external_dock_blocked() || self.external_active())
             && match &action {
@@ -1152,6 +1220,7 @@ impl Desktop {
                 });
             }
             Action::DockApp(app) => self.dock_app(app),
+            Action::ShowDesktop => self.show_desktop(),
             Action::ToggleWindow(TaskId::Native(id))
                 if self.focused == Some(id) && !self.activate_desktop =>
             {
