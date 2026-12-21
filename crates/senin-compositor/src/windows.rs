@@ -119,7 +119,7 @@ impl Corners {
         regions
     }
 
-    fn contains(self, bounds: Rectangle, point: Point) -> bool {
+    pub(crate) fn contains(self, bounds: Rectangle, point: Point) -> bool {
         if !bounds.contains(point) {
             return false;
         }

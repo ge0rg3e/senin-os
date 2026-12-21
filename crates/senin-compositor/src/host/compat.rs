@@ -134,7 +134,7 @@ pub(super) struct Windows {
     pub fullscreen: bool,
     pub above_desktop: Vec<Rectangle>,
     pub desktop_frame: Option<Window>,
-    pub external_frames: Vec<(Rectangle, i32)>,
+    pub external_frames: Vec<(Window, Rectangle, i32)>,
 }
 
 pub(super) fn start(
@@ -384,9 +384,11 @@ fn overlapping_windows(
         }
         // Openbox raises the desktop before its stacking notification arrives.
         // Keep the cutout ready on either side of the focus change.
-        result
-            .external_frames
-            .push((bounds, client.applied.map_or(0, |(_, _, radius)| radius)));
+        result.external_frames.push((
+            client.window,
+            bounds,
+            client.applied.map_or(0, |(_, _, radius)| radius),
+        ));
     }
 }
 

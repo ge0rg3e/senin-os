@@ -13,7 +13,7 @@ use x11rb::{
 use crate::{
     geometry::{Point, Rectangle, Size},
     render::Canvas,
-    shell::Panel,
+    shell::{Panel, TaskId},
     state::Desktop,
     windows::{Corners, WindowId},
     Error,
@@ -162,23 +162,38 @@ impl Host {
             return Ok(());
         };
         if self.external_frames.is_empty() {
-            if !self.desktop_shape.is_empty() {
+            if self.desktop_shape.is_some() {
                 self.connection
                     .shape_mask(SO::SET, SK::BOUNDING, frame, 0, 0, x11rb::NONE)?;
-                self.desktop_shape.clear();
+                self.desktop_shape = None;
             }
             return Ok(());
         }
         let output = Rectangle::from_size(self.size);
         let mut regions = vec![output];
-        for &(bounds, radius) in &self.external_frames {
-            for cut in crate::windows::window_regions(bounds, radius) {
-                subtract(&mut regions, cut);
+        // Build the mask in stacking order. An external window covers only
+        // native clients below it, even after the host window itself is raised.
+        let physical = |r: Rectangle| r.map_output(self.logical, self.size).intersection(output);
+        for task in desktop.stack() {
+            match task {
+                TaskId::Native(id) if Some(id) != omit => {
+                    regions.extend(desktop.native_regions(id).into_iter().filter_map(physical));
+                }
+                TaskId::X11(id) => {
+                    if let Some(&(_, bounds, radius)) = self
+                        .external_frames
+                        .iter()
+                        .find(|(window, ..)| *window == id)
+                    {
+                        for cut in crate::windows::window_regions(bounds, radius) {
+                            subtract(&mut regions, cut);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
-        let physical = |r: Rectangle| r.map_output(self.logical, self.size).intersection(output);
-        regions.extend(desktop.native_regions(omit).filter_map(physical));
-        if regions == self.desktop_shape {
+        if self.desktop_shape.as_ref() == Some(&regions) {
             return Ok(());
         }
         let rectangles: Vec<_> = regions.iter().copied().map(xrect).collect();
@@ -191,7 +206,7 @@ impl Host {
             0,
             &rectangles,
         )?;
-        self.desktop_shape = regions;
+        self.desktop_shape = Some(regions);
         Ok(())
     }
 

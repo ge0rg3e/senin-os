@@ -84,7 +84,9 @@ pub(crate) struct Desktop {
     last_title_click: Option<(WindowId, Point, Instant)>,
     external_tasks: Vec<Task>,
     external_windows: Vec<Rectangle>,
-    external_drop_windows: Vec<Rectangle>,
+    external_frames: Vec<(u32, Rectangle, i32)>,
+    // Bottom to top. Openbox sees only one window for all native clients.
+    stack: Vec<TaskId>,
     external_fullscreen: bool,
     activate_desktop: bool,
     picker_parent: Option<(WindowId, u32)>,
@@ -128,7 +130,8 @@ impl Desktop {
             last_title_click: None,
             external_tasks: Vec::new(),
             external_windows: Vec::new(),
-            external_drop_windows: Vec::new(),
+            external_frames: Vec::new(),
+            stack: Vec::new(),
             external_fullscreen: false,
             activate_desktop: false,
             picker_parent: None,
@@ -371,9 +374,9 @@ impl Desktop {
             && self.has_external_frames
             && self.hit(self.pointer).is_none()
             && self
-                .external_drop_windows
+                .external_frames
                 .iter()
-                .any(|bounds| bounds.contains(self.pointer))
+                .any(|(_, bounds, _)| bounds.contains(self.pointer))
     }
 
     pub fn drag_revision(&self) -> Option<u64> {
@@ -436,12 +439,22 @@ impl Desktop {
     pub fn set_external_windows(
         &mut self,
         windows: Vec<Rectangle>,
-        drop_windows: Vec<Rectangle>,
+        frames: Vec<(u32, Rectangle, i32)>,
         fullscreen: bool,
     ) {
         self.external_fullscreen = fullscreen;
         self.external_windows = windows;
-        self.external_drop_windows = drop_windows;
+        self.stack.retain(|task| match task {
+            TaskId::X11(id) => frames.iter().any(|(window, ..)| window == id),
+            TaskId::Native(_) => true,
+        });
+        for &(id, ..) in &frames {
+            let task = TaskId::X11(id);
+            if !self.stack.contains(&task) {
+                self.stack.push(task);
+            }
+        }
+        self.external_frames = frames;
         self.redraw = true;
     }
 
@@ -449,17 +462,27 @@ impl Desktop {
         self.grab.is_some()
     }
 
-    pub fn native_regions(&self, omit: Option<WindowId>) -> impl Iterator<Item = Rectangle> + '_ {
-        self.windows
+    pub fn stack(&self) -> impl DoubleEndedIterator<Item = TaskId> + '_ {
+        self.stack.iter().copied()
+    }
+
+    fn raise(&mut self, task: TaskId) {
+        self.stack.retain(|id| *id != task);
+        self.stack.push(task);
+    }
+
+    pub fn native_regions(&self, id: WindowId) -> Vec<Rectangle> {
+        if let Some(window) = self
+            .windows
             .iter()
-            .filter(move |w| w.visible_on(self.space) && Some(w.id) != omit)
-            .flat_map(move |w| w.corners().regions(self.visual_bounds(w)))
-            .chain(
-                self.lifecycle
-                    .iter()
-                    .filter(|t| t.closing())
-                    .flat_map(|t| t.regions()),
-            )
+            .find(|w| w.id == id && w.visible_on(self.space))
+        {
+            return window.corners().regions(self.visual_bounds(window));
+        }
+        self.lifecycle
+            .as_ref()
+            .filter(|t| t.id == id && t.closing())
+            .map_or_else(Vec::new, lifecycle::Transition::regions)
     }
 
     pub fn external_dock_blocked(&self) -> bool {
@@ -478,10 +501,32 @@ impl Desktop {
     }
 
     fn hit(&self, point: Point) -> Option<&Window> {
-        self.windows
-            .iter()
-            .rev()
-            .find(|window| window.visible_on(self.space) && window.contains(point))
+        for task in self.stack().rev() {
+            match task {
+                TaskId::Native(id) => {
+                    if let Some(w) = self
+                        .windows
+                        .iter()
+                        .find(|w| w.id == id && w.visible_on(self.space) && w.contains(point))
+                    {
+                        return Some(w);
+                    }
+                }
+                TaskId::X11(id) => {
+                    if self
+                        .external_frames
+                        .iter()
+                        .any(|&(window, bounds, radius)| {
+                            window == id
+                                && crate::windows::Corners::uniform(radius).contains(bounds, point)
+                        })
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn poll(&mut self, listener: &UnixListener) -> io::Result<Vec<ClipboardRequest>> {
@@ -523,8 +568,11 @@ impl Desktop {
                     if let Some(action) = action {
                         actions.push((window.id, action));
                     }
-                    if !had_frame && window.visible_on(self.space) {
-                        mapped = Some(window.id);
+                    if !had_frame && window.peer.frame.is_some() {
+                        self.stack.push(TaskId::Native(window.id));
+                        if window.visible_on(self.space) {
+                            mapped = Some(window.id);
+                        }
                     }
                     true
                 }
@@ -538,6 +586,13 @@ impl Desktop {
                     false
                 }
             }
+        });
+        self.stack.retain(|task| match task {
+            TaskId::Native(id) => {
+                self.windows.iter().any(|w| w.id == *id)
+                    || self.lifecycle.as_ref().is_some_and(|t| t.id == *id)
+            }
+            TaskId::X11(_) => true,
         });
         if matches!(self.grab, Some(Grab::Files(id, ..) | Grab::Resize(id, ..)) if !self.windows.iter().any(|w| w.id == id))
         {
@@ -591,7 +646,7 @@ impl Desktop {
             .focused
             .is_some_and(|id| !self.windows.iter().any(|w| w.id == id))
         {
-            self.focus(self.top().map(|w| w.id));
+            self.focus_next();
         }
         let mut clipboard = std::mem::take(&mut self.clipboard_requests);
         clipboard.extend(image.into_iter().map(ClipboardRequest::Image));
@@ -781,7 +836,12 @@ impl Desktop {
             let mut active = self.windows.remove(index);
             active.minimized = false;
             self.windows.push(active);
+            self.raise(TaskId::Native(id));
         }
+        self.set_native_focus(id);
+    }
+
+    fn set_native_focus(&mut self, id: Option<WindowId>) {
         if id != self.focused {
             if let Some(window) = self.focused.and_then(|id| self.window_mut(id)) {
                 window.peer.send(Event::Focus(false));
@@ -794,13 +854,41 @@ impl Desktop {
         self.redraw = true;
     }
 
+    fn focus_next(&mut self) {
+        // Keep a keyboard target for when Openbox returns focus to Senin,
+        // without raising the next native window past an intervening X11 app.
+        let native = self.top().map(|w| w.id);
+        self.set_native_focus(native);
+        if self.external_active() || !self.external_commands.is_empty() {
+            return;
+        }
+        let external = self
+            .stack()
+            .rev()
+            .take_while(|task| Some(*task) != native.map(TaskId::Native))
+            .find_map(|task| match task {
+                TaskId::X11(id)
+                    if self
+                        .external_tasks
+                        .iter()
+                        .any(|t| t.window == task && !t.minimized) =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            });
+        if let Some(id) = external {
+            self.external_commands.push(ExternalCommand::Focus(id));
+        }
+    }
+
     fn minimize(&mut self, id: WindowId) {
         if let Some(window) = self.window_mut(id) {
             window.end_transition();
             window.minimized = true;
         }
         if self.focused == Some(id) {
-            self.focus(self.top().map(|window| window.id));
+            self.focus_next();
         }
         self.redraw = true;
     }
@@ -859,6 +947,15 @@ impl Desktop {
     pub fn set_external_tasks(&mut self, tasks: Vec<Task>) {
         let was_external_active = self.external_active();
         let is_external_active = tasks.iter().any(|task| task.active);
+        if let Some(active) = tasks.iter().find(|t| t.active) {
+            if !self
+                .external_tasks
+                .iter()
+                .any(|t| t.active && t.window == active.window)
+            {
+                self.raise(active.window);
+            }
+        }
         self.external_tasks = tasks;
         if is_external_active && !was_external_active {
             if let Some(shell) = &mut self.shell {
@@ -1606,9 +1703,9 @@ impl Desktop {
         }
         if self.hit(point).is_none() {
             if self
-                .external_drop_windows
+                .external_frames
                 .iter()
-                .any(|bounds| bounds.contains(point))
+                .any(|(_, bounds, _)| bounds.contains(point))
             {
                 self.external_commands
                     .push(ExternalCommand::DropFiles(point, paths));
@@ -1684,9 +1781,9 @@ impl Desktop {
     fn drop_desktop_to_external(&mut self, point: Point) -> bool {
         if self.hit(point).is_some()
             || !self
-                .external_drop_windows
+                .external_frames
                 .iter()
-                .any(|bounds| bounds.contains(point))
+                .any(|(_, bounds, _)| bounds.contains(point))
         {
             return false;
         }

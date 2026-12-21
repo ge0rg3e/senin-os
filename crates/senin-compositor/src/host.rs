@@ -72,8 +72,8 @@ pub(crate) struct Host {
     drag_overlay: Option<overlay::DragOverlay>,
     file_drag_overlay: Option<overlay::Overlay>,
     desktop_frame: Option<u32>,
-    external_frames: Vec<(Rectangle, i32)>,
-    desktop_shape: Vec<Rectangle>,
+    external_frames: Vec<(Window, Rectangle, i32)>,
+    desktop_shape: Option<Vec<Rectangle>>,
     last_poll: SystemTime,
     pub frame_interval: Duration,
     pub refresh_hz: u16,
@@ -280,7 +280,7 @@ impl Host {
             file_drag_overlay: None,
             desktop_frame: None,
             external_frames: Vec::new(),
-            desktop_shape: Vec::new(),
+            desktop_shape: None,
             last_poll: SystemTime::now(),
             frame_interval: Duration::from_secs_f64(1.0 / DEFAULT_HZ),
             refresh_hz: 0,
@@ -702,7 +702,7 @@ impl Host {
         {
             if self.desktop_frame != windows.desktop_frame {
                 self.desktop_frame = windows.desktop_frame;
-                self.desktop_shape.clear();
+                self.desktop_shape = None;
             }
             self.external_frames = windows.external_frames;
             desktop.has_external_frames = !self.external_frames.is_empty();
@@ -711,7 +711,7 @@ impl Host {
                 windows.above_desktop,
                 self.external_frames
                     .iter()
-                    .map(|(bounds, _)| self.logical_rectangle(*bounds))
+                    .map(|&(id, bounds, radius)| (id, self.logical_rectangle(bounds), radius))
                     .collect(),
                 windows.fullscreen,
             );
@@ -1033,6 +1033,8 @@ impl Host {
             self.shell_grab = false;
         }
         if desktop.take_desktop_activation() {
+            // Install the cutouts before Openbox raises the shared native surface.
+            self.shape_desktop(desktop, None)?;
             if let Err(error) = compat::focus(&self.connection, self.root, self.window) {
                 tracing::debug!(%error, "could not focus the native desktop");
             }

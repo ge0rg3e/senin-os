@@ -113,6 +113,60 @@ def test_switcher(runtime):
     print("PASS Start excludes window titles, Alt+Tab preview, cancel and selection")
 
 
+def test_external_switch_order(runtime):
+    from nested import mouse
+    with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True) as (_, address, window), \
+            Client(address) as first, Client(address) as second:
+        root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
+        width, _, _ = capture(root)
+        for i, client in enumerate((first, second)):
+            client.send(1, struct.pack("<I", 1))
+            client.send(2, f"Native {i}".encode())
+            client.frame(bytes([222, 110, 70 + i, 255]))
+            until(lambda: bounds(root, 0xDE6E46 + i), "native window mapped")
+        # Sample the overlap and the strip of the second client beyond the first.
+        x, y, right, _ = bounds(root, 0xDE6E47)
+        overlap = (y + 90) * width + x + 120
+        strip = (y + 90) * width + right - 8
+
+        def visible():
+            pixels = capture(root)[2]
+            return pixels[overlap], pixels[strip]
+
+        external = subprocess.Popen(["xmessage", "-title", "Stack test", "-bg", "#229977",
+                                     "-geometry", "650x430+120+100", "External window"])
+        try:
+            other = until(lambda: run("xdotool", "search", "--onlyvisible", "--name",
+                                      "^Stack test$").decode().strip(), "external window")
+            run("xdotool", "windowactivate", "--sync", other)
+            left, top, _, _ = until(lambda: bounds(root, 0x229977), "external window painted")
+            mouse(root, left + 150, top - 12, "click", "--repeat", "2", "--delay", "70", "1")
+            until(lambda: visible() == (0x229977, 0x229977), "maximized external window")
+            for _ in range(2):
+                run("xdotool", "key", "alt+Tab")
+                until(lambda: visible() == (0xDE6E46, 0x229977), "only the selected native window raised")
+                run("xdotool", "key", "x")
+                assert struct.unpack("<IB", first.event(21)) == (ord("x"), 0)
+                # The exposed strip must still receive clicks in the external app.
+                mouse(root, right - 8, y + 90, "click", "1")
+                until(lambda: visible() == (0x229977, 0x229977), "external window reactivated")
+            run("xdotool", "key", "alt+Tab")
+            until(lambda: visible() == (0xDE6E46, 0x229977), "native window selected again")
+            first.socket.close()
+            until(lambda: run("xdotool", "getactivewindow").decode().strip() == other,
+                  "closing the selected window restores external focus")
+            assert visible() == (0x229977, 0x229977)
+        finally:
+            external.terminate()
+            external.wait()
+        until(lambda: visible() == (0xDE6E47, 0xDE6E47), "background native window still open")
+        until(lambda: run("xdotool", "getactivewindow").decode().strip() == window,
+              "native keyboard focus restored")
+        run("xdotool", "key", "y")
+        assert struct.unpack("<IB", second.event(21)) == (ord("y"), 0)
+    print("PASS switching to one native window above a maximized external app")
+
+
 def test_external_menus(runtime):
     from nested import mouse
     with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True) as (_, address, window), Client(address) as client:
@@ -474,6 +528,8 @@ if __name__ == "__main__":
         test_spaces(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_switcher(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_external_switch_order(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_external_menus(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
