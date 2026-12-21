@@ -69,6 +69,7 @@ pub(crate) struct Host {
     manager_code: Option<u8>,
     shell_overlays: Vec<overlay::Overlay>,
     drag_overlay: Option<overlay::DragOverlay>,
+    file_drag_overlay: Option<overlay::Overlay>,
     desktop_frame: Option<u32>,
     external_frames: Vec<(Rectangle, i32)>,
     desktop_shape: Vec<Rectangle>,
@@ -269,6 +270,7 @@ impl Host {
             login_cursor: None,
             shell_overlays: Vec::new(),
             drag_overlay: None,
+            file_drag_overlay: None,
             desktop_frame: None,
             external_frames: Vec::new(),
             desktop_shape: Vec::new(),
@@ -720,7 +722,7 @@ impl Host {
                 if event.event == self.window
                     && (desktop.drag_window().is_some()
                         || desktop.resizing()
-                        || desktop.dragging_desktop_items())
+                        || desktop.dragging_files())
                 {
                     motion = Some(self.logical_point(event.event_x, event.event_y));
                     continue;

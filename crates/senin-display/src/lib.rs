@@ -20,6 +20,9 @@ pub const REGION_VERSION: u32 = 7;
 pub const ACCESSIBILITY_VERSION: u32 = 12;
 pub const APPEARANCE_VERSION: u32 = 13;
 pub const IDLE_VERSION: u32 = 14;
+pub const DRAG_WIDTH: u32 = 112;
+pub const DRAG_HEIGHT: u32 = 96;
+const DRAG_BYTES: usize = (DRAG_WIDTH * DRAG_HEIGHT * 4) as usize;
 pub const MAX_DROP_BYTES: usize = 64 * 1024;
 pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 pub const MAX_WIDTH: u32 = 2560;
@@ -160,6 +163,11 @@ pub enum Request<'a> {
     CopyText(&'a str),
     PasteText,
     FileDrag(Vec<Vec<u8>>),
+    FileDragPreview {
+        path: &'a [u8],
+        hotspot: [u8; 2],
+        rgba: &'a [u8],
+    },
     ChangeSetting(Setting, u8),
     Display(DisplayAction),
     PresentRegion {
@@ -365,6 +373,7 @@ impl RequestReader {
                             && length.is_multiple_of(4)
                     }
                     11 => (1..=MAX_DROP_BYTES).contains(&length),
+                    12 => (DRAG_BYTES + 3..=MAX_DROP_BYTES).contains(&length),
                     _ => false,
                 };
                 if !allowed {
@@ -440,6 +449,16 @@ impl RequestReader {
                 } else {
                     Ok(Request::FileDrag(paths))
                 }
+            }
+            12 => {
+                let (rgba, path) = bytes[2..].split_at(DRAG_BYTES);
+                let hotspot = [bytes[0], bytes[1]];
+                validate_drag_preview(path, hotspot, rgba)?;
+                Ok(Request::FileDragPreview {
+                    path,
+                    hotspot,
+                    rgba,
+                })
             }
             9 if bytes.len() == 7 => Ok(Request::Display(DisplayAction::Select {
                 width: u16::from_le_bytes([bytes[0], bytes[1]]),
@@ -549,6 +568,34 @@ impl FocusLabel {
         }
         Ok(())
     }
+}
+
+fn validate_drag_preview(path: &[u8], [x, y]: [u8; 2], rgba: &[u8]) -> io::Result<()> {
+    if path.first() != Some(&b'/')
+        || path.contains(&0)
+        || path.len() > MAX_DROP_BYTES - DRAG_BYTES - 2
+        || u32::from(x) >= DRAG_WIDTH
+        || u32::from(y) >= DRAG_HEIGHT
+        || rgba.len() != DRAG_BYTES
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Send a single transparent, premultiplied RGBA tile once at drag start.
+pub fn file_drag_preview(
+    stream: &mut impl Write,
+    path: &std::path::Path,
+    hotspot: [u8; 2],
+    rgba: &[u8],
+) -> io::Result<()> {
+    let path = path.as_os_str().as_encoded_bytes();
+    validate_drag_preview(path, hotspot, rgba)?;
+    stream.write_all(&header(12, 2 + rgba.len() + path.len()))?;
+    stream.write_all(&hotspot)?;
+    stream.write_all(rgba)?;
+    stream.write_all(path)
 }
 
 pub fn file_drag(stream: &mut impl Write, paths: &[std::path::PathBuf]) -> io::Result<()> {
@@ -753,5 +800,23 @@ mod tests {
             reader.request().unwrap(),
             Request::FileDrag(paths) if paths == vec![b"/tmp/example.txt".to_vec()]
         ));
+    }
+
+    #[test]
+    fn drag_preview_keeps_pixels_and_grab_point() {
+        let path = std::path::Path::new("/tmp/a.png");
+        let tile = vec![128; DRAG_BYTES];
+        let mut bytes = Vec::new();
+        file_drag_preview(&mut bytes, path, [13, 30], &tile).unwrap();
+        let mut reader = RequestReader::default();
+        let mut stream = bytes.as_slice();
+        while !reader.receive(&mut stream, &mut 512).unwrap() {}
+        assert!(matches!(reader.request().unwrap(),
+            Request::FileDragPreview { path: b"/tmp/a.png", hotspot: [13, 30], rgba } if rgba == tile));
+        bytes[HEADER] = DRAG_WIDTH as u8;
+        let mut reader = RequestReader::default();
+        assert!(reader.receive(&mut bytes.as_slice(), &mut 65536).unwrap());
+        assert!(reader.request().is_err());
+        assert!(file_drag_preview(&mut bytes, path, [0, 0], &tile[4..]).is_err());
     }
 }

@@ -14,6 +14,8 @@
 | Present region | 8 | Version 7 and later. `u32` configure serial, then `u16` x, y, width and height, followed by packed RGBA8 rows for the region. |
 | Display action | 9 | Version 8 and later. One byte selects smaller resolution (0), larger resolution (1), lower rate (2), higher rate (3), Keep (4) or Revert (5). Version 9 adds scale down (6) and scale up (7). The current compositor also accepts a seven-byte selection with physical width, height and refresh rate in Hz (three little-endian u16 values), followed by the scale percentage (u8). It publishes supported width, height and rate triples in the private session directory beside the socket with the extension .modes, one space-separated triple per line. Selections are validated against the current output before preview. Only the focused client may request changes. |
 | Focus label | 10 | Version 12. Up to 256 bytes of UTF-8 describing the focused control. Empty clears the label. Send only when focused with Screen Reader enabled. Never include secret input. |
+| File drag | 11 | Version 4 and later. NUL-separated paths with an optional trailing NUL, up to 64 KiB. |
+| File drag with preview | 12 | Version 4 and later. Two bytes for the pointer x and y within a 112 × 96 premultiplied RGBA8 tile, the tile pixels in row order, then one absolute Unix path without a terminator. The whole request payload is limited to 64 KiB. The compositor accepts a drag only from the focused client holding the primary button grab. |
 
 | Server event | Opcode | Payload |
 | --- | ---: | --- |

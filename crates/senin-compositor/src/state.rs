@@ -46,6 +46,7 @@ enum Grab {
     Resize(WindowId, Point, Rectangle, Edges),
     Control(WindowId, Control),
     Client(WindowId, Point),
+    Files(WindowId, Vec<Vec<u8>>, Option<(Point, Image)>),
     DesktopEntry(PathBuf, Point),
     DesktopSelection(Point),
 }
@@ -89,7 +90,6 @@ pub(crate) struct Desktop {
     picker_parent: Option<(WindowId, u32)>,
     external_commands: Vec<ExternalCommand>,
     clipboard_pick: Option<Clip>,
-    file_drag: Option<(WindowId, Vec<Vec<u8>>)>,
     clipboard_requests: Vec<ClipboardRequest>,
 }
 
@@ -134,7 +134,6 @@ impl Desktop {
             picker_parent: None,
             external_commands: Vec::new(),
             clipboard_pick: None,
-            file_drag: None,
             clipboard_requests: Vec::new(),
         })
     }
@@ -312,10 +311,38 @@ impl Desktop {
         self.top().map_or(0, |window| window.shadow_strength(true))
     }
 
-    pub fn dragging_desktop_items(&self) -> bool {
-        self.shell
-            .as_ref()
-            .is_some_and(|shell| shell.desktop_files.dragging())
+    pub fn dragging_files(&self) -> bool {
+        matches!(self.grab, Some(Grab::Files(..)))
+            || self
+                .shell
+                .as_ref()
+                .is_some_and(|shell| shell.desktop_files.dragging())
+    }
+
+    pub fn file_drag_panel(&self) -> Option<Panel<'_>> {
+        match &self.grab {
+            Some(Grab::Files(_, _, Some((anchor, image)))) => Some(Panel {
+                bounds: Rectangle::new(self.pointer - *anchor, image.size),
+                image,
+                opacity: 230,
+            }),
+            Some(Grab::DesktopEntry(_, start)) => self
+                .shell
+                .as_ref()?
+                .desktop_files
+                .drag_panel(*start, self.pointer),
+            _ => None,
+        }
+    }
+
+    pub fn drag_over_external(&self) -> bool {
+        self.dragging_files()
+            && self.has_external_frames
+            && self.hit(self.pointer).is_none()
+            && self
+                .external_drop_windows
+                .iter()
+                .any(|bounds| bounds.contains(self.pointer))
     }
 
     pub fn drag_revision(&self) -> Option<u64> {
@@ -481,6 +508,11 @@ impl Desktop {
                 }
             }
         });
+        if matches!(self.grab, Some(Grab::Files(id, ..)) if !self.windows.iter().any(|w| w.id == id))
+        {
+            self.grab = None;
+            self.redraw = true;
+        }
         // Reclaim disconnected clients before applying the limit to new connections.
         for _ in 0..MAX_PEERS {
             match listener.accept() {
@@ -538,8 +570,13 @@ impl Desktop {
                 PeerAction::CopyText(text) if self.focused == Some(id) => {
                     clipboard.push(ClipboardRequest::Copy(text));
                 }
-                PeerAction::FileDrag(paths) if self.focused == Some(id) => {
-                    self.begin_file_drag(id, paths);
+                PeerAction::FileDrag(paths, preview)
+                    if self.focused == Some(id)
+                        && matches!(self.grab, Some(Grab::Client(owner, _)) if owner == id) =>
+                {
+                    let preview = preview.or_else(|| self.shell.as_ref()?.legacy_drag_icon(&paths));
+                    self.grab = Some(Grab::Files(id, paths, preview));
+                    self.redraw = true;
                 }
                 PeerAction::PasteText if self.focused == Some(id) => {
                     clipboard.push(ClipboardRequest::Paste(id));
@@ -1170,6 +1207,13 @@ impl Desktop {
             self.redraw = true;
             return;
         }
+        if let Some(Grab::Files(id, ..)) = self.grab {
+            if key == Key::Named(NamedKey::Escape) {
+                self.grab = None;
+                self.release_drag_source(id);
+            }
+            return;
+        }
         if matches!(self.grab, Some(Grab::DesktopEntry(..))) {
             if key == Key::Named(NamedKey::Escape) {
                 self.grab = None;
@@ -1493,15 +1537,23 @@ impl Desktop {
         true
     }
 
-    fn begin_file_drag(&mut self, source: WindowId, paths: Vec<Vec<u8>>) {
-        if paths.is_empty() || paths.iter().any(|path| path.is_empty()) {
-            return;
-        }
-        self.file_drag = Some((source, paths));
+    fn release_drag_source(&mut self, id: WindowId) {
         self.redraw = true;
+        if let Some(window) = self.window_mut(id) {
+            window.peer.send(Event::Button {
+                x: -1,
+                y: -1,
+                pressed: false,
+            });
+        }
     }
 
-    fn drop_paths_into_files(&mut self, point: Point, paths: Vec<Vec<u8>>) -> bool {
+    fn drop_paths_into_files(
+        &mut self,
+        point: Point,
+        paths: Vec<Vec<u8>>,
+        _preview: Option<(Point, Image)>,
+    ) -> bool {
         if let Some((id, local)) = self
             .hit(point)
             .filter(|window| {
@@ -1644,14 +1696,8 @@ impl Desktop {
         if let Some(greeter) = &mut self.greeter {
             greeter.leave();
         }
-        if let Some(Grab::Client(id, _)) = self.grab.take() {
-            if let Some(window) = self.window_mut(id) {
-                window.peer.send(Event::Button {
-                    x: -1,
-                    y: -1,
-                    pressed: false,
-                });
-            }
+        if let Some(Grab::Client(id, _) | Grab::Files(id, ..)) = self.grab.take() {
+            self.release_drag_source(id);
         }
         if let Some(window) = self.hover.take().and_then(|id| self.window_mut(id)) {
             window.peer.send(Event::Motion { x: -1, y: -1 });
@@ -1716,6 +1762,10 @@ impl Desktop {
                 if let Some(window) = self.window_mut(id) {
                     window.point_event(point, None);
                 }
+                return;
+            }
+            Some(Grab::Files(..)) => {
+                self.redraw = true;
                 return;
             }
             Some(Grab::DesktopSelection(start)) => {
@@ -1812,12 +1862,13 @@ impl Desktop {
         }
         if !pressed {
             match self.grab.take() {
+                Some(Grab::Files(id, paths, preview)) => {
+                    self.drop_paths_into_files(point, paths, preview);
+                    self.release_drag_source(id);
+                    return;
+                }
                 Some(Grab::Client(id, _)) => {
-                    if let Some((source, paths)) = self.file_drag.take() {
-                        if source == id {
-                            self.drop_paths_into_files(point, paths);
-                        }
-                    } else if let Some(window) = self.window_mut(id) {
+                    if let Some(window) = self.window_mut(id) {
                         window.point_event(point, Some(false));
                     }
                     return;
@@ -2176,6 +2227,11 @@ impl Desktop {
         self.panel_shadow = shadow;
         if let (Some(shell), Some(Grab::DesktopEntry(_, start))) = (&self.shell, &self.grab) {
             shell.draw_desktop_drag(scene, self.pointer - *start);
+        }
+        if matches!(self.grab, Some(Grab::Files(..))) && !self.drag_over_external() {
+            if let Some(panel) = self.file_drag_panel() {
+                scene.overlay(panel.bounds, panel.image, panel.opacity);
+            }
         }
         if let (Some(reveal), Some(shell)) = (&mut self.reveal, &self.shell) {
             reveal.draw(

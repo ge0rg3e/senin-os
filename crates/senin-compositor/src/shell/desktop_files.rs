@@ -757,6 +757,19 @@ impl DesktopFiles {
         Some(updates)
     }
 
+    pub(crate) fn drag_panel(&self, start: Point, pointer: Point) -> Option<Panel<'_>> {
+        let (bounds, image) = self
+            .drag
+            .as_ref()?
+            .iter()
+            .find(|(bounds, _)| bounds.contains(start))?;
+        Some(Panel {
+            bounds: Rectangle::new(bounds.loc + (pointer - start), bounds.size),
+            image,
+            opacity: 230,
+        })
+    }
+
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
     }
@@ -973,12 +986,41 @@ fn load_positions(directory: &Path) -> BTreeMap<PathBuf, (usize, usize)> {
 }
 
 impl Shell {
+    fn drag_icon(&self, entry: &Entry) -> Image {
+        let tile = self.desktop_files.icon_size.tile();
+        let mut bgra = vec![0; (tile.w * tile.h * 4) as usize];
+        self.draw_desktop_entry(&mut bgra, tile.w, Point::default(), entry, None, false);
+        Image::new(tile, bgra)
+    }
+
+    pub(crate) fn legacy_drag_icon(&self, paths: &[Vec<u8>]) -> Option<(Point, Image)> {
+        let path = PathBuf::from(std::ffi::OsStr::from_bytes(paths.first()?));
+        let mut label = path.file_name()?.to_string_lossy().into_owned();
+        if paths.len() > 1 {
+            label.push_str(&format!(" (+{})", paths.len() - 1));
+        }
+        let image = self.drag_icon(&Entry {
+            installer: false,
+            label,
+            folder: false,
+            path,
+            media: None,
+        });
+        Some((
+            (
+                image.size.w / 2,
+                10 + self.desktop_files.icon_size.pixels() / 2,
+            )
+                .into(),
+            image,
+        ))
+    }
+
     pub(crate) fn begin_desktop_drag(&mut self, size: Size) -> bool {
         let Some((bounds, rows, slots)) = self.desktop_files.layout(size) else {
             return false;
         };
         let tile = self.desktop_files.icon_size.tile();
-        let image_bytes = (tile.w * tile.h * 4) as usize;
         let items: Vec<_> = slots
             .into_iter()
             .enumerate()
@@ -987,13 +1029,11 @@ impl Shell {
                 if !self.desktop_files.selected.contains(&entry.path) {
                     return None;
                 }
-                let mut bgra = vec![0; image_bytes];
-                self.draw_desktop_entry(&mut bgra, tile.w, Point::default(), entry, None, false);
                 let at = Rectangle::new(
                     self.desktop_files.icon_size.origin(bounds.loc, slot, rows),
                     tile,
                 );
-                Some((at, Image::new(tile, bgra)))
+                Some((at, self.drag_icon(entry)))
             })
             .collect();
         if items.is_empty() {

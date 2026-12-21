@@ -952,6 +952,57 @@ impl Files {
         }
     }
 
+    fn start_drag(
+        &self,
+        stream: &mut UnixStream,
+        path: &Path,
+        start: (f32, f32),
+    ) -> io::Result<()> {
+        use senin_display::{DRAG_HEIGHT, DRAG_WIDTH};
+        let Some((tile, entry)) = self.targets.iter().find_map(|(tile, action)| {
+            let Action::Entry(index) = action else {
+                return None;
+            };
+            self.entries
+                .get(*index)
+                .filter(|entry| entry.path == path)
+                .map(|entry| (*tile, entry))
+        }) else {
+            return Ok(());
+        };
+        let pixels = Pixmap::new(DRAG_WIDTH, DRAG_HEIGHT).unwrap();
+        let mut canvas = Canvas::new(pixels, 1., &self.fonts);
+        let width = DRAG_WIDTH as f32;
+        draw_entry_icon(
+            &mut canvas,
+            Area::new(0., 0., width, DRAG_HEIGHT as f32),
+            entry,
+            &self.thumbnails,
+            false,
+        );
+        for (dy, color) in [(1., 0x080b10), (0., 0xf4f7fb)] {
+            canvas.text(
+                Area::new(11., 65. + dy, width - 22., 20.),
+                &entry.name,
+                12.,
+                color,
+                false,
+                true,
+            );
+        }
+        let hotspot = if self.list_view {
+            [DRAG_WIDTH as u8 / 2, 38]
+        } else {
+            let x = start.0 - tile.x + (width - tile.w) / 2.;
+            let y = start.1 - tile.y;
+            [
+                (x.round() as u8).min(DRAG_WIDTH as u8 - 1),
+                (y.round() as u8).min(DRAG_HEIGHT as u8 - 1),
+            ]
+        };
+        senin_display::file_drag_preview(stream, path, hotspot, canvas.pixels.data())
+    }
+
     fn frame(&mut self, stream: &mut UnixStream) -> io::Result<()> {
         let Some(config) = self.config else {
             return Ok(());
@@ -1655,9 +1706,9 @@ impl Files {
                     if (start.0 - self.pointer.0).hypot(start.1 - self.pointer.1) >= 8.0
                         && !self.picker.active()
                     {
-                        let path = path.clone();
-                        let _ = senin_display::file_drag(stream, &[path]);
+                        self.start_drag(stream, path, *start)?;
                         self.drag = None;
+                        self.pointer = (-1., -1.);
                     }
                 }
                 let viewport = self.menu_viewport();
@@ -1717,6 +1768,11 @@ impl Files {
                 self.perform(operation, true, None);
             }
             Message::Display(Ok(Event::Button { x, y, pressed })) => {
+                if !pressed && (x, y) == (-1, -1) {
+                    // The compositor finished a drag. Check for the move on the
+                    // next frame, before the ordinary idle refresh.
+                    self.next_directory_check = Instant::now() + Duration::from_millis(16);
+                }
                 self.pointer = (x as f32, y as f32);
                 if self.busy && matches!(self.input, Some(Input::Name { .. })) {
                     return Ok(false);

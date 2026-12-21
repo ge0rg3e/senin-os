@@ -13,8 +13,8 @@ use senin_display::{
 };
 
 use crate::{
-    geometry::{Rectangle, Size},
-    render::{rgb, Surface},
+    geometry::{Point, Rectangle, Size},
+    render::{rgb, Image, Surface},
     shell::App,
 };
 
@@ -25,7 +25,7 @@ pub(crate) enum Action {
     Window(WindowAction),
     CopyText(String),
     PasteText,
-    FileDrag(Vec<Vec<u8>>),
+    FileDrag(Vec<Vec<u8>>, Option<(Point, Image)>),
     ChangeSetting(Setting, u8),
     Display(DisplayAction),
 }
@@ -308,7 +308,30 @@ impl Peer {
                 }
                 (Some(_), Request::PasteText) if self.clipboard => action = Some(Action::PasteText),
                 (Some(_), Request::FileDrag(paths)) if self.file_drop => {
-                    action = Some(Action::FileDrag(paths))
+                    action = Some(Action::FileDrag(paths, None))
+                }
+                (
+                    Some(_),
+                    Request::FileDragPreview {
+                        path,
+                        hotspot,
+                        rgba,
+                    },
+                ) if self.file_drop => {
+                    let mut pixels = rgba.to_vec();
+                    for pixel in pixels.chunks_exact_mut(4) {
+                        pixel.swap(0, 2);
+                    }
+                    let size = (
+                        senin_display::DRAG_WIDTH as i32,
+                        senin_display::DRAG_HEIGHT as i32,
+                    )
+                        .into();
+                    let anchor = (i32::from(hotspot[0]), i32::from(hotspot[1])).into();
+                    action = Some(Action::FileDrag(
+                        vec![path.to_vec()],
+                        Some((anchor, Image::new(size, pixels))),
+                    ))
                 }
                 (Some(_), Request::Display(request))
                     if self.modes

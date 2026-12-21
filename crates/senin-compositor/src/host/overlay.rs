@@ -115,6 +115,33 @@ impl Host {
         })();
         self.shell_overlays = overlays;
         result?;
+        if let Some(panel) = desktop
+            .file_drag_panel()
+            .filter(|_| desktop.drag_over_external())
+        {
+            let mut overlay = match self.file_drag_overlay.take() {
+                Some(overlay) => overlay,
+                None => {
+                    let overlay = self.new_overlay()?;
+                    self.connection.shape_rectangles(
+                        SO::SET,
+                        SK::INPUT,
+                        ClipOrdering::UNSORTED,
+                        overlay.window,
+                        0,
+                        0,
+                        &[],
+                    )?;
+                    overlay
+                }
+            };
+            self.place_overlay(&mut overlay, panel)?;
+            self.file_drag_overlay = Some(overlay);
+        } else if let Some(overlay) = &mut self.file_drag_overlay {
+            if overlay.bounds.take().is_some() {
+                self.connection.unmap_window(overlay.window)?;
+            }
+        }
         self.connection.flush()?;
         Ok(())
     }
