@@ -19,6 +19,7 @@ const CELL_HEIGHT: usize = 23;
 const INSET: usize = 12;
 const TOP: usize = 6;
 const FONT_SIZE: f32 = 15.0;
+const DESCENT: usize = 5;
 const HEADER: usize = HEADER_HEIGHT as usize;
 
 pub(crate) struct Grid {
@@ -161,10 +162,10 @@ impl Renderer {
                     if self.glyphs.len() >= 2048 && !self.glyphs.contains_key(&key) {
                         self.glyphs.clear();
                     }
-                    let glyph = self
-                        .glyphs
-                        .entry(key)
-                        .or_insert_with(|| self.fonts[face].rasterize(ch, FONT_SIZE));
+                    let glyph = self.glyphs.entry(key).or_insert_with(|| match ch {
+                        '\u{2800}'..='\u{28ff}' => braille_glyph(ch as u8),
+                        _ => self.fonts[face].rasterize(ch, FONT_SIZE),
+                    });
                     self.frame.glyph((x, y), width, glyph, fg);
                 }
                 if cell.underline() {
@@ -264,6 +265,36 @@ impl Renderer {
     }
 }
 
+// Braille patterns are a 2 by 4 dot grid. Keep the same pitch between
+// cells as within them, independent of the font face and its line spacing.
+fn braille_glyph(pattern: u8) -> (Metrics, Vec<u8>) {
+    // Unicode numbers dots down each column, then adds dots 7 and 8 below.
+    const BITS: [[u8; 2]; 4] = [[1, 8], [2, 16], [4, 32], [64, 128]];
+    let metrics = Metrics {
+        width: CELL_WIDTH,
+        height: CELL_HEIGHT,
+        ymin: -(DESCENT as i32),
+        ..Default::default()
+    };
+    let mut mask = vec![0; CELL_WIDTH * CELL_HEIGHT];
+    let dx = CELL_WIDTH as f32 / 2.0;
+    let dy = CELL_HEIGHT as f32 / 4.0;
+    for (i, alpha) in mask.iter_mut().enumerate() {
+        let x = (i % CELL_WIDTH) as f32 + 0.5;
+        let y = (i / CELL_WIDTH) as f32 + 0.5;
+        let col = (x / dx) as usize;
+        let row = (y / dy) as usize;
+        if pattern & BITS[row][col] != 0 {
+            let u = x / dx - col as f32 - 0.5;
+            let v = y / dy - row as f32 - 0.5;
+            let distance = (u * u + v * v).sqrt();
+            let coverage = (0.5 + (0.40 - distance) * dx.min(dy)).clamp(0.0, 1.0);
+            *alpha = (coverage * 255.0).round() as u8;
+        }
+    }
+    (metrics, mask)
+}
+
 #[derive(Default)]
 struct Frame {
     w: usize,
@@ -291,7 +322,7 @@ impl Frame {
     ) {
         let (metrics, mask) = glyph;
         let left = x as i32 + metrics.xmin;
-        let top = (y + CELL_HEIGHT - 5) as i32 - metrics.ymin - metrics.height as i32;
+        let top = (y + CELL_HEIGHT - DESCENT) as i32 - metrics.ymin - metrics.height as i32;
         let right = (x + width).min(self.w) as i32;
         for (index, &coverage) in mask.iter().enumerate().filter(|(_, alpha)| **alpha != 0) {
             let gx = left + (index % metrics.width) as i32;
@@ -350,4 +381,41 @@ fn blend(background: Rgb, foreground: Rgb, alpha: u8) -> Rgb {
         ((u16::from(background[index]) * (255 - alpha) + u16::from(foreground[index]) * alpha)
             / 255) as u8
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn braille_matches_all_unicode_patterns_in_one_cell() {
+        // Pixel centers for dots 1 through 8 in the terminal's 9 by 23 grid.
+        let centers = [
+            (2, 2),
+            (2, 8),
+            (2, 14),
+            (6, 2),
+            (6, 8),
+            (6, 14),
+            (2, 20),
+            (6, 20),
+        ];
+        for pattern in 0..=u8::MAX {
+            let glyph = braille_glyph(pattern);
+            let mut frame = Frame {
+                w: CELL_WIDTH + 2,
+                h: CELL_HEIGHT + 2,
+                pixels: vec![rgba(BACKGROUND); (CELL_WIDTH + 2) * (CELL_HEIGHT + 2)],
+            };
+            frame.glyph((1, 1), CELL_WIDTH, &glyph, FOREGROUND);
+            for (bit, (x, y)) in centers.iter().enumerate() {
+                let pixel = frame.pixels[(1 + y) * frame.w + 1 + x];
+                let lit = pattern & (1 << bit) != 0;
+                assert_eq!(pixel, rgba(if lit { FOREGROUND } else { BACKGROUND }));
+            }
+            if pattern == 0 {
+                assert!(frame.pixels.iter().all(|pixel| *pixel == rgba(BACKGROUND)));
+            }
+        }
+    }
 }
