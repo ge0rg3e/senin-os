@@ -285,7 +285,7 @@ impl Renderer {
                 Tool::Tab(i) => header.tab(
                     a,
                     "term",
-                    &terminal.sessions[i].pty.directory(),
+                    &terminal.sessions[i].pty.process_title(),
                     terminal.active == i,
                     false,
                 ),

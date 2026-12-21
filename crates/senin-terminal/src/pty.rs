@@ -98,26 +98,33 @@ impl Pty {
         })
     }
 
-    pub fn directory(&self) -> String {
-        let Some(path) = self
-            .child
-            .process_id()
-            .and_then(|id| std::fs::read_link(format!("/proc/{id}/cwd")).ok())
-        else {
-            return "Shell".into();
+    pub fn process_title(&self) -> String {
+        let Some(pid) = self.child.process_id() else {
+            return "Terminal".into();
         };
-        if let Some(home) = env::var_os("HOME") {
-            if let Ok(rel) = path.strip_prefix(home) {
-                return PathBuf::from("~")
-                    .join(rel)
-                    .display()
-                    .to_string()
-                    .trim_end_matches('/')
-                    .to_owned();
-            }
+        let mut active = pid;
+        loop {
+            let Ok(children) =
+                std::fs::read_to_string(format!("/proc/{active}/task/{active}/children"))
+            else {
+                break;
+            };
+            let Some(child) = children
+                .split_whitespace()
+                .last()
+                .and_then(|value| value.parse().ok())
+            else {
+                break;
+            };
+            active = child;
         }
-        path.display().to_string()
+        std::fs::read_to_string(format!("/proc/{active}/comm"))
+            .map(|name| name.trim().to_owned())
+            .ok()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Terminal".into())
     }
+
     pub fn resize(&self, size: PtySize) -> Result<(), Error> {
         self.master.resize(size)?;
         Ok(())
