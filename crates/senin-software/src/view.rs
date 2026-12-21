@@ -1,5 +1,4 @@
 use super::catalog::bytes;
-use super::desktop::Status;
 use super::{catalog::Icon, App, Hit, Package, PAGES};
 use senin_display::{Configure, Setting};
 use senin_ui::{
@@ -109,7 +108,7 @@ fn sidebar(c: &mut Canvas, app: &mut App, side: f32, h: f32) {
     if !compact {
         c.text(
             A::new(45., 0., side - 48., HEADER_HEIGHT),
-            "Software",
+            "App Center",
             14.,
             TEXT,
             true,
@@ -184,7 +183,6 @@ fn sidebar(c: &mut Canvas, app: &mut App, side: f32, h: f32) {
             16.,
             [
                 "apps", "package", "updates", "globe", "notebook", "photo", "code", "case",
-                "sliders",
             ][i],
             color,
         );
@@ -200,8 +198,7 @@ fn sidebar(c: &mut Canvas, app: &mut App, side: f32, h: f32) {
             false,
         );
         if i == 2 {
-            let count = app.packages.iter().filter(|p| p.pending).count()
-                + usize::from(matches!(app.desktop.status, Status::Available(_)));
+            let count = app.packages.iter().filter(|p| p.pending).count();
             if count > 0 {
                 c.text(
                     A::new(side - 48., a.y, 36., a.h),
@@ -215,179 +212,9 @@ fn sidebar(c: &mut Canvas, app: &mut App, side: f32, h: f32) {
         }
     }
 }
-fn desktop_update(c: &mut Canvas, app: &mut App, x: f32, y: f32, w: f32) -> f32 {
-    let available = matches!(app.desktop.status, Status::Available(_));
-    let rollback = app.desktop.previous.is_some() && app.desktop.can_check();
-    let check = app.desktop.can_check()
-        && !matches!(app.desktop.status, Status::Unavailable | Status::Live);
-    let controls = !app.busy && (check || rollback);
-    let stacked = w < if rollback { 492. } else { 392. };
-    let h = if stacked && controls { 112. } else { 74. };
-    let card = A::new(x, y, w, h);
-    c.fill(card, 14., SIDE);
-    c.outline_alpha(
-        card,
-        14.,
-        if available { TEAL } else { TEXT },
-        if available { 95 } else { 22 },
-    );
-    c.fill_alpha(A::new(x + 13., y + 18., 38., 38.), 11., TEAL, 24);
-    c.icon(x + 32., y + 37., 20., "updates", TEAL);
-    let mut right = x + w - 12.;
-    let by = y + h - if stacked { 44. } else { 54. };
-    if controls {
-        if check {
-            let (hit, label) = if available {
-                (Hit::UpdateDesktop, "Update")
-            } else if matches!(app.desktop.status, Status::Failed | Status::MissingKey) {
-                (Hit::CheckDesktop, "Retry")
-            } else {
-                (Hit::CheckDesktop, "Check")
-            };
-            right -= 84.;
-            button(c, app, hit, A::new(right, by, 84., 34.), label, true);
-            right -= 8.;
-        }
-        if rollback {
-            right -= 88.;
-            button(
-                c,
-                app,
-                Hit::RollbackDesktop,
-                A::new(right, by, 88., 34.),
-                "Roll back",
-                false,
-            );
-            right -= 8.;
-        }
-    }
-    let label_width = if stacked { w - 74. } else { right - x - 62. };
-    let title = match &app.desktop.version {
-        Some(version) => format!("Senin Desktop · {version}"),
-        None => "Senin Desktop".into(),
-    };
-    c.text(
-        A::new(x + 62., y + 14., label_width, 21.),
-        &title,
-        13.5,
-        TEXT,
-        true,
-        false,
-    );
-    c.text(
-        A::new(x + 62., y + 37., label_width, 21.),
-        &app.desktop.description(),
-        12.,
-        if available { TEAL } else { MUTED },
-        false,
-        false,
-    );
-    y + h + 26.
-}
-
-fn driver_list(c: &mut Canvas, app: &mut App, x: f32, w: f32, offset: f32) -> f32 {
-    let mut y = HEADER_HEIGHT + offset + 12. - app.scroll as f32;
-    let available = !app.busy && !app.scanning;
-    heading(c, x, y + 17., w - 98., "Graphics cards");
-    if available {
-        button(
-            c,
-            app,
-            Hit::ScanDrivers,
-            A::new(x + w - 86., y, 86., 32.),
-            "Rescan",
-            false,
-        );
-    }
-    y += 46.;
-    let cards = match &app.drivers {
-        Some(Ok(cards)) if !cards.is_empty() => cards,
-        other => {
-            let text = match other {
-                None => "Checking graphics hardware…",
-                Some(Ok(_)) => "No PCI graphics cards detected.",
-                Some(Err(_)) => "Could not read PCI devices. Try scanning again.",
-            };
-            c.text(A::new(x, y, w, 26.), text, 13., MUTED, false, false);
-            return y + 36.;
-        }
-    };
-    let mut actions = Vec::new();
-    for (i, card) in cards.iter().enumerate() {
-        let mut lines = vec![String::new()];
-        for word in card.status.split_whitespace() {
-            let line = lines.last_mut().unwrap();
-            if !line.is_empty() && c.label_width(&format!("{line} {word}"), 12.5) > w - 34. {
-                lines.push(word.to_owned());
-            } else {
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                line.push_str(word);
-            }
-        }
-        let height = 88. + lines.len() as f32 * 20. + if card.install.is_some() { 48. } else { 0. };
-        let area = A::new(x, y, w, height);
-        c.fill(area, 14., SIDE);
-        c.outline_alpha(area, 14., TEXT, 22);
-        c.fill_alpha(A::new(x + 15., y + 15., 40., 40.), 11., TEAL, 24);
-        c.icon(x + 35., y + 35., 21., "activity", TEAL);
-        c.text(
-            A::new(x + 66., y + 12., w - 80., 22.),
-            &card.name,
-            14.,
-            TEXT,
-            true,
-            false,
-        );
-        c.text(
-            A::new(x + 66., y + 35., w - 80., 20.),
-            &card.detail,
-            12.,
-            MUTED,
-            false,
-            false,
-        );
-        c.fill_alpha(A::new(x + 16., y + 66., w - 32., 1.), 0., TEXT, 18);
-        for (n, line) in lines.iter().enumerate() {
-            c.text(
-                A::new(x + 16., y + 76. + n as f32 * 20., w - 32., 20.),
-                line,
-                12.5,
-                TEXT,
-                false,
-                false,
-            );
-        }
-        if available {
-            if let Some(driver) = card.install {
-                let label = match driver {
-                    crate::drivers::Driver::Detector => "Set up detection",
-                    crate::drivers::Driver::NvidiaVulkan => "Install Vulkan",
-                    _ => "Install driver",
-                };
-                let width = (c.label_width(label, 12.5) + 32.).ceil();
-                actions.push((
-                    i,
-                    A::new(x + w - width - 14., y + height - 48., width, 34.),
-                    label,
-                ));
-            }
-        }
-        y += height + 12.;
-    }
-    for (i, area, label) in actions {
-        button(c, app, Hit::InstallDriver(i), area, label, true);
-    }
-    y
-}
-
 fn list(c: &mut Canvas, app: &mut App, x: f32, w: f32, offset: f32) -> f32 {
     let ids = app.filtered();
     let mut y = HEADER_HEIGHT + offset + 20. - app.scroll as f32;
-    if app.page == 2 && app.query.is_empty() {
-        y = desktop_update(c, app, x, y - 8., w);
-    }
     if app.packages.is_empty() && app.busy {
         // Match the catalogue geometry without presenting fake interactive rows.
         c.fill_alpha(A::new(x, y - 6., w.min(108.), 12.), 5., TEXT, 24);
@@ -422,7 +249,7 @@ fn list(c: &mut Canvas, app: &mut App, x: f32, w: f32, offset: f32) -> f32 {
             if !app.query.is_empty() {
                 "No matching apps"
             } else if app.page == 2 {
-                "No updates in the local index"
+                "No app updates in the local index"
             } else {
                 "No applications found"
             },
@@ -698,11 +525,7 @@ fn overlay(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         );
         c.text(
             A::new(a.x + 18., a.y + 45., width - 36., 28.),
-            if task.is_desktop() {
-                "Authorize in Terminal, then sign out and back in."
-            } else {
-                "Review and authorize in Terminal."
-            },
+            "Review and authorize in Terminal.",
             12.5,
             MUTED,
             false,
@@ -755,8 +578,6 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
         };
         let end = if let Some(i) = app.detail {
             details(&mut c, app, i, x, width, offset)
-        } else if app.page == super::DRIVERS {
-            driver_list(&mut c, app, x, width, offset)
         } else {
             list(&mut c, app, x, width, offset)
         };

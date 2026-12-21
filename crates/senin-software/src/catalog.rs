@@ -6,17 +6,15 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub const DRIVERS: usize = 8;
-pub const PAGES: [&str; 9] = [
+pub const PAGES: [&str; 8] = [
     "Explore",
     "Installed",
-    "Updates",
+    "App Updates",
     "Internet",
     "Productivity",
     "Multimedia",
     "Development",
     "Utilities",
-    "Drivers",
 ];
 
 pub enum Icon {
@@ -53,7 +51,7 @@ impl Package {
         let included = match page {
             0 => self.desktop,
             1 => self.desktop && self.installed.is_some(),
-            2 => self.pending,
+            2 => self.desktop && self.pending,
             n => self.desktop && self.category == n,
         };
         included
@@ -353,6 +351,7 @@ impl Index {
 }
 pub fn load() -> io::Result<Vec<Package>> {
     let mut packages = packages()?;
+    packages.retain(|p| p.desktop);
     packages.extend(native());
     Ok(packages)
 }
@@ -419,4 +418,32 @@ fn packages() -> io::Result<Vec<Package>> {
         return Err(io::Error::other("Could not read the APT index"));
     }
     Ok(index.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn updates_have_one_owner() {
+        let mut index = Index::default();
+        for (id, tag) in [
+            ("vlc", ""),
+            ("libc6", ""),
+            ("mesa-vulkan-drivers", "x11::application"),
+        ] {
+            index
+                .installed
+                .insert(id.into(), ("1".into(), String::new()));
+            index.upgrades.insert(id.into(), "2".into());
+            index.record(&format!("Package: {id}\nArchitecture: amd64\nTag: {tag}\n"));
+        }
+        let packages = index.finish();
+        assert_eq!(packages.len(), 3);
+        for p in packages {
+            assert!(p.pending);
+            assert_eq!(p.matches(2, ""), p.id == "vlc");
+            assert_eq!(p.driver(), p.id == "mesa-vulkan-drivers");
+            assert_eq!(!p.desktop && !p.driver(), p.id == "libc6");
+        }
+    }
 }

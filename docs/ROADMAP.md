@@ -80,6 +80,6 @@ Earlier builds passed a live UEFI boot and a guided BIOS installation in QEMU. R
 
 ## Deferred by request
 
-- **Software Center** for graphical application installation and removal.
+- **App Center** for graphical application installation and removal.
 - **Update Manager** for graphical system updates.
 - **Multi-monitor support**, including arrangement, hotplug and per-monitor preferences.

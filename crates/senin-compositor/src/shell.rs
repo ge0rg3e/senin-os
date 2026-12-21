@@ -138,7 +138,7 @@ impl App {
             Self::Media => "Media",
             Self::Browser => BROWSER.name,
             Self::Settings => "Settings",
-            Self::Software => "Software",
+            Self::Software => "App Center",
             Self::Installer => "Senin Installer",
             Self::TaskManager => "Task Manager",
         }

@@ -1,5 +1,5 @@
 [Unit]
-Description=Refresh signed package indexes for Senin Software
+Description=Refresh signed package indexes for App Center and Settings
 
 [Service]
 Type=oneshot

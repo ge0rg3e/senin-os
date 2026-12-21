@@ -137,8 +137,8 @@ fn layout_matches_files() {
     cfg.width = 376;
     cfg.height = 285;
     view::draw(&mut app, cfg, &fonts).unwrap();
-    assert_eq!(at(&app, (31., 250.)), Some(Hit::Page(7)));
-    assert_eq!(at(&app, (31., 273.)), Some(Hit::Page(DRIVERS)));
+    assert_eq!(at(&app, (31., 240.)), Some(Hit::Page(6)));
+    assert_eq!(at(&app, (31., 273.)), Some(Hit::Page(7)));
     assert_eq!(at(&app, (70., 22.)), Some(Hit::Back));
 }
 #[test]
@@ -161,115 +161,15 @@ fn live_catalog() {
 }
 
 #[test]
-fn desktop_actions_are_separate_and_require_confirmation() {
+fn update_all_only_includes_applications() {
     let mut app = example();
+    let mut system = package("libc6", Some("1"), true);
+    system.desktop = false;
+    app.packages.push(system);
     app.activate(Hit::Page(2));
-    app.desktop.version = Some("1.0.0".into());
-    app.desktop.status = Status::MissingKey;
-    app.activate(Hit::UpdateDesktop);
-    app.activate(Hit::RollbackDesktop);
-    assert!(app.confirm.is_none());
-    app.desktop.status = Status::Available("1.1.0".into());
     app.activate(Hit::All);
-    assert!(matches!(app.confirm, Some(Task::Upgrade(_))));
-    app.activate(Hit::Cancel);
-    app.activate(Hit::UpdateDesktop);
-    assert_eq!(app.confirm, Some(Task::UpdateDesktop));
-    assert!(app.request.is_none());
-    app.activate(Hit::Confirm);
-    assert_eq!(app.request.take(), Some(Task::UpdateDesktop));
-    assert_eq!(app.desktop.status, Status::Applying);
-    app.desktop.finish(Some("1.0.0".into()));
-    assert_eq!(app.desktop.status, Status::Idle);
-    app.reload(Ok(vec![]));
-    app.desktop.previous = Some("0.9.0".into());
-    app.desktop.status = Status::Failed;
-    app.activate(Hit::RollbackDesktop);
-    assert_eq!(app.confirm, Some(Task::RollbackDesktop));
-    app.activate(Hit::Confirm);
-    app.desktop.finish(Some("0.9.0".into()));
-    assert_eq!(app.desktop.status, Status::SignOut);
-}
-
-#[test]
-fn desktop_card_is_available_without_apt_results() {
-    let mut app = example();
-    app.activate(Hit::Page(2));
-    app.packages.clear();
-    app.desktop.version = Some("1.0.0".into());
-    app.desktop.previous = Some("0.9.0".into());
-    app.desktop.status = Status::Available("1.1.0".into());
-    let fonts = Fonts::load().unwrap();
-    for width in [376, 746] {
-        let cfg = Configure {
-            serial: 1,
-            width,
-            height: 440,
-        };
-        view::draw(&mut app, cfg, &fonts).unwrap();
-        for hit in [Hit::UpdateDesktop, Hit::RollbackDesktop] {
-            let (area, _) = app.hits.iter().find(|(_, h)| *h == hit).unwrap();
-            assert!(area.x >= 0. && area.x + area.w <= width as f32);
-        }
-    }
-    app.activate(Hit::CheckDesktop);
-    assert_eq!(app.desktop.status, Status::Idle);
-    app.desktop.status = Status::Checking;
-    app.activate(Hit::CheckDesktop);
-    assert_eq!(app.desktop.status, Status::Checking);
-}
-
-#[test]
-fn drivers_rescan_and_confirm_only_available_actions() {
-    let mut app = example();
-    let fonts = Fonts::load().unwrap();
-    app.packages.clear();
-    app.activate(Hit::Page(DRIVERS));
-    let driver = drivers::Driver::Nvidia;
-    app.drivers = Some(Ok(vec![
-        drivers::Card {
-            name: "NVIDIA GeForce GTX 1050 Ti".into(),
-            detail: "10de:1c82  ·  Kernel driver  nouveau".into(),
-            status: "NVIDIA proprietary driver with Vulkan recommended. Settings will install headers first and verify the modules.".into(),
-            install: Some(driver),
-        },
-        drivers::Card {
-            name: "Intel".into(),
-            detail: "8086:1234  ·  Kernel driver  i915".into(),
-            status: "Intel firmware and Mesa installed.".into(),
-            install: None,
-        },
-    ]));
-    for width in [376, 746] {
-        let cfg = Configure {
-            serial: 1,
-            width,
-            height: 440,
-        };
-        view::draw(&mut app, cfg, &fonts).unwrap();
-        for hit in [Hit::ScanDrivers, Hit::InstallDriver(0)] {
-            let (area, _) = app.hits.iter().find(|(_, h)| *h == hit).unwrap();
-            assert!(area.x >= 0. && area.x + area.w <= width as f32);
-        }
-        assert!(!app.hits.iter().any(|(_, h)| *h == Hit::InstallDriver(1)));
-    }
-    app.activate(Hit::InstallDriver(1));
-    assert!(app.confirm.is_none());
-    app.activate(Hit::InstallDriver(0));
-    assert_eq!(app.confirm, Some(Task::Driver(driver)));
-    assert!(app.request.is_none());
-    app.activate(Hit::Cancel);
-    assert!(app.request.is_none());
-    app.activate(Hit::InstallDriver(0));
-    app.activate(Hit::Confirm);
-    assert_eq!(app.request.take(), Some(Task::Driver(driver)));
-    app.activate(Hit::InstallDriver(0));
-    assert!(app.confirm.is_none());
-    app.reload(Ok(Vec::new()));
-    assert!(app.drivers.is_none());
-    app.drivers = Some(Ok(Vec::new()));
-    app.activate(Hit::ScanDrivers);
-    assert!(app.drivers.is_none());
-    app.key(Key::Text('f'), true);
-    assert!(app.search && app.page == 0);
+    assert_eq!(
+        app.confirm,
+        Some(Task::Upgrade(vec!["mousepad".into(), "vlc".into()]))
+    );
 }

@@ -7,7 +7,7 @@
 
 **Senin OS** is a Linux distribution based on Debian 13 for x86-64 computers. Its desktop environment is written in Rust and includes a display server, compositor, window manager, and desktop shell.
 
-Senin’s native applications run alongside X11 applications. You can browse files, edit documents, play media, and work in a terminal using the built-in apps. The Software app connects to Debian’s APT repositories and manages Senin desktop updates.
+Senin’s native applications run alongside X11 applications. You can browse files, edit documents, play media, and work in a terminal using the built-in apps. App Center installs and updates applications from Debian’s APT repositories. Settings groups desktop, operating system, and driver updates under **Updates**.
 
 ![Senin OS desktop with Files, Terminal, and a web browser open](.github/preview.png)
 

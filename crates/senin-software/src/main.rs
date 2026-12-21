@@ -1,4 +1,3 @@
-use senin_software::{apt, catalog, desktop, drivers};
 mod assets;
 mod photo;
 #[cfg(test)]
@@ -6,9 +5,9 @@ mod tests;
 mod view;
 
 use apt::Task;
-use catalog::{Package, DRIVERS, PAGES};
-use desktop::{Desktop, Status};
+use catalog::{Package, PAGES};
 use senin_display::{Configure, Event, Key, NamedKey as K, Settings};
+use senin_software::{apt, catalog};
 use senin_ui::{Area, Fonts, WindowControls};
 use std::{io, os::unix::net::UnixStream, sync::mpsc, thread};
 
@@ -26,11 +25,6 @@ enum Hit {
     Zoom,
     Step(i32),
     Refresh,
-    ScanDrivers,
-    InstallDriver(usize),
-    CheckDesktop,
-    UpdateDesktop,
-    RollbackDesktop,
     Confirm,
     Cancel,
 }
@@ -60,9 +54,6 @@ struct App {
     refreshing: bool,
     error: Option<String>,
     packages: Vec<Package>,
-    desktop: Desktop,
-    drivers: Option<io::Result<Vec<drivers::Card>>>,
-    scanning: bool,
 }
 
 impl App {
@@ -82,7 +73,6 @@ impl App {
             .collect()
     }
     fn reload(&mut self, result: io::Result<Vec<Package>>) {
-        self.drivers = None;
         self.busy = false;
         self.refreshing = false;
         self.hover = None;
@@ -122,17 +112,9 @@ impl App {
             Hit::Page(n) => {
                 self.reset();
                 self.page = n;
-                if n == DRIVERS {
-                    self.drivers = None;
-                }
                 self.query.clear()
             }
-            Hit::Search => {
-                if self.page == DRIVERS {
-                    self.activate(Hit::Page(0));
-                    self.search = true;
-                }
-            }
+            Hit::Search => {}
             Hit::Clear => {
                 self.reset();
                 self.query.clear()
@@ -173,42 +155,7 @@ impl App {
                     self.confirm = Some(Task::Remove(p.id.clone()));
                 }
             }
-            Hit::ScanDrivers => {
-                if !self.busy && !self.scanning {
-                    self.drivers = None;
-                    self.scroll = 0;
-                }
-            }
-            Hit::InstallDriver(i) => {
-                if self.page == DRIVERS && !self.busy && !self.scanning {
-                    self.confirm = self
-                        .drivers
-                        .as_ref()
-                        .and_then(|result| result.as_ref().ok())
-                        .and_then(|cards| cards.get(i))
-                        .and_then(|card| card.install)
-                        .map(Task::Driver);
-                }
-            }
-            Hit::CheckDesktop => {
-                if self.desktop.can_check() {
-                    self.desktop.status = Status::Idle;
-                }
-            }
-            Hit::UpdateDesktop => {
-                if !self.busy && matches!(self.desktop.status, Status::Available(_)) {
-                    self.confirm = Some(Task::UpdateDesktop);
-                }
-            }
-            Hit::RollbackDesktop => {
-                if !self.busy && self.desktop.can_check() && self.desktop.previous.is_some() {
-                    self.confirm = Some(Task::RollbackDesktop);
-                }
-            }
             Hit::Refresh => {
-                if self.page == 2 && self.confirm.is_none() && self.desktop.can_check() {
-                    self.desktop.status = Status::Idle;
-                }
                 if !self.busy {
                     self.busy = true;
                     self.refreshing = true;
@@ -233,9 +180,6 @@ impl App {
                 if let Some(task) = self.confirm.take() {
                     self.busy = true;
                     self.error = None;
-                    if task.is_desktop() {
-                        self.desktop.status = Status::Applying;
-                    }
                     self.request = Some(task);
                 }
             }
@@ -258,9 +202,6 @@ impl App {
         if key == Key::Named(K::F5) && !self.zoom {
             self.activate(Hit::Refresh);
             return;
-        }
-        if self.page == DRIVERS && matches!(key, Key::Text(_)) {
-            self.activate(Hit::Search);
         }
         if self.zoom || self.detail.is_some() && !self.search {
             match key {
@@ -363,26 +304,34 @@ impl App {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    // Existing desktop shortcuts and notifications may still use the old entry point.
+    if args == ["--updates"] || args == ["--drivers"] {
+        use std::os::unix::process::CommandExt;
+        return Err(std::process::Command::new(
+            std::env::current_exe()?.with_file_name("senin-settings"),
+        )
+        .args(args)
+        .exec()
+        .into());
+    }
     if args
         .first()
         .is_some_and(|s| s == "--apt" || s == "--desktop")
     {
-        return Ok(apt::interactive(&args, "Software")?);
+        return Ok(apt::interactive(&args, "App Center")?);
     }
     let mut stream = UnixStream::connect(
-        std::env::var_os(senin_display::DISPLAY_ENV).ok_or("Start Software from Senin")?,
+        std::env::var_os(senin_display::DISPLAY_ENV).ok_or("Start App Center from Senin")?,
     )?;
     let fonts = Fonts::load()?;
     senin_display::hello_appearance(&mut stream)?;
-    senin_display::title(&mut stream, "Software")?;
+    senin_display::title(&mut stream, "App Center")?;
     let mut reader = stream.try_clone()?;
     enum Message {
         Input(Event),
         Icons(assets::Icons),
         Photos(String, Vec<photo::Photo>),
         Loaded(io::Result<Vec<Package>>),
-        Desktop(Desktop),
-        Drivers(io::Result<Vec<drivers::Card>>),
     }
     let (tx, rx) = mpsc::sync_channel(64);
     let input = tx.clone();
@@ -417,7 +366,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let mut selected = None;
-    let checks = tx.clone();
     let (submit, work) = mpsc::channel::<Task>();
     thread::spawn(move || {
         let mut result = catalog::load();
@@ -427,10 +375,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let mut app = App::new();
-    if args == ["--updates"] {
+    if args == ["--app-updates"] {
         app.activate(Hit::Page(2));
-    } else if args == ["--drivers"] {
-        app.activate(Hit::Page(DRIVERS));
     }
     'events: while let Ok(first) = rx.recv() {
         let mut dirty = false;
@@ -449,21 +395,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         dirty = true;
                     }
                 }
-                Message::Drivers(result) => {
-                    app.scanning = false;
-                    app.drivers = Some(result);
-                    app.hover = None;
-                    app.pressed = None;
-                    dirty = true;
-                }
-                Message::Desktop(desktop) => {
-                    app.desktop = desktop;
-                    dirty = true;
-                }
                 Message::Loaded(result) => {
-                    if app.desktop.status == Status::Applying {
-                        app.desktop.finish(senin_update::current());
-                    }
                     app.reload(result);
                     dirty = true;
                     break;
@@ -476,20 +408,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if dirty && app.pressed.is_none() {
                 break;
             }
-        }
-        if app.page == DRIVERS && !app.busy && !app.scanning && app.drivers.is_none() {
-            app.scanning = true;
-            let tx = checks.clone();
-            thread::spawn(move || {
-                let _ = tx.send(Message::Drivers(drivers::scan()));
-            });
-        }
-        if app.page == 2 && app.desktop.status == Status::Idle {
-            app.desktop.status = Status::Checking;
-            let tx = checks.clone();
-            thread::spawn(move || {
-                let _ = tx.send(Message::Desktop(Desktop::check()));
-            });
         }
         let detail = app
             .detail
