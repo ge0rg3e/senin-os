@@ -113,7 +113,7 @@ fn cell_emoji(screen: &vt100::Screen, row: u16, col: u16) -> Option<(senin_ui::e
 pub(crate) struct Renderer {
     ui: Fonts,
     fonts: [Font; 4],
-    glyphs: HashMap<(char, usize), (Metrics, Vec<u8>)>,
+    glyphs: HashMap<(char, usize, usize), (Metrics, Vec<u8>)>,
     frame: Frame,
 }
 
@@ -229,13 +229,18 @@ impl Renderer {
                         .chars()
                         .filter(|ch| !matches!(ch, '\u{fe0f}' | '\u{fe0e}' | '\u{200d}'))
                     {
-                        let key = (ch, face);
+                        let key = (ch, face, width);
                         if self.glyphs.len() >= 2048 && !self.glyphs.contains_key(&key) {
                             self.glyphs.clear();
                         }
                         let glyph = self.glyphs.entry(key).or_insert_with(|| match ch {
                             '\u{2800}'..='\u{28ff}' => braille_glyph(ch as u8),
-                            _ => self.fonts[face].rasterize(ch, FONT_SIZE),
+                            _ => senin_ui::fallback::rasterize(
+                                &self.fonts[face],
+                                ch,
+                                FONT_SIZE,
+                                Some(width),
+                            ),
                         });
                         self.frame.glyph((x, y), width, glyph, fg);
                     }
@@ -486,6 +491,46 @@ mod tests {
             let (glyph, span) = cell_emoji(screen, 0, 0).unwrap_or_else(|| panic!("{cluster}"));
             assert_eq!(Some(glyph), senin_ui::emoji::lookup(cluster));
             assert_eq!(screen.cell(0, span).unwrap().contents(), "X");
+        }
+    }
+
+    #[test]
+    fn fallback_symbols_fit_their_terminal_cells() {
+        let renderer = Renderer::new().unwrap();
+        for (ch, path) in [
+            (
+                '・',
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            ),
+            (
+                '⭘',
+                "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+            ),
+            ('\u{e0b0}', "/usr/share/fonts/opentype/PowerlineSymbols.otf"),
+        ] {
+            if !std::path::Path::new(path).exists() {
+                continue;
+            }
+            let mut parser = vt100::Parser::new(1.try_into().unwrap(), 10.try_into().unwrap(), 0);
+            parser.process(format!("{ch}X").as_bytes());
+            let screen = parser.screen();
+            let span = if screen.cell(0, 0).unwrap().is_wide() {
+                2
+            } else {
+                1
+            };
+            assert_eq!(screen.cell(0, span).unwrap().contents(), "X");
+            let width = usize::from(span) * CELL_WIDTH;
+            for font in &renderer.fonts {
+                let (metrics, mask) =
+                    senin_ui::fallback::rasterize(font, ch, FONT_SIZE, Some(width));
+                assert!(mask.iter().any(|&v| v != 0), "{ch}");
+                assert_ne!(mask, font.rasterize('\u{10ffff}', FONT_SIZE).1, "{ch}");
+                assert!(
+                    metrics.xmin >= 0 && metrics.width + metrics.xmin as usize <= width,
+                    "{ch}"
+                );
+            }
         }
     }
 
