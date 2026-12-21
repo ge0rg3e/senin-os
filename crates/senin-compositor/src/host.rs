@@ -689,7 +689,7 @@ impl Host {
                 windows.above_desktop,
                 self.external_frames
                     .iter()
-                    .map(|(bounds, _)| *bounds)
+                    .map(|(bounds, _)| self.logical_rectangle(*bounds))
                     .collect(),
                 windows.fullscreen,
             );
@@ -1056,6 +1056,18 @@ impl Host {
             (i32::from(y) * self.logical.h).div_euclid(self.size.h),
         )
             .into()
+    }
+
+    fn logical_rectangle(&self, rectangle: Rectangle) -> Rectangle {
+        let start = self.logical_point(rectangle.loc.x as i16, rectangle.loc.y as i16);
+        let end = self.logical_point(
+            (rectangle.loc.x + rectangle.size.w) as i16,
+            (rectangle.loc.y + rectangle.size.h) as i16,
+        );
+        Rectangle::new(
+            (start.x, start.y).into(),
+            (end.x - start.x, end.y - start.y).into(),
+        )
     }
     fn point(&self, source: u32, x: i16, y: i16, root_x: i16, root_y: i16) -> Point {
         if source == self.window {

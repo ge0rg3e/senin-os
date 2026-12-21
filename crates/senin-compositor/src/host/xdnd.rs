@@ -32,11 +32,12 @@ pub(crate) fn start(
     conn: &RustConnection,
     root: Window,
     _owner: Window,
-    point: Point,
+    _point: Point,
     paths: &[Vec<u8>],
 ) -> Result<Option<Source>, Box<dyn std::error::Error>> {
     let aware = atom(conn, b"XdndAware")?;
-    let child = conn.query_pointer(root)?.reply()?.child;
+    let pointer = conn.query_pointer(root)?.reply()?;
+    let child = pointer.child;
     let Some(target) = xdnd_target(conn, root, child, aware)? else {
         return Ok(None);
     };
@@ -81,7 +82,8 @@ pub(crate) fn start(
         enter,
         [source, XDND_PROTOCOL << 24, uri_atom, 0, 0],
     )?;
-    let packed = ((point.x.clamp(0, 65535) as u32) << 16) | point.y.clamp(0, 65535) as u32;
+    let packed = ((i32::from(pointer.root_x).clamp(0, 65535) as u32) << 16)
+        | i32::from(pointer.root_y).clamp(0, 65535) as u32;
     send(conn, target, position, [source, 0, packed, CURRENT_TIME, 0])?;
     conn.flush()?;
     Ok(Some(Source {
