@@ -1,4 +1,6 @@
 mod disk;
+mod mount_dialog;
+use mount_dialog::MountDialog;
 mod picker;
 use picker::{Mode, Picker};
 mod volumes;
@@ -80,6 +82,7 @@ struct Request {
 
 enum Message {
     Volumes(volumes::Storage),
+    Password(u64, volumes::Prompt, Sender<volumes::Password>),
     Mounted(u64, io::Result<PathBuf>),
     Directory(Request, disk::DirectoryWatch, io::Result<Vec<Entry>>),
     Preview(u64, PathBuf, String, io::Result<Option<String>>),
@@ -100,6 +103,8 @@ enum Action {
     CancelPicker,
     Open(PathBuf),
     Mount(volumes::Device),
+    ConfirmMount,
+    CancelMount,
     Back,
     Forward,
     Up,
@@ -152,6 +157,7 @@ struct Files {
     home: PathBuf,
     storage: volumes::Storage,
     mounting: Option<volumes::Device>,
+    mount_dialog: Option<MountDialog>,
     sidebar_scroll: usize,
     tabs: Vec<(Vec<PathBuf>, usize)>,
     active: usize,
@@ -191,6 +197,9 @@ struct Files {
 
 impl Files {
     fn spoken_focus(&self) -> String {
+        if self.mount_dialog.is_some() {
+            return "Mount drive. Authentication required.".into();
+        }
         if self.input.is_some() {
             return "Text field".into();
         }
@@ -260,6 +269,7 @@ impl Files {
             home,
             storage: volumes::Storage::default(),
             mounting: None,
+            mount_dialog: None,
             sidebar_scroll: 0,
             history_index: 0,
             entries: Vec::new(),
@@ -453,9 +463,29 @@ impl Files {
                 let updates = self.updates.clone();
                 let request = self.request_id;
                 thread::spawn(move || {
-                    let _ = updates.send(Message::Mounted(request, device.mount()));
+                    let result = device.mount(&mut |prompt| {
+                        let (reply, password) = mpsc::channel();
+                        let _ = updates.send(Message::Password(request, prompt, reply));
+                        password.recv_timeout(Duration::from_secs(90)).map_err(
+                            |error| match error {
+                                mpsc::RecvTimeoutError::Disconnected => {
+                                    io::ErrorKind::Interrupted.into()
+                                }
+                                mpsc::RecvTimeoutError::Timeout => {
+                                    io::Error::other("Password prompt expired")
+                                }
+                            },
+                        )
+                    });
+                    let _ = updates.send(Message::Mounted(request, result));
                 });
             }
+            Action::ConfirmMount => {
+                if let Some(dialog) = &mut self.mount_dialog {
+                    dialog.submit();
+                }
+            }
+            Action::CancelMount => self.mount_dialog = None,
             Action::Back if self.history_index > 0 => {
                 let index = self.history_index - 1;
                 self.request(self.history[index].clone(), Visit::History(index));
@@ -1237,6 +1267,9 @@ impl Files {
             }
             menu.paint(view.canvas, shown);
         }
+        if let (Some(dialog), Some(device)) = (&self.mount_dialog, &self.mounting) {
+            dialog.paint(&mut view, width, height, &device.title);
+        }
         self.targets = view.targets;
         self.chrome.paint(
             canvas.pixels.data_mut(),
@@ -1683,13 +1716,54 @@ impl Files {
                 return Ok(redraw);
             }
         }
+        if let (Some(dialog), Message::Display(Ok(event))) = (&mut self.mount_dialog, &message) {
+            match event {
+                Event::Key { key, modifiers } => {
+                    if let Some(action) = dialog.key(*key, *modifiers) {
+                        self.step(action);
+                    }
+                    return Ok(true);
+                }
+                Event::Button { x, y, pressed } => {
+                    self.pointer = (*x as f32, *y as f32);
+                    if *pressed {
+                        if let Some(action @ (Action::ConfirmMount | Action::CancelMount)) =
+                            self.target_at(self.pointer)
+                        {
+                            self.step(action);
+                        }
+                    }
+                    return Ok(true);
+                }
+                Event::ContextMenu { .. } | Event::FileDrop { .. } | Event::Scroll { .. } => {
+                    return Ok(false)
+                }
+                _ => {}
+            }
+        }
         match message {
+            Message::Password(request, prompt, reply) => {
+                if request == self.request_id
+                    && self
+                        .mounting
+                        .as_ref()
+                        .is_some_and(|d| self.storage.devices.contains(d))
+                {
+                    self.menu = None;
+                    self.drag = None;
+                    self.mount_dialog = Some(MountDialog::new(prompt, reply));
+                }
+            }
             Message::Mounted(request, result) => {
+                self.mount_dialog = None;
                 self.mounting = None;
                 // Don't pull the user back if they navigated elsewhere during authentication.
                 if request == self.request_id {
                     match result {
                         Ok(path) => self.show(path),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            self.status = None
+                        }
                         Err(error) => self.status = Some(error.to_string()),
                     }
                 }
@@ -1697,6 +1771,14 @@ impl Files {
             Message::Volumes(storage) => {
                 let removed = volumes::active(&self.storage.mounted, self.directory())
                     .is_some_and(|path| !storage.mounted.contains_key(path));
+                if removed
+                    || self
+                        .mounting
+                        .as_ref()
+                        .is_some_and(|d| !storage.devices.contains(d))
+                {
+                    self.mount_dialog = None;
+                }
                 self.storage = storage;
                 if removed {
                     self.input = None;
@@ -1969,15 +2051,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var_os(DISPLAY_ENV).ok_or("start Senin Files from a Senin desktop session")?;
     let mut args = env::args_os().skip(1);
     let first = args.next();
-    if first.as_deref() == Some(std::ffi::OsStr::new("--mount-device")) {
-        let uuid = args.next().ok_or("missing device UUID")?;
-        let node = args.next().ok_or("missing device path")?;
-        if let Err(error) = volumes::mount_in_terminal(&uuid.to_string_lossy(), Path::new(&node)) {
-            eprintln!("{error}\nPress Enter to close.");
-            io::stdin().read_line(&mut String::new())?;
-        }
-        return Ok(());
-    }
     let picker = Picker::parse(first.as_deref(), &mut args);
     let picking = picker.active();
     let prompt = match first.as_deref().and_then(std::ffi::OsStr::to_str) {

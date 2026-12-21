@@ -1,5 +1,7 @@
+mod auth;
 mod devices;
-pub use devices::{mount_in_terminal, Device};
+pub use auth::{Password, Prompt};
+pub use devices::Device;
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use std::{

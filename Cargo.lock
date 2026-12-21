@@ -621,10 +621,12 @@ version = "0.1.0"
 dependencies = [
  "jpeg-decoder",
  "libc",
+ "portable-pty",
  "rustix",
  "senin-display",
  "senin-ui",
  "tiny-skia",
+ "zeroize",
 ]
 
 [[package]]

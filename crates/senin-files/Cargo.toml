@@ -11,3 +11,5 @@ jpeg-decoder = { version = "=0.3.2", default-features = false }
 libc = "0.2"
 rustix = { version = "1", features = ["event", "fs"] }
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }
+portable-pty = { version = "=0.9.0", default-features = false }
+zeroize = "=1.9.2"

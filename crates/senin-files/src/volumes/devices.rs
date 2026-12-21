@@ -1,13 +1,14 @@
 use std::{
-    env,
     ffi::OsString,
     fs, io,
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
-const UDISKS: &str = "/usr/bin/udisksctl";
+use super::auth::{self, Outcome, Password, Prompt, Session};
+
+pub(super) const UDISKS: &str = "/usr/bin/udisksctl";
 pub(super) const UUIDS: &str = "/dev/disk/by-uuid";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,63 +132,28 @@ impl Device {
         self.iso_disk && error.trim_end().ends_with("is not a mountable filesystem.")
     }
 
-    fn try_mount(&self, interactive: bool, read_only: bool) -> io::Result<()> {
+    fn try_mount(&self, read_only: bool, session: &mut Session<'_>) -> io::Result<Outcome> {
         let id = self.checked_id()?;
         let mut command = Command::new(UDISKS);
-        command.arg("mount");
-        if interactive {
-            // The polkit agent prompts directly on the terminal's controlling tty.
-            command.stdin(Stdio::inherit()).stdout(Stdio::inherit());
-        } else {
-            command.env("LC_ALL", "C").arg("--no-user-interaction");
-        }
+        command
+            .env("LC_ALL", "C")
+            .args(["mount", "--no-user-interaction"]);
         if read_only {
             command.args(["-o", "ro"]);
         }
         let output = command.arg("-b").arg(&id).output()?;
         if output.status.success() {
-            return Ok(());
+            return Ok(Outcome::Mounted);
         }
         let error = String::from_utf8_lossy(&output.stderr);
-        if !interactive && self.needs_iso_mount(&error) {
-            // UDisks exposes hybrid installer media as a partition table only.
-            // Limit this explicit admin prompt to the read-only ISO filesystem.
-            Command::new(super::super::bundled_program("senin-terminal"))
-                .args([
-                    "--exec",
-                    "/usr/bin/sudo",
-                    "-p",
-                    "Mount installer media read-only. Password for %p: ",
-                    "/usr/bin/mount",
-                    "--mkdir",
-                    "-t",
-                    "iso9660",
-                    "-o",
-                    "ro,nosuid,nodev,noexec",
-                ])
-                .arg(&id)
-                .arg(format!("/run/senin-iso-{}", self.uuid))
-                .status()?;
-            return Ok(());
+        if self.needs_iso_mount(&error) {
+            return auth::iso(&id, &self.uuid, session);
         }
-        if !interactive && error.contains("NotAuthorizedCanObtain") {
-            // Re-run the same mount logic with a terminal, including the NTFS
-            // fallback. The first authorization request says nothing about
-            // whether the eventual interactive mount succeeded.
-            Command::new(super::super::bundled_program("senin-terminal"))
-                .arg("--exec")
-                .arg(env::current_exe()?)
-                .arg("--mount-device")
-                .arg(&self.uuid)
-                .arg(&self.node)
-                .status()?;
-            return Ok(());
+        if error.contains("NotAuthorizedCanObtain") {
+            return auth::udisks(&id, read_only, session);
         }
-        if retry_read_only(self.ntfs, read_only, &error) {
-            if interactive {
-                println!("Could not open NTFS for writing. Retrying read-only.");
-            }
-            return self.try_mount(interactive, true);
+        if error.contains("org.freedesktop.UDisks2.Error.Failed:") {
+            return Ok(Outcome::FilesystemFailure);
         }
         Err(io::Error::other(if error.contains("NotAuthorized") {
             "Mount permission was not granted".to_owned()
@@ -198,8 +164,22 @@ impl Device {
         }))
     }
 
-    pub fn mount(&self) -> io::Result<PathBuf> {
-        let result = self.try_mount(false, false);
+    pub fn mount(
+        &self,
+        ask: &mut dyn FnMut(Prompt) -> io::Result<Password>,
+    ) -> io::Result<PathBuf> {
+        let result = {
+            let mut session = Session { ask, answer: None };
+            mount_with_fallback(self.ntfs, |read_only| {
+                self.try_mount(read_only, &mut session)
+            })
+        };
+        if result
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+        {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         // Use the actual mount point, independent of locale or a concurrent mount.
         if let Some(path) = list()?
             .into_iter()
@@ -214,19 +194,18 @@ impl Device {
     }
 }
 
-fn retry_read_only(ntfs: bool, read_only: bool, error: &str) -> bool {
-    ntfs && !read_only && error.contains("org.freedesktop.UDisks2.Error.Failed:")
-}
-
-pub fn mount_in_terminal(uuid: &str, node: &Path) -> io::Result<()> {
-    let device = list()?
-        .into_iter()
-        .find(|d| d.uuid == uuid && d.node == node)
-        .ok_or_else(|| io::Error::other("The drive has changed"))?;
-    if device.mounted.is_none() {
-        device.try_mount(true, false)?;
+fn mount_with_fallback(
+    ntfs: bool,
+    mut attempt: impl FnMut(bool) -> io::Result<Outcome>,
+) -> io::Result<()> {
+    let mut result = attempt(false)?;
+    if ntfs && result == Outcome::FilesystemFailure {
+        result = attempt(true)?;
     }
-    Ok(())
+    match result {
+        Outcome::Mounted => Ok(()),
+        Outcome::FilesystemFailure => Err(io::Error::other("Could not mount the filesystem")),
+    }
 }
 
 #[cfg(test)]
@@ -265,20 +244,31 @@ mod tests {
 
     #[test]
     fn only_retry_a_failed_ntfs_mount_once() {
-        let failed = "GDBus.Error:org.freedesktop.UDisks2.Error.Failed: Error mounting /dev/sda1";
-        assert!(retry_read_only(true, false, failed));
-        assert!(!retry_read_only(true, true, failed));
-        assert!(!retry_read_only(false, false, failed));
-        assert!(!retry_read_only(
-            true,
-            false,
-            "org.freedesktop.UDisks2.Error.NotAuthorizedDismissed: canceled"
-        ));
-        assert!(!retry_read_only(
-            true,
-            false,
-            "org.freedesktop.UDisks2.Error.DeviceBusy: busy"
-        ));
+        let mut attempts = Vec::new();
+        mount_with_fallback(true, |ro| {
+            attempts.push(ro);
+            Ok(if ro {
+                Outcome::Mounted
+            } else {
+                Outcome::FilesystemFailure
+            })
+        })
+        .unwrap();
+        assert_eq!(attempts, [false, true]);
+        for ntfs in [false, true] {
+            let mut attempts = 0;
+            assert!(mount_with_fallback(ntfs, |_| {
+                attempts += 1;
+                Ok(Outcome::FilesystemFailure)
+            })
+            .is_err());
+            assert_eq!(attempts, if ntfs { 2 } else { 1 });
+        }
+        assert!(mount_with_fallback(true, |ro| {
+            assert!(!ro);
+            Err(io::Error::other("Authentication canceled"))
+        })
+        .is_err());
     }
 
     #[test]
