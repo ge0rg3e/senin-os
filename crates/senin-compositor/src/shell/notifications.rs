@@ -291,7 +291,7 @@ impl Shell {
 
     pub(super) fn center_press(&mut self, size: Size, point: Point<f64>) -> bool {
         if point.y >= f64::from(size.h - super::HEIGHT)
-            && point.x >= f64::from(size.w - super::CLOCK_WIDTH - super::INSET)
+            && point.x >= f64::from(size.w - super::CLOCK_WIDTH - super::SHOW_DESKTOP_WIDTH)
             && self.dock_bounds(size).is_some()
         {
             self.toggle_center();

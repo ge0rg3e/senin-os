@@ -56,6 +56,7 @@ const CLOCK_WIDTH: i32 = 72;
 const NETWORK_WIDTH: i32 = 52;
 const QUICK_WIDTH: i32 = NETWORK_WIDTH + CLOCK_WIDTH;
 const SHOW_DESKTOP_WIDTH: i32 = 10;
+const STATUS_WIDTH: i32 = QUICK_WIDTH + SHOW_DESKTOP_WIDTH;
 const TRAY_WIDTH: i32 = GAP + QUICK_WIDTH;
 const MENU_HEADER: i32 = 68;
 const MENU_FOOTER: i32 = 56;
@@ -676,7 +677,7 @@ impl Shell {
     fn taskbar_start(&self, size: Size) -> i32 {
         let buttons = 1 + self.dock_buttons(size).len();
         let width = buttons as i32 * (APP_SLOT + GAP) - GAP;
-        let right = size.w - INSET - QUICK_WIDTH - self.tray.width(size) - GAP;
+        let right = size.w - STATUS_WIDTH - self.tray.width(size) - GAP;
         ((size.w - width) / 2).min(right - width).max(INSET)
     }
 
@@ -735,7 +736,7 @@ impl Shell {
         controls.push(Control {
             action: Action::ShowDesktop,
             bounds: Rectangle::new(
-                (size.w - INSET - SHOW_DESKTOP_WIDTH, 2).into(),
+                (size.w - SHOW_DESKTOP_WIDTH, 2).into(),
                 (SHOW_DESKTOP_WIDTH, HEIGHT - 4).into(),
             ),
             label: "Show desktop".into(),
@@ -1276,13 +1277,13 @@ impl Shell {
         if !dock.to_f64().contains(point) {
             return None;
         }
-        if point.x >= f64::from(dock.loc.x + dock.size.w - INSET - SHOW_DESKTOP_WIDTH) {
+        if point.x >= f64::from(dock.loc.x + dock.size.w - SHOW_DESKTOP_WIDTH) {
             return Some(Action::ShowDesktop);
         }
-        if point.x >= f64::from(dock.loc.x + dock.size.w - INSET - CLOCK_WIDTH) {
+        if point.x >= f64::from(dock.loc.x + dock.size.w - SHOW_DESKTOP_WIDTH - CLOCK_WIDTH) {
             return Some(Action::Clock);
         }
-        if point.x >= f64::from(dock.loc.x + dock.size.w - INSET - QUICK_WIDTH) {
+        if point.x >= f64::from(dock.loc.x + dock.size.w - SHOW_DESKTOP_WIDTH - QUICK_WIDTH) {
             return Some(Action::ToggleQuick);
         }
         self.dock_controls(size)
@@ -2138,7 +2139,7 @@ impl Shell {
                 self.panel_border(),
             );
         } else {
-            let status_x = width - INSET - QUICK_WIDTH;
+            let status_x = width - STATUS_WIDTH;
             for (action, active, left, len) in [
                 (
                     Action::ToggleQuick,
@@ -2150,7 +2151,7 @@ impl Shell {
                     Action::Clock,
                     self.center.open,
                     status_x + NETWORK_WIDTH + 2,
-                    CLOCK_WIDTH - SHOW_DESKTOP_WIDTH - 2,
+                    CLOCK_WIDTH - 2,
                 ),
             ] {
                 if let Some(color) = self.task_hover(&action, active) {
@@ -2184,10 +2185,7 @@ impl Shell {
                     self.draw_text(
                         &mut pixels,
                         width,
-                        Rectangle::new(
-                            (x, y).into(),
-                            (CLOCK_WIDTH - SHOW_DESKTOP_WIDTH, line_height).into(),
-                        ),
+                        Rectangle::new((x, y).into(), (CLOCK_WIDTH - 2, line_height).into()),
                         label,
                         LabelStyle {
                             size: 12.0,
@@ -2511,7 +2509,7 @@ impl Shell {
         let mut size = self.label_size(size, bounds.size.h);
         let available = bounds.size.w as f32 - 6.0;
         // Keep the entire date visible, including with larger labels enabled.
-        if bounds.size.w == CLOCK_WIDTH && bounds.size.h == 16 && centered {
+        if bounds.size.w >= CLOCK_WIDTH - 2 && bounds.size.h == 16 && centered {
             let width: f32 = label
                 .chars()
                 .map(|ch| self.font.metrics(ch, size).advance_width)
