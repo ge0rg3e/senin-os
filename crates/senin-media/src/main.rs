@@ -1,6 +1,9 @@
 mod decode;
+mod mpris;
 mod photo;
 mod view;
+
+use senin_gio::mpris::Transport;
 
 use std::{
     env, io,
@@ -20,6 +23,7 @@ type Error = Box<dyn std::error::Error>;
 const DECODER_POLL: Duration = Duration::from_millis(8);
 
 enum Update {
+    Transport(Transport),
     Display(io::Result<Event>),
     Gallery(u64, Vec<PathBuf>),
     Thumb(u64, usize, Pixmap),
@@ -68,6 +72,7 @@ struct Media {
     ended: bool,
     open_id: u64,
     loading: bool,
+    resume_on_open: bool,
     error: Option<String>,
     picker: Option<FilePicker>,
     pointer: (f32, f32),
@@ -90,33 +95,34 @@ impl Media {
                 }
                 let (id, path) = request;
                 let probe = Source::probe(&path);
-                let still = probe
-                    .as_ref()
-                    .ok()
-                    .filter(|s| s.still)
-                    .map(|s| s.path.clone());
+                let item = probe.as_ref().ok().map(|s| (s.path.clone(), s.still));
                 if updates.send(Update::Opened(id, probe)).is_err() {
                     break;
                 }
-                let Some(path) = still else { continue };
+                let Some((path, still)) = item else { continue };
                 let Some(dir) = path.parent() else { continue };
-                let mut photos: Vec<_> = dir
+                let kind = if still {
+                    senin_files::MediaKind::Image
+                } else {
+                    senin_files::MediaKind::Video
+                };
+                let mut items: Vec<_> = dir
                     .read_dir()
                     .into_iter()
                     .flatten()
                     .flatten()
                     .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
                     .map(|f| f.path())
-                    .filter(|p| {
-                        p == &path
-                            || p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-                                matches!(
-                                    ext.to_ascii_lowercase().as_str(),
-                                    "jpg" | "jpeg" | "png" | "webp" | "bmp" | "avif" | "gif"
-                                )
-                            })
-                    })
+                    .filter(|p| p == &path || senin_files::media_kind(p) == Some(kind))
                     .collect();
+                if !still {
+                    items.sort();
+                    if updates.send(Update::Gallery(id, items)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                let mut photos = items;
                 photos.sort_by_cached_key(|p| {
                     std::cmp::Reverse(p.metadata().ok().and_then(|m| m.modified().ok()))
                 });
@@ -167,6 +173,7 @@ impl Media {
             ended: false,
             open_id: 0,
             loading: false,
+            resume_on_open: false,
             error: None,
             picker: None,
             pointer: (-1.0, -1.0),
@@ -188,6 +195,7 @@ impl Media {
 
     fn open(&mut self, path: PathBuf) {
         self.open_id += 1;
+        self.resume_on_open = false;
         self.playback = None;
         self.error = None;
         self.loading = self.requests.send((self.open_id, path)).is_ok();
@@ -211,7 +219,7 @@ impl Media {
                 senin_ui::remember(&source.path);
                 self.source = Some(source);
                 self.decoded = None;
-                self.start(Duration::ZERO, false);
+                self.start(Duration::ZERO, self.resume_on_open);
             }
             Err(error) => self.error = Some(error),
         }
@@ -308,6 +316,31 @@ impl Media {
 
     fn video(&self) -> bool {
         !self.loading && self.source.as_ref().is_some_and(|source| !source.still)
+    }
+
+    fn transport(&mut self, command: Transport) {
+        if !self.video() {
+            return;
+        }
+        match command {
+            Transport::Toggle => self.toggle(),
+            Transport::Play if !self.playing() => self.toggle(),
+            Transport::Pause if self.playing() => self.toggle(),
+            Transport::Stop => {
+                self.start(Duration::ZERO, false);
+                self.ended = true;
+            }
+            Transport::Next | Transport::Previous if self.gallery.len() > 1 => {
+                let playing = self.playing();
+                self.action(if command == Transport::Next {
+                    Action::Next
+                } else {
+                    Action::Previous
+                });
+                self.resume_on_open = playing;
+            }
+            _ => {}
+        }
     }
 
     fn toggle(&mut self) {
@@ -496,7 +529,12 @@ fn display_updates(mut stream: UnixStream, sender: Sender<Update>) {
     });
 }
 
-fn run(stream: &mut UnixStream, media: &mut Media, receiver: Receiver<Update>) -> io::Result<()> {
+fn run(
+    stream: &mut UnixStream,
+    media: &mut Media,
+    receiver: Receiver<Update>,
+    mut publisher: mpris::Publisher,
+) -> io::Result<()> {
     let mut title = media.title();
     senin_display::title(stream, &title)?;
     loop {
@@ -521,6 +559,10 @@ fn run(stream: &mut UnixStream, media: &mut Media, receiver: Receiver<Update>) -
         let mut redraw = false;
         for update in first.into_iter().chain(receiver.try_iter().take(63)) {
             redraw |= match update {
+                Update::Transport(command) => {
+                    media.transport(command);
+                    true
+                }
                 Update::Display(Ok(Event::Close)) => return Ok(()),
                 Update::Display(event) => {
                     let event = event?;
@@ -536,7 +578,9 @@ fn run(stream: &mut UnixStream, media: &mut Media, receiver: Receiver<Update>) -
                         .iter()
                         .position(|p| media.source.as_ref().is_some_and(|s| s.path == *p))
                         .unwrap_or_default();
-                    media.thumbs = vec![None; photos.len()];
+                    if !media.video() {
+                        media.thumbs = vec![None; photos.len()];
+                    }
                     media.gallery = photos;
                     true
                 }
@@ -563,6 +607,9 @@ fn run(stream: &mut UnixStream, media: &mut Media, receiver: Receiver<Update>) -
         let has_image = media.decoded.is_some();
         let frame_changed = media.tick(Instant::now());
         if redraw || frame_changed {
+            if redraw || !media.playing() {
+                publisher.update(media);
+            }
             let next_title = media.title();
             if title != next_title {
                 senin_display::title(stream, &next_title)?;
@@ -585,8 +632,9 @@ fn main() -> Result<(), Error> {
     if let Some(path) = env::args_os().nth(1) {
         media.open(PathBuf::from(path));
     }
+    let publisher = mpris::Publisher::new(updates.clone());
     display_updates(stream.try_clone()?, updates);
-    match run(&mut stream, &mut media, receiver) {
+    match run(&mut stream, &mut media, receiver, publisher) {
         Err(error)
             if matches!(
                 error.kind(),

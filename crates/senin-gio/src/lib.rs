@@ -29,11 +29,15 @@ macro_rules! bindings {
 
 bindings! {
     g_object_unref: unsafe extern "C" fn(Ptr),
+    g_main_context_pop_thread_default: unsafe extern "C" fn(Ptr),
+    g_main_context_unref: unsafe extern "C" fn(Ptr),
     g_main_context_new: unsafe extern "C" fn() -> Ptr,
     g_main_context_push_thread_default: unsafe extern "C" fn(Ptr),
     g_main_context_iteration: unsafe extern "C" fn(Ptr,i32) -> i32,
     g_bus_get_sync: unsafe extern "C" fn(i32,Ptr,Ptr) -> Ptr,
     g_dbus_connection_set_exit_on_close: unsafe extern "C" fn(Ptr,i32),
+    g_bus_unown_name: unsafe extern "C" fn(u32),
+    g_dbus_node_info_unref: unsafe extern "C" fn(Ptr),
     g_bus_own_name_on_connection: unsafe extern "C" fn(Ptr,Str,u32,Ptr,Ptr,Ptr,Ptr) -> u32,
     g_dbus_node_info_new_for_xml: unsafe extern "C" fn(Str,Ptr)->Ptr,
     g_dbus_node_info_lookup_interface: unsafe extern "C" fn(Ptr,Str)->Ptr,

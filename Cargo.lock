@@ -651,6 +651,7 @@ name = "senin-media"
 version = "0.1.0"
 dependencies = [
  "senin-display",
+ "senin-files",
  "senin-gio",
  "senin-ui",
  "tiny-skia",
