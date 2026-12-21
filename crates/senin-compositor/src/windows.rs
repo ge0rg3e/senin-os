@@ -329,7 +329,7 @@ impl Edges {
         }
     }
 
-    pub fn resize(self, mut rect: Rectangle, delta: Point) -> Rectangle {
+    pub fn resize(self, mut rect: Rectangle, delta: Point, work: Rectangle) -> Rectangle {
         let horizontal = if self.left {
             -delta.x
         } else if self.right {
@@ -344,8 +344,14 @@ impl Edges {
         } else {
             0
         };
-        let w = (rect.size.w + horizontal).clamp(MIN_WIDTH.min(rect.size.w), MAX_WIDTH as i32);
-        let h = (rect.size.h + vertical).clamp(MIN_HEIGHT.min(rect.size.h), MAX_HEIGHT as i32);
+        // Clamp before moving the origin so the opposite edge stays anchored.
+        let max_w = work.size.w.min(MAX_WIDTH as i32);
+        let mut max_h = work.size.h.min(MAX_HEIGHT as i32);
+        if self.top {
+            max_h = max_h.min(rect.loc.y + rect.size.h - work.loc.y);
+        }
+        let w = (rect.size.w + horizontal).clamp(MIN_WIDTH.min(rect.size.w).min(max_w), max_w);
+        let h = (rect.size.h + vertical).clamp(MIN_HEIGHT.min(rect.size.h).min(max_h), max_h);
         if self.left {
             rect.loc.x += rect.size.w - w;
         }
@@ -369,6 +375,8 @@ pub(crate) struct Window {
     pub peer: Peer,
     work: Rectangle,
     pub floating: Rectangle,
+    // The requested position belongs to the same serial as the requested size.
+    pending_resize: Option<Rectangle>,
     pub bounds: Rectangle,
     pub mode: Mode,
     pub fullscreen_from: Mode,
@@ -525,6 +533,7 @@ impl Window {
             peer,
             work,
             floating: bounds,
+            pending_resize: None,
             bounds,
             mode: Mode::Floating,
             fullscreen_from: Mode::Floating,
@@ -563,7 +572,38 @@ impl Window {
         }
     }
 
+    // Keep at most one resize in flight. A faster pointer only replaces
+    // the next target. Otherwise every incoming frame can already be stale.
+    pub fn resize_floating(&mut self, target: Rectangle) {
+        self.floating = target;
+        if self.pending_resize.is_none() {
+            self.request_resize();
+        }
+    }
+
+    fn request_resize(&mut self) {
+        self.peer.configure(self.content_at(self.floating).size);
+        if self.peer.has_current_frame() {
+            self.bounds = self.floating;
+        } else {
+            self.pending_resize = Some(self.floating);
+        }
+    }
+
+    pub fn commit_resize(&mut self) {
+        if let Some(bounds) = self.pending_resize {
+            if self.peer.has_current_frame() {
+                self.pending_resize = None;
+                self.bounds = bounds;
+                if self.floating != bounds {
+                    self.request_resize();
+                }
+            }
+        }
+    }
+
     pub fn arrange(&mut self, output: Size, work: Rectangle) {
+        self.pending_resize = None;
         self.work = work;
         let usable = work.size;
         self.bounds = match self.mode {
@@ -800,7 +840,13 @@ mod tests {
             let edges = Edges::at(point, bounds.size).unwrap();
             assert_eq!(edges.cursor(), cursor);
             assert_eq!(
-                edges.resize(bounds, (1, 1).into()).size,
+                edges
+                    .resize(
+                        bounds,
+                        (1, 1).into(),
+                        Rectangle::from_size((1200, 800).into())
+                    )
+                    .size,
                 (500 + dw, 400 + dh).into()
             );
         }
@@ -944,13 +990,83 @@ mod tests {
     }
 
     #[test]
+    fn live_resize_commits_matching_pixels_and_skips_superseded_sizes() {
+        use std::os::unix::net::UnixStream;
+        let (server, mut client) = UnixStream::pair().unwrap();
+        let work = Rectangle::from_size((120, 100).into());
+        let mut window = Window::new(1, Peer::new(server).unwrap(), work, 0);
+        let poll = |window: &mut Window| {
+            window
+                .peer
+                .poll(window.content().size, window.bounds.size)
+                .unwrap();
+            window.commit_resize();
+        };
+        let present = |client: &mut UnixStream, expected: Rectangle| {
+            let Event::Configure(config) = Event::read_from(client).unwrap() else {
+                panic!("expected configure");
+            };
+            assert_eq!(
+                expected.size,
+                (config.width as i32, config.height as i32).into()
+            );
+            senin_display::present(client, config, &vec![0; config.byte_len().unwrap()]).unwrap();
+        };
+        senin_display::hello_with_regions(&mut client).unwrap();
+        poll(&mut window);
+        let original = window.bounds;
+        present(&mut client, original);
+        poll(&mut window);
+
+        let first = Rectangle::new((8, 5).into(), (102, 80).into());
+        let last = Rectangle::new((22, 5).into(), (88, 80).into());
+        window.resize_floating(first);
+        poll(&mut window);
+        window.resize_floating(original);
+        window.resize_floating(last);
+        poll(&mut window);
+        assert_eq!(window.bounds, original);
+
+        present(&mut client, first);
+        poll(&mut window);
+        assert_eq!(window.bounds, first);
+        assert_eq!(window.peer.frame.as_ref().unwrap().size, first.size);
+        poll(&mut window);
+        present(&mut client, last);
+        poll(&mut window);
+        assert_eq!(window.bounds, last);
+        assert_eq!(window.peer.frame.as_ref().unwrap().size, last.size);
+        assert!(window.pending_resize.is_none());
+    }
+
+    #[test]
+    fn growing_from_top_left_keeps_opposite_edges_fixed_at_work_limits() {
+        let start = Rectangle::new((50, 80).into(), (600, 400).into());
+        let work = Rectangle::new((0, 20).into(), (800, 600).into());
+        let edges = Edges {
+            top: true,
+            left: true,
+            ..Default::default()
+        };
+        let result = edges.resize(start, (-900, -200).into(), work);
+        assert_eq!(result.loc.y, work.loc.y);
+        assert_eq!(result.size.w, work.size.w);
+        assert_eq!(result.loc.x + result.size.w, 650);
+        assert_eq!(result.loc.y + result.size.h, 480);
+    }
+
+    #[test]
     fn resizing_from_top_keeps_bottom_anchored_when_clamped() {
         let start = Rectangle::new((50, 80).into(), (600, 400).into());
         let edges = Edges {
             top: true,
             ..Default::default()
         };
-        let result = edges.resize(start, (0, 567).into());
+        let result = edges.resize(
+            start,
+            (0, 567).into(),
+            Rectangle::from_size((1200, 800).into()),
+        );
         assert_eq!(result.loc.y + result.size.h, start.loc.y + start.size.h);
         assert_eq!(result.size.h, MIN_HEIGHT);
     }

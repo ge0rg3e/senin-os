@@ -845,8 +845,14 @@ impl Shell {
         results
     }
 
+    pub fn is_native_entry(&self, path: &Path) -> bool {
+        self.installed
+            .iter()
+            .any(|app| app.native && app.path == path)
+    }
+
     fn refresh_apps(&mut self) {
-        if self.scan.is_some() || std::env::var_os("SENIN_X11_APPS").is_none() {
+        if self.scan.is_some() {
             return;
         }
         let (sender, receiver) = std::sync::mpsc::channel();

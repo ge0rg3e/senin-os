@@ -207,10 +207,15 @@ impl Shell {
             rounded(&mut pixels, w, inner, 14 - pad, self.dock_material(fill));
 
             let area = Rectangle::new((x + 12, y + 12).into(), PREVIEW);
-            let tile = task.icon.as_deref().or_else(|| {
-                task.app
-                    .and_then(|app| assets::tile(&Action::App(app), self.browser_icon.as_deref()))
-            });
+            let tile = self
+                .installed_for(task)
+                .and_then(|app| app.icon.as_deref())
+                .or(task.icon.as_deref())
+                .or_else(|| {
+                    task.app.and_then(|app| {
+                        assets::tile(&Action::App(app), self.browser_icon.as_deref())
+                    })
+                });
             let native = match task.window {
                 TaskId::Native(id) => windows
                     .iter()

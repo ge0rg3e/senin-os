@@ -44,6 +44,7 @@ pub(crate) struct Peer {
     appearance: bool,
     idle: bool,
     pub app: Option<App>,
+    pub class: Option<String>,
     pub installer: bool,
     pub decorated: bool,
     pub context_input: bool,
@@ -80,9 +81,14 @@ impl Peer {
         let executable = credentials.and_then(|peer| {
             std::fs::read_link(format!("/proc/{}/exe", peer.pid.as_raw_pid())).ok()
         });
-        let app = executable
-            .as_ref()
-            .and_then(|p| App::from_native_executable(p.file_name()?));
+        let name = executable.as_ref().and_then(|p| p.file_name());
+        let app = name.and_then(App::from_native_executable);
+        // Match third-party native windows to the same desktop entries as the
+        // launcher. Use the peer executable, never the mutable window title.
+        let class = name
+            .filter(|_| app.is_none())
+            .and_then(|n| n.to_str())
+            .map(|n| n.strip_suffix(" (deleted)").unwrap_or(n).to_owned());
         let installer = executable.as_deref()
             == Some(std::path::Path::new(
                 "/usr/local/libexec/senin-live/senin-installer",
@@ -101,6 +107,7 @@ impl Peer {
             appearance: false,
             idle: false,
             app,
+            class,
             installer,
             decorated: false,
             context_input: false,
@@ -130,6 +137,11 @@ impl Peer {
         } else {
             self.events.extend(bytes);
         }
+    }
+
+    pub fn has_current_frame(&self) -> bool {
+        self.config
+            .is_some_and(|c| self.presented_serial == Some(c.serial))
     }
 
     pub fn configure(&mut self, size: Size) {

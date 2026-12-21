@@ -209,7 +209,11 @@ def test_present_region(runtime):
             client.send(1, struct.pack("<I", 7))
             serial, width, height = struct.unpack("<III", client.event(16))
             client.send(3, struct.pack("<I", serial) + bytes.fromhex("de6e46ff") * (width * height))
-            x, y, _, _ = until(lambda: bounds(window, base), "version 7 full buffer")
+            left, top, right, bottom = until(lambda: bounds(window, base), "version 7 full buffer")
+            # Senin clips a one-pixel outline inside client-decorated windows.
+            # Region coordinates are relative to the original surface origin.
+            assert (right - left + 1, bottom - top + 1) == (width - 2, height - 2)
+            x, y = left - 1, top - 1
             client.send(8, struct.pack("<I4H", serial, 24, 30, 20, 12) + bytes.fromhex("3b92dfff") * 240)
             until(lambda: bounds(window, update) == (x + 24, y + 30, x + 43, y + 41),
                   "region presented at its window-local coordinates")

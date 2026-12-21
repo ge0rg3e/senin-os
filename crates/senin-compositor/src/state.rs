@@ -567,6 +567,7 @@ impl Desktop {
             let had_frame = window.peer.frame.is_some();
             match window.peer.poll(window.content().size, window.bounds.size) {
                 Ok((changed, action)) => {
+                    window.commit_resize();
                     self.redraw |= changed;
                     if let Some(mut damage) = window
                         .peer
@@ -954,7 +955,7 @@ impl Desktop {
                         window: TaskId::Native(window.id),
                         preview: None,
                         icon: None,
-                        class: None,
+                        class: window.peer.class.clone(),
                         app: window.peer.app,
                         title: window.peer.title.clone(),
                         active: self.focused == Some(window.id)
@@ -1166,6 +1167,8 @@ impl Desktop {
     }
 
     fn apply(&mut self, action: Action) {
+        let native_entry = matches!(&action, Action::External(path)
+            if self.shell.as_ref().is_some_and(|shell| shell.is_native_entry(path)));
         if (self.external_dock_blocked() || self.external_active())
             && match &action {
                 Action::DesktopUpdates => true,
@@ -1173,7 +1176,7 @@ impl Desktop {
                     *app != App::Browser
                 }
                 Action::External(path) => {
-                    path == std::path::Path::new(crate::shell::installer::ENTRY)
+                    native_entry || path == std::path::Path::new(crate::shell::installer::ENTRY)
                 }
                 Action::Window(TaskId::Native(_)) | Action::ToggleWindow(TaskId::Native(_)) => true,
                 _ => false,
@@ -1208,12 +1211,15 @@ impl Desktop {
                 crate::shell::installer::launch(self.socket.as_os_str());
             }
             Action::External(path) => {
+                let mut command = std::process::Command::new("/usr/bin/gio");
+                command.arg("launch").arg(&path);
+                if native_entry {
+                    crate::native_client(&mut command, self.socket.as_os_str());
+                } else {
+                    command.env_remove(senin_display::DISPLAY_ENV);
+                }
                 std::thread::spawn(move || {
-                    let result = std::process::Command::new("/usr/bin/gio")
-                        .arg("launch")
-                        .arg(&path)
-                        .env_remove(senin_display::DISPLAY_ENV)
-                        .status();
+                    let result = command.status();
                     if !matches!(result, Ok(status) if status.success()) {
                         tracing::warn!(?path, "could not launch application");
                     }
@@ -1973,9 +1979,9 @@ impl Desktop {
             Some(Grab::Resize(id, anchor, start, edges)) => {
                 if let Some(window) = self.window_mut(id) {
                     window.interrupt();
-                    window.floating = edges.resize(start, point - anchor);
-                    window.arrange(output, usable);
-                    self.redraw = true;
+                    let old = window.bounds;
+                    window.resize_floating(edges.resize(start, point - anchor, usable));
+                    self.redraw |= old != window.bounds;
                 }
                 return;
             }

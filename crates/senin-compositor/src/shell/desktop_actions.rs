@@ -18,6 +18,7 @@ struct GList {
 
 pub(super) struct Installed {
     pub id: String,
+    pub native: bool,
     pub class: Option<String>,
     pub path: PathBuf,
     pub name: String,
@@ -36,6 +37,7 @@ struct Gio {
     visible: unsafe extern "C" fn(*mut c_void) -> i32,
     id: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     display_name: unsafe extern "C" fn(*mut c_void) -> *const c_char,
+    boolean: unsafe extern "C" fn(*mut c_void, *const c_char) -> i32,
     startup_class: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     filename: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     new_info: unsafe extern "C" fn(*const c_char) -> *mut c_void,
@@ -63,6 +65,7 @@ impl Gio {
                     visible: *library.get(b"g_app_info_should_show").ok()?,
                     id: *library.get(b"g_app_info_get_id").ok()?,
                     display_name: *library.get(b"g_app_info_get_display_name").ok()?,
+                    boolean: *library.get(b"g_desktop_app_info_get_boolean").ok()?,
                     startup_class: *library
                         .get(b"g_desktop_app_info_get_startup_wm_class")
                         .ok()?,
@@ -95,10 +98,14 @@ struct AppInfo<'a> {
 }
 
 impl AppInfo<'_> {
-    fn installed(&self) -> Option<Installed> {
+    fn installed(&self, x11: bool) -> Option<Installed> {
         // GIO owns these strings until the AppInfo reference is released.
         unsafe {
             if (self.gio.visible)(self.value) == 0 {
+                return None;
+            }
+            let native = (self.gio.boolean)(self.value, c"X-Senin-Native".as_ptr()) != 0;
+            if !native && !x11 {
                 return None;
             }
             let id = (self.gio.id)(self.value);
@@ -117,6 +124,7 @@ impl AppInfo<'_> {
             let class = (self.gio.startup_class)(self.value);
             Some(Installed {
                 id: id.to_owned(),
+                native,
                 class: (!class.is_null())
                     .then(|| CStr::from_ptr(class).to_string_lossy().into_owned()),
                 path,
@@ -149,6 +157,7 @@ impl Drop for AppInfo<'_> {
 
 pub(super) fn installed() -> Vec<Installed> {
     let mut apps = Vec::new();
+    let x11 = std::env::var_os("SENIN_X11_APPS").is_some();
     let Some(gio) = Gio::get() else {
         return apps;
     };
@@ -161,7 +170,7 @@ pub(super) fn installed() -> Vec<Installed> {
                 value: (*node).data,
                 gio,
             };
-            if let Some(app) = info.installed() {
+            if let Some(app) = info.installed(x11) {
                 apps.push(app);
             }
             node = (*node).next;
