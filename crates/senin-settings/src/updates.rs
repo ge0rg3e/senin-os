@@ -12,7 +12,6 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Refresh,
-    CheckDesktop,
     Rescan,
     InstallDesktop,
     Rollback,
@@ -27,12 +26,11 @@ pub enum Action {
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Refresh => "Refresh",
-            Self::CheckDesktop => "Check",
+            Self::Refresh => "Check for updates",
             Self::Rescan => "Rescan",
             Self::InstallDesktop | Self::Upgrade(_) | Self::UpgradeDriver(_) => "Update",
             Self::Rollback => "Roll back",
-            Self::UpgradeAll => "Update all",
+            Self::UpgradeAll => "Update packages",
             Self::Driver(_) => "Install",
             Self::Confirm => "Confirm",
             Self::Cancel => "Cancel",
@@ -188,7 +186,6 @@ impl Updates {
                 self.check_desktop();
                 self.run(Task::Refresh);
             }
-            Action::CheckDesktop => self.check_desktop(),
             Action::Rescan if !self.scanning() => {
                 self.scan = Some(thread::spawn(drivers::scan));
             }
@@ -221,8 +218,7 @@ impl Updates {
 
     pub fn description(&self, action: Action) -> String {
         match action {
-            Action::Refresh => Some("Refresh package lists".into()),
-            Action::CheckDesktop => Some("Check for Senin Desktop updates".into()),
+            Action::Refresh => Some("Check for desktop and system package updates".into()),
             Action::UpgradeAll => Some("Update all operating system packages".into()),
             Action::Upgrade(_) | Action::UpgradeDriver(_) => self
                 .package(action)

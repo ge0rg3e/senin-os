@@ -66,7 +66,7 @@ causes. The fix in the source tree only reaches new media after rebuilding.
 Open **Settings → Updates** on an installed system to scan PCI graphics
 adapters. Under **Drivers**, choose **Install driver**, review the packages in Terminal and
 authorize the installation there. **Rescan** reads local hardware and package
-state again. Select **Refresh** under **Operating system** or press **F5** to refresh package lists.
+state again. Select **Check for updates** under **System updates** or press **F5** to refresh package lists.
 
 New images include PCI names and the [Debian NVIDIA compatibility database](https://packages.debian.org/trixie/nvidia-detect).
 The installer enables the Debian mirror components for optional drivers.

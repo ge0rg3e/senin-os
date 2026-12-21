@@ -13,6 +13,7 @@ pub(super) struct Panel {
 struct Section {
     name: &'static str,
     heading: Area,
+    checking: Option<(Action, Area)>,
     card: Area,
     rows: Vec<(Item, Area)>,
 }
@@ -32,22 +33,30 @@ impl Section {
     fn new(
         name: &'static str,
         a: Area,
-        action: Option<Action>,
+        action: Action,
+        enabled: bool,
         controls: &mut Vec<(Target, Area)>,
     ) -> Self {
         let mut heading = Area::new(a.x, a.y, a.w, 28.);
-        if let Some(action) = action {
-            let w = if a.w < 280. { 70. } else { 82. };
-            controls.push((
-                Target::Update(action),
-                Area::new(a.x + a.w - w, a.y, w, 28.),
-            ));
+        let button = if action == Action::Refresh && a.w < 330. {
+            Area::new(a.x, a.y + 32., a.w, 30.)
+        } else {
+            let w = match action {
+                Action::Refresh => 166.,
+                _ if a.w < 280. => 70.,
+                _ => 82.,
+            };
             heading.w -= w + 10.;
+            Area::new(a.x + a.w - w, a.y, w, 28.)
+        };
+        if enabled {
+            controls.push((Target::Update(action), button));
         }
         Self {
             name,
             heading,
-            card: Area::new(a.x, a.y + 36., a.w, 0.),
+            checking: (!enabled).then_some((action, button)),
+            card: Area::new(a.x, button.y + button.h + 8., a.w, 0.),
             rows: vec![],
         }
     }
@@ -76,7 +85,7 @@ impl Section {
         if let Some(action) = action {
             let w = match action {
                 Action::Driver(_) => 144.,
-                Action::UpgradeAll => 106.,
+                Action::UpgradeAll => 156.,
                 _ => 91.,
             };
             let y = if self.card.w < 360. {
@@ -102,13 +111,8 @@ impl Panel {
         }
         let u = &app.updates;
         let idle = u.running().is_none();
-        let mut desktop = Section::new(
-            "Senin Desktop",
-            a,
-            (idle && u.desktop.can_check()).then_some(Action::CheckDesktop),
-            controls,
-        );
-        desktop.row(
+        let mut system = Section::new("System updates", a, Action::Refresh, !u.busy(), controls);
+        system.row(
             Item::Installed,
             if a.w < 360. { 96. } else { 78. },
             (idle && matches!(u.desktop.status, Status::Available(_)))
@@ -116,7 +120,7 @@ impl Panel {
             controls,
         );
         if u.desktop.previous.is_some() {
-            desktop.row(
+            system.row(
                 Item::Previous,
                 58.,
                 (idle && u.desktop.can_check()).then_some(Action::Rollback),
@@ -124,12 +128,6 @@ impl Panel {
             );
         }
 
-        let mut system = Section::new(
-            "Operating system",
-            desktop.next(),
-            (!u.busy()).then_some(Action::Refresh),
-            controls,
-        );
         if u.running()
             .is_some_and(|task| !task.is_desktop() && !matches!(task, Task::Refresh))
         {
@@ -150,7 +148,7 @@ impl Panel {
             } else if u.package_error {
                 "Could not read package lists"
             } else {
-                "No updates in the local index"
+                "No pending package updates"
             };
             system.row(Item::Message(message), 50., None, controls);
         } else {
@@ -175,7 +173,8 @@ impl Panel {
         let mut drivers = Section::new(
             "Drivers",
             system.next(),
-            (idle && !u.scanning()).then_some(Action::Rescan),
+            Action::Rescan,
+            idle && !u.scanning(),
             controls,
         );
         if u.scanning() || u.cards.is_empty() {
@@ -221,10 +220,13 @@ impl Panel {
             u.scroll
         }
         .min(max_scroll);
-        let mut sections = vec![desktop, system, drivers];
+        let mut sections = vec![system, drivers];
         for section in &mut sections {
             section.heading.y -= start as f32;
             section.card.y -= start as f32;
+            if let Some((_, area)) = &mut section.checking {
+                area.y -= start as f32;
+            }
             for (_, area) in &mut section.rows {
                 area.y -= start as f32;
             }
@@ -274,6 +276,18 @@ impl Panel {
         for section in &self.sections {
             if visible(section.heading) {
                 section_heading(c, p, section.heading, section.name);
+            }
+            if let Some((action, area)) = section.checking {
+                let status = match action {
+                    Action::Refresh if matches!(u.running(), None | Some(Task::Refresh)) => {
+                        "Checking…"
+                    }
+                    Action::Rescan if u.scanning() => "Scanning…",
+                    _ => "",
+                };
+                if visible(area) {
+                    c.text(area, status, 12., p.muted, false, true);
+                }
             }
             if !visible(section.card) {
                 continue;
@@ -351,14 +365,7 @@ impl Panel {
             if active {
                 c.outline_alpha(b, 9., p.blue, 190);
             }
-            let primary = !matches!(
-                action,
-                Action::Cancel
-                    | Action::Rollback
-                    | Action::Rescan
-                    | Action::CheckDesktop
-                    | Action::Refresh
-            );
+            let primary = !matches!(action, Action::Cancel | Action::Rollback | Action::Rescan);
             if primary {
                 c.fill_alpha(b, 9., p.blue, 28);
             }
@@ -393,12 +400,12 @@ impl Item {
         let line = |dy, h| Area::new(a.x, a.y + dy, a.w, h);
         let (title, detail, notes) = match *self {
             Self::Installed => (
-                "Installed version",
+                "Senin Desktop",
                 u.desktop.version.as_deref().unwrap_or("Unavailable"),
                 u.desktop.description(),
             ),
             Self::Previous => (
-                "Previous version",
+                "Previous desktop version",
                 u.desktop.previous.as_deref().unwrap_or_default(),
                 String::new(),
             ),
@@ -431,7 +438,7 @@ impl Item {
             }
             Self::Summary => {
                 let summary = format!(
-                    "{} updates · {}",
+                    "{} package updates · {}",
                     u.system.len(),
                     bytes(u.system.iter().map(|p| p.size).sum())
                 );
@@ -512,11 +519,30 @@ mod tests {
             };
             let layout = Layout::new(&app, config);
             assert_eq!(layout.updates.max_scroll > 0, height == 285);
+            let sections = &layout.updates.sections;
+            assert_eq!(sections.len(), 2);
+            assert_eq!(sections[0].name, "System updates");
+            assert_eq!(sections[1].name, "Drivers");
+            assert!(matches!(
+                sections[0].rows.as_slice(),
+                [
+                    (Item::Installed, _),
+                    (Item::Previous, _),
+                    (Item::Message(_), _)
+                ]
+            ));
+            assert_eq!(
+                layout
+                    .controls
+                    .iter()
+                    .filter(|(t, _)| *t == Target::Update(Action::Refresh))
+                    .count(),
+                1
+            );
             for action in [
-                Action::CheckDesktop,
+                Action::Refresh,
                 Action::InstallDesktop,
                 Action::Rollback,
-                Action::Refresh,
                 Action::Rescan,
                 Action::Driver(0),
             ] {
@@ -547,11 +573,11 @@ mod tests {
             height: 285,
             serial: 1,
         };
-        app.updates.scroll = 20;
+        app.updates.scroll = 52;
         let layout = Layout::new(&app, config);
         let b = layout.controls[0].1;
         assert!(layout.hit((b.x + 10., 38.)).is_none());
-        assert!(layout.hit((b.x + 10., 48.)) == Some(Target::Update(Action::CheckDesktop)));
+        assert!(layout.hit((b.x + 10., 48.)) == Some(Target::Update(Action::Refresh)));
         app.updates.jump_to_drivers = true;
         let layout = Layout::new(&app, config);
         assert!(layout.update_start() > 0);

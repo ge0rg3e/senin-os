@@ -1,14 +1,14 @@
 # Desktop updates
 
-Open **Settings → Updates** to see all three sections on one page. Press **F5** to refresh package lists, scan graphics hardware and check for a new desktop release.
+Open **Settings → Updates** and select **Check for updates** or press **F5**.
+This checks for a new desktop release, refreshes package lists and scans graphics hardware.
 
-- **Senin Desktop** shows the installed version, available releases and the previous version. Select **Check** to look for a new release.
-- **Operating system** lists system packages. Select **Refresh** to reload package lists. Choose **Update** for one package or **Update all** for this section.
+- **System updates** shows Senin Desktop and system packages together. Choose **Update** for a desktop release or an individual package. **Update packages** applies all pending system packages.
 - **Drivers** shows graphics adapters, recommended installations and driver package updates.
 
 Application updates are in **App Center → App Updates**.
 
-To install a desktop release, select **Update** under **Senin Desktop**, confirm and authorize the change in Terminal. Save your
+To install a desktop release, select **Update** next to **Senin Desktop**, confirm and authorize the change in Terminal. Save your
 work and sign out and back in. **Roll back** switches to the previous desktop
 without a network connection.
 
