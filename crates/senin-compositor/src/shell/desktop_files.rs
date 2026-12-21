@@ -153,10 +153,42 @@ impl NameEdit {
     }
 }
 
+struct Landing {
+    path: PathBuf,
+    image: Image,
+    from: Point,
+    to: Rectangle,
+    start: Instant,
+    progress: f32,
+}
+
+impl Landing {
+    fn panel(&self) -> Panel<'_> {
+        let remaining = (1. - self.progress).powi(3);
+        let lerp = |from: i32, to: i32| to + ((from - to) as f32 * remaining).round() as i32;
+        let loc = (
+            lerp(self.from.x, self.to.loc.x),
+            lerp(self.from.y, self.to.loc.y),
+        );
+        let size = (
+            lerp(self.image.size.w, self.to.size.w),
+            lerp(self.image.size.h, self.to.size.h),
+        );
+        Panel {
+            bounds: Rectangle::new(loc.into(), size.into()),
+            image: &self.image,
+            opacity: (230. * ((1. - self.progress) * 4.).min(1.)) as u8,
+        }
+    }
+}
+
 pub(crate) struct DesktopFiles {
     previews: thumbnails::Previews,
     updates: Receiver<Vec<Entry>>,
-    monitor: Sender<()>,
+    monitor: Sender<Option<Instant>>,
+    outgoing: BTreeMap<PathBuf, Instant>,
+    incoming: Option<(PathBuf, GridCell)>,
+    landing: Option<Landing>,
     directory: Option<PathBuf>,
     entries: Vec<Entry>,
     visible: bool,
@@ -186,6 +218,7 @@ impl DesktopFiles {
         if let Some(directory) = directory.clone() {
             thread::spawn(move || {
                 let mut previous = Vec::new();
+                let mut watch_until = None;
                 loop {
                     let entries = read_entries(&directory);
                     if previous != entries {
@@ -194,8 +227,14 @@ impl DesktopFiles {
                         }
                         previous = entries;
                     }
-                    match lifetime.recv_timeout(Duration::from_secs(1)) {
-                        Ok(()) | Err(RecvTimeoutError::Timeout) => continue,
+                    let timeout = if watch_until.is_some_and(|end| Instant::now() < end) {
+                        Duration::from_millis(32)
+                    } else {
+                        Duration::from_secs(1)
+                    };
+                    match lifetime.recv_timeout(timeout) {
+                        Ok(Some(end)) => watch_until = Some(end),
+                        Ok(None) | Err(RecvTimeoutError::Timeout) => continue,
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
@@ -207,6 +246,9 @@ impl DesktopFiles {
             previews: thumbnails::Previews::default(),
             updates,
             monitor,
+            outgoing: BTreeMap::new(),
+            incoming: None,
+            landing: None,
             directory,
             entries: Vec::new(),
             visible: true,
@@ -243,8 +285,24 @@ impl DesktopFiles {
 
     fn poll_directory(&mut self) -> bool {
         let mut changed = false;
+        let now = Instant::now();
+        let pending = self.outgoing.len();
+        self.outgoing.retain(|_, deadline| now < *deadline);
+        if pending != self.outgoing.len() {
+            self.image = None;
+            changed = true;
+        }
         if let Ok(result) = self.operations.try_recv() {
             self.busy = false;
+            if let Some((path, cell)) = self.incoming.take() {
+                if result.is_ok() {
+                    self.positions.insert(path, cell);
+                    self.remember_positions();
+                    self.image = None;
+                } else {
+                    self.landing = None;
+                }
+            }
             if let Some(target) = self.rename_to.take() {
                 if result.is_ok() {
                     if let Some(edit) = self.name.take() {
@@ -289,6 +347,8 @@ impl DesktopFiles {
         };
         self.selected
             .retain(|path| entries.iter().any(|entry| &entry.path == path));
+        self.outgoing
+            .retain(|path, _| entries.iter().any(|entry| &entry.path == path));
         self.entries = entries;
         if self
             .name_after_create
@@ -307,7 +367,130 @@ impl DesktopFiles {
     }
 
     pub fn refresh(&self) {
-        let _ = self.monitor.send(());
+        let _ = self.monitor.send(None);
+    }
+
+    // Keep lifted icons off the desktop while Files starts the move. If Files
+    // refuses the drop, the deadline restores any paths still present.
+    pub fn sent_to_files(&mut self) {
+        let until = Instant::now() + Duration::from_millis(400);
+        self.outgoing
+            .extend(self.selected.iter().cloned().map(|path| (path, until)));
+        self.select(None);
+        self.image = None;
+        let _ = self.monitor.send(Some(until));
+    }
+
+    pub fn receive_files(
+        &mut self,
+        socket: PathBuf,
+        sources: Vec<PathBuf>,
+        size: Size,
+        point: Point,
+        preview: Option<(Point, Image)>,
+    ) {
+        let Some(directory) = self.directory.clone().filter(|_| !self.busy) else {
+            return;
+        };
+        if let [source] = sources.as_slice() {
+            if let Some(name) = source.file_name() {
+                self.incoming = self
+                    .free_cell(size, point)
+                    .map(|cell| (directory.join(name), cell));
+            }
+        }
+        if let (Some((path, (column, row))), Some((anchor, image))) = (&self.incoming, preview) {
+            let tile = self.icon_size.tile();
+            let cell = GRID_ORIGIN + (*column as i32 * tile.w, *row as i32 * tile.h).into();
+            // Align the preview label with the desktop label before the handoff.
+            let height = image.size.h * tile.h / IconSize::default().tile().h;
+            let width = image.size.w * tile.h / IconSize::default().tile().h;
+            self.landing = Some(Landing {
+                path: path.clone(),
+                from: point - anchor,
+                to: Rectangle::new(
+                    cell + ((tile.w - width) / 2, (tile.h - height) / 2).into(),
+                    (width, height).into(),
+                ),
+                start: Instant::now(),
+                progress: 0.,
+                image,
+            });
+        }
+        self.perform(
+            socket,
+            Operation::Transfer {
+                sources,
+                directory,
+                cut: true,
+            },
+        );
+    }
+
+    pub fn landing_active(&self) -> bool {
+        // While waiting for the decoded frame, directory and thumbnail updates
+        // wake us. Avoid repainting a stationary drag tile at the refresh rate.
+        self.landing.as_ref().is_some_and(|landing| {
+            landing.progress != 0.75 || landing.start.elapsed() >= Duration::from_secs(1)
+        })
+    }
+
+    pub fn landing(&self) -> Option<Panel<'_>> {
+        self.landing.as_ref().map(Landing::panel)
+    }
+
+    pub fn advance_landing(&mut self, now: Instant, immediate: bool) -> bool {
+        let Some(landing) = &mut self.landing else {
+            return false;
+        };
+        let elapsed = now.saturating_duration_since(landing.start);
+        let progress = elapsed.as_secs_f32() / 0.14;
+        // A moved video may still be decoding. Keep the source preview in
+        // place until the desktop has a frame or an explicit decode failure.
+        if !immediate
+            && progress >= 0.75
+            && elapsed < Duration::from_secs(1)
+            && self
+                .entries
+                .iter()
+                .find(|entry| entry.path == landing.path)
+                .is_none_or(|entry| {
+                    entry
+                        .media
+                        .is_some_and(|source| !self.previews.resolved(&entry.path, source))
+                })
+        {
+            let changed = landing.progress != 0.75;
+            landing.progress = 0.75;
+            return changed;
+        }
+        // Reveal the stationary tile under the final fade.
+        if landing.progress <= 0.75 && (immediate || progress > 0.75) {
+            self.image = None;
+        }
+        if immediate || progress >= 1. {
+            self.landing = None;
+        } else {
+            landing.progress = progress;
+        }
+        true
+    }
+
+    fn free_cell(&self, size: Size, point: Point) -> Option<GridCell> {
+        let (rows, columns) = self.grid(size);
+        if rows == 0 || columns == 0 || !Shell::work_area(size).contains(point) {
+            return None;
+        }
+        let tile = self.icon_size.tile();
+        let local = point - GRID_ORIGIN;
+        let column = (local.x / tile.w).clamp(0, columns as i32 - 1) as usize;
+        let row = (local.y / tile.h).clamp(0, rows as i32 - 1) as usize;
+        if let Some((_, _, slots)) = self.layout(size) {
+            if slots.get(column * rows + row).is_some_and(Option::is_some) {
+                return None;
+            }
+        }
+        Some((column, row))
     }
 
     pub fn perform(&mut self, socket: PathBuf, operation: Operation) {
@@ -651,6 +834,14 @@ impl DesktopFiles {
         }
         for (slot, index) in slots.iter_mut().filter(|slot| slot.is_none()).zip(unplaced) {
             *slot = Some(index);
+        }
+        // Preserve the other tiles' positions until the directory update arrives.
+        if !self.outgoing.is_empty() {
+            for slot in &mut slots {
+                if slot.is_some_and(|i| self.outgoing.contains_key(&self.entries[i].path)) {
+                    *slot = None;
+                }
+            }
         }
         slots.truncate(slots.iter().rposition(Option::is_some)? + 1);
         let used_columns = slots.len().div_ceil(rows) as i32;
@@ -1039,6 +1230,7 @@ impl Shell {
         if items.is_empty() {
             return false;
         }
+        self.desktop_files.landing = None;
         self.desktop_files.drag = Some(items);
         self.desktop_files.image = None;
         true
@@ -1073,7 +1265,13 @@ impl Shell {
                 slot.map(|slot| (index, &self.desktop_files.entries[slot]))
             }) {
                 let selected = self.desktop_files.selected.contains(&entry.path);
-                if selected && self.desktop_files.dragging() {
+                if self
+                    .desktop_files
+                    .landing
+                    .as_ref()
+                    .is_some_and(|l| l.progress <= 0.75 && l.path == entry.path)
+                    || (selected && self.desktop_files.dragging())
+                {
                     continue;
                 }
                 let edit = self
@@ -1274,6 +1472,26 @@ fn read_entries(directory: &Path) -> Vec<Entry> {
             .then_with(|| a.path.cmp(&b.path))
     });
     entries
+}
+
+#[test]
+fn landing_eases_from_the_grab_to_the_desktop_tile() {
+    let mut landing = Landing {
+        path: "example".into(),
+        image: Image::new((112, 96).into(), vec![0; 112 * 96 * 4]),
+        from: (58, 24).into(),
+        to: Rectangle::new((18, 56).into(), (98, 84).into()),
+        start: Instant::now(),
+        progress: 0.,
+    };
+    assert_eq!(landing.panel().bounds.loc, landing.from);
+    assert_eq!(landing.panel().bounds.size, landing.image.size);
+    landing.progress = 0.5;
+    assert_eq!(landing.panel().bounds.loc, (23, 52).into());
+    assert_eq!(landing.panel().opacity, 230);
+    landing.progress = 1.;
+    assert_eq!(landing.panel().bounds, landing.to);
+    assert_eq!(landing.panel().opacity, 0);
 }
 
 #[test]

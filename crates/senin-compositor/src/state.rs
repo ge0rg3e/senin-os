@@ -237,7 +237,10 @@ impl Desktop {
                 .any(|w| w.transitioning() || w.lifting(self.held_window() == Some(w.id)))
             || self.lifecycle.is_some()
             || self.reveal.is_some()
-            || self.shell.as_ref().is_some_and(Shell::motion_active)
+            || self
+                .shell
+                .as_ref()
+                .is_some_and(|shell| shell.motion_active() || shell.desktop_files.landing_active())
     }
 
     pub fn reduced_motion(&self) -> bool {
@@ -250,6 +253,9 @@ impl Desktop {
         self.redraw |= self.magnifier;
         let immediate = self.reduced_motion();
         self.advance_lifecycle(now, immediate);
+        if let Some(shell) = &mut self.shell {
+            self.redraw |= shell.desktop_files.advance_landing(now, immediate);
+        }
         let held = self.held_window();
         let cached = self.drag_window().map(|(id, _, _)| id);
         for window in &mut self.windows {
@@ -1552,7 +1558,7 @@ impl Desktop {
         &mut self,
         point: Point,
         paths: Vec<Vec<u8>>,
-        _preview: Option<(Point, Image)>,
+        preview: Option<(Point, Image)>,
     ) -> bool {
         if let Some((id, local)) = self
             .hit(point)
@@ -1589,22 +1595,15 @@ impl Desktop {
                     .map(|path| PathBuf::from(std::ffi::OsString::from_vec(path)))
                     .collect::<Vec<_>>();
                 if sources.iter().all(|path| path.is_absolute()) {
-                    if let Some(directory) = std::env::var_os("HOME")
-                        .map(PathBuf::from)
-                        .map(|home| home.join("Desktop"))
-                        .filter(|path| path.is_dir())
-                    {
-                        shell.desktop_files.perform(
-                            self.socket.clone(),
-                            Operation::Transfer {
-                                sources,
-                                directory,
-                                cut: true,
-                            },
-                        );
-                        self.redraw = true;
-                        return true;
-                    }
+                    shell.desktop_files.receive_files(
+                        self.socket.clone(),
+                        sources,
+                        self.output,
+                        point,
+                        preview,
+                    );
+                    self.redraw = true;
+                    return true;
                 }
             }
         }
@@ -1644,6 +1643,8 @@ impl Desktop {
             self.redraw = true;
             return true;
         }
+        shell.desktop_files.sent_to_files();
+        self.redraw = true;
         self.focus(Some(id));
         if let Some(window) = self.window_mut(id) {
             window.peer.send(Event::FileDrop {
@@ -2121,6 +2122,9 @@ impl Desktop {
         if let Some(shell) = &mut self.shell {
             if let Some(items) = shell.desktop_items(self.output) {
                 scene.overlay(items.bounds, items.image, items.opacity);
+            }
+            if let Some(panel) = shell.desktop_files.landing() {
+                scene.overlay(panel.bounds, panel.image, panel.opacity);
             }
             if let Some(bounds) = shell.desktop_files.selection_box() {
                 let Point { x, y } = bounds.loc;

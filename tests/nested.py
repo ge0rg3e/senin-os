@@ -750,17 +750,91 @@ def test_files_video_thumbnails(runtime):
                         for dy in range(9, 20) for dx in range(21, 33)]
             assert badge(x, y) == badge(74, 84)
             assert any(color & 255 > 200 for color in badge(x, y))
+            mouse(window, x, y, "mousedown", "1")
+            mouse(window, 110, 340)
+            until(lambda: channel(110, 340, 16) > 200, "dragged video frame")
+            run("xdotool", "key", "Escape")
+            run("xdotool", "mouseup", "1")
             record("lime")
             until(lambda: channel(x, y, 8) > 245 and channel(x, y, 16) < 10,
                   "thumbnail updates when an existing video is rewritten")
             mouse(window, left + 822, top + 64, "click", "1")
             until(lambda: channel(left + 219, top + 107, 8) > 245, "list video frame")
+            mouse(window, left + 219, top + 107, "mousedown", "1")
+            mouse(window, 74, 348)
+            until(lambda: channel(74, 348, 8) > 200, "dragged video from list")
+            run("xdotool", "mouseup", "1")
+            until((desktop / clip.name).is_file, "video landed")
+            for _ in range(12):
+                assert channel(74, 348, 8) > 200, "video flashed back to the media icon"
+                time.sleep(0.025)
         finally:
             files.terminate()
             files.wait(timeout=8)
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
-    print("PASS: matching video frames, play badge, refresh and list view")
+    print("PASS: matching video frames, play badge, drag preview, refresh and list view")
+
+
+def test_file_drag_preview(runtime):
+    home = runtime / "drag-home"
+    desktop, documents = home / "Desktop", home / "Documents"
+    desktop.mkdir(parents=True)
+    documents.mkdir()
+    folder = documents / "Pictures"
+    folder.mkdir()
+    with server(runtime, home=home, desktop=True) as (process, address, window):
+        env = dict(os.environ, HOME=str(home), SENIN_DISPLAY=str(address),
+                   XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / ".config"))
+        width, height, _ = capture(window)
+        left, top = (width - 849) * 3 // 5, (height - 44 - 557) // 3
+        x, y = left + 253, top + 134
+
+        def blue_folder(pixels, cx, cy):
+            # Sample both sides of the glyph, avoiding the Pictures emblem.
+            for dx in (-18, 18):
+                color = pixels[cy * width + cx + dx]
+                if (color & 255) < 170 or (color & 255) - (color >> 16) < 50:
+                    return False
+            return True
+
+        files = subprocess.Popen([SERVER.with_name("senin-files"), documents], env=env)
+        try:
+            until(lambda: blue_folder(capture(window)[2], x, y), "Files folder icon")
+            time.sleep(0.25)  # let the window finish opening
+            before = capture(window)[2]
+            for cancel in (True, False):
+                mouse(window, x - 12, y, "mousedown", "1")
+                for cy in (260, 348):
+                    mouse(window, 62, cy)
+                    until(lambda: blue_folder(capture(window)[2], 74, cy),
+                          "folder keeps the original off-centre grip")
+                    pixels = capture(window)[2]
+                    sample = (cy + 30) * width + 140
+                    assert pixels[sample] == before[sample], "drag preview has no card"
+                if cancel:
+                    run("xdotool", "key", "Escape")
+                run("xdotool", "mouseup", "1")
+                if cancel:
+                    until(lambda: not blue_folder(capture(window)[2], 74, 348), "cancel preview")
+                    assert folder.is_dir()
+            until(lambda: (desktop / folder.name).is_dir(), "folder moved to desktop")
+            time.sleep(0.25)
+            assert blue_folder(capture(window)[2], 74, 348), "folder landed at the drop cell"
+            mouse(window, 74, 348, "mousedown", "1")
+            mouse(window, left + 500, top + 340)
+            until(lambda: not blue_folder(capture(window)[2], 74, 348), "lift desktop folder")
+            run("xdotool", "mouseup", "1")
+            until(folder.is_dir, "folder moved back into Files")
+            for _ in range(5):
+                assert not blue_folder(capture(window)[2], 74, 348), "source flashed back"
+                time.sleep(0.04)
+        finally:
+            files.terminate()
+            files.wait(timeout=8)
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS: file drag grip, transparent preview, cancel, desktop placement and return")
 
 
 def test_desktop_inline(runtime):
@@ -1178,6 +1252,7 @@ if __name__ == "__main__":
         test_file_actions(runtime)
         test_desktop_selection(runtime)
         test_files_video_thumbnails(runtime)
+        test_file_drag_preview(runtime)
         test_desktop_inline(runtime)
         test_dock_menu(runtime)
         test_quick_settings(runtime)
