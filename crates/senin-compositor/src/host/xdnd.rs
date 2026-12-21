@@ -102,12 +102,23 @@ pub(crate) fn start(
 fn xdnd_target(
     conn: &RustConnection,
     root: Window,
-    mut window: Window,
+    window: Window,
     aware: Atom,
 ) -> Result<Option<Window>, Box<dyn std::error::Error>> {
-    // Window managers can reparent an application's client into a decoration
-    // frame. The pointer often lands on a child without XdndAware, so walk up
-    // the tree until the actual XDND target is found.
+    // The root query returns the window-manager frame. Descend through the
+    // child windows first, then walk back up so reparented clients and their
+    // toolkit child windows both resolve to the XDND-aware client.
+    let mut window = window;
+    for _ in 0..16 {
+        if window == NONE || window == root {
+            return Ok(None);
+        }
+        let child = conn.query_pointer(window)?.reply()?.child;
+        if child == NONE || child == window {
+            break;
+        }
+        window = child;
+    }
     for _ in 0..16 {
         if window == NONE || window == root {
             return Ok(None);
@@ -207,7 +218,9 @@ pub(crate) fn event(
             }
             Ok(true)
         }
-        Event::ClientMessage(message) if message.type_ == active.finished => {
+        Event::ClientMessage(message)
+            if message.type_ == active.finished && message.window == active.window =>
+        {
             conn.destroy_window(active.window)?.ignore_error();
             conn.flush()?;
             *source = None;
