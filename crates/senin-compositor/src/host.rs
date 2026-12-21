@@ -84,6 +84,10 @@ pub(crate) struct Host {
 }
 
 impl Host {
+    pub(crate) fn external_window_updates(&self) -> bool {
+        self.window_updates.is_some()
+    }
+
     pub fn new(session: bool) -> Result<Self, Error> {
         let (connection, screen_number) = x11rb::connect(None)?;
         let setup = connection.setup();

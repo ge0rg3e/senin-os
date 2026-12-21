@@ -92,6 +92,18 @@ impl Backend for Host {
     fn uses_egl(&self) -> bool {
         self.uses_egl()
     }
+    fn wait_timeout(&self) -> Duration {
+        // X11 window geometry is monitored on a separate connection. There is
+        // no pollable descriptor for its channel here, so wake the compositor
+        // at the display cadence while compatibility windows are present.
+        // Otherwise desktop cutouts can lag behind a moving external window
+        // by the general idle timeout used by the main loop.
+        if self.external_window_updates() {
+            self.frame_interval
+        } else {
+            Duration::MAX
+        }
+    }
     fn retain_login(&self, frame: &Canvas) -> Result<(), Error> {
         self.retain_background(frame)
     }
