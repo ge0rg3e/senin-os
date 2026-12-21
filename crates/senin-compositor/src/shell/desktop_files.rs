@@ -358,6 +358,10 @@ impl DesktopFiles {
         self.image = None;
     }
 
+    pub fn edited_name(&self) -> Option<String> {
+        self.name.as_ref().map(|edit| edit.text.iter().collect())
+    }
+
     pub fn editing_name(&self) -> bool {
         self.name.is_some()
     }

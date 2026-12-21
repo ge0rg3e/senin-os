@@ -90,6 +90,7 @@ pub(crate) struct Desktop {
     external_commands: Vec<ExternalCommand>,
     clipboard_pick: Option<Clip>,
     file_drag: Option<(WindowId, Vec<Vec<u8>>)>,
+    clipboard_requests: Vec<ClipboardRequest>,
 }
 
 impl Desktop {
@@ -134,6 +135,7 @@ impl Desktop {
             external_commands: Vec::new(),
             clipboard_pick: None,
             file_drag: None,
+            clipboard_requests: Vec::new(),
         })
     }
 
@@ -528,7 +530,8 @@ impl Desktop {
         {
             self.focus(self.top().map(|w| w.id));
         }
-        let mut clipboard: Vec<_> = image.into_iter().map(ClipboardRequest::Image).collect();
+        let mut clipboard = std::mem::take(&mut self.clipboard_requests);
+        clipboard.extend(image.into_iter().map(ClipboardRequest::Image));
         for (id, action) in actions {
             match action {
                 PeerAction::Window(action) => self.window_action(id, action),
@@ -1181,6 +1184,20 @@ impl Desktop {
             .as_mut()
             .filter(|shell| shell.desktop_files.editing_name())
         {
+            if modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.logo
+                && matches!(key, Key::Text('c' | 'C'))
+            {
+                if let Some(name) = shell
+                    .desktop_files
+                    .edited_name()
+                    .filter(|name| !name.is_empty())
+                {
+                    self.clipboard_requests.push(ClipboardRequest::Copy(name));
+                }
+                return;
+            }
             shell.desktop_files.name_key(key, modifiers, &self.socket);
             self.redraw = true;
             return;

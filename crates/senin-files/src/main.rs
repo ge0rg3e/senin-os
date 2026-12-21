@@ -513,7 +513,7 @@ impl Files {
         }
     }
 
-    fn key(&mut self, key: Key, mods: Modifiers) {
+    fn key(&mut self, key: Key, mods: Modifiers, stream: &mut UnixStream) {
         if self.busy && matches!(self.input, Some(Input::Name { .. })) {
             return;
         }
@@ -543,6 +543,18 @@ impl Files {
             }
         }
         if let Some(mut input) = self.input.take() {
+            if matches!(
+                (&input, key, mods.ctrl, mods.alt, mods.logo),
+                (Input::Name { .. }, Key::Text('c' | 'C'), true, false, false)
+            ) {
+                if let Input::Name { value, .. } = &input {
+                    if let Err(error) = senin_display::copy_text(stream, value) {
+                        self.status = Some(format!("Could not copy name: {error}"));
+                    }
+                }
+                self.input = Some(input);
+                return;
+            }
             match key {
                 Key::Named(NamedKey::Escape) => self.status = None,
                 Key::Named(NamedKey::Enter) => {
@@ -1717,7 +1729,7 @@ impl Files {
                     }
                 }
             }
-            Message::Display(Ok(Event::Key { key, modifiers })) => self.key(key, modifiers),
+            Message::Display(Ok(Event::Key { key, modifiers })) => self.key(key, modifiers, stream),
             Message::Display(Ok(Event::Scroll { lines })) => {
                 let step = lines.saturating_neg();
                 if self.preview.is_none()
