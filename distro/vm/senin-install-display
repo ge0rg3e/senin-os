@@ -17,7 +17,9 @@ ConditionKernelCommandLine=|plymouth.enable=0
 EOF
 done
 files=$(dirname "$0")
-install -Dm 644 "$files/senin-display.service" "$root/etc/systemd/system/senin-display.service"
+install -Dm 644 -t "$units" "$files/senin-display.service" "$files/senin-display-failed.service"
+install -d "$units/greetd.service.d"
+printf '[Unit]\nOnFailure=senin-display-failed.service\n' > "$units/greetd.service.d/senin-failure.conf"
 for name in senin-display senin-display-session; do
     install -Dm 755 "$files/$name" "$root/usr/local/libexec/$name"
 done

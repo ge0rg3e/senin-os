@@ -1,6 +1,7 @@
 [Unit]
 Description=Senin login display
 PartOf=greetd.service
+OnFailure=senin-display-failed.service
 After=systemd-user-sessions.service
 Conflicts=getty@tty7.service
 

@@ -66,11 +66,15 @@ Inspect logs with `journalctl -b -t senin-session`.
 
 ### Boot and startup recovery
 
-The installed ISO system offers two GRUB entries for the next boot.
+Tap **Esc** at startup to open GRUB. **Senin OS (boot logs)** shows
+startup messages for one boot.
 **Senin OS (safe graphics)** selects CPU rendering, the packaged wallpaper
 and temporary default appearance settings. **Senin OS (text console)**
-boots to a console login. After repairs, run `sudo systemctl start greetd`
-or reboot normally. To reset appearance permanently, move
+boots to a console login. If a graphics module hangs even in text mode,
+**Senin OS (GPU recovery console)** disables modesetting and blocks NVIDIA
+and Nouveau modules for one boot. This needs a working firmware framebuffer.
+Read the previous boot with `sudo journalctl -b -1 -u senin-display -u greetd`.
+Reboot normally after repairs. To reset appearance permanently, move
 `${XDG_CONFIG_HOME:-$HOME/.config}/senin/appearance.conf` to a backup while
 signed out of the graphical session.
 

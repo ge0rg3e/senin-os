@@ -1,0 +1,9 @@
+[Unit]
+Description=Show Senin graphical login recovery instructions
+ConditionKernelCommandLine=!boot=live
+
+[Service]
+Type=oneshot
+StandardOutput=journal+console
+ExecStart=-/usr/bin/plymouth quit
+ExecStart=/usr/bin/echo "Senin graphical login failed. Press Ctrl+Alt+F3 to sign in and run sudo journalctl -b -u senin-display -u greetd. If the screen stays dark, use the GRUB text console."
