@@ -53,7 +53,7 @@ struct Request {
 
 enum Message {
     Volumes(Vec<PathBuf>),
-    Directory(Request, Result<Vec<Entry>, std::io::Error>),
+    Directory(Request, disk::DirectoryWatch, io::Result<Vec<Entry>>),
     Preview(u64, PathBuf, String, io::Result<Option<String>>),
     Display(io::Result<Event>),
     Operation {
@@ -154,6 +154,8 @@ struct Files {
     socket: PathBuf,
     busy: bool,
     drag: Option<(PathBuf, (f32, f32))>,
+    directory_watch: Option<disk::DirectoryWatch>,
+    next_directory_check: Instant,
 }
 
 impl Files {
@@ -207,9 +209,10 @@ impl Files {
                 if let Some(newest) = receiver.try_iter().last() {
                     request = newest;
                 }
+                let watch = disk::DirectoryWatch::open(&request.path);
                 let result = disk::list(&request.path, request.hidden);
                 if directory_updates
-                    .send(Message::Directory(request, result))
+                    .send(Message::Directory(request, watch, result))
                     .is_err()
                 {
                     break;
@@ -254,7 +257,31 @@ impl Files {
             socket,
             busy: false,
             drag: None,
+            directory_watch: None,
+            next_directory_check: Instant::now(),
         }
+    }
+
+    fn poll_external_directory(&mut self) -> bool {
+        if self.busy
+            || self.drag.is_some()
+            || self.input.is_some()
+            || self.menu.is_some()
+            || Instant::now() < self.next_directory_check
+        {
+            return false;
+        }
+        self.next_directory_check = Instant::now() + Duration::from_millis(250);
+        if self
+            .directory_watch
+            .as_ref()
+            .is_some_and(|watch| watch.changed(self.directory()))
+        {
+            self.request(self.directory().clone(), Visit::Refresh);
+            self.status = None;
+            return true;
+        }
+        false
     }
 
     fn directory(&self) -> &PathBuf {
@@ -268,6 +295,7 @@ impl Files {
             self.picker.loading = true;
             self.picker.overwrite = None;
         }
+        self.directory_watch = None;
         self.request_id += 1;
         self.preview_request += 1;
         self.status = Some("Loading…".into());
@@ -1518,7 +1546,7 @@ impl Files {
                     self.request(self.home.clone(), Visit::New);
                 }
             }
-            Message::Directory(request, result) if request.id == self.request_id => {
+            Message::Directory(request, watch, result) if request.id == self.request_id => {
                 self.picker.loading = false;
                 match result {
                     Ok(mut entries) => {
@@ -1549,9 +1577,12 @@ impl Files {
                             self.picker.editing = true;
                             self.picker.replace = true;
                         }
+                        self.directory_watch = Some(watch);
                         self.entries = entries;
                         self.last_click = None;
-                        self.scroll = 0;
+                        if !matches!(request.visit, Visit::Refresh) {
+                            self.scroll = 0;
+                        }
                         self.status = None;
                         let name = self
                             .directory()
@@ -1850,19 +1881,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     loop {
         let animating = files.menu.is_some() && files.menu_started.is_some();
-        let first = if animating {
-            match receiver.recv_timeout(Duration::from_millis(16)) {
-                Ok(message) => Some(message),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-            }
+        let wait = files
+            .next_directory_check
+            .saturating_duration_since(Instant::now());
+        let first = match receiver.recv_timeout(if animating {
+            Duration::from_millis(16)
+        } else if wait.is_zero() {
+            Duration::from_millis(250)
         } else {
-            receiver.recv().ok()
+            wait
+        }) {
+            Ok(message) => Some(message),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
         };
-        if !animating && first.is_none() {
-            break;
-        }
-        let mut redraw = animating;
+        let mut redraw = animating || files.poll_external_directory();
         for message in first.into_iter().chain(receiver.try_iter().take(127)) {
             if let Message::Display(Ok(event)) = &message {
                 speech.event(event);

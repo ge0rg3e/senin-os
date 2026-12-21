@@ -4,7 +4,41 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
+
+// Watch before listing so a recording that finishes during the scan gets a
+// new thumbnail. Writing an existing file doesn't change the directory mtime.
+pub(crate) enum DirectoryWatch {
+    Events(std::os::fd::OwnedFd),
+    Modified(Option<std::time::SystemTime>),
+}
+
+impl DirectoryWatch {
+    pub fn open(path: &Path) -> Self {
+        let flags = WatchFlags::CREATE
+            | WatchFlags::DELETE
+            | WatchFlags::MOVED_FROM
+            | WatchFlags::MOVED_TO
+            | WatchFlags::CLOSE_WRITE;
+        if let Ok(fd) = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK) {
+            if inotify::add_watch(&fd, path, flags).is_ok() {
+                return Self::Events(fd);
+            }
+        }
+        Self::Modified(fs::metadata(path).and_then(|m| m.modified()).ok())
+    }
+
+    pub fn changed(&self, path: &Path) -> bool {
+        match self {
+            // A refresh replaces this watch, so one queued event is enough.
+            Self::Events(fd) => rustix::io::read(fd, &mut [0u8; 4096]).is_ok(),
+            Self::Modified(stamp) => fs::metadata(path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|new| Some(new) != *stamp),
+        }
+    }
+}
 
 pub(crate) struct Entry {
     pub path: PathBuf,
