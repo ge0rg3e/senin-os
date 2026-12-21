@@ -1,3 +1,5 @@
+mod devices;
+pub use devices::Device;
 use rustix::event::{poll, PollFd, PollFlags};
 use std::{
     ffi::OsString,
@@ -12,12 +14,21 @@ use super::Message;
 
 const MOUNTS: &str = "/proc/self/mountinfo";
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Storage {
+    pub mounted: Vec<PathBuf>,
+    pub devices: Vec<Device>,
+}
+
 pub fn watch(updates: Sender<Message>) -> io::Result<()> {
     // Open before the first snapshot so a concurrent mount cannot be missed.
     let changes = File::open(MOUNTS)?;
-    let mut previous = Vec::new();
+    let mut previous = Storage::default();
     loop {
-        let current = parse(&fs::read(MOUNTS)?);
+        let current = Storage {
+            mounted: parse(&fs::read(MOUNTS)?),
+            devices: devices::list().unwrap_or_default(),
+        };
         if current != previous {
             if updates.send(Message::Volumes(current.clone())).is_err() {
                 return Ok(());

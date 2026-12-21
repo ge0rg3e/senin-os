@@ -79,7 +79,7 @@ struct Request {
 }
 
 enum Message {
-    Volumes(Vec<PathBuf>),
+    Volumes(volumes::Storage),
     Directory(Request, disk::DirectoryWatch, io::Result<Vec<Entry>>),
     Preview(u64, PathBuf, String, io::Result<Option<String>>),
     Display(io::Result<Event>),
@@ -148,7 +148,7 @@ struct Files {
     finished: bool,
     settings: senin_display::Settings,
     home: PathBuf,
-    volumes: Vec<PathBuf>,
+    storage: volumes::Storage,
     sidebar_scroll: usize,
     tabs: Vec<(Vec<PathBuf>, usize)>,
     active: usize,
@@ -255,7 +255,7 @@ impl Files {
             active: 0,
             history: vec![home.clone()],
             home,
-            volumes: Vec::new(),
+            storage: volumes::Storage::default(),
             sidebar_scroll: 0,
             history_index: 0,
             entries: Vec::new(),
@@ -1440,7 +1440,7 @@ impl Files {
     }
 
     fn paint_sidebar(&self, view: &mut View<'_, '_>, side: f32, h: f32) -> usize {
-        let mut rows = vec![("Places".to_string(), "", None, false)];
+        let mut rows = vec![("Places".to_string(), "", None, false, None)];
         for (name, icon) in [
             ("Home", "home"),
             ("Desktop", "desk"),
@@ -1456,26 +1456,7 @@ impl Files {
                 self.home.join(name)
             };
             let active = &path == self.directory();
-            rows.push((name.into(), icon, Some(Action::Open(path)), active));
-        }
-        rows.push(("Storage".into(), "", None, false));
-        let mounted = volumes::active(&self.volumes, self.directory());
-        rows.push((
-            "File System".into(),
-            "disk",
-            Some(Action::Open("/".into())),
-            self.directory() == Path::new("/"),
-        ));
-        for path in &self.volumes {
-            rows.push((
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into(),
-                "disk",
-                Some(Action::Open(path.clone())),
-                mounted == Some(path),
-            ));
+            rows.push((name.into(), icon, Some(Action::Open(path)), active, None));
         }
         if senin_files::trash_root().is_some() {
             rows.push((
@@ -1483,44 +1464,102 @@ impl Files {
                 "trash",
                 Some(Action::OpenTrash),
                 self.showing_trash(),
+                None,
             ));
         }
-        let limit = ((h - HEADER_HEIGHT - 16.) / 30.).max(1.) as usize;
-        let offset = self.sidebar_scroll.min(rows.len().saturating_sub(limit));
-        let c = &mut view.canvas;
-        if rows.len() > limit {
-            let unit = (h - HEADER_HEIGHT - 8.) / rows.len() as f32;
-            c.fill(
-                Area::new(
-                    side - 5.,
-                    HEADER_HEIGHT + 4. + unit * offset as f32,
-                    3.,
-                    unit * limit as f32,
+        let storage_start = rows.len();
+        rows.push(("Storage".into(), "", None, false, None));
+        let mounted = volumes::active(&self.storage.mounted, self.directory());
+        for path in
+            std::iter::once(Path::new("/")).chain(self.storage.mounted.iter().map(PathBuf::as_path))
+        {
+            let device = self
+                .storage
+                .devices
+                .iter()
+                .find(|d| d.mounted.as_deref() == Some(path));
+            let (title, active) = if path == Path::new("/") {
+                ("File System".into(), self.directory() == path)
+            } else {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                (
+                    device.map_or_else(|| name.into_owned(), |d| d.title.clone()),
+                    mounted.is_some_and(|p| p == path),
+                )
+            };
+            rows.push((
+                title,
+                "disk",
+                Some(Action::Open(path.into())),
+                active,
+                Some(
+                    device
+                        .map_or_else(|| path.to_string_lossy().into_owned(), |d| d.detail.clone()),
                 ),
+            ));
+        }
+        // Storage rows have a second line. Scroll by whole rows and allow
+        // the last one to be fully visible even in a short picker window.
+        let row_height = |i| if i < storage_start { 30. } else { 45. };
+        let available = h - HEADER_HEIGHT - 4.;
+        let total: f32 = (0..rows.len()).map(row_height).sum();
+        let mut offset = 0;
+        let mut skipped = 0.;
+        while offset < self.sidebar_scroll && total - skipped > available && offset + 1 < rows.len()
+        {
+            skipped += row_height(offset);
+            offset += 1;
+        }
+        let c = &mut view.canvas;
+        if total > available {
+            let scale = available / total;
+            let top = skipped.min(total - available) * scale;
+            c.fill(
+                Area::new(side - 5., HEADER_HEIGHT + top, 3., available * scale),
                 1.5,
                 MUTED,
             );
         }
         let mut y = HEADER_HEIGHT;
-        for (name, icon, action, active) in rows.into_iter().skip(offset).take(limit) {
-            if action.is_none() && name == "Storage" {
+        for (i, (name, icon, action, active, detail)) in rows.into_iter().enumerate().skip(offset) {
+            if y + row_height(i) > h {
+                break;
+            }
+            if i == storage_start {
                 c.fill(Area::new(19., y + 10., side - 38., 1.), 0., 0x343537);
                 y += 15.;
             }
-            let a = Area::new(8., y, side - 16., 28.);
+            let height = if detail.is_some() { 43. } else { 28. };
+            let a = Area::new(8., y, side - 16., height);
             if let Some(action) = action {
                 if active || a.contains(self.pointer) {
                     c.fill(a, 9., if active { SELECT } else { HOVER });
                 }
-                c.icon(24., y + 14., 16., icon, if active { TEAL } else { MUTED });
+                c.icon(
+                    24.,
+                    y + height / 2.,
+                    16.,
+                    icon,
+                    if active { TEAL } else { MUTED },
+                );
                 c.text(
-                    Area::new(41., y, side - 50., 28.),
+                    Area::new(41., y, side - 50., if detail.is_some() { 24. } else { 28. }),
                     &name,
                     12.5,
                     if active { TEAL } else { TEXT },
                     active,
                     false,
                 );
+                if let Some(detail) = detail {
+                    c.text(
+                        Area::new(41., y + 21., side - 50., 18.),
+                        &detail,
+                        11.,
+                        MUTED,
+                        false,
+                        false,
+                    );
+                }
                 view.targets.push((a, action));
             } else {
                 c.text(
@@ -1532,7 +1571,7 @@ impl Files {
                     false,
                 );
             }
-            y += 30.;
+            y += height + 2.;
         }
         offset
     }
@@ -1607,10 +1646,10 @@ impl Files {
             }
         }
         match message {
-            Message::Volumes(paths) => {
-                let removed = volumes::active(&self.volumes, self.directory())
-                    .is_some_and(|path| !paths.contains(path));
-                self.volumes = paths;
+            Message::Volumes(storage) => {
+                let removed = volumes::active(&self.storage.mounted, self.directory())
+                    .is_some_and(|path| !storage.mounted.contains(path));
+                self.storage = storage;
                 if removed {
                     self.input = None;
                     self.preview = None;
