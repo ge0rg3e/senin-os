@@ -276,6 +276,13 @@ def test_desktop_thumbnails(runtime):
         assert process.wait(timeout=8) == 0
 
 
+def wait_for_editor(window):
+    # The orange Editor icon appears in its title bar after the document loads.
+    height = capture(window)[1]
+    until(lambda: (icon := bounds(window, 0xFDB452)) and icon[1] < height - 44,
+          "text file opened directly in Editor")
+
+
 def test_files(runtime):
     home = runtime / "home"
     home.mkdir()
@@ -284,16 +291,16 @@ def test_files(runtime):
     with server(runtime, home=home, desktop=True) as (process, address, window):
         until(lambda: capture(window)[2][0] != 0, "wallpaper")
         width, height, pixels = capture(window)
-        start_x = width // 2 - 88
+        start_x = width // 2 - 66
         assert any(pixels[y * width + x] == 0xFFFFFF
                    for y in range(height - 34, height - 14) for x in range(start_x - 10, start_x + 10))
         mouse(window, start_x, height - 24, "click", "1")
         run("xdotool", "type", "files")
         run("xdotool", "key", "Return")
-        until(lambda: (match := bounds(window, 0x151B26)) and match[2] - match[0] > 600,
+        until(lambda: (match := bounds(window, 0x232426)) and match[3] - match[1] > 400,
               "Files launched through the application menu")
-        dock_x = width // 2 - 44
-        indicator = (height - 6) * width + dock_x
+        dock_x = width // 2 + 22
+        indicator = (height - 5) * width + dock_x
         assert capture(window)[2][indicator] != pixels[indicator], "running dot below the same Files icon"
         run("xdotool", "key", "ctrl+shift+n")
         run("xdotool", "type", "native-folder")
@@ -301,22 +308,16 @@ def test_files(runtime):
         until(lambda: (home / "native-folder").is_dir(), "folder created by native Files")
         probe_x, probe_y = width * 3 // 5, height // 2
         assert capture(window)[2][probe_y * width + probe_x] != pixels[probe_y * width + probe_x]
-        left = (width - 900) * 3 // 5
-        top = (height - 48 - 620) // 3
-        mouse(window, left + 785, top + 16, "click", "1")
+        left = (width - 849) * 3 // 5
+        top = (height - 44 - 557) // 3
+        mouse(window, left + 751, top + 22, "click", "1")
         until(lambda: capture(window)[2][probe_y * width + probe_x] == pixels[probe_y * width + probe_x],
               "Files minimized")
         mouse(window, dock_x, height - 24, "click", "1")
         until(lambda: capture(window)[2][probe_y * width + probe_x] != pixels[probe_y * width + probe_x],
               "Files restored with the taskbar")
         run("xdotool", "key", "Right", "Right", "Return")
-        edit_x, edit_y = left + 900 - 218 + 19, top + 59 + 26
-        until(lambda: capture(window)[2][edit_y * width + edit_x] == 0x204342, "Edit button in Files text preview")
-        mouse(window, edit_x, edit_y, "click", "1")
-        new_left = left + 24
-        new_top = top + 24
-        until(lambda: capture(window)[2][(new_top + 15) * width + new_left + 891] == 0x1E2736,
-              "Editor toolbar after opening from Files")
+        wait_for_editor(window)
         run("xdotool", "key", "ctrl+a")
         run("xdotool", "type", "Edited from Files")
         run("xdotool", "key", "ctrl+s")
@@ -338,15 +339,15 @@ def test_desktop_items(runtime):
         (folder / "inside.txt").write_text("In Projects\n")
         (folder.parent / "Notes.txt").write_text("Desktop note\n")
         width, height, _ = capture(window)
-        until(lambda: capture(window)[2][80 * width + 70] == 0x58A1C5,
+        until(lambda: capture(window)[2][84 * width + 74] == 0x4BABF2,
               "new Desktop folder appears in the left grid")
-        until(lambda: capture(window)[2][176 * width + 72] == 0x6C92AE,
+        until(lambda: capture(window)[2][170 * width + 74] >> 16 > 210,
               "new Desktop file appears in the left grid")
         mouse(window, 70, 80, "click", "--repeat", "2", "--delay", "75", "1")
-        left, top = (width - 900) * 3 // 5, (height - 48 - 620) // 3
+        left, top = (width - 849) * 3 // 5, (height - 44 - 557) // 3
         def projects_visible():
             _, _, pixels = capture(window)
-            return any(pixels[y * width + x] == 0x718C89
+            return any(pixels[y * width + x] == 0xEFEFEF
                        for y in range(top + 128, top + 175)
                        for x in range(left + 230, left + 286))
 
@@ -355,13 +356,16 @@ def test_desktop_items(runtime):
         run("xdotool", "type", "desktop-test")
         run("xdotool", "key", "Return")
         until(lambda: (folder / "desktop-test").is_dir(), "new folder created inside Projects")
-        mouse(window, left + 880, top + 22, "click", "1")
-        until(lambda: not projects_visible(), "Files closed")
-        mouse(window, 72, 176, "click", "1")
+        mouse(window, left + 822, top + 22, "click", "1")
+        until(lambda: capture(window)[2][(top + 180) * width + left + 10] != 0x232426, "Files closed")
+        mouse(window, 74, 170, "click", "1")
         run("xdotool", "key", "Return")
-        edit_x, edit_y = left + 24 + 900 - 218 + 19, top + 24 + 59 + 26
-        until(lambda: capture(window)[2][edit_y * width + edit_x] == 0x204342,
-              "Desktop text file opened in the Files preview")
+        wait_for_editor(window)
+        run("xdotool", "key", "ctrl+a")
+        run("xdotool", "type", "Edited from Desktop")
+        run("xdotool", "key", "ctrl+s")
+        until(lambda: (folder.parent / "Notes.txt").read_text() == "Edited from Desktop",
+              "save the Desktop file directly from Editor")
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
     print("PASS: live Desktop items, opening folders with double-click and files with Enter")

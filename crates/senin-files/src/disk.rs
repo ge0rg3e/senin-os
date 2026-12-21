@@ -2,6 +2,7 @@ use std::{
     fs::{self, File},
     io::{self, Error, ErrorKind, Read},
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
@@ -48,58 +49,62 @@ pub(crate) struct Entry {
     pub media: Option<Source>,
 }
 
-pub(crate) fn open_document(path: &Path) -> io::Result<Option<String>> {
-    let Some(display) = std::env::var_os("SENIN_X11_DISPLAY") else {
-        return preview(path).map(Some);
-    };
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or_default();
-    if !matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "pdf" | "html" | "htm"
-    ) {
-        match preview(path) {
-            Ok(text) => return Ok(Some(text)),
-            Err(error) if error.kind() == ErrorKind::InvalidData => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let status = std::process::Command::new("/usr/bin/gio")
-        .args(["open", "--"])
-        .arg(path)
-        .env("DISPLAY", display)
-        .env_remove(senin_display::DISPLAY_ENV)
-        .env_remove("SENIN_X11_DISPLAY")
-        .status()?;
-    if !status.success() {
-        return Err(Error::other(
-            "Could not open this file with its default application",
-        ));
-    }
-    Ok(None)
+pub(crate) fn document_command(path: &Path) -> io::Result<Command> {
+    command_for(path, std::env::var_os("SENIN_X11_DISPLAY"))
 }
 
-fn preview(path: &Path) -> Result<String, Error> {
+fn command_for(path: &Path, display: Option<std::ffi::OsString>) -> io::Result<Command> {
+    let native = |program| {
+        let mut command = Command::new(super::bundled_program(program));
+        command.arg(path);
+        command
+    };
+    if senin_files::media_kind(path).is_some() {
+        return Ok(native("senin-media"));
+    }
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() {
         return Err(Error::new(ErrorKind::InvalidInput, "Select a regular file"));
     }
-    const LIMIT: u64 = 128 * 1024;
-    let mut bytes = Vec::new();
-    File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err(Error::new(
-            ErrorKind::InvalidData,
-            "Text previews are limited to 128 KiB",
-        ));
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let external = display.is_some()
+        && matches!(
+            extension.to_ascii_lowercase().as_str(),
+            "pdf" | "html" | "htm"
+        );
+    if !external {
+        // Match the native Editor's UTF-8 and size limits, including extensionless files.
+        const EDITOR_LIMIT: u64 = 1024 * 1024;
+        if metadata.len() <= EDITOR_LIMIT {
+            let mut bytes = Vec::new();
+            File::open(path)?
+                .take(EDITOR_LIMIT + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 <= EDITOR_LIMIT
+                && !bytes.contains(&0)
+                && std::str::from_utf8(&bytes).is_ok()
+            {
+                return Ok(native("senin-editor"));
+            }
+        }
     }
-    let text = String::from_utf8(bytes)
-        .ok()
-        .filter(|text| !text.contains('\0'))
-        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "Files can preview UTF-8 text"))?;
-    Ok(text)
+    let display = display.ok_or_else(|| {
+        Error::new(
+            ErrorKind::InvalidData,
+            "Editor supports UTF-8 text files up to 1 MiB",
+        )
+    })?;
+    let mut command = Command::new("/usr/bin/gio");
+    command
+        .args(["open", "--"])
+        .arg(path)
+        .env("DISPLAY", display)
+        .env_remove(senin_display::DISPLAY_ENV)
+        .env_remove("SENIN_X11_DISPLAY");
+    Ok(command)
 }
 
 pub(crate) fn list(path: &Path, show_hidden: bool) -> Result<Vec<Entry>, Error> {
@@ -160,4 +165,38 @@ fn is_jpeg(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
+}
+
+#[test]
+fn documents_open_in_their_associated_app() -> io::Result<()> {
+    let dir = std::env::temp_dir().join(format!("senin-open-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let display = Some(":1".into());
+    let note = dir.join("notes with spaces");
+    for content in [
+        Vec::new(),
+        "Café".as_bytes().to_vec(),
+        vec![b'x'; 150 * 1024],
+    ] {
+        fs::write(&note, content)?;
+        for session in [None, display.clone()] {
+            let cmd = command_for(&note, session)?;
+            assert!(Path::new(cmd.get_program()).ends_with("senin-editor"));
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), [note.as_os_str()]);
+        }
+    }
+    fs::write(&note, b"binary\0data")?;
+    assert!(command_for(&note, None).is_err());
+    assert_eq!(
+        command_for(&note, display.clone())?.get_program(),
+        "/usr/bin/gio"
+    );
+    let page = dir.join("page.HTML");
+    fs::write(&page, "<p>Example</p>")?;
+    assert_eq!(command_for(&page, display)?.get_program(), "/usr/bin/gio");
+    assert!(
+        Path::new(command_for(&dir.join("video.mkv"), None)?.get_program())
+            .ends_with("senin-media")
+    );
+    fs::remove_dir_all(dir)
 }

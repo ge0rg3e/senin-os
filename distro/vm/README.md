@@ -18,7 +18,7 @@ Open **Users** to see local login accounts. Choose **Change** to change your pas
 
 In **Region & Time**, choose the taskbar date format and switch between 12-hour and 24-hour time. Senin saves each user's choices. The system time zone and application languages stay unchanged.
 
-In **Default Apps**, select **Choose** next to Web Browser, Email or PDF Documents to see alternatives. Select **Use**, then **Confirm** to change the per-user GIO association. In X11 sessions, Files uses the default application for PDF, HTML and files that exceed the text preview limit or contain binary data. Files keeps its built-in text preview and media viewer.
+In **Default Apps**, select **Choose** next to Web Browser, Email or PDF Documents to see alternatives. Select **Use**, then **Confirm** to change the per-user GIO association. Files opens UTF-8 text files up to 1 MiB in Senin Editor and supported images and videos in Senin Media. In X11 sessions, PDF and HTML documents, larger text files and other binary files open in their default applications.
 
 Use **Printers** to choose a default from the configured CUPS queues. Right-click a PDF, TXT, JPEG or PNG in Files and select **Print to Default Printer** to submit one copy immediately.
 

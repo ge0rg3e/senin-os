@@ -72,7 +72,7 @@ enum Message {
     Password(u64, volumes::Prompt, Sender<volumes::Password>),
     Mounted(u64, io::Result<PathBuf>),
     Directory(Request, disk::DirectoryWatch, io::Result<Vec<Entry>>),
-    Preview(u64, PathBuf, String, io::Result<Option<String>>),
+    OpenFailed(u64, io::Error),
     Display(io::Result<Event>),
     Operation {
         origin: PathBuf,
@@ -106,15 +106,7 @@ enum Action {
     Entry(usize),
     CloseProperties,
     CopyPropertyPath,
-    ClosePreview,
-    EditPreview,
     OpenTrash,
-}
-
-struct PreviewPane {
-    path: PathBuf,
-    name: String,
-    content: String,
 }
 
 #[derive(Clone)]
@@ -171,9 +163,6 @@ struct Files {
     config: Option<Configure>,
     frame: Option<Pixmap>,
     properties: Option<Properties>,
-    preview: Option<PreviewPane>,
-    preview_request: u64,
-    preview_scroll: usize,
     chrome: WindowControls,
     menu_started: Option<Instant>,
     menu: Option<(ContextMenu<FileCommand>, Option<PathBuf>)>,
@@ -194,20 +183,6 @@ impl Files {
         }
         if self.input.is_some() {
             return "Text field".into();
-        }
-        if let Some(preview) = &self.preview {
-            return format!(
-                "Preview. {}. {}",
-                preview.name,
-                preview
-                    .content
-                    .lines()
-                    .nth(self.preview_scroll)
-                    .unwrap_or_default()
-                    .chars()
-                    .take(200)
-                    .collect::<String>()
-            );
         }
         if let Some((index, entry)) = self
             .selected
@@ -284,9 +259,6 @@ impl Files {
             config: None,
             frame: None,
             properties: None,
-            preview: None,
-            preview_request: 0,
-            preview_scroll: 0,
             chrome: WindowControls::default(),
             menu: None,
             menu_started: None,
@@ -337,8 +309,7 @@ impl Files {
             self.properties = None;
         }
         self.request_id += 1;
-        self.preview_request += 1;
-        self.status = Some("Loading…".into());
+        self.status = None;
         let request = Request {
             id: self.request_id,
             path,
@@ -387,22 +358,18 @@ impl Files {
             }
             return;
         }
-        if media_file(&path) {
-            self.launch_app("senin-media", "Media", &path);
-        } else {
-            let name = path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned();
-            self.preview_request += 1;
-            let id = self.preview_request;
-            let updates = self.updates.clone();
-            thread::spawn(move || {
-                let result = disk::open_document(&path);
-                let _ = updates.send(Message::Preview(id, path, name, result));
-            });
-        }
+        let id = self.request_id;
+        let updates = self.updates.clone();
+        self.status = None;
+        thread::spawn(move || {
+            let result = disk::document_command(&path).and_then(|mut command| command.status());
+            let error = match result {
+                Ok(status) if status.success() => return,
+                Ok(_) => io::Error::other("The application exited unsuccessfully"),
+                Err(error) => error,
+            };
+            let _ = updates.send(Message::OpenFailed(id, error));
+        });
     }
 
     fn step(&mut self, action: Action, stream: &mut UnixStream) {
@@ -537,26 +504,17 @@ impl Files {
                     properties.copy_path(stream);
                 }
             }
-            Action::ClosePreview => self.preview = None,
-            Action::EditPreview => {
-                if let Some(preview) = &self.preview {
-                    let path = preview.path.clone();
-                    self.launch_app("senin-editor", "Editor", &path);
-                }
-            }
         }
     }
 
     fn launch_app(&mut self, executable: &str, name: &str, path: &Path) {
         match Command::new(bundled_program(executable)).arg(path).spawn() {
             Ok(mut child) => {
-                self.preview = None;
                 thread::spawn(move || {
                     let _ = child.wait();
                 });
             }
             Err(error) => {
-                self.preview = None;
                 self.status = Some(format!("Could not open {name}. {error}"));
             }
         }
@@ -626,15 +584,6 @@ impl Files {
         if let Some((menu, _)) = &mut self.menu {
             let action = menu.key(key);
             self.menu_input(action, stream);
-            return;
-        }
-        if self.preview.is_some() {
-            match key {
-                Key::Named(NamedKey::Escape) => self.preview = None,
-                Key::Named(NamedKey::Up) => self.scroll(-1),
-                Key::Named(NamedKey::Down) => self.scroll(1),
-                _ => {}
-            }
             return;
         }
         if mods.ctrl && self.input.is_none() {
@@ -765,7 +714,6 @@ impl Files {
 
     fn start_name(&mut self, parent: PathBuf, source: Option<PathBuf>, folder: bool) {
         self.status = None;
-        self.preview = None;
         let value = source
             .as_ref()
             .and_then(|path| path.file_name())
@@ -847,7 +795,6 @@ impl Files {
     fn show_properties(&mut self, path: PathBuf) {
         match Properties::read(path) {
             Ok(properties) => {
-                self.preview_request += 1;
                 self.properties = Some(properties);
             }
             Err(error) => self.status = Some(format!("Could not read properties: {error}")),
@@ -937,7 +884,7 @@ impl Files {
     }
 
     fn open_menu(&mut self, point: (f32, f32)) {
-        if self.input.is_some() || self.preview.is_some() || point.1 < HEADER_HEIGHT {
+        if self.input.is_some() || point.1 < HEADER_HEIGHT {
             return;
         }
         let target = match self.target_at(point) {
@@ -965,17 +912,6 @@ impl Files {
             ),
             target,
         ));
-    }
-
-    fn scroll(&mut self, lines: i32) {
-        if let Some(PreviewPane { content: text, .. }) = &self.preview {
-            self.preview_scroll = self
-                .preview_scroll
-                .saturating_add_signed(lines as isize)
-                .min(text.lines().count().saturating_sub(1));
-        } else if self.preview.is_none() {
-            self.scroll = self.scroll.saturating_add_signed(lines as isize);
-        }
     }
 
     fn start_drag(
@@ -1228,7 +1164,6 @@ impl Files {
                 !name.trim().is_empty(),
             );
         }
-        self.paint_preview(&mut view, width, height);
         if let Some((menu, _)) = &self.menu {
             let bounds = menu.bounds(Area::new(
                 4.0,
@@ -1447,8 +1382,9 @@ impl Files {
         let mut status = self
             .status
             .clone()
+            .or_else(|| self.directory_watch.is_none().then(|| "Loading…".into()))
             .unwrap_or_else(|| format!("{count} item{}", if count == 1 { "" } else { "s" }));
-        if self.status.is_none() {
+        if self.status.is_none() && self.directory_watch.is_some() {
             if let Some(e) = self.selected.and_then(|i| self.entries.get(i)) {
                 status.push_str(&format!("   │   {}", e.name));
                 if let Some(bytes) = e.bytes {
@@ -1628,55 +1564,6 @@ impl Files {
         offset
     }
 
-    fn paint_preview(&self, view: &mut View<'_, '_>, w: f32, h: f32) {
-        let Some(PreviewPane { name, content, .. }) = &self.preview else {
-            return;
-        };
-        view.targets.clear();
-        let top = HEADER_HEIGHT + 8.0;
-        let bounds = Area::new(12.0, top, w - 24.0, h - top - 12.0);
-        view.canvas.fill(bounds, 12.0, WELL);
-        view.canvas.fill(bounds.inset(1.0), 11.0, BG);
-        view.canvas.text(
-            Area::new(27.0, top + 6.0, w - 252.0, 37.0),
-            name,
-            17.0,
-            TEXT,
-            true,
-            false,
-        );
-        view.button(
-            Area::new(w - 106.0, top + 7.0, 81.0, 32.0),
-            "Close",
-            Action::ClosePreview,
-            false,
-            true,
-        );
-        view.button(
-            Area::new(w - 218.0, top + 7.0, 105.0, 32.0),
-            "Edit",
-            Action::EditPreview,
-            true,
-            true,
-        );
-        let rows = ((h - top - 75.0) / 22.0).max(0.0) as usize;
-        for (i, line) in content
-            .lines()
-            .skip(self.preview_scroll)
-            .take(rows)
-            .enumerate()
-        {
-            view.canvas.text(
-                Area::new(27.0, top + 50.0 + i as f32 * 22.0, w - 54.0, 22.0),
-                line,
-                14.0,
-                TEXT,
-                false,
-                false,
-            );
-        }
-    }
-
     fn update(&mut self, message: Message, stream: &mut UnixStream) -> io::Result<bool> {
         if let Message::Display(Ok(event)) = &message {
             let width = self.config.map_or(900.0, |c| c.width as f32);
@@ -1772,7 +1659,6 @@ impl Files {
                 self.storage = storage;
                 if removed {
                     self.input = None;
-                    self.preview = None;
                     self.entries.clear();
                     self.selected = None;
                     self.request(self.home.clone(), Visit::New);
@@ -1815,7 +1701,6 @@ impl Files {
                         if !matches!(request.visit, Visit::Refresh) {
                             self.scroll = 0;
                         }
-                        self.status = None;
                         let name = self
                             .directory()
                             .file_name()
@@ -1825,19 +1710,8 @@ impl Files {
                     Err(error) => self.status = Some(format!("Could not open folder: {error}")),
                 }
             }
-            Message::Preview(id, path, name, result) if id == self.preview_request => {
-                match result {
-                    Ok(None) => self.status = None,
-                    Ok(Some(preview)) => {
-                        self.preview = Some(PreviewPane {
-                            path,
-                            name,
-                            content: preview,
-                        });
-                        self.preview_scroll = 0;
-                    }
-                    Err(error) => self.status = Some(error.to_string()),
-                }
+            Message::OpenFailed(id, error) if id == self.request_id => {
+                self.status = Some(format!("Could not open file. {error}"));
             }
             Message::Operation {
                 origin,
@@ -2011,15 +1885,14 @@ impl Files {
             Message::Display(Ok(Event::Key { key, modifiers })) => self.key(key, modifiers, stream),
             Message::Display(Ok(Event::Scroll { lines })) => {
                 let step = lines.saturating_neg();
-                if self.preview.is_none()
-                    && self.pointer.0 >= 0.0
+                if self.pointer.0 >= 0.0
                     && self
                         .config
                         .is_some_and(|c| self.pointer.0 < sidebar(c.width as f32))
                 {
                     self.sidebar_scroll = self.sidebar_scroll.saturating_add_signed(step as isize);
                 } else {
-                    self.scroll(step);
+                    self.scroll = self.scroll.saturating_add_signed(step as isize);
                 }
             }
             Message::Display(Ok(Event::Focus(false))) => {
@@ -2070,12 +1943,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None => !path.is_dir(),
             _ => false,
         });
-    if let Some(path) = initial_file.filter(|path| prompt.is_none() && media_file(path)) {
-        return Err(Command::new(bundled_program("senin-media"))
-            .arg(path)
-            .exec()
-            .into());
-    }
+    // A desktop launch should open just the associated app. Keep Files available
+    // to show the error if the document cannot be opened.
+    let open_error =
+        initial_file
+            .filter(|_| prompt.is_none())
+            .map(|path| match disk::document_command(path) {
+                Ok(mut command) => command.exec(),
+                Err(error) => error,
+            });
     let mut stream = UnixStream::connect(&address)?;
     senin_display::hello_appearance(&mut stream)?;
     let mut speech = senin_display::FocusLabel::default();
@@ -2112,8 +1988,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             initial_file.map(Path::to_path_buf),
             command == FileCommand::NewFolder,
         );
-    } else if let Some(path) = initial_file {
-        files.open_file(path.to_path_buf());
+    } else if let Some(error) = open_error {
+        files.status = Some(format!("Could not open file. {error}"));
     }
     loop {
         let animating = files.menu.is_some() && files.menu_started.is_some();
@@ -2187,10 +2063,6 @@ fn disconnected(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
     )
-}
-
-fn media_file(path: &Path) -> bool {
-    senin_files::media_kind(path).is_some()
 }
 
 fn sidebar(width: f32) -> f32 {
