@@ -210,7 +210,7 @@ qemu-img create -f qcow2 dist/senin-install.qcow2 24G &&
         -cdrom dist/iso/senin-amd64.iso
 ```
 
-1. Select **Try Senin OS (live)**. Check that the desktop opens without the Senin Installer window. In Terminal, check that `whoami` prints `senin`, `sudo -n passwd -S senin` reports a locked password (`L`), and `sudo -n true` succeeds. Start **Install Senin OS (Debian Installer)** from the application menu and verify that Debian's language selector appears.
+1. Select **Try Senin OS (live)**. Check that the live desktop opens automatically. In Terminal, check that `whoami` prints `senin`, `sudo -n passwd -S senin` reports a locked password (`L`), and `sudo -n true` succeeds. Start **Install Senin OS (Debian Installer)** from the application menu and verify that Debian's language selector appears.
 2. Restart the VM from the ISO and select **Install SeninOS**. On the welcome screen, move the mouse from the wallpaper to **Continue** and check that the pointer stays visible. Click **Continue** and verify that the language selector has the Senin logo and dark theme. For an offline test, disconnect networking, create a test account, verify the empty virtual disk and proposed changes, then confirm the write. Decline the network mirror and check that installation completes.
 3. Boot from the virtual disk without the ISO and sign in with that account. Run `cat /etc/os-release` and check for `PRETTY_NAME="Senin OS"`.
 

@@ -32,7 +32,7 @@ For a virtual machine with Senin OS already installed, follow the [QEMU preview 
 
 ## Development
 
-The [Rust workspace](crates/) contains the desktop, native applications, installer, and update tools. The [distribution build scripts](distro/) assemble the live ISO and virtual machine images.
+The [Rust workspace](crates/) contains the desktop, native applications, and update tools. The [distribution build scripts](distro/) assemble the live ISO and virtual machine images.
 
 Native applications communicate with the compositor over a Unix socket. Each application draws its own interface and submits frames to the compositor, which manages window placement, focus, and input. The compositor supports both GPU acceleration and software rendering.
 

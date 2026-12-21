@@ -71,7 +71,6 @@ pub enum FileIcon {
     Document,
     Media,
     Package,
-    Installer,
 }
 
 impl FileIcon {
@@ -92,7 +91,7 @@ impl FileIcon {
 
     pub fn image(self, size: IconSize) -> &'static Raster {
         // List, small, medium, large and extra large.
-        static CACHE: [[OnceLock<Raster>; 5]; 5] = [const { [const { OnceLock::new() }; 5] }; 5];
+        static CACHE: [[OnceLock<Raster>; 5]; 4] = [const { [const { OnceLock::new() }; 5] }; 4];
         let side = size.pixels();
         CACHE[self as usize][size as usize].get_or_init(|| {
             let source = match self {
@@ -115,13 +114,6 @@ impl FileIcon {
                     let mut image = Pixmap::new(side, side).unwrap();
                     draw_package(&mut image);
                     return Raster::new(image);
-                }
-                Self::Installer => {
-                    static LOGO: OnceLock<Pixmap> = OnceLock::new();
-                    LOGO.get_or_init(|| {
-                        Pixmap::load_png("/usr/local/libexec/senin-live/installer.png")
-                            .unwrap_or_else(|_| senin_ui::Mark::Software.image().clone())
-                    })
                 }
             };
             Raster::new(resize(source, side, side))

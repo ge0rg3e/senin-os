@@ -507,7 +507,6 @@ impl Window {
     pub fn new(id: WindowId, peer: Peer, work: Rectangle, space: u8) -> Self {
         let usable = work.size;
         let (ideal_width, ideal_height) = match peer.app {
-            _ if peer.installer => (746, 556),
             Some(App::Files) => (849, 557),
             Some(App::Software) => (746, 556),
             Some(App::Settings) => (707, 527),
@@ -522,11 +521,6 @@ impl Window {
         let offset = ((id - 1) % 6) as i32 * 24;
         let x = (((usable.w - w) * 3 / 5 + offset).min(usable.w - w)).max(0);
         let y = (((usable.h - h) / 3 + offset).min(usable.h - h)).max(0);
-        let (x, y) = if peer.installer {
-            ((usable.w - w) / 2, (usable.h - h) / 2)
-        } else {
-            (x, y)
-        };
         let bounds = Rectangle::new(work.loc + (x, y).into(), (w, h).into());
         Self {
             id,

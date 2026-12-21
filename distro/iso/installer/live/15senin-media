@@ -1,7 +1,0 @@
-#!/bin/sh
-set -eu
-if [ -e /run/senin-media-mounted ]; then
-    umount /target/media/cdrom
-    rm /run/senin-media-mounted
-fi
-sed -i '/^deb cdrom:/s/^/# /' /target/etc/apt/sources.list

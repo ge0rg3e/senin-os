@@ -45,7 +45,6 @@ pub(crate) struct Peer {
     idle: bool,
     pub app: Option<App>,
     pub class: Option<String>,
-    pub installer: bool,
     pub decorated: bool,
     pub context_input: bool,
     pub file_drop: bool,
@@ -89,10 +88,6 @@ impl Peer {
             .filter(|_| app.is_none())
             .and_then(|n| n.to_str())
             .map(|n| n.strip_suffix(" (deleted)").unwrap_or(n).to_owned());
-        let installer = executable.as_deref()
-            == Some(std::path::Path::new(
-                "/usr/local/libexec/senin-live/senin-installer",
-            ));
         Ok(Self {
             stream,
             reader: RequestReader::default(),
@@ -108,7 +103,6 @@ impl Peer {
             idle: false,
             app,
             class,
-            installer,
             decorated: false,
             context_input: false,
             file_drop: false,

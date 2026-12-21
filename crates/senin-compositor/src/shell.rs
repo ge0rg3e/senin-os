@@ -18,7 +18,6 @@ mod dock_menu;
 pub(crate) mod history;
 mod hud;
 mod input;
-pub(crate) mod installer;
 mod keyboard;
 mod launcher;
 mod start;
@@ -79,7 +78,6 @@ pub(crate) enum App {
     Settings,
     TaskManager,
     Software,
-    Installer,
 }
 
 pub(crate) struct Browser {
@@ -128,7 +126,6 @@ impl App {
             Self::Browser => BROWSER.desktop,
             Self::Settings => c"senin-settings.desktop",
             Self::Software => c"senin-software.desktop",
-            Self::Installer => c"debian-installer-launcher.desktop",
             Self::TaskManager => c"senin-task-manager.desktop",
         }
     }
@@ -142,7 +139,6 @@ impl App {
             Self::Browser => BROWSER.name,
             Self::Settings => "Settings",
             Self::Software => "App Center",
-            Self::Installer => "Senin Installer",
             Self::TaskManager => "Task Manager",
         }
     }
@@ -156,15 +152,11 @@ impl App {
             Self::Browser => BROWSER.executable,
             Self::Settings => "senin-settings",
             Self::Software => "senin-software",
-            Self::Installer => "senin-installer",
             Self::TaskManager => "senin-task-manager",
         }
     }
 
     pub(crate) fn from_native_executable(executable: &std::ffi::OsStr) -> Option<Self> {
-        if executable == "senin-installer" {
-            return Some(Self::Installer);
-        }
         Self::ALL
             .into_iter()
             .find(|app| *app != Self::Browser && executable == app.executable())

@@ -639,14 +639,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "senin-installer"
-version = "0.1.0"
-dependencies = [
- "senin-display",
- "senin-ui",
-]
-
-[[package]]
 name = "senin-media"
 version = "0.1.0"
 dependencies = [

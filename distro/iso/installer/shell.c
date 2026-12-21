@@ -134,7 +134,7 @@ static gboolean style_button(GSignalInvocationHint *hint, guint n_values,
     if (GTK_IS_BUTTON(button)) {
         GtkWidget *window = gtk_widget_get_toplevel(button);
         if (GTK_IS_WINDOW(window) &&
-            g_strcmp0(gtk_widget_get_name(window), "senin-installer") == 0 &&
+            g_strcmp0(gtk_widget_get_name(window), "senin-debian-window") == 0 &&
             gtk_window_get_default_widget(GTK_WINDOW(window)) == button)
             gtk_widget_set_name(button, "senin-primary");
     }
@@ -197,7 +197,7 @@ static gboolean style_window(GSignalInvocationHint *hint, guint n_values,
     GtkWidget *panel = gtk_alignment_new(0.5, 0.5, 1, 1);
     GtkWidget *surface = gtk_event_box_new();
     GtkWidget *inset = gtk_alignment_new(0.5, 0.5, 1, 1);
-    gtk_widget_set_name(window, "senin-installer");
+    gtk_widget_set_name(window, "senin-debian-window");
     gtk_widget_set_name(canvas, "senin-canvas");
     gtk_alignment_set_padding(GTK_ALIGNMENT(panel), 8, 24, 16, 16);
     gtk_alignment_set_padding(GTK_ALIGNMENT(inset), 12, 12, 12, 12);

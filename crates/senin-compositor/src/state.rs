@@ -1175,9 +1175,7 @@ impl Desktop {
                 Action::App(app) | Action::DockApp(app) | Action::OpenPath(app, _) => {
                     *app != App::Browser
                 }
-                Action::External(path) => {
-                    native_entry || path == std::path::Path::new(crate::shell::installer::ENTRY)
-                }
+                Action::External(_) => native_entry,
                 Action::Window(TaskId::Native(_)) | Action::ToggleWindow(TaskId::Native(_)) => true,
                 _ => false,
             }
@@ -1205,11 +1203,6 @@ impl Desktop {
             Action::App(app) => app.launch(self.socket.as_os_str(), None),
             Action::OpenPath(app, path) => app.launch(self.socket.as_os_str(), Some(&path)),
             Action::AllApps | Action::PowerMenu => {}
-            Action::External(path)
-                if path == std::path::Path::new(crate::shell::installer::ENTRY) =>
-            {
-                crate::shell::installer::launch(self.socket.as_os_str());
-            }
             Action::External(path) => {
                 let mut command = std::process::Command::new("/usr/bin/gio");
                 command.arg("launch").arg(&path);
@@ -1589,7 +1582,7 @@ impl Desktop {
                 };
                 if key == Key::Named(NamedKey::Enter) {
                     if let Some(path) = shell.desktop_files.selected() {
-                        crate::shell::installer::open(self.socket.as_os_str(), path);
+                        App::Files.launch(self.socket.as_os_str(), Some(path));
                     }
                 } else if key == Key::Named(NamedKey::Escape) {
                     shell.desktop_files.select(None);
@@ -1699,7 +1692,7 @@ impl Desktop {
             (FileCommand::ResetWallpaper, _) => shell
                 .desktop_files
                 .perform(self.socket.clone(), Operation::Wallpaper(None)),
-            (FileCommand::Open, Some(path)) => crate::shell::installer::open(socket, &path),
+            (FileCommand::Open, Some(path)) => App::Files.launch(socket, Some(&path)),
             (FileCommand::Rename, Some(path)) => {
                 shell.desktop_files.begin_rename(path);
             }
@@ -2176,7 +2169,7 @@ impl Desktop {
                             } else if target.as_deref() == Some(path.as_path()) {
                                 shell.desktop_files.select(Some(path.clone()));
                                 if let Some(path) = shell.desktop_files.double_click(path) {
-                                    crate::shell::installer::open(self.socket.as_os_str(), &path);
+                                    App::Files.launch(self.socket.as_os_str(), Some(&path));
                                 }
                             }
                         }

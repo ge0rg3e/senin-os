@@ -17,10 +17,7 @@ use senin_display::{Key, Modifiers, NamedKey};
 use senin_files::{Command, Operation};
 use senin_ui::{Area, Canvas, ContextMenu, Fonts, MenuInput, MenuItem};
 
-use senin_files::{
-    icons::{FileIcon, IconSize as FileSize},
-    thumbnails,
-};
+use senin_files::{icons::IconSize as FileSize, thumbnails};
 
 const INSET: i32 = 20;
 const GRID_ORIGIN: Point = Point { x: INSET, y: 50 };
@@ -111,7 +108,6 @@ impl IconSize {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Entry {
-    installer: bool,
     path: PathBuf,
     label: String,
     folder: bool,
@@ -1181,7 +1177,6 @@ impl Shell {
             label.push_str(&format!(" (+{})", paths.len() - 1));
         }
         let image = self.drag_icon(&Entry {
-            installer: false,
             label,
             folder: false,
             path,
@@ -1342,7 +1337,7 @@ impl Shell {
                     ..label_style
                 },
             );
-        } else if !entry.installer {
+        } else {
             self.draw_text(
                 bgra,
                 width,
@@ -1354,38 +1349,16 @@ impl Shell {
                 },
             );
         }
-        let image = if entry.installer {
-            FileIcon::Installer.image(icon.artwork())
-        } else {
-            self.desktop_files.previews.artwork(
-                &entry.path,
-                entry.folder,
-                entry.media,
-                icon.artwork(),
-            )
-        };
+        let image = self.desktop_files.previews.artwork(
+            &entry.path,
+            entry.folder,
+            entry.media,
+            icon.artwork(),
+        );
         let top = 10 + (size - image.rgba().height() as i32) / 2;
         let w = image.rgba().width() as i32;
         super::assets::draw(bgra, width, x + (cell.w - w) / 2, y + top, w, image.bgra());
-        if entry.installer && edit.is_none() {
-            for (row, text) in ["Install", "Senin OS"].iter().enumerate() {
-                let area = Rectangle::new(
-                    (x + 4, y + size + 9 + row as i32 * 14).into(),
-                    (cell.w - 8, 16).into(),
-                );
-                self.draw_text(
-                    bgra,
-                    width,
-                    area,
-                    text,
-                    LabelStyle {
-                        size: 12.,
-                        color: [244, 247, 251, 255],
-                        centered: true,
-                    },
-                );
-            }
-        } else if edit.is_none() {
+        if edit.is_none() {
             self.draw_text(bgra, width, label_bounds, label, label_style);
         }
     }
@@ -1406,7 +1379,6 @@ fn read_entries(directory: &Path) -> Vec<Entry> {
             let path = item.path();
             let folder = kind.is_dir() || (kind.is_symlink() && path.is_dir());
             (folder || kind.is_file() || kind.is_symlink()).then_some(Entry {
-                installer: kind.is_symlink() && super::installer::shortcut(&path),
                 media: if kind.is_file() {
                     thumbnails::Source::new(&path)
                 } else {
@@ -1419,9 +1391,8 @@ fn read_entries(directory: &Path) -> Vec<Entry> {
         })
         .collect();
     entries.sort_by(|a, b| {
-        b.installer
-            .cmp(&a.installer)
-            .then_with(|| b.folder.cmp(&a.folder))
+        b.folder
+            .cmp(&a.folder)
             .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
             .then_with(|| a.path.cmp(&b.path))
     });

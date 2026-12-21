@@ -1,4 +1,0 @@
-#!/bin/sh
-set -eu
-test -r /run/live/medium/install/gtk/initrd.gz
-exec sudo -n -- /usr/bin/unshare --mount --uts --propagation private /usr/local/libexec/senin-live/backend "$1"

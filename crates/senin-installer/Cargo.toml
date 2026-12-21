@@ -1,9 +1,0 @@
-[package]
-name = "senin-installer"
-version = "0.1.0"
-edition = "2021"
-publish = false
-
-[dependencies]
-senin-display = { path = "../senin-display" }
-senin-ui = { path = "../senin-ui" }

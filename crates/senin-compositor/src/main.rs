@@ -224,10 +224,6 @@ fn main() -> Result<(), Error> {
     }
 
     let child_exited = Arc::new(AtomicBool::new(false));
-    // Closing the live welcome window must never end the desktop session.
-    if session && !greeter && wallpaper.is_some() && child.is_none() {
-        shell::installer::start_session(socket.path.as_os_str());
-    }
     if let Some(program) = child {
         let mut command = Command::new(program);
         let mut child = native_client(command.args(args), socket.path.as_os_str()).spawn()?;
