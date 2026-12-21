@@ -90,6 +90,7 @@ install -d -m 1777 "$root/tmp"
 bins=$root/usr/local/bin
 bash "$repo/distro/common/desktop.sh" "$binary_dir" "$root" -s
 install -Dm644 "$repo/distro/common/fastfetch.jsonc" "$root/etc/xdg/fastfetch/config.jsonc"
+install -Dm755 "$repo/distro/common/senin-desktop-version" "$root/usr/local/libexec/senin-desktop-version"
 install -Dm644 "$repo/distro/common/senin-refresh.service" "$root/usr/lib/systemd/system/senin-refresh.service"
 install -Dm644 "$repo/distro/common/50-senin-refresh.rules" "$root/usr/share/polkit-1/rules.d/50-senin-refresh.rules"
 install -m 755 "$repo/distro/vm/senin-session" "$repo/distro/vm/senin-xclient" "$repo/distro/common/senin-dev" "$bins/"

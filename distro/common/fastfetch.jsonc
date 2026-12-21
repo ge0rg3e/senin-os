@@ -20,9 +20,9 @@
     "key": { "width": 11 }
   },
   "modules": [
-    "title",
-    { "type": "custom", "format": "{#38;2;107;119;146}─────────────────────────────────────{#}" },
+    { "type": "title", "format": "{user-name-colored}{at-symbol-colored}{host-name-colored}  {#38;2;107;119;146}──────────────────────{#}" },
     { "type": "os", "key": "System", "format": "{name}  {arch}" },
+    { "type": "command", "key": "Desktop", "text": "/usr/local/libexec/senin-desktop-version" },
     "kernel",
     "uptime",
     "packages",
