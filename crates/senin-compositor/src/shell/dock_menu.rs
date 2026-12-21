@@ -311,13 +311,15 @@ impl Shell {
                 .external_pins
                 .retain(|entry| *entry != id);
         }
-        self.preferences.enqueue_save();
         self.update_task_buttons();
+        self.preferences.current.set_dock_order(&self.dock_order);
+        self.preferences.enqueue_save();
         self.invalidate();
     }
 
     pub(crate) fn set_dock_pin(&mut self, app: App, pinned: bool) {
         self.preferences.set_pinned(app, pinned);
+        self.update_task_buttons();
         self.invalidate();
     }
 }

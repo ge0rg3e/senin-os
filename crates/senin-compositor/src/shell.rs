@@ -50,7 +50,6 @@ const INSET: i32 = 10;
 const BUTTON_HEIGHT: i32 = 38;
 const APP_SLOT: i32 = 38;
 const START_WIDTH: i32 = APP_SLOT + GAP;
-const TASK_GAP: i32 = GAP;
 const GAP: i32 = 6;
 const CLOCK_WIDTH: i32 = 72;
 const NETWORK_WIDTH: i32 = 52;
@@ -266,8 +265,23 @@ struct LabelStyle {
     centered: bool,
 }
 
+// An external launcher changes its action when a window opens, but its
+// taskbar position should stay put. Extra windows get independent slots.
+#[derive(Clone, PartialEq, Eq)]
+enum DockKey {
+    App(App),
+    External(String),
+    Window(TaskId),
+}
+
+struct DockButton {
+    key: DockKey,
+    action: Action,
+    label: String,
+}
+
 struct DockDrag {
-    app: App,
+    action: Action,
     origin: Rectangle,
     start: Point<f64>,
     offset: Point,
@@ -299,7 +313,8 @@ pub struct Shell {
     size: Size<i32>,
     tasks: Vec<Task>,
     starting: Vec<(Action, Instant)>,
-    task_buttons: Vec<(Action, String)>,
+    dock_order: Vec<DockKey>,
+    task_buttons: Vec<DockButton>,
     keyboard: keyboard::Keyboard,
     hud: Option<hud::Hud>,
     center: notifications::Center,
@@ -401,6 +416,7 @@ impl Shell {
             size: (0, 0).into(),
             tasks: Vec::new(),
             starting: Vec::new(),
+            dock_order: preferences.current.dock_order(),
             task_buttons: Vec::new(),
             keyboard: Default::default(),
             hud: None,
@@ -439,6 +455,7 @@ impl Shell {
             power: power::PowerMenu::new(session),
             history: history::History::load(),
         };
+        shell.update_task_buttons();
         shell.refresh_apps();
         Ok(shell)
     }
@@ -541,34 +558,6 @@ impl Shell {
         size.w >= 300 && size.h >= 2 * HEIGHT
     }
 
-    fn dock_apps(&self, size: Size) -> impl Iterator<Item = App> {
-        let visible = ((size.w - self.tray.width(size) - TRAY_WIDTH - START_WIDTH - 4 * INSET
-            + GAP)
-            / (APP_SLOT + GAP))
-            .max(0) as usize;
-        self.preferences
-            .current
-            .dock_order()
-            .filter({
-                let apps = App::ALL.map(|app| {
-                    (app != App::Browser || self.browser_available)
-                        && (self.preferences.current.pinned(app)
-                            || self
-                                .starting
-                                .iter()
-                                .any(|(a, _)| *a == Action::DockApp(app))
-                            || self.tasks.iter().any(|task| task.app == Some(app)))
-                });
-                move |app| apps[*app as usize]
-            })
-            .take(visible)
-    }
-
-    fn pins_width(&self, size: Size) -> i32 {
-        let apps = self.dock_apps(size).count() as i32;
-        apps * APP_SLOT + (apps - 1).max(0) * GAP
-    }
-
     fn installed_for(&self, task: &Task) -> Option<&desktop_actions::Installed> {
         let class = task.class.as_deref()?;
         self.installed
@@ -585,54 +574,93 @@ impl Shell {
             })
     }
 
-    fn dock_tasks(&self, size: Size) -> &[(Action, String)] {
-        let available = size.w
-            - self.tray.width(size)
-            - self.pins_width(size)
-            - START_WIDTH
-            - TRAY_WIDTH
-            - 4 * INSET
-            - TASK_GAP;
+    fn dock_buttons(&self, size: Size) -> &[DockButton] {
+        let available = size.w - self.tray.width(size) - TRAY_WIDTH - START_WIDTH - 4 * INSET;
         let capacity = ((available + GAP) / (APP_SLOT + GAP)).max(0) as usize;
         &self.task_buttons[..self.task_buttons.len().min(capacity)]
     }
 
     fn update_task_buttons(&mut self) {
         let mut items = Vec::new();
-        let mut remaining: Vec<_> = self
-            .tasks
-            .iter()
-            .filter(|task| task.app.is_none())
-            .collect();
-        for id in &self.preferences.current.external_pins {
-            let Some(app) = self.installed.iter().find(|app| app.id == *id) else {
-                continue;
-            };
-            if let Some(index) = remaining.iter().position(|task| {
-                self.installed_for(task)
-                    .is_some_and(|entry| entry.id == *id)
-            }) {
-                let task = remaining.remove(index);
-                items.push((Action::ToggleWindow(task.window), task.title.clone()));
-            } else {
-                items.push((Action::External(app.path.clone()), app.name.clone()));
+        for app in App::ALL {
+            let action = Action::DockApp(app);
+            if (app != App::Browser || self.browser_available)
+                && (self.preferences.current.pinned(app)
+                    || self.starting.iter().any(|(a, _)| *a == action)
+                    || self.running(&action))
+            {
+                items.push(DockButton {
+                    key: DockKey::App(app),
+                    action,
+                    label: app.name().into(),
+                });
             }
         }
-        for (action, _) in &self.starting {
-            if let Action::External(path) = action {
-                if let Some(app) = self.installed.iter().find(|app| app.path == *path) {
-                    if !items.iter().any(|(a, _)| a == action) {
-                        items.push((action.clone(), app.name.clone()));
-                    }
+        for task in self.tasks.iter().filter(|task| task.app.is_none()) {
+            let key = self
+                .installed_for(task)
+                .map(|app| DockKey::External(app.id.clone()))
+                .filter(|key| !items.iter().any(|item| item.key == *key))
+                .unwrap_or(DockKey::Window(task.window));
+            items.push(DockButton {
+                key,
+                action: Action::ToggleWindow(task.window),
+                label: task.title.clone(),
+            });
+        }
+        let pinned = &self.preferences.current.external_pins;
+        for app in &self.installed {
+            if pinned.contains(&app.id)
+                || self
+                    .starting
+                    .iter()
+                    .any(|(a, _)| matches!(a, Action::External(p) if *p == app.path))
+            {
+                let key = DockKey::External(app.id.clone());
+                if !items.iter().any(|item| item.key == key) {
+                    items.push(DockButton {
+                        key,
+                        action: Action::External(app.path.clone()),
+                        label: app.name.clone(),
+                    });
                 }
             }
         }
-        items.extend(
-            remaining
-                .into_iter()
-                .map(|task| (Action::ToggleWindow(task.window), task.title.clone())),
-        );
+        // Keep hidden app slots, discard closed windows, and append new tasks.
+        self.dock_order.retain(|key| {
+            matches!(key, DockKey::App(_))
+                || matches!(key, DockKey::External(id) if pinned.contains(id))
+                || items.iter().any(|item| item.key == *key)
+        });
+        for item in &items {
+            if !self.dock_order.contains(&item.key) {
+                self.dock_order.push(item.key.clone());
+            }
+        }
+        items.sort_by_cached_key(|item| self.dock_order.iter().position(|key| *key == item.key));
         self.task_buttons = items;
+    }
+
+    fn move_dock_button(&mut self, source: &Action, target: &Action) {
+        let position = |action: &Action| {
+            let item = self
+                .task_buttons
+                .iter()
+                .find(|item| item.action == *action)?;
+            self.dock_order.iter().position(|key| *key == item.key)
+        };
+        let (Some(from), Some(to)) = (position(source), position(target)) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        let key = self.dock_order.remove(from);
+        self.dock_order.insert(to, key);
+        self.update_task_buttons();
+        if self.preferences.current.set_dock_order(&self.dock_order) {
+            self.preferences.enqueue_save();
+        }
     }
 
     pub fn dock_bounds(&self, size: Size<i32>) -> Option<Rectangle<i32>> {
@@ -641,7 +669,7 @@ impl Shell {
     }
 
     fn taskbar_start(&self, size: Size) -> i32 {
-        let buttons = 1 + self.dock_apps(size).count() + self.dock_tasks(size).len();
+        let buttons = 1 + self.dock_buttons(size).len();
         let width = buttons as i32 * (APP_SLOT + GAP) - GAP;
         let right = size.w - INSET - QUICK_WIDTH - self.tray.width(size) - GAP;
         ((size.w - width) / 2).min(right - width).max(INSET)
@@ -669,36 +697,29 @@ impl Shell {
         }
     }
 
+    fn dock_button_bounds(start: i32, index: usize) -> Rectangle {
+        let x = start + START_WIDTH + index as i32 * (APP_SLOT + GAP);
+        Rectangle::new(
+            (x, (HEIGHT - BUTTON_HEIGHT) / 2).into(),
+            (APP_SLOT, BUTTON_HEIGHT).into(),
+        )
+    }
+
     fn dock_controls(&self, size: Size) -> Vec<Control> {
         let start = self.taskbar_start(size);
         let top = (HEIGHT - BUTTON_HEIGHT) / 2;
         let mut controls: Vec<_> = self
-            .dock_apps(size)
+            .dock_buttons(size)
+            .iter()
             .enumerate()
-            .map(|(index, app)| Control {
-                action: Action::DockApp(app),
-                bounds: Rectangle::new(
-                    (start + START_WIDTH + index as i32 * (APP_SLOT + GAP), top).into(),
-                    (APP_SLOT, BUTTON_HEIGHT).into(),
-                ),
-                label: app.name().into(),
-                active: self.tasks.iter().any(|task| task.app == Some(app)),
+            .map(|(index, item)| Control {
+                action: item.action.clone(),
+                bounds: Self::dock_button_bounds(start, index),
+                label: item.label.clone(),
+                active: matches!(item.action, Action::ToggleWindow(_))
+                    || self.running(&item.action),
             })
             .collect();
-        let apps_width = self.pins_width(size);
-        let task_start =
-            start + START_WIDTH + apps_width + if apps_width > 0 { TASK_GAP } else { 0 };
-        for (index, (action, label)) in self.dock_tasks(size).iter().enumerate() {
-            controls.push(Control {
-                action: action.clone(),
-                bounds: Rectangle::new(
-                    (task_start + index as i32 * (APP_SLOT + GAP), top).into(),
-                    (APP_SLOT, BUTTON_HEIGHT).into(),
-                ),
-                label: label.clone(),
-                active: matches!(action, Action::ToggleWindow(_)),
-            });
-        }
         controls.push(Control {
             action: Action::ToggleApps,
             bounds: Rectangle::new((start, top).into(), (APP_SLOT, BUTTON_HEIGHT).into()),
@@ -1242,14 +1263,14 @@ impl Shell {
             self.drag_volume(size, point.x);
             return true;
         }
-        if let Some(drag) = &mut self.dock_drag {
+        if let Some(mut drag) = self.dock_drag.take() {
             let delta = point - drag.start;
             if drag.image.is_none() && delta.x.abs().max(delta.y.abs()) < 6.0 {
+                self.dock_drag = Some(drag);
                 return false;
             }
             if drag.image.is_none() {
-                let artwork =
-                    assets::tile(&Action::DockApp(drag.app), self.browser_icon.as_deref());
+                let artwork = self.artwork(&drag.action);
                 if let Some(pixels) = artwork {
                     drag.image = Some(Image::new(
                         (assets::TILE_SIZE, assets::TILE_SIZE).into(),
@@ -1272,6 +1293,7 @@ impl Shell {
                 self.dock = None;
             }
             drag.offset = (delta.x.round() as i32, delta.y.round() as i32).into();
+            self.dock_drag = Some(drag);
             return true;
         }
         if self.quick.keyboard {
@@ -1462,26 +1484,24 @@ impl Shell {
         }
         let action = self.action_at(size, point);
         if pressed {
-            if let Some(Action::DockApp(app)) = action {
-                if let Some(dock) = self.dock_bounds(size) {
-                    if let Some(control) = self
-                        .dock_controls(size)
-                        .into_iter()
-                        .find(|control| control.action == Action::DockApp(app))
-                    {
-                        self.dock_drag = Some(DockDrag {
-                            app,
-                            origin: Rectangle::new(
-                                dock.loc + control.bounds.loc,
-                                control.bounds.size,
-                            ),
-                            start: point,
-                            offset: Point::default(),
-                            image: None,
-                        });
-                    }
-                }
-            }
+            self.dock_drag = self
+                .dock_bounds(size)
+                .filter(|dock| dock.to_f64().contains(point))
+                .and_then(|dock| {
+                    let button = action.as_ref()?;
+                    let index = self
+                        .dock_buttons(size)
+                        .iter()
+                        .position(|item| item.action == *button)?;
+                    let bounds = Self::dock_button_bounds(self.taskbar_start(size), index);
+                    Some(DockDrag {
+                        action: button.clone(),
+                        origin: Rectangle::new(dock.loc + bounds.loc, bounds.size),
+                        start: point,
+                        offset: Point::default(),
+                        image: None,
+                    })
+                });
             self.pressed = action;
             if self.dragging_volume() {
                 self.drag_volume(size, point.x);
@@ -1503,8 +1523,8 @@ impl Shell {
         }
         let original = self.pressed.take();
         if let Some(drag) = self.dock_drag.take().filter(|drag| drag.image.is_some()) {
-            if let Some(Action::DockApp(target)) = action {
-                self.preferences.move_dock_app(drag.app, target);
+            if let Some(target) = action {
+                self.move_dock_button(&drag.action, &target);
             }
             self.invalidate();
             return (true, None);
@@ -2125,9 +2145,10 @@ impl Shell {
         }
         for item in controls {
             if !menu
-                && self.dock_drag.as_ref().is_some_and(|drag| {
-                    drag.image.is_some() && item.action == Action::DockApp(drag.app)
-                })
+                && self
+                    .dock_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.image.is_some() && item.action == drag.action)
             {
                 continue;
             }

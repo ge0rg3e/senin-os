@@ -109,7 +109,7 @@ The desktop naming and drag test confirms that the icon follows the pointer whil
 
 The taskbar test uses an app entry with a custom action, selects it with the keyboard, and checks that its quoted argument arrives intact. It verifies unpinning, pinning, closing and reordering applications through the actual shell UI, including order after a session restart.
 
-The X11 desktop tests overlap a native client with an external window. Opening Start or a taskbar or desktop context menu must keep the external window active and visible. Escape and outside clicks dismiss the menu. Choosing the native window raises it.
+The X11 desktop tests overlap a native client with an external window. Opening Start or a taskbar or desktop context menu must keep the external window active and visible. Escape and outside clicks dismiss the menu. Choosing the native window raises it. The taskbar test moves an external window across native icons, minimizes and restores it from the new position, and verifies that pinning preserves the order after restart. It also drags the pinned launcher after closing the window.
 
 The Start power test opens the menu from the taskbar, clicks the power button, and confirms logout with Enter.
 

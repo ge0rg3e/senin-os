@@ -8,7 +8,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use super::App;
+use super::{App, DockKey};
 use senin_display::{Setting as SessionSetting, Settings};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +28,8 @@ pub(super) struct Preferences {
     pub clock_24_hour: bool,
     hide_desktop_items: bool,
     pub external_pins: Vec<String>,
+    // Number of built-in slots preceding each external pin, including hidden apps.
+    external_slots: Vec<usize>,
     unpinned_apps: u8,
     dock_order: [u8; App::ALL.len()],
 }
@@ -50,6 +52,7 @@ impl Default for Preferences {
             clock_24_hour: false,
             hide_desktop_items: false,
             external_pins: Vec::new(),
+            external_slots: Vec::new(),
             unpinned_apps: (1 << App::Browser as u8)
                 | (1 << App::Software as u8)
                 | (1 << App::TaskManager as u8)
@@ -126,6 +129,21 @@ impl Preferences {
             }
             if key == "external_pin" {
                 settings.pin_external(value);
+                continue;
+            }
+            if key == "external_slots" {
+                if let Some(slots) = value
+                    .split(',')
+                    .map(|s| s.parse().ok())
+                    .collect::<Option<Vec<usize>>>()
+                {
+                    if slots.len() <= 64
+                        && slots.is_sorted()
+                        && slots.last().is_none_or(|&n| n <= App::ALL.len())
+                    {
+                        settings.external_slots = slots;
+                    }
+                }
                 continue;
             }
             if key == "display" {
@@ -207,6 +225,9 @@ impl Preferences {
                 _ => {}
             }
         }
+        settings
+            .external_slots
+            .resize(settings.external_pins.len(), App::ALL.len());
         settings.unpinned_apps = pins | added_pins;
         settings
     }
@@ -227,6 +248,17 @@ impl Preferences {
     fn write(self, file: &mut File) -> io::Result<()> {
         for id in &self.external_pins {
             writeln!(file, "external_pin={id}")?;
+        }
+        if !self.external_slots.is_empty() {
+            writeln!(
+                file,
+                "external_slots={}",
+                self.external_slots
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )?;
         }
         if let Some((w, h, rate, scale)) = self.display {
             writeln!(file, "display={w},{h},{rate},{scale}")?;
@@ -270,10 +302,49 @@ impl Preferences {
         self.unpinned_apps & (1 << app as u8) == 0
     }
 
-    pub fn dock_order(&self) -> impl Iterator<Item = App> {
-        self.dock_order
-            .into_iter()
-            .map(|index| App::ALL[usize::from(index)])
+    pub fn dock_order(&self) -> Vec<DockKey> {
+        let mut order: Vec<_> = self
+            .dock_order
+            .iter()
+            .map(|&index| DockKey::App(App::ALL[usize::from(index)]))
+            .collect();
+        for (i, id) in self.external_pins.iter().enumerate() {
+            let slot = self
+                .external_slots
+                .get(i)
+                .copied()
+                .unwrap_or(App::ALL.len());
+            order.insert(slot + i, DockKey::External(id.clone()));
+        }
+        order
+    }
+
+    // Only built-ins and explicit pins survive a restart. Never persist window IDs.
+    pub fn set_dock_order(&mut self, order: &[DockKey]) -> bool {
+        let mut apps = self.dock_order;
+        let mut pins = Vec::new();
+        let mut slots = Vec::new();
+        let mut native = 0;
+        for key in order {
+            match key {
+                DockKey::App(app) => {
+                    apps[native] = *app as u8;
+                    native += 1;
+                }
+                DockKey::External(id) if self.external_pins.contains(id) => {
+                    pins.push(id.clone());
+                    slots.push(native);
+                }
+                _ => {}
+            }
+        }
+        if self.dock_order == apps && self.external_pins == pins && self.external_slots == slots {
+            return false;
+        }
+        self.dock_order = apps;
+        self.external_pins = pins;
+        self.external_slots = slots;
+        true
     }
 }
 
@@ -393,24 +464,6 @@ impl Store {
         self.enqueue_save();
     }
 
-    pub fn move_dock_app(&mut self, app: App, target: App) {
-        let order = &mut self.current.dock_order;
-        let Some(from) = order.iter().position(|&entry| entry == app as u8) else {
-            return;
-        };
-        let Some(to) = order.iter().position(|&entry| entry == target as u8) else {
-            return;
-        };
-        if from < to {
-            order[from..=to].rotate_left(1);
-        } else if from > to {
-            order[to..=from].rotate_right(1);
-        } else {
-            return;
-        }
-        self.enqueue_save();
-    }
-
     pub(super) fn enqueue_save(&mut self) {
         if self
             .sender
@@ -486,7 +539,35 @@ fn older_dock_orders_keep_their_pins() {
         assert!(!prefs.pinned(App::TaskManager));
         assert_eq!(prefs.pinned(App::Settings), old.ends_with('5'));
         assert!(!prefs.pinned(App::Software));
-        assert_eq!(prefs.dock_order().count(), 8);
+        assert_eq!(prefs.dock_order().len(), 8);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn external_pins_keep_mixed_order_without_saving_temporary_windows() {
+    let mut prefs = Preferences::parse("external_pin=one\nexternal_pin=two\n");
+    let mut order = prefs.dock_order();
+    assert!(order[App::ALL.len()] == DockKey::External("one".into()));
+    let second = order.pop().unwrap();
+    order.insert(0, second);
+    let first = order.pop().unwrap();
+    order.insert(2, first);
+    let saved = order.clone();
+    order.insert(0, DockKey::Window(super::TaskId::X11(42)));
+    order.insert(2, DockKey::External("unpinned".into()));
+    assert!(prefs.set_dock_order(&order));
+    assert!(prefs.dock_order() == saved);
+    assert!(!prefs.set_dock_order(&order));
+    assert_eq!(prefs.external_pins, ["two", "one"]);
+    assert_eq!(prefs.external_slots, [0, 1]);
+    let restored = Preferences::parse("external_slots=0,1\nexternal_pin=two\nexternal_pin=one");
+    assert_eq!(prefs, restored);
+    for invalid in ["4,2", "0,255", "x,1"] {
+        let prefs = Preferences::parse(&format!(
+            "external_pin=a\nexternal_pin=b\nexternal_slots={invalid}"
+        ));
+        assert_eq!(prefs.external_slots, [App::ALL.len(); 2]);
     }
 }
 

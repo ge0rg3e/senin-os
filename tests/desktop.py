@@ -175,6 +175,57 @@ def test_external_menus(runtime):
     print("PASS shell menus preserve external focus and stacking until an app is selected")
 
 
+def test_external_taskbar_order(home):
+    from nested import drag, mouse
+    applications = home / ".local/share/applications"
+    applications.mkdir(parents=True)
+    (applications / "menu-test.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Menu test\nExec=/usr/bin/true\nStartupWMClass=Xmessage\n"
+    )
+    settings = home / ".config/senin/appearance.conf"
+    for restart in (False, True):
+        runtime = home / str(restart)
+        runtime.mkdir(mode=0o700)
+        with server(runtime, "--session", home=home, desktop=True, x11_apps=True):
+            root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
+            width, height, _ = capture(root)
+            # Five buttons including Start. Move the last one ahead of Terminal.
+            first, last, y = width // 2 - 44, width // 2 + 88, height - 22
+            app = subprocess.Popen(["xmessage", "-title", "Drag test", "-bg", "#229977",
+                                    "-geometry", "360x220+20+20", "External window"])
+            try:
+                other = until(lambda: run("xdotool", "search", "--onlyvisible", "--name",
+                                          "^Drag test$").decode().strip(), "external task")
+                run("xdotool", "windowactivate", "--sync", other)
+
+                def active_at(x):
+                    return capture(root)[2][(height - 5) * width + x] == 0xF7BD65
+
+                until(lambda: active_at(first if restart else last), "active external task button")
+                if not restart:
+                    drag(root, last, y, first - last, 0)
+                    until(lambda: active_at(first), "external task moved before Terminal")
+                    assert run("xdotool", "getactivewindow").decode().strip() == other
+                mouse(root, first, y, "click", "1")
+                until(lambda: bounds(root, 0x229977) is None, "minimize from moved icon")
+                mouse(root, first, y, "click", "1")
+                until(lambda: bounds(root, 0x229977), "restore from moved icon")
+                if not restart:
+                    mouse(root, first, y, "click", "3")
+                    run("xdotool", "key", "Down", "Down", "Return")
+                    until(lambda: settings.exists() and "external_pin=menu-test" in settings.read_text(),
+                          "pin external task in place")
+            finally:
+                app.terminate()
+                app.wait()
+            if restart:
+                until(lambda: bounds(root, 0x229977) is None and not active_at(first), "closed pinned app")
+                drag(root, first, y, last - first, 0)
+                until(lambda: "external_slots=5" in settings.read_text().splitlines(),
+                      "closed external launcher moved after Settings")
+    print("PASS running and closed external task drag, minimize, restore and pin persistence")
+
+
 def test_external_preview(runtime):
     with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True):
         root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
@@ -425,6 +476,8 @@ if __name__ == "__main__":
         test_switcher(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_external_menus(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_external_taskbar_order(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_external_preview(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
