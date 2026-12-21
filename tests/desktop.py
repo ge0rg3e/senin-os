@@ -34,7 +34,7 @@ def test_adaptive_corners(runtime):
         until(lambda: matches(0, 0, w, h, (True, False, True, False)), "left half")
         run("xdotool", "key", "super+Up")
         w, h = client.frame(rgba)
-        until(lambda: matches(0, 0, w, h, (True,) * 4), "square maximized window")
+        until(lambda: matches(0, 0, w, h, (True,) * 4, 0), "square maximized window")
         # Sending F11 by name can synthesize Alt on Xvfb's multi-level keymap.
         f11 = "95"
         run("xdotool", "key", f11)
@@ -42,7 +42,7 @@ def test_adaptive_corners(runtime):
         until(lambda: matches(0, 0, width, height, (True,) * 4, 0), "borderless fullscreen")
         run("xdotool", "key", f11)
         client.frame(rgba)
-        until(lambda: matches(0, 0, w, h, (True,) * 4), "maximized after fullscreen")
+        until(lambda: matches(0, 0, w, h, (True,) * 4, 0), "maximized after fullscreen")
         run("xdotool", "key", "super+Down")
         client.frame(rgba)
         until(lambda: matches(*floating), "rounded corners restored")
