@@ -18,6 +18,7 @@ pub struct Device {
     node: PathBuf,
     uuid: String,
     ntfs: bool,
+    iso_disk: bool,
 }
 
 pub(super) fn list() -> io::Result<Vec<Device>> {
@@ -109,6 +110,7 @@ fn device(line: &str) -> Option<Device> {
         node,
         uuid: uuid.into(),
         ntfs: fs == "ntfs",
+        iso_disk: kind == "disk" && fs == "iso9660",
     })
 }
 
@@ -122,6 +124,10 @@ impl Device {
         Ok(id)
     }
 
+    fn needs_iso_mount(&self, error: &str) -> bool {
+        self.iso_disk && error.trim_end().ends_with("is not a mountable filesystem.")
+    }
+
     fn try_mount(&self, interactive: bool, read_only: bool) -> io::Result<()> {
         let id = self.checked_id()?;
         let mut command = Command::new(UDISKS);
@@ -130,7 +136,7 @@ impl Device {
             // The polkit agent prompts directly on the terminal's controlling tty.
             command.stdin(Stdio::inherit()).stdout(Stdio::inherit());
         } else {
-            command.arg("--no-user-interaction");
+            command.env("LC_ALL", "C").arg("--no-user-interaction");
         }
         if read_only {
             command.args(["-o", "ro"]);
@@ -140,6 +146,27 @@ impl Device {
             return Ok(());
         }
         let error = String::from_utf8_lossy(&output.stderr);
+        if !interactive && self.needs_iso_mount(&error) {
+            // UDisks exposes hybrid installer media as a partition table only.
+            // Limit this explicit admin prompt to the read-only ISO filesystem.
+            Command::new(super::super::bundled_program("senin-terminal"))
+                .args([
+                    "--exec",
+                    "/usr/bin/sudo",
+                    "-p",
+                    "Mount installer media read-only. Password for %p: ",
+                    "/usr/bin/mount",
+                    "--mkdir",
+                    "-t",
+                    "iso9660",
+                    "-o",
+                    "ro,nosuid,nodev,noexec",
+                ])
+                .arg(&id)
+                .arg(format!("/run/senin-iso-{}", self.uuid))
+                .status()?;
+            return Ok(());
+        }
         if !interactive && error.contains("NotAuthorizedCanObtain") {
             // Re-run the same mount logic with a terminal, including the NTFS
             // fallback. The first authorization request says nothing about
@@ -218,6 +245,19 @@ mod tests {
         assert_eq!(usb.title, "Senin OS");
         assert!(usb.mounted.is_none());
         assert_eq!(decode(r"a\x5cx20\xff").as_encoded_bytes(), b"a\\x20\xff");
+    }
+
+    #[test]
+    fn only_offer_an_iso_mount_for_an_unrecognized_whole_disk_image() {
+        let message =
+            "Object /org/freedesktop/UDisks2/block_devices/sdc is not a mountable filesystem.\n";
+        let iso = device("/dev/sdc disk iso9660 Senin  31042043904  2026-12-20").unwrap();
+        assert!(iso.needs_iso_mount(message));
+        assert!(!iso.needs_iso_mount("org.freedesktop.UDisks2.Error.NotAuthorized"));
+        let data = device("/dev/sda disk ntfs Data  31042043904  ABCD").unwrap();
+        assert!(!data.needs_iso_mount(message));
+        let part = device("/dev/sdc1 part iso9660 Senin  31042043904  2026-12-20").unwrap();
+        assert!(!part.needs_iso_mount(message));
     }
 
     #[test]
