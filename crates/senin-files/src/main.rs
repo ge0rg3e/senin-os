@@ -1488,7 +1488,7 @@ impl Files {
         rows.push(("Storage".into(), "", None, false, None));
         let mounted = volumes::active(&self.storage.mounted, self.directory());
         for path in
-            std::iter::once(Path::new("/")).chain(self.storage.mounted.iter().map(PathBuf::as_path))
+            std::iter::once(Path::new("/")).chain(self.storage.mounted.keys().map(PathBuf::as_path))
         {
             let device = self
                 .storage
@@ -1504,15 +1504,20 @@ impl Files {
                     mounted.is_some_and(|p| p == path),
                 )
             };
+            let detail = if self.storage.mounted.get(path) == Some(&volumes::Access::ReadOnly) {
+                device.map_or_else(
+                    || "Read-only".into(),
+                    |d| format!("Read-only · {}", d.capacity),
+                )
+            } else {
+                device.map_or_else(|| path.to_string_lossy().into_owned(), |d| d.detail())
+            };
             rows.push((
                 title,
                 "disk",
                 Some(Action::Open(path.into())),
                 active,
-                Some(
-                    device
-                        .map_or_else(|| path.to_string_lossy().into_owned(), |d| d.detail.clone()),
-                ),
+                Some(detail),
             ));
         }
         for d in self.storage.devices.iter().filter(|d| d.mounted.is_none()) {
@@ -1521,7 +1526,7 @@ impl Files {
             } else {
                 "Mount"
             };
-            let detail = format!("{verb} · {}", d.detail);
+            let detail = format!("{verb} · {}", d.detail());
             rows.push((
                 d.title.clone(),
                 "disk",
@@ -1691,7 +1696,7 @@ impl Files {
             }
             Message::Volumes(storage) => {
                 let removed = volumes::active(&self.storage.mounted, self.directory())
-                    .is_some_and(|path| !storage.mounted.contains(path));
+                    .is_some_and(|path| !storage.mounted.contains_key(path));
                 self.storage = storage;
                 if removed {
                     self.input = None;

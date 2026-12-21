@@ -3,6 +3,7 @@ pub use devices::{mount_in_terminal, Device};
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     fs::{self, File},
     io,
@@ -15,9 +16,15 @@ use super::Message;
 
 const MOUNTS: &str = "/proc/self/mountinfo";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    ReadOnly,
+    ReadWrite,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Storage {
-    pub mounted: Vec<PathBuf>,
+    pub mounted: BTreeMap<PathBuf, Access>,
     pub devices: Vec<Device>,
 }
 
@@ -62,20 +69,26 @@ pub fn watch(updates: Sender<Message>) -> io::Result<()> {
     }
 }
 
-fn parse(data: &[u8]) -> Vec<PathBuf> {
-    let mut paths: Vec<_> = data
-        .split(|&b| b == b'\n')
+fn parse(data: &[u8]) -> BTreeMap<PathBuf, Access> {
+    data.split(|&b| b == b'\n')
         .filter_map(mounted_storage)
-        .collect();
-    paths.sort();
-    paths.dedup();
-    paths
+        .collect()
 }
 
-fn mounted_storage(line: &[u8]) -> Option<PathBuf> {
+fn mounted_storage(line: &[u8]) -> Option<(PathBuf, Access)> {
     let mut fields = line.split(|&b| b == b' ');
     let root = fields.nth(3)?;
     let path = unescape(fields.next()?);
+    // Per-mount flags may differ from both the block device and the superblock.
+    let access = if fields
+        .next()?
+        .split(|&b| b == b',')
+        .any(|flag| flag == b"ro")
+    {
+        Access::ReadOnly
+    } else {
+        Access::ReadWrite
+    };
     fields.find(|field| *field == b"-")?;
     let filesystem = fields.next()?;
     let source = fields.next()?;
@@ -85,7 +98,7 @@ fn mounted_storage(line: &[u8]) -> Option<PathBuf> {
         .iter()
         .any(|base| path.starts_with(base))
     {
-        return Some(path);
+        return Some((path, access));
     }
     // A data partition or network share can also be mounted at a custom path.
     // Avoid system partitions, individual bind-mounted files and snap images.
@@ -127,12 +140,12 @@ fn mounted_storage(line: &[u8]) -> Option<PathBuf> {
             | b"vboxsf"
             | b"zfs"
     );
-    (disk || share).then_some(path)
+    (disk || share).then_some((path, access))
 }
 
-pub fn active<'a>(paths: &'a [PathBuf], directory: &Path) -> Option<&'a PathBuf> {
+pub fn active<'a>(paths: &'a BTreeMap<PathBuf, Access>, directory: &Path) -> Option<&'a PathBuf> {
     paths
-        .iter()
+        .keys()
         .filter(|path| directory.starts_with(path))
         .max_by_key(|path| path.as_os_str().len())
 }
@@ -166,7 +179,7 @@ mod tests {
                      5 1 8:4 / /mnt/Data rw - ext4 /dev/sdd rw\n\
                      6 1 0:5 / /mnt-other rw - tmpfs tmpfs rw\n";
         assert_eq!(
-            parse(data),
+            parse(data).into_keys().collect::<Vec<_>>(),
             [
                 PathBuf::from("/media/senin/My USB"),
                 PathBuf::from("/mnt/Data"),
@@ -182,6 +195,18 @@ mod tests {
     }
 
     #[test]
+    fn use_the_mount_access_mode_for_the_sidebar() {
+        let mounts = parse(
+            b"1 0 8:1 / /media/Data ro,nosuid shared:5 - ntfs3 /dev/sda1 rw\n\
+                             2 0 8:2 / /run/senin-iso-123 ro,noexec - iso9660 /dev/sdc ro\n\
+                             3 0 8:3 / /mnt/Work rw,nodev - ext4 /dev/sdd rw\n",
+        );
+        assert_eq!(mounts[Path::new("/media/Data")], Access::ReadOnly);
+        assert_eq!(mounts[Path::new("/run/senin-iso-123")], Access::ReadOnly);
+        assert_eq!(mounts[Path::new("/mnt/Work")], Access::ReadWrite);
+    }
+
+    #[test]
     fn discover_custom_mounts_and_ignore_system_filesystems() {
         let data = b"1 0 8:1 / /boot/efi rw - vfat /dev/sda1 rw\n\
                      2 0 8:2 / /data rw shared:3 - ext4 /dev/mapper/store rw\n\
@@ -193,12 +218,12 @@ mod tests {
                      8 0 0:0 / /media/broken rw\n";
         let paths = parse(data);
         assert_eq!(
-            paths,
+            paths.keys().cloned().collect::<Vec<_>>(),
             ["/data", "/data/archive", "/home/me/Team Share", "/mnt"].map(PathBuf::from)
         );
         assert_eq!(
             active(&paths, Path::new("/data/archive/2026")),
-            Some(&paths[1])
+            Some(&PathBuf::from("/data/archive"))
         );
         assert_eq!(active(&paths, Path::new("/database")), None);
     }

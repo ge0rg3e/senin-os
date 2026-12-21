@@ -13,7 +13,7 @@ pub(super) const UUIDS: &str = "/dev/disk/by-uuid";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub title: String,
-    pub detail: String,
+    pub capacity: String,
     pub mounted: Option<PathBuf>,
     node: PathBuf,
     uuid: String,
@@ -101,11 +101,9 @@ fn device(line: &str) -> Option<Device> {
         decode(label).to_string_lossy().into_owned()
     };
     let node = PathBuf::from(node);
-    let name = node.file_name()?.to_string_lossy();
-    let detail = format!("{capacity} · {name}");
     Some(Device {
         title,
-        detail,
+        capacity,
         mounted: (!mount.is_empty()).then(|| decode(mount).into()),
         node,
         uuid: uuid.into(),
@@ -115,6 +113,11 @@ fn device(line: &str) -> Option<Device> {
 }
 
 impl Device {
+    pub fn detail(&self) -> String {
+        let name = self.node.file_name().unwrap_or_default().to_string_lossy();
+        format!("{} · {name}", self.capacity)
+    }
+
     fn checked_id(&self) -> io::Result<PathBuf> {
         // A newly attached disk can reuse the same /dev/sdX name.
         let id = Path::new(UUIDS).join(&self.uuid);
@@ -236,7 +239,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(d.title, "Local Disk");
-        assert_eq!(d.detail, "160 GB · sda1");
+        assert_eq!(d.detail(), "160 GB · sda1");
         assert_eq!(
             d.mounted.as_deref(),
             Some(Path::new("/media/me/Local Disk"))
