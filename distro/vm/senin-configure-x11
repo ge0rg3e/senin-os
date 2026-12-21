@@ -2,6 +2,17 @@
 set -euo pipefail
 root=$(realpath "${1:?pass the Debian image root}")
 root=${root%/}
+# EGL swap timing only covers Senin's surface. X11 windows and overlays
+# also need a synchronized final frame on proprietary NVIDIA displays.
+install -d "$root/etc/X11/xorg.conf.d"
+cat > "$root/etc/X11/xorg.conf.d/90-senin-nvidia.conf" <<'EOF'
+Section "OutputClass"
+    Identifier "Senin NVIDIA composition"
+    MatchDriver "nvidia-drm"
+    Option "ForceCompositionPipeline" "On"
+EndSection
+EOF
+
 portals="$root/usr/share/xdg-desktop-portal"
 install -d "$portals/portals"
 cat > "$portals/portals/senin.portal" <<'EOF'

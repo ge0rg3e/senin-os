@@ -97,6 +97,12 @@ sudo apt-get install build-essential linux-headers-amd64 "linux-headers-$(uname 
 sudo apt-get install nvidia-driver nvidia-kernel-dkms nvidia-smi nvidia-vulkan-icd
 ```
 
+Senin enables NVIDIA's composition pipeline to reduce tearing during window
+movement and video playback. The Xorg setting follows the selected display
+mode. To test without it, rename
+`/etc/X11/xorg.conf.d/90-senin-nvidia.conf` to `90-senin-nvidia.conf.disabled`
+and reboot. Restore the original filename and reboot to enable it again.
+
 The full NVIDIA driver installation includes Vulkan support. With `vulkan-tools`
 installed, run `vulkaninfo --summary` and check for the NVIDIA GPU.
 
