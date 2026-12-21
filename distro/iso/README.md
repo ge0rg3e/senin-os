@@ -61,6 +61,25 @@ sudo reboot
 If the option is already absent, use the logs above to investigate other
 causes. The fix in the source tree only reaches new media after rebuilding.
 
+## Graphics drivers
+
+Open **Software → Drivers** on an installed system to scan PCI graphics
+adapters. Choose **Install driver**, review the packages in Terminal and
+authorize the installation there. **Rescan** reads local hardware and package
+state again. The refresh icon or F5 updates the package lists.
+
+New images include PCI names and the [Debian NVIDIA compatibility database](https://packages.debian.org/trixie/nvidia-detect).
+The installer enables the Debian mirror components for optional drivers.
+Older installations may need to enable `contrib`, `non-free` and
+`non-free-firmware`, refresh the package lists and choose **Set up detection**.
+No GPU driver is changed during detection or in a live session.
+
+For Intel and AMD, Software checks the kernel driver and offers missing
+Mesa and firmware packages. For NVIDIA, every NVIDIA GPU must match the
+standard Debian driver. Secure Boot systems require manual key enrollment
+and unsupported GPUs keep their existing drivers. Review the module check
+in Terminal before restarting.
+
 ## NVIDIA on an installed system
 
 The ISO includes `linux-headers-amd64` and `build-essential`. The latter

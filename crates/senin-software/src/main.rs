@@ -2,13 +2,14 @@ mod apt;
 mod assets;
 mod catalog;
 mod desktop;
+mod drivers;
 mod photo;
 #[cfg(test)]
 mod tests;
 mod view;
 
 use apt::Task;
-use catalog::{Package, PAGES};
+use catalog::{Package, DRIVERS, PAGES};
 use desktop::{Desktop, Status};
 use senin_display::{Configure, Event, Key, NamedKey as K, Settings};
 use senin_ui::{Area, Fonts, WindowControls};
@@ -28,6 +29,8 @@ enum Hit {
     Zoom,
     Step(i32),
     Refresh,
+    ScanDrivers,
+    InstallDriver(usize),
     CheckDesktop,
     UpdateDesktop,
     RollbackDesktop,
@@ -61,6 +64,8 @@ struct App {
     error: Option<String>,
     packages: Vec<Package>,
     desktop: Desktop,
+    drivers: Option<io::Result<Vec<drivers::Card>>>,
+    scanning: bool,
 }
 
 impl App {
@@ -80,6 +85,7 @@ impl App {
             .collect()
     }
     fn reload(&mut self, result: io::Result<Vec<Package>>) {
+        self.drivers = None;
         self.busy = false;
         self.refreshing = false;
         self.hover = None;
@@ -119,9 +125,17 @@ impl App {
             Hit::Page(n) => {
                 self.reset();
                 self.page = n;
+                if n == DRIVERS {
+                    self.drivers = None;
+                }
                 self.query.clear()
             }
-            Hit::Search => {}
+            Hit::Search => {
+                if self.page == DRIVERS {
+                    self.activate(Hit::Page(0));
+                    self.search = true;
+                }
+            }
             Hit::Clear => {
                 self.reset();
                 self.query.clear()
@@ -160,6 +174,23 @@ impl App {
                 let p = &self.packages[i];
                 if self.detail == Some(i) && !self.busy && p.removable() {
                     self.confirm = Some(Task::Remove(p.id.clone()));
+                }
+            }
+            Hit::ScanDrivers => {
+                if !self.busy && !self.scanning {
+                    self.drivers = None;
+                    self.scroll = 0;
+                }
+            }
+            Hit::InstallDriver(i) => {
+                if self.page == DRIVERS && !self.busy && !self.scanning {
+                    self.confirm = self
+                        .drivers
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .and_then(|cards| cards.get(i))
+                        .and_then(|card| card.install)
+                        .map(Task::Driver);
                 }
             }
             Hit::CheckDesktop => {
@@ -230,6 +261,9 @@ impl App {
         if key == Key::Named(K::F5) && !self.zoom {
             self.activate(Hit::Refresh);
             return;
+        }
+        if self.page == DRIVERS && matches!(key, Key::Text(_)) {
+            self.activate(Hit::Search);
         }
         if self.zoom || self.detail.is_some() && !self.search {
             match key {
@@ -351,6 +385,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Photos(String, Vec<photo::Photo>),
         Loaded(io::Result<Vec<Package>>),
         Desktop(Desktop),
+        Drivers(io::Result<Vec<drivers::Card>>),
     }
     let (tx, rx) = mpsc::sync_channel(64);
     let input = tx.clone();
@@ -397,6 +432,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new();
     if args == ["--updates"] {
         app.activate(Hit::Page(2));
+    } else if args == ["--drivers"] {
+        app.activate(Hit::Page(DRIVERS));
     }
     'events: while let Ok(first) = rx.recv() {
         let mut dirty = false;
@@ -414,6 +451,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         app.shot = 0;
                         dirty = true;
                     }
+                }
+                Message::Drivers(result) => {
+                    app.scanning = false;
+                    app.drivers = Some(result);
+                    app.hover = None;
+                    app.pressed = None;
+                    dirty = true;
                 }
                 Message::Desktop(desktop) => {
                     app.desktop = desktop;
@@ -435,6 +479,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if dirty && app.pressed.is_none() {
                 break;
             }
+        }
+        if app.page == DRIVERS && !app.busy && !app.scanning && app.drivers.is_none() {
+            app.scanning = true;
+            let tx = checks.clone();
+            thread::spawn(move || {
+                let _ = tx.send(Message::Drivers(drivers::scan()));
+            });
         }
         if app.page == 2 && app.desktop.status == Status::Idle {
             app.desktop.status = Status::Checking;

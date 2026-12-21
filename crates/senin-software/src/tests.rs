@@ -137,7 +137,8 @@ fn layout_matches_files() {
     cfg.width = 376;
     cfg.height = 285;
     view::draw(&mut app, cfg, &fonts).unwrap();
-    assert_eq!(at(&app, (31., 273.)), Some(Hit::Page(7)));
+    assert_eq!(at(&app, (31., 250.)), Some(Hit::Page(7)));
+    assert_eq!(at(&app, (31., 273.)), Some(Hit::Page(DRIVERS)));
     assert_eq!(at(&app, (70., 22.)), Some(Hit::Back));
 }
 #[test]
@@ -216,4 +217,59 @@ fn desktop_card_is_available_without_apt_results() {
     app.desktop.status = Status::Checking;
     app.activate(Hit::CheckDesktop);
     assert_eq!(app.desktop.status, Status::Checking);
+}
+
+#[test]
+fn drivers_rescan_and_confirm_only_available_actions() {
+    let mut app = example();
+    let fonts = Fonts::load().unwrap();
+    app.packages.clear();
+    app.activate(Hit::Page(DRIVERS));
+    let driver = drivers::Driver::Nvidia;
+    app.drivers = Some(Ok(vec![
+        drivers::Card {
+            name: "NVIDIA GeForce GTX 1050 Ti".into(),
+            detail: "10de:1c82  ·  Kernel driver  nouveau".into(),
+            status: "NVIDIA proprietary driver recommended. Software will install headers first and verify the modules.".into(),
+            install: Some(driver),
+        },
+        drivers::Card {
+            name: "Intel".into(),
+            detail: "8086:1234  ·  Kernel driver  i915".into(),
+            status: "Intel firmware and Mesa installed.".into(),
+            install: None,
+        },
+    ]));
+    for width in [376, 746] {
+        let cfg = Configure {
+            serial: 1,
+            width,
+            height: 440,
+        };
+        view::draw(&mut app, cfg, &fonts).unwrap();
+        for hit in [Hit::ScanDrivers, Hit::InstallDriver(0)] {
+            let (area, _) = app.hits.iter().find(|(_, h)| *h == hit).unwrap();
+            assert!(area.x >= 0. && area.x + area.w <= width as f32);
+        }
+        assert!(!app.hits.iter().any(|(_, h)| *h == Hit::InstallDriver(1)));
+    }
+    app.activate(Hit::InstallDriver(1));
+    assert!(app.confirm.is_none());
+    app.activate(Hit::InstallDriver(0));
+    assert_eq!(app.confirm, Some(Task::Driver(driver)));
+    assert!(app.request.is_none());
+    app.activate(Hit::Cancel);
+    assert!(app.request.is_none());
+    app.activate(Hit::InstallDriver(0));
+    app.activate(Hit::Confirm);
+    assert_eq!(app.request.take(), Some(Task::Driver(driver)));
+    app.activate(Hit::InstallDriver(0));
+    assert!(app.confirm.is_none());
+    app.reload(Ok(Vec::new()));
+    assert!(app.drivers.is_none());
+    app.drivers = Some(Ok(Vec::new()));
+    app.activate(Hit::ScanDrivers);
+    assert!(app.drivers.is_none());
+    app.key(Key::Text('f'), true);
+    assert!(app.search && app.page == 0);
 }

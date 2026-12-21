@@ -25,8 +25,8 @@ truncate -s 6G "$disk"
 mkfs.ext4 -q -L senin-root "$disk"
 mount -o loop "$disk" "$root"
 packages=linux-image-amd64,initramfs-tools,systemd-sysv,libpam-systemd,polkitd,sudo,adduser,passwd,udisks2,bluez,cups,cups-client,libglib2.0-bin,desktop-file-utils,xss-lock,xsecurelock,dbus-user-session,espeak-ng,xserver-xorg-core,xserver-xorg-input-libinput,xdotool,xinit,xauth,x11-xkb-utils,xkb-data,xdg-user-dirs,fontconfig,fonts-dejavu-core,fonts-noto-color-emoji,iproute2,systemd-resolved,ca-certificates,ffmpeg,alsa-utils,pipewire-audio,pipewire-bin,wireplumber,libegl1,libegl-mesa0,libgles2,libgl1-mesa-dri,libglib2.0-0t64,greetd,plymouth,plymouth-themes
-packages+=,curl,openssl,e2fsprogs
-debootstrap --variant=minbase --include=ca-certificates trixie "$root" https://deb.debian.org/debian
+packages+=,curl,openssl,e2fsprogs,pciutils,nvidia-detect
+debootstrap --variant=minbase --components=main,contrib,non-free,non-free-firmware --include=ca-certificates trixie "$root" https://deb.debian.org/debian
 mount -t proc proc "$root/proc"
 mount -t sysfs -o ro sysfs "$root/sys"
 printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"

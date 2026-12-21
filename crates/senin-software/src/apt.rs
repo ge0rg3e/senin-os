@@ -1,4 +1,4 @@
-use crate::catalog::valid_id;
+use crate::{catalog::valid_id, drivers::Driver};
 use std::{io, process::Command};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7,6 +7,7 @@ pub enum Task {
     UpdateDesktop,
     RollbackDesktop,
     Install(String),
+    Driver(Driver),
     Upgrade(Vec<String>),
     Remove(String),
 }
@@ -19,6 +20,7 @@ impl Task {
             Self::Refresh => "Refresh package lists?".into(),
             Self::UpdateDesktop => "Install the latest Senin desktop?".into(),
             Self::RollbackDesktop => "Restore the previous Senin desktop?".into(),
+            Self::Driver(driver) => format!("Install {}?", driver.name()),
             Self::Install(id) => format!("Install {id}?"),
             Self::Upgrade(ids) if ids.len() == 1 => format!("Update {}?", ids[0]),
             Self::Upgrade(ids) => format!("Update {} packages?", ids.len()),
@@ -30,14 +32,14 @@ impl Task {
             Self::Refresh => "Refresh",
             Self::UpdateDesktop => "Update",
             Self::RollbackDesktop => "Roll back",
-            Self::Install(_) => "Install",
+            Self::Install(_) | Self::Driver(_) => "Install",
             Self::Upgrade(_) => "Update",
             Self::Remove(_) => "Remove",
         }
     }
     fn ids(&self) -> &[String] {
         match self {
-            Self::Refresh | Self::UpdateDesktop | Self::RollbackDesktop => &[],
+            Self::Refresh | Self::UpdateDesktop | Self::RollbackDesktop | Self::Driver(_) => &[],
             Self::Upgrade(ids) => ids,
             Self::Install(id) | Self::Remove(id) => std::slice::from_ref(id),
         }
@@ -49,6 +51,7 @@ impl Task {
             return Err(invalid());
         }
         match (op.as_str(), ids) {
+            ("Driver", [id]) => Driver::parse(id).map(Self::Driver).ok_or_else(invalid),
             ("Install", [id]) => Ok(Self::Install(id.clone())),
             ("Update", [_, ..]) => Ok(Self::Upgrade(ids.to_vec())),
             ("Remove", [id]) => Ok(Self::Remove(id.clone())),
@@ -57,7 +60,7 @@ impl Task {
     }
     fn options(&self) -> &'static [&'static str] {
         match self {
-            Self::Refresh | Self::UpdateDesktop | Self::RollbackDesktop => {
+            Self::Refresh | Self::UpdateDesktop | Self::RollbackDesktop | Self::Driver(_) => {
                 unreachable!("Not an APT operation")
             }
             Self::Install(_) => &["--no-install-recommends", "--no-remove", "install"],
@@ -79,23 +82,30 @@ impl Task {
             };
         }
         let software = std::env::current_exe()?;
-        let exit = Command::new(software.with_file_name("senin-terminal"))
-            .arg("--exec")
-            .arg(software)
-            .arg(if self.is_desktop() {
-                "--desktop"
-            } else {
-                "--apt"
-            })
-            .arg(self.label())
-            .args(self.ids())
-            .status()?;
+        let mut terminal = Command::new(software.with_file_name("senin-terminal"));
+        terminal.arg("--exec").arg(software);
+        if let Self::Driver(driver) = self {
+            terminal.args(["--apt", "Driver", driver.id()]);
+        } else {
+            terminal
+                .arg(if self.is_desktop() {
+                    "--desktop"
+                } else {
+                    "--apt"
+                })
+                .arg(self.label())
+                .args(self.ids());
+        }
+        let exit = terminal.status()?;
         if !exit.success() {
             return Err(io::Error::other("Terminal closed unexpectedly"));
         }
         Ok(())
     }
     fn run(&self) -> io::Result<()> {
+        if let Self::Driver(driver) = self {
+            return driver.install();
+        }
         if self.is_desktop() {
             let action = if self == &Self::UpdateDesktop {
                 "install"
@@ -167,6 +177,16 @@ pub fn interactive(args: &[String]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn driver_command_accepts_only_known_profiles() {
+        for driver in [Driver::Nvidia, Driver::Intel, Driver::Amd, Driver::Detector] {
+            let task = Task::parse(&["Driver".into(), driver.id().into()]).unwrap();
+            assert_eq!(task, Task::Driver(driver));
+        }
+        assert!(Task::parse(&["Driver".into(), "bash".into()]).is_err());
+        assert!(Task::parse(&["Driver".into(), "nvidia".into(), "bash".into()]).is_err());
+    }
+
     #[test]
     fn rejects_options_paths_and_apt_expressions() {
         for id in [

@@ -58,7 +58,7 @@ lb config \
     --uefi-secure-boot enable \
     --debian-installer live \
     --debian-installer-gui true \
-    --archive-areas 'main non-free-firmware' \
+    --archive-areas 'main contrib non-free non-free-firmware' \
     --firmware-binary true \
     --firmware-chroot true \
     --apt-recommends false \

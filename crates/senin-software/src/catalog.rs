@@ -6,7 +6,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub const PAGES: [&str; 8] = [
+pub const DRIVERS: usize = 8;
+pub const PAGES: [&str; 9] = [
     "Explore",
     "Installed",
     "Updates",
@@ -15,6 +16,7 @@ pub const PAGES: [&str; 8] = [
     "Multimedia",
     "Development",
     "Utilities",
+    "Drivers",
 ];
 
 pub enum Icon {

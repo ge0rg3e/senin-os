@@ -8,6 +8,12 @@ base=distro/iso/config/includes.chroot
 packages=distro/iso/config/package-lists/senin.list.chroot
 grep -Fxq linux-headers-amd64 "$packages"
 grep -Fxq build-essential "$packages"
+grep -Fxq nvidia-detect "$packages"
+grep -Fxq pciutils "$packages"
+grep -Fq -- "--archive-areas 'main contrib non-free non-free-firmware'" distro/iso/build.sh
+for area in contrib non-free non-free-firmware; do
+    grep -Fxq "d-i apt-setup/$area boolean true" distro/iso/config/includes.installer/preseed.cfg
+done
 grep -Fq 'senin-check-nvidia --apt' "$base/etc/apt/apt.conf.d/90senin-nvidia"
 grep -Fxq 'Storage=persistent' "$base/etc/systemd/journald.conf.d/60-senin.conf"
 sed -e "s|^export PATH=|export PATH=$work:|" -e "s|/lib/modules/|$work/modules/|" \

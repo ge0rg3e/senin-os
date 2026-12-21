@@ -18,6 +18,8 @@ xss-lock
 iproute2
 build-essential
 linux-headers-amd64
+pciutils
+nvidia-detect
 libegl1
 libegl-mesa0
 libgl1-mesa-dri

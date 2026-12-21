@@ -184,6 +184,7 @@ fn sidebar(c: &mut Canvas, app: &mut App, side: f32, h: f32) {
             16.,
             [
                 "apps", "package", "updates", "globe", "notebook", "photo", "code", "case",
+                "sliders",
             ][i],
             color,
         );
@@ -282,6 +283,102 @@ fn desktop_update(c: &mut Canvas, app: &mut App, x: f32, y: f32, w: f32) -> f32 
         false,
     );
     y + h + 26.
+}
+
+fn driver_list(c: &mut Canvas, app: &mut App, x: f32, w: f32, offset: f32) -> f32 {
+    let mut y = HEADER_HEIGHT + offset + 12. - app.scroll as f32;
+    let available = !app.busy && !app.scanning;
+    heading(c, x, y + 17., w - 98., "Graphics cards");
+    if available {
+        button(
+            c,
+            app,
+            Hit::ScanDrivers,
+            A::new(x + w - 86., y, 86., 32.),
+            "Rescan",
+            false,
+        );
+    }
+    y += 46.;
+    let cards = match &app.drivers {
+        Some(Ok(cards)) if !cards.is_empty() => cards,
+        other => {
+            let text = match other {
+                None => "Checking graphics hardware…",
+                Some(Ok(_)) => "No PCI graphics cards detected.",
+                Some(Err(_)) => "Could not read PCI devices. Try scanning again.",
+            };
+            c.text(A::new(x, y, w, 26.), text, 13., MUTED, false, false);
+            return y + 36.;
+        }
+    };
+    let mut actions = Vec::new();
+    for (i, card) in cards.iter().enumerate() {
+        let mut lines = vec![String::new()];
+        for word in card.status.split_whitespace() {
+            let line = lines.last_mut().unwrap();
+            if !line.is_empty() && c.label_width(&format!("{line} {word}"), 12.5) > w - 34. {
+                lines.push(word.to_owned());
+            } else {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(word);
+            }
+        }
+        let height = 88. + lines.len() as f32 * 20. + if card.install.is_some() { 48. } else { 0. };
+        let area = A::new(x, y, w, height);
+        c.fill(area, 14., SIDE);
+        c.outline_alpha(area, 14., TEXT, 22);
+        c.fill_alpha(A::new(x + 15., y + 15., 40., 40.), 11., TEAL, 24);
+        c.icon(x + 35., y + 35., 21., "activity", TEAL);
+        c.text(
+            A::new(x + 66., y + 12., w - 80., 22.),
+            &card.name,
+            14.,
+            TEXT,
+            true,
+            false,
+        );
+        c.text(
+            A::new(x + 66., y + 35., w - 80., 20.),
+            &card.detail,
+            12.,
+            MUTED,
+            false,
+            false,
+        );
+        c.fill_alpha(A::new(x + 16., y + 66., w - 32., 1.), 0., TEXT, 18);
+        for (n, line) in lines.iter().enumerate() {
+            c.text(
+                A::new(x + 16., y + 76. + n as f32 * 20., w - 32., 20.),
+                line,
+                12.5,
+                TEXT,
+                false,
+                false,
+            );
+        }
+        if available {
+            if let Some(driver) = card.install {
+                let label = match driver {
+                    crate::drivers::Driver::Detector => "Set up detection",
+                    _ => "Install driver",
+                };
+                let width = (c.label_width(label, 12.5) + 32.).ceil();
+                actions.push((
+                    i,
+                    A::new(x + w - width - 14., y + height - 48., width, 34.),
+                    label,
+                ));
+            }
+        }
+        y += height + 12.;
+    }
+    for (i, area, label) in actions {
+        button(c, app, Hit::InstallDriver(i), area, label, true);
+    }
+    y
 }
 
 fn list(c: &mut Canvas, app: &mut App, x: f32, w: f32, offset: f32) -> f32 {
@@ -657,6 +754,8 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
         };
         let end = if let Some(i) = app.detail {
             details(&mut c, app, i, x, width, offset)
+        } else if app.page == super::DRIVERS {
+            driver_list(&mut c, app, x, width, offset)
         } else {
             list(&mut c, app, x, width, offset)
         };
