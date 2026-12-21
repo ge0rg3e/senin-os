@@ -16,6 +16,20 @@ pub(crate) struct Pty {
     input: SyncSender<Vec<u8>>,
 }
 
+// Native clients receive the compatibility display separately. Programs
+// inside the PTY use DISPLAY for X11 services such as image paste.
+fn configure_display(command: &mut CommandBuilder) {
+    if command.get_env("DISPLAY").is_none() {
+        if let Some(display) = command
+            .get_env("SENIN_X11_DISPLAY")
+            .filter(|d| !d.is_empty())
+        {
+            let display = display.to_owned();
+            command.env("DISPLAY", display);
+        }
+    }
+}
+
 impl Pty {
     pub fn spawn(id: u64, size: PtySize, events: SyncSender<Message>) -> Result<Self, Error> {
         let pair = portable_pty::native_pty_system().openpty(size)?;
@@ -36,6 +50,7 @@ impl Pty {
             command.arg("-i");
             (command, first)
         };
+        configure_display(&mut command);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         if let Some(home) = directory
@@ -122,5 +137,27 @@ impl Drop for Pty {
         if !matches!(self.child.try_wait(), Ok(Some(_))) && self.child.kill().is_ok() {
             let _ = self.child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn pty_uses_the_session_display_only_when_needed() {
+        let mut command = CommandBuilder::new("sh");
+        command.env_clear();
+        configure_display(&mut command);
+        assert!(command.get_env("DISPLAY").is_none());
+
+        command.env("SENIN_X11_DISPLAY", ":17");
+        configure_display(&mut command);
+        assert_eq!(command.get_env("DISPLAY"), Some(OsStr::new(":17")));
+
+        command.env("DISPLAY", ":42");
+        configure_display(&mut command);
+        assert_eq!(command.get_env("DISPLAY"), Some(OsStr::new(":42")));
     }
 }
