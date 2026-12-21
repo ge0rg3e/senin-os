@@ -15,6 +15,24 @@ The [engineering status](STATUS.md) records exact test outcomes and earlier desk
 
 In X11 compatibility sessions, Senin uses XComposite to retain the desktop pixels under external windows. When an X11 window moves, the server can restore the revealed pixels before the next Senin frame. This applies to both the CPU and EGL desktop renderers when the X server offers XComposite.
 
+## Color emoji
+
+The live ISO, installed system and VM include Debian’s `fonts-noto-color-emoji`
+package. Fontconfig provides the `emoji` family for applications that use the
+system font stack. Applications that bundle their own fonts can choose a
+different appearance. Check the system selection with
+`fc-match -f '%{family} %{color}\n' emoji`.
+
+Senin apps, the desktop shell, window titles and Terminal use the same
+color glyphs. Senin shapes joined sequences, flags and skin tones as a
+unit. Terminal preserves the cell positions supplied by the terminal
+parser. A sequence split across lines can display as separate symbols.
+Ordinary text, monochrome symbols and Braille retain their existing styles.
+
+On an older installation, the desktop updater replaces binaries only.
+Install `fonts-noto-color-emoji` through APT and start a fresh session
+with the updated desktop. The desktop can still start without the font.
+
 ## Graphics drivers
 
 The Senin compositor uses the X11 EGL/OpenGL ES implementation installed for the active display. On AMD and Intel systems this generally comes from Mesa. NVIDIA systems can use a Mesa-supported driver or NVIDIA's EGL implementation. The supported hardware depends on the driver version and firmware installed on the Linux host. See the [Mesa driver list](https://docs.mesa3d.org/systems.html), [Debian graphics guide](https://wiki.debian.org/GraphicsCard), and [NVIDIA EGL components](https://download.nvidia.com/XFree86/Linux-x86_64/570.169/README/installedcomponents.html).

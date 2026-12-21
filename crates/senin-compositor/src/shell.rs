@@ -2416,24 +2416,25 @@ impl Shell {
                 size *= (padded - 1.) / width;
             }
         }
-        let advance = |ch| self.font.metrics(ch, size).advance_width;
-        let label_width: f32 = label.chars().map(advance).sum();
-        let clipped;
-        let (label, text_width) = if label_width > available {
-            let ellipsis = advance('…');
-            let mut used = 0.0;
-            clipped = label
-                .chars()
-                .take_while(|ch| {
-                    used += advance(*ch);
-                    used + ellipsis <= available
-                })
-                .chain(std::iter::once('…'))
-                .collect::<String>();
-            let width = clipped.chars().map(advance).sum::<f32>();
-            (clipped.as_str(), width)
+        use senin_ui::emoji::{symbols, Symbol};
+        let advance = |s: Symbol| s.advance(&self.font, size, 1.0);
+        let label_width: f32 = symbols(label).map(advance).sum();
+        let ellipsis = Symbol::Text('…');
+        let mut count = usize::MAX;
+        let text_width = if label_width > available {
+            let mut used = advance(ellipsis);
+            count = 0;
+            for symbol in symbols(label) {
+                let next = used + advance(symbol);
+                if next > available {
+                    break;
+                }
+                used = next;
+                count += 1;
+            }
+            used
         } else {
-            (label, label_width)
+            label_width
         };
         let offset = if centered {
             (bounds.size.w as f32 - text_width) / 2.0
@@ -2442,29 +2443,28 @@ impl Shell {
         };
         let mut pen = bounds.loc.x as f32 + offset;
         let baseline = bounds.loc.y + bounds.size.h / 2 + (size * 0.35).round() as i32;
-        for ch in label.chars() {
-            let (glyph, mask) = self.font.rasterize(ch, size);
-            let origin = (
-                pen.round() as i32 + glyph.xmin,
-                baseline - glyph.ymin - glyph.height as i32,
-            );
-            for (index, coverage) in mask.into_iter().enumerate() {
-                let x = origin.0 + (index % glyph.width) as i32;
-                let y = origin.1 + (index / glyph.width) as i32;
+        let [b, g, r, opacity] = color;
+        for symbol in symbols(label)
+            .take(count)
+            .chain((label_width > available).then_some(ellipsis))
+        {
+            symbol.paint(&self.font, size, [r, g, b], |dx, dy, [r, g, b, a]| {
+                let x = pen.round() as i32 + dx;
+                let y = baseline + dy;
                 if !bounds.contains((x, y)) {
-                    continue;
+                    return;
                 }
                 let index = ((y * stride + x) * 4) as usize;
-                let coverage = u16::from(coverage);
+                let coverage = u16::from(a);
                 for (channel, foreground) in pixels[index..index + 4]
                     .iter_mut()
-                    .zip(color.map(u16::from))
+                    .zip([b, g, r, opacity].map(u16::from))
                 {
                     *channel = ((u16::from(*channel) * (255 - coverage) + foreground * coverage)
                         / 255) as u8;
                 }
-            }
-            pen += glyph.advance_width;
+            });
+            pen += advance(symbol);
         }
     }
 }

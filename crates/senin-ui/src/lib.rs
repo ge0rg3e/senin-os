@@ -4,6 +4,7 @@ use tiny_skia::{
     FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, PixmapPaint, Stroke, Transform,
 };
 mod context_menu;
+pub mod emoji;
 mod mark;
 mod picker;
 pub use picker::{FilePicker, Pick, Selection};
@@ -57,11 +58,27 @@ impl Area {
 pub struct Fonts {
     regular: Font,
     bold: Font,
+    monospace: bool,
 }
 
 impl Fonts {
     pub fn advance(&self, ch: char, size: f32) -> f32 {
         self.regular.metrics(ch, size).advance_width
+    }
+
+    fn symbol_width(&self, symbol: emoji::Symbol, size: f32, bold: bool) -> f32 {
+        // Editor hit testing and selections count Unicode scalars, even when
+        // several of them form a single emoji.
+        if self.monospace {
+            if let emoji::Symbol::Color(_, columns) = symbol {
+                return self.advance('M', size) * columns as f32;
+            }
+        }
+        if bold {
+            symbol.advance(&self.bold, size, 0.9)
+        } else {
+            symbol.advance(&self.regular, size, 1.)
+        }
     }
 
     pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
@@ -80,6 +97,7 @@ impl Fonts {
             )?)
         };
         Ok(Self {
+            monospace: family == "DejaVuSansMono",
             regular: load(&format!("{family}.ttf"))?,
             bold: load(&format!("{family}-Bold.ttf"))?,
         })
@@ -216,9 +234,9 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn label_width(&self, label: &str, size: f32) -> f32 {
-        label
-            .chars()
-            .map(|ch| self.fonts.advance(ch, size * self.text_scale * self.scale))
+        let size = size * self.text_scale * self.scale;
+        emoji::symbols(label)
+            .map(|s| self.fonts.symbol_width(s, size, false))
             .sum::<f32>()
             / self.scale
     }
@@ -243,8 +261,8 @@ impl<'a> Canvas<'a> {
         if area.w <= 0. || area.h <= 0. {
             return;
         }
-        let advance = |ch| font.metrics(ch, size).advance_width * if bold { 0.90 } else { 1. };
-        let text_width: f32 = text.chars().map(advance).sum();
+        let advance = |s| self.fonts.symbol_width(s, size, bold);
+        let text_width: f32 = emoji::symbols(text).map(advance).sum();
         let mut pen = area.x * self.scale;
         if centered {
             pen += (width - text_width.min(width)) * 0.5;
@@ -256,33 +274,38 @@ impl<'a> Canvas<'a> {
         let color = self.ink(color);
         let data = self.pixels.data_mut();
         let rgb = [(color >> 16) as u8, (color >> 8) as u8, color as u8];
-        let ellipsis = advance('…');
-        for original in text.chars() {
-            let clipped = text_width > width && pen + advance(original) + ellipsis > limit;
-            let ch = if clipped { '…' } else { original };
-            let (glyph, mask) = font.rasterize(ch, size);
-            let left = pen.round() as i32 + glyph.xmin;
-            let top = baseline - glyph.ymin - glyph.height as i32;
-            for (index, coverage) in mask
-                .into_iter()
-                .enumerate()
-                .filter(|(_, alpha)| *alpha != 0)
-            {
-                let x = left + (index % glyph.width) as i32;
-                let y = top + (index / glyph.width) as i32;
+        let ellipsis = emoji::Symbol::Text('…');
+        for original in emoji::symbols(text) {
+            let clipped = text_width > width && pen + advance(original) + advance(ellipsis) > limit;
+            let symbol = if clipped { ellipsis } else { original };
+            let step = advance(symbol);
+            let (left, base, glyph_size) =
+                if self.fonts.monospace && matches!(symbol, emoji::Symbol::Color(..)) {
+                    let side = size.min(step);
+                    (
+                        pen + (step - side) * 0.5,
+                        baseline - ((size - side) * 0.35).round() as i32,
+                        side,
+                    )
+                } else {
+                    (pen, baseline, size)
+                };
+            symbol.paint(font, glyph_size, rgb, |dx, dy, [r, g, b, a]| {
+                let x = left.round() as i32 + dx;
+                let y = base + dy;
                 if x < 0 || x >= stride as i32 || y < 0 || y >= height {
-                    continue;
+                    return;
                 }
                 let index = (y as usize * stride + x as usize) * 4;
-                let coverage = u16::from(coverage);
+                let coverage = u16::from(a);
                 let behind = 255 - coverage;
-                for (channel, foreground) in data[index..index + 3].iter_mut().zip(rgb) {
+                for (channel, foreground) in data[index..index + 3].iter_mut().zip([r, g, b]) {
                     *channel = ((u16::from(*channel) * behind + u16::from(foreground) * coverage)
                         / 255) as u8;
                 }
                 data[index + 3] = (coverage + u16::from(data[index + 3]) * behind / 255) as u8;
-            }
-            pen += advance(ch);
+            });
+            pen += step;
             if clipped {
                 break;
             }

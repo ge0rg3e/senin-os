@@ -328,14 +328,23 @@ impl Canvas {
             return;
         }
         let clip = Rectangle::new((left, top).into(), (right - left, bottom - top).into());
-        label_pixels(font, bounds, clip, text, size, |x, y, a| {
-            let pixel = &mut self.pixels[(y * self.size.w + x) as usize];
-            let a = u32::from(a);
-            let mix = |shift: u32| {
-                (((color >> shift) & 255) * a + ((*pixel >> shift) & 255) * (255 - a)) / 255
-            };
-            *pixel = (mix(16) << 16) | (mix(8) << 8) | mix(0);
-        });
+        label_pixels(
+            font,
+            bounds,
+            clip,
+            text,
+            size,
+            color,
+            |x, y, [r, g, b, a]| {
+                let color = rgb(r, g, b);
+                let pixel = &mut self.pixels[(y * self.size.w + x) as usize];
+                let a = u32::from(a);
+                let mix = |shift: u32| {
+                    (((color >> shift) & 255) * a + ((*pixel >> shift) & 255) * (255 - a)) / 255
+                };
+                *pixel = (mix(16) << 16) | (mix(8) << 8) | mix(0);
+            },
+        );
     }
 
     fn clip(&self, bounds: Rectangle) -> (i32, i32, i32, i32) {
@@ -360,28 +369,62 @@ pub(crate) fn label_pixels(
     clip: Rectangle,
     text: &str,
     size: f32,
-    mut paint: impl FnMut(i32, i32, u8),
+    color: u32,
+    mut paint: impl FnMut(i32, i32, [u8; 4]),
 ) {
     let baseline = bounds.loc.y + (bounds.size.h as f32 * 0.5 + size * 0.33) as i32;
     let mut pen = bounds.loc.x as f32;
-    for ch in text.chars() {
-        let (glyph, coverage) = font.rasterize(ch, size);
-        if pen + glyph.advance_width > (bounds.loc.x + bounds.size.w) as f32 {
+    let [_, r, g, b] = color.to_be_bytes();
+    for symbol in senin_ui::emoji::symbols(text) {
+        let advance = symbol.advance(font, size, 1.0);
+        if pen + advance > (bounds.loc.x + bounds.size.w) as f32 {
             break;
         }
-        let x0 = pen.round() as i32 + glyph.xmin;
-        let y0 = baseline - glyph.ymin - glyph.height as i32;
-        for (i, a) in coverage.into_iter().enumerate() {
-            let x = x0 + (i % glyph.width) as i32;
-            let y = y0 + (i / glyph.width) as i32;
+        symbol.paint(font, size, [r, g, b], |dx, dy, pixel| {
+            let x = pen.round() as i32 + dx;
+            let y = baseline + dy;
             if clip.contains((x, y)) {
-                paint(x, y, a);
+                paint(x, y, pixel);
             }
-        }
-        pen += glyph.advance_width;
+        });
+        pen += advance;
     }
 }
 
 pub(crate) fn rgb(r: u8, g: u8, b: u8) -> u32 {
     u32::from_be_bytes([0, r, g, b])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_title_preserves_color_and_clip() {
+        if senin_ui::emoji::lookup("❤️").is_none() {
+            assert!(std::env::var_os("SENIN_TEST_EMOJI").is_none());
+            return;
+        }
+        let font = Font::from_bytes(
+            std::fs::read(crate::shell::FONT).unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        let bounds = Rectangle::new((0, 0).into(), (40, 28).into());
+        let clip = Rectangle::new((4, 4).into(), (12, 18).into());
+        let mut red = false;
+        label_pixels(
+            &font,
+            bounds,
+            clip,
+            "❤️",
+            20.,
+            0xffffff,
+            |x, y, [r, _, b, a]| {
+                assert!(clip.contains((x, y)));
+                red |= r > 150 && b < 90 && a > 150;
+            },
+        );
+        assert!(red);
+    }
 }

@@ -68,6 +68,35 @@ impl Grid {
     }
 }
 
+// vt100 can split flags, skin tones and joined sequences over multiple
+// cells. Shape them together without changing the PTY's cursor positions.
+fn cell_emoji(screen: &vt100::Screen, row: u16, col: u16) -> Option<(senin_ui::emoji::Emoji, u16)> {
+    let first = screen.cell(row, col)?;
+    let text = first.contents();
+    if text.is_ascii() {
+        return None;
+    }
+    let mut cluster = std::borrow::Cow::Borrowed(text);
+    let mut span = if first.is_wide() { 2 } else { 1 };
+    while let Some(next) = screen.cell(row, col + span) {
+        let Some(ch) = next.contents().chars().next() else {
+            break;
+        };
+        let regional = |c: char| matches!(c, '\u{1f1e6}'..='\u{1f1ff}');
+        let flag_pair = regional(ch) && cluster.len() == 4 && cluster.starts_with(regional);
+        if cluster.len() >= 128
+            || !(cluster.ends_with('\u{200d}')
+                || flag_pair
+                || matches!(ch, '\u{1f3fb}'..='\u{1f3ff}'))
+        {
+            break;
+        }
+        cluster.to_mut().push_str(next.contents());
+        span += if next.is_wide() { 2 } else { 1 };
+    }
+    senin_ui::emoji::lookup(&cluster).map(|emoji| (emoji, span))
+}
+
 pub(crate) struct Renderer {
     ui: Fonts,
     fonts: [Font; 4],
@@ -118,7 +147,11 @@ impl Renderer {
         let cursor =
             (!screen.hide_cursor() && screen.scrollback() == 0).then(|| screen.cursor_position());
         for row in 0..rows.get() {
+            let mut covered_until = 0;
             for col in 0..cols.get() {
+                if col < covered_until {
+                    continue;
+                }
                 let Some(cell) = screen.cell(row, col) else {
                     continue;
                 };
@@ -127,7 +160,10 @@ impl Renderer {
                 }
                 let x = INSET + usize::from(col) * CELL_WIDTH;
                 let y = HEADER + TOP + usize::from(row) * CELL_HEIGHT;
-                let width = CELL_WIDTH * if cell.is_wide() { 2 } else { 1 };
+                let emoji = cell_emoji(screen, row, col);
+                let span = emoji.map_or(if cell.is_wide() { 2 } else { 1 }, |(_, span)| span);
+                covered_until = col + span;
+                let width = CELL_WIDTH * usize::from(span);
                 let mut fg = color(cell.fgcolor(), foreground);
                 let mut bg = color(cell.bgcolor(), background);
                 if cell.inverse() {
@@ -156,17 +192,39 @@ impl Renderer {
                 if bg != background {
                     self.frame.rect(x, y, width, CELL_HEIGHT, bg);
                 }
-                let face = usize::from(cell.bold()) + 2 * usize::from(cell.italic());
-                for ch in cell.contents().chars() {
-                    let key = (ch, face);
-                    if self.glyphs.len() >= 2048 && !self.glyphs.contains_key(&key) {
-                        self.glyphs.clear();
-                    }
-                    let glyph = self.glyphs.entry(key).or_insert_with(|| match ch {
-                        '\u{2800}'..='\u{28ff}' => braille_glyph(ch as u8),
-                        _ => self.fonts[face].rasterize(ch, FONT_SIZE),
+                if let Some((emoji, _)) = emoji {
+                    let side = width.min(CELL_HEIGHT - 2);
+                    let left = x + (width - side) / 2;
+                    let top = y + (CELL_HEIGHT - side) / 2;
+                    emoji.paint(side, |dx, dy, [r, g, b, a]| {
+                        let frame = &mut self.frame;
+                        if left + dx < frame.w && top + dy < frame.h {
+                            let alpha = if cell.dim() {
+                                a.saturating_sub(a / 3)
+                            } else {
+                                a
+                            };
+                            frame.pixels[(top + dy) * frame.w + left + dx] =
+                                rgba(blend(bg, [r, g, b], alpha));
+                        }
                     });
-                    self.frame.glyph((x, y), width, glyph, fg);
+                } else {
+                    let face = usize::from(cell.bold()) + 2 * usize::from(cell.italic());
+                    for ch in cell
+                        .contents()
+                        .chars()
+                        .filter(|ch| !matches!(ch, '\u{fe0f}' | '\u{fe0e}' | '\u{200d}'))
+                    {
+                        let key = (ch, face);
+                        if self.glyphs.len() >= 2048 && !self.glyphs.contains_key(&key) {
+                            self.glyphs.clear();
+                        }
+                        let glyph = self.glyphs.entry(key).or_insert_with(|| match ch {
+                            '\u{2800}'..='\u{28ff}' => braille_glyph(ch as u8),
+                            _ => self.fonts[face].rasterize(ch, FONT_SIZE),
+                        });
+                        self.frame.glyph((x, y), width, glyph, fg);
+                    }
                 }
                 if cell.underline() {
                     self.frame.rect(x, y + CELL_HEIGHT - 3, width, 1, fg);
@@ -386,6 +444,22 @@ fn blend(background: Rgb, foreground: Rgb, alpha: u8) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emoji_clusters_keep_the_following_cell_aligned() {
+        if senin_ui::emoji::lookup("😀").is_none() {
+            assert!(std::env::var_os("SENIN_TEST_EMOJI").is_none());
+            return;
+        }
+        for cluster in ["🇷🇴", "👍🏽", "👩‍💻", "❤️", "😀", "🏳️‍🌈"] {
+            let mut parser = vt100::Parser::new(1.try_into().unwrap(), 40.try_into().unwrap(), 0);
+            parser.process(format!("{cluster}X").as_bytes());
+            let screen = parser.screen();
+            let (glyph, span) = cell_emoji(screen, 0, 0).unwrap_or_else(|| panic!("{cluster}"));
+            assert_eq!(Some(glyph), senin_ui::emoji::lookup(cluster));
+            assert_eq!(screen.cell(0, span).unwrap().contents(), "X");
+        }
+    }
 
     #[test]
     fn braille_matches_all_unicode_patterns_in_one_cell() {

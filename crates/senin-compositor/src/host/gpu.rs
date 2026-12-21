@@ -410,17 +410,24 @@ impl Scene for Renderer {
             return;
         };
         let mut mask = vec![0; (clip.size.w * clip.size.h * 4) as usize];
-        let [_, r, g, b] = color.to_be_bytes();
-        label_pixels(font, bounds, clip, text, size, |x, y, a| {
-            let start = (((y - clip.loc.y) * clip.size.w + x - clip.loc.x) * 4) as usize;
-            let premultiply = |value| (u16::from(value) * u16::from(a) / 255) as u8;
-            mask[start..start + 4].copy_from_slice(&[
-                premultiply(b),
-                premultiply(g),
-                premultiply(r),
-                a,
-            ]);
-        });
+        label_pixels(
+            font,
+            bounds,
+            clip,
+            text,
+            size,
+            color,
+            |x, y, [r, g, b, a]| {
+                let start = (((y - clip.loc.y) * clip.size.w + x - clip.loc.x) * 4) as usize;
+                let premultiply = |value| (u16::from(value) * u16::from(a) / 255) as u8;
+                mask[start..start + 4].copy_from_slice(&[
+                    premultiply(b),
+                    premultiply(g),
+                    premultiply(r),
+                    a,
+                ]);
+            },
+        );
         if let Some(texture) = self.texture(
             Key::Label,
             clip.size,

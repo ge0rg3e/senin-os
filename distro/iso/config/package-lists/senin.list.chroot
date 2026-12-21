@@ -9,7 +9,9 @@ dbus-user-session
 espeak-ng
 ffmpeg
 firefox-esr
+fontconfig
 fonts-dejavu-core
+fonts-noto-color-emoji
 greetd
 xsecurelock
 xss-lock

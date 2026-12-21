@@ -801,9 +801,8 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle {
 }
 
 fn text_width(font: &Font, label: &str, size: f32) -> i32 {
-    label
-        .chars()
-        .map(|ch| font.metrics(ch, size).advance_width)
+    senin_ui::emoji::symbols(label)
+        .map(|s| s.advance(font, size, 1.0))
         .sum::<f32>()
         .ceil() as i32
 }
