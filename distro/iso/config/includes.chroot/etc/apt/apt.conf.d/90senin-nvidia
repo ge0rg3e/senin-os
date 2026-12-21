@@ -1,0 +1,3 @@
+// A skipped DKMS build can leave APT successful but the next boot unusable.
+// Report it without blocking subsequent APT repair or removal transactions.
+DPkg::Post-Invoke { "if [ -x /usr/local/sbin/senin-check-nvidia ]; then /usr/local/sbin/senin-check-nvidia --apt || true; fi"; };

@@ -61,6 +61,37 @@ sudo reboot
 If the option is already absent, use the logs above to investigate other
 causes. The fix in the source tree only reaches new media after rebuilding.
 
+## NVIDIA on an installed system
+
+The ISO includes `linux-headers-amd64` and `build-essential`. The latter
+provides GCC and Make. Keep the headers metapackage installed across
+kernel updates. The proprietary driver is optional.
+
+For a GeForce GTX 1050 Ti (Pascal) on Debian 13, enable `contrib` and
+`non-free` alongside `main` and `non-free-firmware` in the Debian sources.
+Use Debian's proprietary module. NVIDIA's open modules require Turing or
+newer. Install headers before the driver, especially on older images.
+
+```bash
+sudo apt-get update &&
+sudo apt-get install build-essential linux-headers-amd64 "linux-headers-$(uname -r)" &&
+sudo apt-get install nvidia-driver nvidia-kernel-dkms nvidia-smi
+```
+
+On new images, APT warns if Debian's `nvidia-kernel-dkms` package is
+installed but the build for the default kernel fails verification. Run
+`sudo senin-check-nvidia` to repeat the check before rebooting. It checks
+the kernel selected by `/vmlinuz`, the DKMS status and the installed module
+versions. A custom GRUB selection may use another kernel. Secure Boot
+also requires a trusted signing key.
+
+If the check fails, keep the current session open. Inspect `sudo dkms status`
+and the build logs under `/var/lib/dkms`, repair the missing headers or
+build errors and repeat the check. After a successful reboot, run
+`nvidia-smi` to verify the driver is active. If the ordinary text console
+also goes dark, use **Senin OS (GPU recovery console)** in GRUB and check
+the previous boot's logs.
+
 ## Ethernet troubleshooting
 
 The live installer can install from the ISO without a network connection. If

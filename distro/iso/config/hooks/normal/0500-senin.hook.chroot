@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-chmod 755 /etc/grub.d/11_senin
+chmod 755 /etc/grub.d/11_senin /usr/local/sbin/senin-check-nvidia
 
 bash /tmp/senin-configure-x11 /
 sh /tmp/senin-display/senin-install-display /
