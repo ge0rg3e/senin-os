@@ -1009,8 +1009,16 @@ impl Host {
                 }
                 ExternalCommand::Close(id) => compat::close(&self.connection, self.root, id),
                 ExternalCommand::DropFiles(point, paths) => {
-                    self.xdnd =
-                        xdnd::start(&self.connection, self.root, self.window, point, &paths)?;
+                    match xdnd::start(&self.connection, self.root, self.window, point, &paths) {
+                        Ok(source) => self.xdnd = source,
+                        Err(error) => {
+                            // A target can disappear while the pointer is over it. An XDND
+                            // failure must cancel this drag, not terminate the compositor and
+                            // close every native application in the session.
+                            tracing::debug!(%error, "could not start XDND file drop");
+                            self.xdnd = None;
+                        }
+                    }
                     Ok(())
                 }
             };
