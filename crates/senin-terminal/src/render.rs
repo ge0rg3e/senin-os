@@ -229,6 +229,10 @@ impl Renderer {
                         .chars()
                         .filter(|ch| !matches!(ch, '\u{fe0f}' | '\u{fe0e}' | '\u{200d}'))
                     {
+                        if let Some((top, height)) = block_rows(ch) {
+                            self.frame.rect(x, y + top, width, height, fg);
+                            continue;
+                        }
                         let key = (ch, face, width);
                         if self.glyphs.len() >= 2048 && !self.glyphs.contains_key(&key) {
                             self.glyphs.clear();
@@ -360,6 +364,20 @@ impl Renderer {
             light,
         );
         bytemuck::cast_slice(&self.frame.pixels)
+    }
+}
+
+// Block elements cover the cell including line spacing. Split the odd
+// middle row consistently so upper and lower halves are complementary.
+fn block_rows(ch: char) -> Option<(usize, usize)> {
+    match ch {
+        '▀' => Some((0, CELL_HEIGHT / 2)),
+        '▁'..='█' => {
+            let eighths = ch as usize - '▀' as usize;
+            let height = (CELL_HEIGHT * eighths + 4) / 8;
+            Some((CELL_HEIGHT - height, height))
+        }
+        _ => None,
     }
 }
 
@@ -539,6 +557,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn vertical_blocks_cover_the_cell_without_gaps() {
+        assert_eq!(block_rows('█'), Some((0, CELL_HEIGHT)));
+        let (_, top) = block_rows('▀').unwrap();
+        assert_eq!(block_rows('▄'), Some((top, CELL_HEIGHT - top)));
+        let mut previous = 0;
+        for ch in "▁▂▃▄▅▆▇█".chars() {
+            let (start, height) = block_rows(ch).unwrap();
+            assert!(height > previous);
+            assert_eq!(start + height, CELL_HEIGHT);
+            previous = height;
+        }
+        assert_eq!(block_rows('A'), None);
     }
 
     #[test]
