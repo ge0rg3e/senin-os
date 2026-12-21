@@ -78,6 +78,7 @@ struct Terminal {
     next: u64,
     tx: mpsc::SyncSender<Message>,
     search: Option<String>,
+    find: senin_ui::TextInput,
     focused: bool,
     chrome: WindowControls,
     selection: Option<((u16, u16), (u16, u16))>,
@@ -144,6 +145,7 @@ impl Terminal {
                 }
             }
             Tool::Search => {
+                self.find.reset();
                 self.search = if self.search.is_some() {
                     None
                 } else {
@@ -202,6 +204,9 @@ impl Terminal {
     fn update(&mut self, message: Message, stream: &mut UnixStream) -> Result<Update, Error> {
         let previous = self.pointer;
         if let Message::Display(Ok(event)) = &message {
+            if self.search.is_some() && self.find.pointer_inside(event) {
+                return Ok(Update::Repaint);
+            }
             if matches!(
                 event,
                 Event::Configure(_)
@@ -313,11 +318,9 @@ impl Terminal {
                     match key {
                         Key::Named(NamedKey::Escape) => self.search = None,
                         Key::Named(NamedKey::Enter) => self.find(),
-                        Key::Named(NamedKey::Backspace) => {
-                            q.pop();
+                        _ => {
+                            self.find.key(q, key, modifiers, stream);
                         }
-                        Key::Text(c) if q.len() < 128 => q.push(c),
-                        _ => {}
                     }
                     return Ok(Update::Repaint);
                 }
@@ -365,6 +368,10 @@ impl Terminal {
             Message::Display(Ok(Event::ClipboardText(text)))
                 if self.focused && !text.is_empty() =>
             {
+                if let Some(q) = &mut self.search {
+                    self.find.paste(q, &text);
+                    return Ok(Update::Repaint);
+                }
                 let screen = self.sessions[self.active].parser.screen_mut();
                 let bytes = keyboard::paste(&text, screen.bracketed_paste());
                 screen.set_scrollback(0);
@@ -508,6 +515,7 @@ fn main() -> Result<(), Error> {
         next: 1,
         sessions: vec![Session::open(0, config, events.clone())?],
         search: None,
+        find: senin_ui::TextInput::bytes(128),
         focused: false,
         chrome: WindowControls::default(),
         selection: None,

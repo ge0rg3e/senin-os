@@ -331,17 +331,13 @@ impl Editor {
                 let field = Area::new(panel.x + 16.0, panel.y + 52.0, panel.w - 32.0, 36.0);
                 canvas.fill(field, 9.0, TEAL);
                 canvas.fill(field.inset(1.0), 8.0, BG);
-                canvas.text(
-                    Area::new(field.x + 10.0, field.y, field.w - 20.0, field.h),
-                    if value.is_empty() {
-                        "Find in document"
-                    } else {
-                        value
-                    },
-                    14.0,
-                    if value.is_empty() { MUTED } else { TEXT },
-                    false,
-                    false,
+                self.find.paint(
+                    canvas,
+                    Area::new(field.x + 10., field.y, field.w - 20., field.h),
+                    value,
+                    "Find in document",
+                    14.,
+                    true,
                 );
             }
             Dialog::Confirm(_) => {

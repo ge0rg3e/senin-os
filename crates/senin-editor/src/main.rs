@@ -72,6 +72,7 @@ struct Editor {
     saved: String,
     status: Option<(String, bool)>,
     dialog: Option<Dialog>,
+    find: senin_ui::TextInput,
     picker: Option<(FilePicker, FileAction)>,
     top: usize,
     left: usize,
@@ -102,6 +103,7 @@ impl Editor {
             saved: String::new(),
             status: None,
             dialog: None,
+            find: senin_ui::TextInput::bytes(4096),
             picker: None,
             top: 0,
             left: 0,
@@ -340,7 +342,10 @@ impl Editor {
                 self.activate(i);
                 self.request(Next::CloseTab);
             }
-            Action::Find => self.dialog = Some(Dialog::Find(String::new())),
+            Action::Find => {
+                self.find.reset();
+                self.dialog = Some(Dialog::Find(String::new()));
+            }
             Action::Open => self.pick(FileAction::Open),
             Action::Save => self.save(None),
             Action::SaveAndContinue => {
@@ -361,7 +366,7 @@ impl Editor {
         }
     }
 
-    fn key(&mut self, key: Key, mods: Modifiers) {
+    fn key(&mut self, key: Key, mods: Modifiers, stream: &mut UnixStream) {
         if let Some(dialog) = &mut self.dialog {
             match (key, dialog) {
                 (Key::Named(NamedKey::Escape), _) => self.action(Action::Cancel),
@@ -369,19 +374,10 @@ impl Editor {
                 (Key::Named(NamedKey::Enter), Dialog::Confirm(_)) => {
                     self.action(Action::SaveAndContinue)
                 }
-                (Key::Named(NamedKey::Backspace), Dialog::Find(value)) => {
-                    value.pop();
-                    self.status = None;
-                }
-                (Key::Text('a' | 'A'), Dialog::Find(value)) if mods.ctrl => {
-                    value.clear();
-                    self.status = None;
-                }
-                (Key::Text(ch), Dialog::Find(value))
-                    if !mods.ctrl && !mods.alt && !mods.logo && value.len() < 4096 =>
-                {
-                    value.push(ch);
-                    self.status = None;
+                (_, Dialog::Find(value)) => {
+                    if self.find.key(value, key, mods, stream) {
+                        self.status = None;
+                    }
                 }
                 _ => {}
             }
@@ -504,6 +500,9 @@ impl Editor {
     }
 
     fn event(&mut self, event: Event, stream: &mut UnixStream) -> io::Result<()> {
+        if matches!(self.dialog, Some(Dialog::Find(_))) && self.find.pointer_inside(&event) {
+            return Ok(());
+        }
         match event {
             Event::Settings(s) => {
                 self.settings = s;
@@ -564,24 +563,20 @@ impl Editor {
                             }
                             return Ok(());
                         }
-                        Key::Text('v' | 'V')
-                            if !matches!(self.dialog, Some(Dialog::Confirm(_))) =>
-                        {
+                        Key::Text('v' | 'V') if self.dialog.is_none() => {
                             return senin_display::paste_text(stream);
                         }
                         _ => {}
                     }
                 }
-                self.key(key, modifiers);
+                self.key(key, modifiers, stream);
             }
             Event::ClipboardText(text) if self.focused && !text.is_empty() => {
                 match &mut self.dialog {
                     Some(Dialog::Find(value)) => {
-                        let line = text.lines().next().unwrap_or_default();
-                        let available = 4096usize.saturating_sub(value.len());
-                        let length = line.floor_char_boundary(line.len().min(available));
-                        value.push_str(&line[..length]);
-                        self.status = None;
+                        if self.find.paste(value, &text) {
+                            self.status = None;
+                        }
                     }
                     Some(Dialog::Confirm(_)) => {}
                     None => {

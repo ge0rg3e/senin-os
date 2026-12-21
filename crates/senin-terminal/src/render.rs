@@ -330,7 +330,14 @@ impl Renderer {
             let a = Area::new(123., 8., (config.width as f32 - 333.).max(40.), 28.);
             header.fill(a, 9., senin_ui::HOVER);
             header.outline_alpha(a, 9., TEAL, 220);
-            header.text(a, &format!("  Find  {q}|"), 13., TEXT, false, false);
+            terminal.find.paint(
+                &mut header,
+                Area::new(a.x + 8., a.y, a.w - 16., a.h),
+                q,
+                "Find in terminal",
+                13.,
+                true,
+            );
         }
         if let Some(link) = hovered {
             let area = Area::new(
