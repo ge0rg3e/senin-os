@@ -59,6 +59,19 @@ impl Grid {
         )
     }
 
+    // Reject the header and padding instead of clamping them onto a link.
+    pub fn link_cell(&self, point: (i32, i32)) -> Option<crate::links::Cell> {
+        let (x, y) = point;
+        if !(INSET..INSET + self.cols.get() as usize * CELL_WIDTH).contains(&(x as usize))
+            || !(HEADER + TOP..HEADER + TOP + self.rows.get() as usize * CELL_HEIGHT)
+                .contains(&(y as usize))
+        {
+            return None;
+        }
+        let (col, row) = self.mouse_cell(point);
+        Some((row - 1, col - 1))
+    }
+
     pub fn text_position(&self, x: i32, y: i32) -> (u16, u16) {
         let column = ((x - INSET as i32 + CELL_WIDTH as i32 / 2) / CELL_WIDTH as i32)
             .clamp(0, i32::from(self.cols.get()));
@@ -128,6 +141,7 @@ impl Renderer {
         let focused = terminal.focused;
         let chrome = &terminal.chrome;
         let selection = terminal.selection();
+        let hovered = terminal.hovered_link();
         let screen = terminal.sessions[terminal.active].parser.screen();
         let light = terminal.settings.get(senin_display::Setting::LightTheme) != 0;
         let background = if light { [246, 246, 247] } else { BACKGROUND };
@@ -226,7 +240,11 @@ impl Renderer {
                         self.frame.glyph((x, y), width, glyph, fg);
                     }
                 }
-                if cell.underline() {
+                if cell.underline()
+                    || hovered
+                        .as_ref()
+                        .is_some_and(|link| link.cells.contains(&(row, col)))
+                {
                     self.frame.rect(x, y + CELL_HEIGHT - 3, width, 1, fg);
                 }
                 if at_cursor && !cursor_block {
@@ -308,6 +326,16 @@ impl Renderer {
             header.fill(a, 9., senin_ui::HOVER);
             header.outline_alpha(a, 9., TEAL, 220);
             header.text(a, &format!("  Find  {q}|"), 13., TEXT, false, false);
+        }
+        if let Some(link) = hovered {
+            let area = Area::new(
+                120.,
+                0.,
+                (config.width as f32 - 327.).max(0.),
+                HEADER_HEIGHT,
+            );
+            header.fill(area, 0., BG);
+            header.text(area, link.target.label(), 12., TEXT, false, false);
         }
         let n = self.frame.h.min(HEADER) * self.frame.w * 4;
         bytemuck::cast_slice_mut::<_, u8>(&mut self.frame.pixels)[..n]

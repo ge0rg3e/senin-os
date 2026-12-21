@@ -1,4 +1,5 @@
 mod keyboard;
+mod links;
 mod pty;
 mod render;
 
@@ -63,6 +64,12 @@ enum Tool {
     Search,
     Copy,
 }
+#[derive(PartialEq, Eq)]
+enum Click {
+    Open(links::Link),
+    Application(links::Cell),
+}
+
 struct Terminal {
     settings: senin_display::Settings,
     config: Configure,
@@ -75,10 +82,31 @@ struct Terminal {
     chrome: WindowControls,
     selection: Option<((u16, u16), (u16, u16))>,
     selecting: bool,
+    click: Option<Click>,
     pointer: (i32, i32),
 }
 
 impl Terminal {
+    fn click_at(&self, point: (i32, i32)) -> Option<Click> {
+        let cell = Grid::from_config(self.config).link_cell(point)?;
+        let parser = &self.sessions[self.active].parser;
+        let screen = parser.screen();
+        if let Some(link) = parser.callbacks().links.at(screen, cell) {
+            return Some(Click::Open(link));
+        }
+        reports_clicks(screen).then_some(Click::Application(cell))
+    }
+
+    fn hovered_link(&self) -> Option<links::Link> {
+        if self.selecting || self.search.is_some() {
+            return None;
+        }
+        match self.click_at(self.pointer) {
+            Some(Click::Open(link)) => Some(link),
+            _ => None,
+        }
+    }
+
     fn tools(&self) -> Vec<(Area, Tool)> {
         let w = self.config.width as f32;
         let mut items = vec![
@@ -97,6 +125,7 @@ impl Terminal {
         items
     }
     fn tool(&mut self, tool: Tool, stream: &mut UnixStream) -> Result<Update, Error> {
+        self.click = None;
         match tool {
             Tool::Tab(i) => self.active = i,
             Tool::New => {
@@ -171,7 +200,18 @@ impl Terminal {
     }
 
     fn update(&mut self, message: Message, stream: &mut UnixStream) -> Result<Update, Error> {
+        let previous = self.pointer;
         if let Message::Display(Ok(event)) = &message {
+            if matches!(
+                event,
+                Event::Configure(_)
+                    | Event::Focus(false)
+                    | Event::Scroll { .. }
+                    | Event::Key { .. }
+                    | Event::Button { pressed: true, .. }
+            ) {
+                self.click = None;
+            }
             if let Event::Motion { x, y } | Event::Button { x, y, .. } = event {
                 self.pointer = (*x, *y);
             }
@@ -224,11 +264,38 @@ impl Terminal {
                 if self.selecting {
                     let start = Grid::from_config(self.config).text_position(x, y);
                     self.selection = Some((start, start));
+                    self.click = self.click_at((x, y));
+                } else if let Some(action) = self.click.take() {
+                    // Defer both application mouse reports until release. A
+                    // drag belongs to terminal selection, even over a link.
+                    if self.click_at((x, y)).as_ref() == Some(&action) {
+                        match action {
+                            Click::Open(link) => link.target.open(),
+                            Click::Application((row, col)) => {
+                                let session = &self.sessions[self.active];
+                                session
+                                    .pty
+                                    .send(click_report(session.parser.screen(), row, col));
+                            }
+                        }
+                    }
                 }
             }
-            Message::Display(Ok(Event::Motion { x, y })) if self.selecting && x >= 0 && y >= 0 => {
-                if let Some((_, end)) = &mut self.selection {
-                    *end = Grid::from_config(self.config).text_position(x, y);
+            Message::Display(Ok(Event::Motion { x, y })) => {
+                let grid = Grid::from_config(self.config);
+                let changed = grid.link_cell(previous) != grid.link_cell((x, y));
+                if changed {
+                    self.click = None;
+                }
+                if self.selecting && x >= 0 && y >= 0 {
+                    if let Some((_, end)) = &mut self.selection {
+                        *end = grid.text_position(x, y);
+                    }
+                } else if !changed
+                    || (!matches!(self.click_at(previous), Some(Click::Open(_)))
+                        && self.hovered_link().is_none())
+                {
+                    return Ok(Update::Keep);
                 }
             }
             Message::Display(Ok(Event::Scroll { lines })) => {
@@ -310,7 +377,7 @@ impl Terminal {
                     return Ok(Update::Keep);
                 };
                 tab.parser.process(&bytes);
-                for reply in tab.parser.callbacks_mut().0.drain(..) {
+                for reply in tab.parser.callbacks_mut().replies.drain(..) {
                     tab.pty.send(reply);
                 }
                 if tab.id != self.sessions[self.active].id {
@@ -335,13 +402,24 @@ impl Terminal {
     }
 }
 
-// Full-screen applications such as Codex own their transcript. Report wheel
-// presses only when they explicitly enable SGR mouse tracking.
-fn scroll(screen: &mut vt100::Screen, lines: i32, (col, row): (u16, u16)) -> Option<Vec<u8>> {
-    if screen.alternate_screen()
+fn reports_clicks(screen: &vt100::Screen) -> bool {
+    screen.scrollback() == 0
         && screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None
         && screen.mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Sgr
-    {
+}
+
+fn click_report(screen: &vt100::Screen, row: u16, col: u16) -> Vec<u8> {
+    let (x, y) = (col + 1, row + 1);
+    let mut report = format!("\x1b[<0;{x};{y}M");
+    if screen.mouse_protocol_mode() != vt100::MouseProtocolMode::Press {
+        report.push_str(&format!("\x1b[<0;{x};{y}m"));
+    }
+    report.into_bytes()
+}
+
+// Full-screen applications such as Codex own their transcript.
+fn scroll(screen: &mut vt100::Screen, lines: i32, (col, row): (u16, u16)) -> Option<Vec<u8>> {
+    if screen.alternate_screen() && reports_clicks(screen) {
         let button = if lines > 0 { 64 } else { 65 };
         let report = format!("\x1b[<{button};{col};{row}M");
         return Some(
@@ -358,9 +436,20 @@ fn scroll(screen: &mut vt100::Screen, lines: i32, (col, row): (u16, u16)) -> Opt
 }
 
 #[derive(Default)]
-struct Replies(Vec<Vec<u8>>);
+struct Replies {
+    replies: Vec<Vec<u8>>,
+    links: links::Links,
+}
 
 impl vt100::Callbacks for Replies {
+    fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        self.links.osc(screen, params);
+    }
+
+    fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate: bool) {
+        self.links.discarded(alternate);
+    }
+
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -369,7 +458,7 @@ impl vt100::Callbacks for Replies {
         params: &[&[u16]],
         command: char,
     ) {
-        if first.is_some() || second.is_some() || params.len() > 1 || self.0.len() >= 32 {
+        if first.is_some() || second.is_some() || params.len() > 1 || self.replies.len() >= 32 {
             return;
         }
         let param = params
@@ -390,7 +479,7 @@ impl vt100::Callbacks for Replies {
             }
             _ => return,
         };
-        self.0.push(reply);
+        self.replies.push(reply);
     }
 }
 
@@ -423,6 +512,7 @@ fn main() -> Result<(), Error> {
         chrome: WindowControls::default(),
         selection: None,
         selecting: false,
+        click: None,
         pointer: (0, 0),
     };
     thread::spawn(move || loop {
@@ -479,6 +569,28 @@ fn disconnected(error: &io::Error) -> bool {
 mod tests {
     use super::*;
     use std::num::NonZeroU16;
+
+    #[test]
+    fn codex_click_reports_use_one_based_cells_and_ignore_padding() {
+        let grid = Grid {
+            rows: NonZeroU16::new(4).unwrap(),
+            cols: NonZeroU16::new(20).unwrap(),
+        };
+        let mut parser = vt100::Parser::new(grid.rows, grid.cols, HISTORY_LINES);
+        assert!(!reports_clicks(parser.screen()));
+        parser.process(b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+        assert!(reports_clicks(parser.screen()));
+        assert_eq!(grid.link_cell((0, 60)), None);
+        assert_eq!(grid.link_cell((19, 12)), None);
+        assert_eq!(grid.link_cell((192, 60)), None);
+        let (row, col) = grid.link_cell((38, 74)).unwrap();
+        assert_eq!(
+            click_report(parser.screen(), row, col),
+            b"\x1b[<0;3;2M\x1b[<0;3;2m"
+        );
+        parser.process(b"\x1b[?1006l");
+        assert!(!reports_clicks(parser.screen()));
+    }
 
     #[test]
     fn codex_wheel_reports_follow_mouse_mode_and_screen_changes() {

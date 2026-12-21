@@ -808,6 +808,48 @@ def test_desktop_inline(runtime):
     print("PASS: inline desktop naming, saved icon position and drag from desktop into Files")
 
 
+def test_terminal_links(runtime):
+    home = runtime / "terminal-link-home"
+    home.mkdir()
+    clicks = home / "clicks"
+    clip = home / "demo video.mp4"
+    run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=240x150:d=1",
+        "-c:v", "mpeg4", "-threads", "1", str(clip))
+    with server(runtime, home=home, desktop=True) as (process, address, window):
+        env = dict(os.environ, HOME=str(home), SENIN_DISPLAY=str(address),
+                   XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / ".config"))
+        # The first label belongs to a mouse-aware TUI. The second explicitly
+        # embeds a local file URI and should open Media without a PTY click.
+        output = ("\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[H"
+                  "\x1b[48;2;197;30;119mWatch the updated demo\x1b[0m\r\n"
+                  f"\x1b]8;;{clip.as_uri()}\x07Play video\x1b]8;;\x07").encode()
+        program = ("import os,tty\ntty.setraw(0)\n"
+                   f"os.write(1, {output!r})\n"
+                   "with open('clicks', 'wb', buffering=0) as f:\n"
+                   "    while data := os.read(0, 256): f.write(data)")
+        app = subprocess.Popen([SERVER.with_name("senin-terminal"), "--exec",
+                                sys.executable, "-c", program], env=env)
+        try:
+            until(lambda: bounds(window, 0xC51E77), "terminal link label")
+            time.sleep(0.25)
+            x, y, _, _ = bounds(window, 0xC51E77)
+            drag(window, x + 12, y + 10, 72, 0)
+            assert not clicks.read_bytes(), "text selection activated the label"
+            mouse(window, x + 12, y + 10, "click", "1")
+            expected = b"\x1b[<0;2;1M\x1b[<0;2;1m"
+            until(lambda: clicks.read_bytes() == expected, "application received one click")
+            mouse(window, x + 12, y + 33, "click", "1")
+            until(lambda: any(((p >> 16) & 255) > 245 and (p & 65535) < 1024
+                              for p in capture(window)[2][::100]), "video opened in Media")
+            assert clicks.read_bytes() == expected
+        finally:
+            app.terminate()
+            app.wait(timeout=8)
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS: clickable terminal labels, selection, local file URI and video playback")
+
+
 def test_terminal(runtime):
     home = runtime / "terminal-home"
     home.mkdir()
@@ -1092,6 +1134,7 @@ if __name__ == "__main__":
         test_quick_settings(runtime)
         test_start_power(runtime)
         test_x11_window_move(runtime)
+        test_terminal_links(runtime)
         test_terminal(runtime)
         test_editor(runtime)
         test_settings(runtime)
