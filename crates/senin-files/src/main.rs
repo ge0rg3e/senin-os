@@ -80,6 +80,7 @@ struct Request {
 
 enum Message {
     Volumes(volumes::Storage),
+    Mounted(u64, io::Result<PathBuf>),
     Directory(Request, disk::DirectoryWatch, io::Result<Vec<Entry>>),
     Preview(u64, PathBuf, String, io::Result<Option<String>>),
     Display(io::Result<Event>),
@@ -98,6 +99,7 @@ enum Action {
     Filter,
     CancelPicker,
     Open(PathBuf),
+    Mount(volumes::Device),
     Back,
     Forward,
     Up,
@@ -149,6 +151,7 @@ struct Files {
     settings: senin_display::Settings,
     home: PathBuf,
     storage: volumes::Storage,
+    mounting: Option<volumes::Device>,
     sidebar_scroll: usize,
     tabs: Vec<(Vec<PathBuf>, usize)>,
     active: usize,
@@ -256,6 +259,7 @@ impl Files {
             history: vec![home.clone()],
             home,
             storage: volumes::Storage::default(),
+            mounting: None,
             sidebar_scroll: 0,
             history_index: 0,
             entries: Vec::new(),
@@ -293,6 +297,7 @@ impl Files {
 
     fn poll_external_directory(&mut self) -> bool {
         if self.busy
+            || self.mounting.is_some()
             || self.drag.is_some()
             || self.input.is_some()
             || self.menu.is_some()
@@ -439,6 +444,18 @@ impl Files {
                 self.input = Some(Input::Search(String::new()));
             }
             Action::Open(path) => self.show(path),
+            Action::Mount(device) => {
+                if self.mounting.is_some() {
+                    return;
+                }
+                self.status = Some(format!("Mounting {}…", device.title));
+                self.mounting = Some(device.clone());
+                let updates = self.updates.clone();
+                let request = self.request_id;
+                thread::spawn(move || {
+                    let _ = updates.send(Message::Mounted(request, device.mount()));
+                });
+            }
             Action::Back if self.history_index > 0 => {
                 let index = self.history_index - 1;
                 self.request(self.history[index].clone(), Visit::History(index));
@@ -1498,6 +1515,22 @@ impl Files {
                 ),
             ));
         }
+        for d in self.storage.devices.iter().filter(|d| d.mounted.is_none()) {
+            let verb = if self.mounting.as_ref() == Some(d) {
+                "Mounting…"
+            } else {
+                "Mount"
+            };
+            let detail = format!("{verb} · {}", d.detail);
+            rows.push((
+                d.title.clone(),
+                "disk",
+                Some(Action::Mount(d.clone())),
+                false,
+                Some(detail),
+            ));
+        }
+
         // Storage rows have a second line. Scroll by whole rows and allow
         // the last one to be fully visible even in a short picker window.
         let row_height = |i| if i < storage_start { 30. } else { 45. };
@@ -1646,6 +1679,16 @@ impl Files {
             }
         }
         match message {
+            Message::Mounted(request, result) => {
+                self.mounting = None;
+                // Don't pull the user back if they navigated elsewhere during authentication.
+                if request == self.request_id {
+                    match result {
+                        Ok(path) => self.show(path),
+                        Err(error) => self.status = Some(error.to_string()),
+                    }
+                }
+            }
             Message::Volumes(storage) => {
                 let removed = volumes::active(&self.storage.mounted, self.directory())
                     .is_some_and(|path| !storage.mounted.contains(path));

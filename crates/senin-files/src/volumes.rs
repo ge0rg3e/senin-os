@@ -1,6 +1,7 @@
 mod devices;
 pub use devices::Device;
 use rustix::event::{poll, PollFd, PollFlags};
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -23,8 +24,19 @@ pub struct Storage {
 pub fn watch(updates: Sender<Message>) -> io::Result<()> {
     // Open before the first snapshot so a concurrent mount cannot be missed.
     let changes = File::open(MOUNTS)?;
+    let hotplug = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).ok();
     let mut previous = Storage::default();
     loop {
+        // udev updates its UUID links even for drives that aren't auto-mounted.
+        if let Some(fd) = &hotplug {
+            let flags = WatchFlags::CREATE
+                | WatchFlags::DELETE
+                | WatchFlags::MOVED_TO
+                | WatchFlags::MOVED_FROM;
+            if inotify::add_watch(fd, devices::UUIDS, flags).is_err() {
+                let _ = inotify::add_watch(fd, "/dev/disk", flags);
+            }
+        }
         let current = Storage {
             mounted: parse(&fs::read(MOUNTS)?),
             devices: devices::list().unwrap_or_default(),
@@ -35,11 +47,17 @@ pub fn watch(updates: Sender<Message>) -> io::Result<()> {
             }
             previous = current;
         }
-        let mut fds = [PollFd::new(&changes, PollFlags::PRI)];
+        let mut fds = vec![PollFd::new(&changes, PollFlags::PRI)];
+        if let Some(fd) = &hotplug {
+            fds.push(PollFd::new(fd, PollFlags::IN));
+        }
         while let Err(error) = poll(&mut fds, None) {
             if error != rustix::io::Errno::INTR {
                 return Err(error.into());
             }
+        }
+        if let Some(fd) = &hotplug {
+            while rustix::io::read(fd, &mut [0u8; 4096]).is_ok() {}
         }
     }
 }

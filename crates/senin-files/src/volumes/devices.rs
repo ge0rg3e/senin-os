@@ -1,4 +1,14 @@
-use std::{ffi::OsString, io, os::unix::ffi::OsStringExt, path::PathBuf, process::Command};
+use std::{
+    env,
+    ffi::OsString,
+    fs, io,
+    os::unix::ffi::OsStringExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const UDISKS: &str = "/usr/bin/udisksctl";
+pub(super) const UUIDS: &str = "/dev/disk/by-uuid";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -100,10 +110,46 @@ fn device(line: &str) -> Option<Device> {
     })
 }
 
+impl Device {
+    pub fn mount(&self) -> io::Result<PathBuf> {
+        // A newly attached disk can reuse the same /dev/sdX name.
+        let id = Path::new(UUIDS).join(&self.uuid);
+        if fs::canonicalize(&id)? != fs::canonicalize(&self.node)? {
+            return Err(io::Error::other("The drive has changed"));
+        }
+        let output = Command::new(UDISKS)
+            .args(["mount", "--no-user-interaction", "-b"])
+            .arg(&id)
+            .output()?;
+        let error = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() && error.contains("NotAuthorizedCanObtain") {
+            // Let UDisks and its text authentication agent own the password prompt.
+            Command::new(env::current_exe()?.with_file_name("senin-terminal"))
+                .args(["--exec", UDISKS, "mount", "-b"])
+                .arg(&id)
+                .status()?;
+        }
+        // Read the actual mount point, independent of the locale or a concurrent mount.
+        list()?
+            .into_iter()
+            .find(|d| d.uuid == self.uuid && d.node == self.node)
+            .and_then(|d| d.mounted)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| {
+                io::Error::other(if error.contains("NotAuthorized") {
+                    "Mount permission was not granted"
+                } else if error.contains("DeviceBusy") {
+                    "The drive is busy"
+                } else {
+                    "Could not mount the drive"
+                })
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     #[test]
     fn read_labels_and_paths_without_changing_escaped_bytes() {
         let d = device(
