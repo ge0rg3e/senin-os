@@ -44,7 +44,13 @@ fn confirmation_needs_deliberate_choice() {
     };
     wizard.reset();
     assert_eq!(wizard.step, 9);
-    assert!(wizard.key(Key::Named(NamedKey::Enter), false).is_none());
+    assert!(wizard
+        .key(
+            Key::Named(NamedKey::Enter),
+            Default::default(),
+            &mut Vec::new()
+        )
+        .is_none());
     assert!(!wizard.act(Button::Close, &mpsc::channel().0));
 }
 

@@ -101,6 +101,7 @@ struct Wizard {
     reveal: bool,
     details: bool,
     search: String,
+    field: senin_ui::TextInput,
     hits: Vec<(Button, A)>,
     hover: Option<Button>,
     pressed: Option<Button>,
@@ -137,6 +138,11 @@ impl Wizard {
         self.scroll = 0;
         self.max_scroll = 0;
         self.reveal = false;
+        self.field = if self.question().is_some_and(|q| q.kind == "password") {
+            senin_ui::TextInput::password(512)
+        } else {
+            senin_ui::TextInput::bytes(512)
+        };
         self.details = false;
         self.search.clear();
         self.pressed = None;
@@ -526,21 +532,13 @@ impl Wizard {
             let a = A::new(x, footer - 53., width - if pw { 78. } else { 0. }, 36.);
             c.fill(a, 9., WELL);
             c.outline_alpha(a, 9., TEAL, 140);
-            let mut display = if pw && !self.reveal {
-                "•".repeat(q.value.chars().count())
-            } else {
-                q.value.clone()
-            };
-            while c.label_width(&display, 14.) > a.w - 30. && !display.is_empty() {
-                display.remove(0);
-            }
-            c.text(
+            self.field.paint(
+                c,
                 A::new(x + 12., a.y, a.w - 18., 36.),
-                &format!("{display}│"),
+                &q.value,
+                "",
                 14.,
-                TEXT,
-                false,
-                false,
+                true,
             );
             if pw {
                 self.button(
@@ -594,7 +592,12 @@ impl Wizard {
             );
         }
     }
-    fn key(&mut self, key: Key, ctrl: bool) -> Option<Button> {
+    fn key(
+        &mut self,
+        key: Key,
+        mods: senin_display::Modifiers,
+        stream: &mut impl io::Write,
+    ) -> Option<Button> {
         use NamedKey::*;
         if key == Key::Named(Escape) {
             return Some(if self.running && self.done.is_none() {
@@ -615,14 +618,18 @@ impl Wizard {
         let q = self.questions.get_mut(self.index)?;
         if matches!(q.kind.as_str(), "password" | "string") {
             match key {
-                Key::Named(Backspace) => {
-                    q.value.pop();
+                Key::Text('u') if mods.ctrl => {
+                    q.value.clear();
+                    self.field.reset();
                 }
-                Key::Text('u') if ctrl => q.value.clear(),
-                Key::Text(ch) if !ctrl && q.value.len() < 512 => q.value.push(ch),
                 Key::Named(Up) => return Some(Button::Up),
                 Key::Named(Down) => return Some(Button::Down),
-                _ => {}
+                _ if q.kind == "password" => {
+                    self.field.edit(&mut q.value, key, mods);
+                }
+                _ => {
+                    self.field.key(&mut q.value, key, mods, stream);
+                }
             }
         } else if !q.keys.is_empty() {
             let last = q.keys.len() - 1;
@@ -703,7 +710,10 @@ impl Wizard {
                     self.reset();
                 }
             }
-            Button::Reveal => self.reveal = !self.reveal,
+            Button::Reveal => {
+                self.reveal = !self.reveal;
+                self.field.set_masked(!self.reveal);
+            }
             Button::Details => {
                 self.details = !self.details;
                 self.scroll = 0;
@@ -794,7 +804,21 @@ fn main() -> io::Result<()> {
                     ui.pressed = None;
                 }
                 Event::Close => clicked = Some(Button::Close),
-                Event::Key { key, modifiers } => clicked = ui.key(key, modifiers.ctrl),
+                Event::Key { key, modifiers } => clicked = ui.key(key, modifiers, &mut stream),
+                Event::ClipboardText(text) => {
+                    if let Some(q) = ui
+                        .questions
+                        .get_mut(ui.index)
+                        .filter(|q| q.kind == "string")
+                    {
+                        ui.field.paste(&mut q.value, &text);
+                    }
+                }
+                ref event
+                    if ui
+                        .question()
+                        .is_some_and(|q| matches!(q.kind.as_str(), "password" | "string"))
+                        && ui.field.pointer_inside(event) => {}
                 Event::Motion { x, y } => {
                     let next = ui.hit(x, y);
                     if ui.hover == next {

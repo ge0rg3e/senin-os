@@ -69,6 +69,10 @@ impl TextInput {
         }
     }
 
+    pub fn set_masked(&mut self, masked: bool) {
+        self.masked = masked;
+    }
+
     pub fn reset(&mut self) {
         self.place(usize::MAX, false);
         self.dragging = false;
