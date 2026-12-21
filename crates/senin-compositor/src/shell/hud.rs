@@ -280,6 +280,50 @@ impl Shell {
         });
     }
 
+    pub(super) fn show_volume(&mut self, mic: bool, volume: u16, muted: bool) {
+        // Never replace an active Alt+Tab selection.
+        if self.selection().is_some() {
+            return;
+        }
+        let size = (224, 68).into();
+        let mut pixels = self.glass(size);
+        let label = if mic { "Microphone" } else { "Volume" };
+        let value = if muted {
+            "Muted".into()
+        } else {
+            format!("{volume}%")
+        };
+        self.draw_label(
+            &mut pixels,
+            224,
+            Rectangle::new((0, 8).into(), (224, 26).into()),
+            &format!("{label}  {value}"),
+            true,
+        );
+        let track = |w| Rectangle::new((20, 42).into(), (w, 6).into());
+        rounded(
+            &mut pixels,
+            224,
+            track(184),
+            3,
+            self.dock_ink([132, 145, 162, 165]),
+        );
+        if !muted && volume > 0 {
+            rounded(
+                &mut pixels,
+                224,
+                track(i32::from(volume.min(100)) * 184 / 100),
+                3,
+                self.accent(),
+            );
+        }
+        self.hud = Some(Hud {
+            image: Image::new(size, pixels),
+            until: Some(Instant::now() + Duration::from_millis(1100)),
+            selection: None,
+        });
+    }
+
     pub(crate) fn show_space(&mut self, current: u8) {
         let w = 18 + i32::from(SPACES) * 38;
         let size = (w, 76).into();

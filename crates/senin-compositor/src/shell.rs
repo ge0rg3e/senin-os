@@ -339,6 +339,7 @@ pub struct Shell {
     captures_button: bool,
     locker: Option<locker::Locker>,
     quick: quick::Quick,
+    media_keys: Option<quick::MediaKeys>,
     quick_image: Option<Image>,
     power: power::PowerMenu,
     pub history: history::History,
@@ -452,6 +453,7 @@ impl Shell {
             captures_button: false,
             locker: None,
             quick: quick::Quick::new(session),
+            media_keys: session.then(quick::MediaKeys::start),
             quick_image: None,
             power: power::PowerMenu::new(session),
             history: history::History::load(),
@@ -1040,6 +1042,7 @@ impl Shell {
             changed = true;
         }
         let now = Instant::now();
+        changed |= self.poll_media_keys();
         // Some launchers hand off to another process or never create a window.
         let pending = self.starting.len();
         self.starting

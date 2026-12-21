@@ -199,6 +199,11 @@ impl Direct {
                                     desktop.redraw = true;
                                 }
                             }
+                            Some(Action::Media(key)) => {
+                                if let Some(shell) = desktop.input_shell() {
+                                    shell.media_key(key);
+                                }
+                            }
                             Some(Action::Key(key, mods)) => desktop.key(key, mods),
                             Some(Action::ToggleStart) => desktop.toggle_start(),
                             None => {}
@@ -257,13 +262,21 @@ impl Direct {
                 _ => {}
             }
         }
-        if let Some((key, mods)) = self
+        if let Some(action) = self
             .active
             .as_mut()
             .and_then(|active| active.keyboard.repeat())
         {
             if self.selection.is_none() {
-                desktop.key(key, mods);
+                match action {
+                    Action::Key(key, mods) => desktop.key(key, mods),
+                    Action::Media(key) => {
+                        if let Some(shell) = desktop.input_shell() {
+                            shell.media_key(key);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         Ok(drained)

@@ -1,4 +1,5 @@
 //! GIO bindings shared by session bus workers. Each worker drives its own GLib context.
+pub mod mpris;
 use libloading::Library;
 use std::{
     ffi::{c_char, c_void, CStr, CString},
@@ -27,6 +28,7 @@ macro_rules! bindings {
 }
 
 bindings! {
+    g_object_unref: unsafe extern "C" fn(Ptr),
     g_main_context_new: unsafe extern "C" fn() -> Ptr,
     g_main_context_push_thread_default: unsafe extern "C" fn(Ptr),
     g_main_context_iteration: unsafe extern "C" fn(Ptr,i32) -> i32,

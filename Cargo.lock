@@ -599,6 +599,7 @@ dependencies = [
  "tracing-subscriber",
  "x11rb",
  "xkbcommon",
+ "xkeysym",
  "zeroize",
 ]
 

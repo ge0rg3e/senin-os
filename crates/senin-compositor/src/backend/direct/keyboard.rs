@@ -10,6 +10,7 @@ const REPEAT_INTERVAL: Duration = Duration::from_millis(34);
 
 pub(super) enum Action {
     Key(Key, Modifiers),
+    Media(crate::media_keys::MediaKey),
     SwitchVt(i32),
     ToggleStart,
     Capture(crate::state::capture::Shortcut),
@@ -61,6 +62,14 @@ impl Keyboard {
         let modifiers = self.modifiers();
         let symbol = self.state.key_get_one_sym(code);
         self.super_tap.press(code.raw(), symbol.raw());
+        if let Some(key) = crate::media_keys::MediaKey::from_symbol(symbol.raw()) {
+            self.repeat = None;
+            if modifiers.ctrl || modifiers.alt || modifiers.logo {
+                return None;
+            }
+            self.repeat = key.repeats().then(|| (code, Instant::now() + REPEAT_DELAY));
+            return Some(Action::Media(key));
+        }
         if let Some(action) = crate::state::capture::shortcut(symbol.raw(), modifiers) {
             self.repeat = None;
             return Some(Action::Capture(action));
@@ -80,17 +89,18 @@ impl Keyboard {
         Some(Action::Key(key, modifiers))
     }
 
-    pub fn repeat(&mut self) -> Option<(Key, Modifiers)> {
+    pub fn repeat(&mut self) -> Option<Action> {
         let (key, deadline) = self.repeat?;
         let now = Instant::now();
         if now < deadline {
             return None;
         }
         self.repeat = Some((key, now + REPEAT_INTERVAL));
-        Some((
-            Self::decode(self.state.key_get_one_sym(key))?,
-            self.modifiers(),
-        ))
+        let symbol = self.state.key_get_one_sym(key);
+        if let Some(media) = crate::media_keys::MediaKey::from_symbol(symbol.raw()) {
+            return media.repeats().then_some(Action::Media(media));
+        }
+        Some(Action::Key(Self::decode(symbol)?, self.modifiers()))
     }
 
     pub fn timeout(&self) -> Duration {
@@ -124,6 +134,20 @@ impl Keyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consumer_keys_repeat_only_for_volume() {
+        let mut keyboard = Keyboard::new().unwrap();
+        for code in [113, 114, 115, 163, 164, 165, 166] {
+            assert!(
+                matches!(keyboard.key(code, true), Some(Action::Media(_))),
+                "{code}"
+            );
+            assert_eq!(keyboard.repeat.is_some(), matches!(code, 114 | 115));
+            assert!(keyboard.key(code, false).is_none());
+            assert!(keyboard.repeat.is_none());
+        }
+    }
 
     #[test]
     fn either_windows_key_toggles_start_on_release() {

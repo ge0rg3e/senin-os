@@ -253,6 +253,43 @@ fn level(mic: bool) -> Option<Level> {
 }
 
 impl Devices {
+    // Read the default endpoint at press time. The quick panel may never
+    // have been opened, or a USB headset may have replaced the old sink.
+    pub(super) fn hardware_key(
+        key: crate::media_keys::MediaKey,
+        count: u16,
+    ) -> Option<(bool, Level)> {
+        use crate::media_keys::MediaKey;
+        let mic = matches!(key, MediaKey::Mute { mic: true });
+        let current = level(mic)?;
+        let mut devices = Self::default();
+        *devices.audio_mut(mic) = Some(current.clone());
+        match key {
+            MediaKey::Mute { .. } => {
+                devices.change(&Change::Mute(mic), None).then_some(())?;
+            }
+            MediaKey::Volume(up) => {
+                let step = count.saturating_mul(5);
+                let percent = if up {
+                    current.volume.saturating_add(step)
+                } else {
+                    current.volume.saturating_sub(step)
+                }
+                .min(100);
+                if current.volume != percent {
+                    devices
+                        .change(&Change::Volume { mic, percent }, None)
+                        .then_some(())?;
+                }
+                if up && current.muted {
+                    devices.change(&Change::Mute(false), None).then_some(())?;
+                }
+            }
+            MediaKey::Playback(_) => return None,
+        }
+        Some((mic, level(mic)?))
+    }
+
     pub(super) fn audio(&self, mic: bool) -> Option<&Level> {
         if mic {
             self.microphone.as_ref()

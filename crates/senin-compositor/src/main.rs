@@ -4,6 +4,7 @@ use senin_gio as gio;
 mod host;
 mod icon_image;
 mod login;
+mod media_keys;
 mod peer;
 mod portal;
 mod render;

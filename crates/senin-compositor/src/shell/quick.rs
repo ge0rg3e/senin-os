@@ -1,4 +1,6 @@
 mod devices;
+mod keys;
+pub(super) use keys::MediaKeys;
 mod mixer;
 use super::{Action, Control, Image, Point, Rectangle, Shell, Size, INSET};
 pub(crate) use devices::Change;
@@ -64,6 +66,30 @@ fn slider(bounds: Rectangle, app: bool) -> (i32, i32) {
 }
 
 impl Shell {
+    pub(crate) fn media_key(&self, key: crate::media_keys::MediaKey) {
+        if let Some(keys) = &self.media_keys {
+            keys.press(key);
+        }
+    }
+
+    pub(super) fn poll_media_keys(&mut self) -> bool {
+        let Some(keys) = &self.media_keys else {
+            return false;
+        };
+        let mut last = None;
+        for (mic, level) in keys.updates() {
+            last = Some((mic, level.volume, level.muted));
+            *self.quick.devices.audio_mut(mic) = Some(level);
+        }
+        if let Some((mic, volume, muted)) = last {
+            self.quick_image = None;
+            self.dock = None;
+            self.show_volume(mic, volume, muted);
+            return true;
+        }
+        false
+    }
+
     fn playback_icon(&self, name: &str) -> Option<senin_ui::Pixmap> {
         use super::{assets, App, BROWSER};
         let matches = |id: &str| id.eq_ignore_ascii_case(name);

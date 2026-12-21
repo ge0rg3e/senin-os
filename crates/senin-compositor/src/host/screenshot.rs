@@ -39,11 +39,14 @@ impl Overlay {
 }
 
 impl Host {
-    pub(super) fn grab_capture_keys(&mut self) -> Result<(), Error> {
+    pub(super) fn grab_shortcut_keys(&mut self) -> Result<(), Error> {
         let mut keys = Vec::new();
         for (i, group) in self.keysyms.chunks(self.keysyms_per_code).enumerate() {
             let mods = match group[0] {
                 0xff61 => ModMask::default(),
+                sym if crate::media_keys::MediaKey::from_symbol(sym).is_some() => {
+                    ModMask::default()
+                }
                 0x73 | 0x53 => ModMask::M4 | ModMask::SHIFT,
                 0x76 | 0x56 => ModMask::M4,
                 _ => continue,
@@ -57,8 +60,8 @@ impl Host {
                 keys.push((self.min_keycode + i as u8, mods | locks));
             }
         }
-        if keys != self.capture_keys {
-            for (code, mods) in self.capture_keys.drain(..) {
+        if keys != self.shortcut_keys {
+            for (code, mods) in self.shortcut_keys.drain(..) {
                 self.connection.ungrab_key(code, self.root, mods)?;
             }
             for &(code, mods) in &keys {
@@ -77,12 +80,12 @@ impl Host {
                     tracing::warn!(%error,"desktop shortcut unavailable in external windows");
                 }
             }
-            self.capture_keys = keys;
+            self.shortcut_keys = keys;
         }
         Ok(())
     }
 
-    pub(super) fn capture_key(&mut self, desktop: &mut Desktop, event: KeyPressEvent) -> bool {
+    pub(super) fn shortcut_key(&mut self, desktop: &mut Desktop, event: KeyPressEvent) -> bool {
         let Some(index) = event.detail.checked_sub(self.min_keycode) else {
             return false;
         };
@@ -90,6 +93,20 @@ impl Host {
             return false;
         };
         let key_modifiers = modifiers(event.state);
+        if let Some(key) = crate::media_keys::MediaKey::from_symbol(symbol) {
+            // X11 auto-repeat emits a release and press with the same timestamp.
+            let repeat = self.last_release.take() == Some((event.detail, event.time));
+            if (key.repeats() || !repeat)
+                && !key_modifiers.ctrl
+                && !key_modifiers.alt
+                && !key_modifiers.logo
+            {
+                if let Some(shell) = desktop.input_shell() {
+                    shell.media_key(key);
+                }
+            }
+            return true;
+        }
         if matches!(symbol, 0x76 | 0x56)
             && key_modifiers.logo
             && !key_modifiers.shift

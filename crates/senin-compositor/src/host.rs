@@ -64,7 +64,8 @@ pub(crate) struct Host {
     login_cursor: Option<cursor::LoginCursor>,
     resize_cursors: cursor::ResizeCursors,
     selection: Option<screenshot::Overlay>,
-    capture_keys: Vec<(u8, ModMask)>,
+    shortcut_keys: Vec<(u8, ModMask)>,
+    last_release: Option<(u8, u32)>,
     shell_grab: bool,
     tab_code: Option<u8>,
     manager_code: Option<u8>,
@@ -265,7 +266,8 @@ impl Host {
             window_requests: None,
             reduced_motion: Default::default(),
             selection: None,
-            capture_keys: Vec::new(),
+            shortcut_keys: Vec::new(),
+            last_release: None,
             shell_grab: false,
             tab_code: None,
             manager_code: None,
@@ -561,7 +563,7 @@ impl Host {
         self.keysyms_per_code = usize::from(reply.keysyms_per_keycode);
         self.keysyms = reply.keysyms;
         if self.window_updates.is_some() {
-            self.grab_capture_keys()?;
+            self.grab_shortcut_keys()?;
             let escape = self
                 .keysyms
                 .chunks(self.keysyms_per_code)
@@ -904,6 +906,7 @@ impl Host {
                     desktop.button(false);
                 }
                 Event::KeyRelease(event) => {
+                    self.last_release = Some((event.detail, event.time));
                     // X11 can omit raw releases during our shortcut grabs. The
                     // tracker consumes each release once even if both events arrive.
                     if self.super_tap.release(event.detail.into()) {
@@ -923,7 +926,7 @@ impl Host {
                 }
                 Event::KeyPress(event) => {
                     self.track_press(event.detail.into());
-                    if self.capture_key(desktop, event) {
+                    if self.shortcut_key(desktop, event) {
                         continue;
                     }
                     if let Some((key, modifiers)) = self.key(event) {
