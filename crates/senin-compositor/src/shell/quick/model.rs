@@ -14,7 +14,8 @@ pub(crate) struct Quick {
     failed: bool,
     pending_audio: std::collections::VecDeque<Change>,
     pub(super) selected: usize,
-    prompt: Option<(String, Zeroizing<String>)>,
+    pub(crate) field: senin_ui::TextInput,
+    pub(super) prompt: Option<(String, Zeroizing<String>)>,
 }
 
 impl Quick {
@@ -63,6 +64,7 @@ impl Quick {
             pending_audio: Default::default(),
             selected: 0,
             prompt: None,
+            field: senin_ui::TextInput::password(64),
         }
     }
 
@@ -186,6 +188,7 @@ impl Quick {
                 return;
             };
             if !network.security.is_empty() && network.security != "--" && self.prompt.is_none() {
+                self.field.reset();
                 self.prompt = Some((id.clone(), Zeroizing::new(String::with_capacity(65))));
                 self.selected = 0;
                 self.failed = false;
@@ -390,7 +393,7 @@ impl Quick {
         }
     }
 
-    pub fn key(&mut self, key: Key, shift: bool) {
+    pub fn key(&mut self, key: Key, mods: senin_display::Modifiers) {
         self.keyboard = true;
         if key == Key::Named(NamedKey::Escape) {
             if self.prompt.take().is_none() {
@@ -399,22 +402,16 @@ impl Quick {
             return;
         }
         if let Some((_, secret)) = &mut self.prompt {
-            match key {
-                Key::Text(c) if !c.is_control() && secret.len() + c.len_utf8() <= 64 => {
-                    secret.push(c)
-                }
-                Key::Named(NamedKey::Backspace) => {
-                    secret.pop();
-                }
-                Key::Named(NamedKey::Enter) => {}
-                _ => return,
-            }
             if key != Key::Named(NamedKey::Enter) {
+                self.field.edit(secret, key, mods);
                 return;
             }
         }
+        if mods.ctrl {
+            return;
+        }
         match key {
-            Key::Named(NamedKey::Tab) => self.step(!shift),
+            Key::Named(NamedKey::Tab) => self.step(!mods.shift),
             Key::Named(NamedKey::Up) => self.step(false),
             Key::Named(NamedKey::Down) => self.step(true),
             Key::Named(NamedKey::Left | NamedKey::Right) => {
@@ -456,13 +453,6 @@ impl Quick {
         if self.failed {
             return "Request failed · Check device or permissions".into();
         }
-        if let Some((_, secret)) = &self.prompt {
-            return if secret.is_empty() {
-                "Password or Enter for saved network".into()
-            } else {
-                "•".repeat(secret.chars().count())
-            };
-        }
         let network = if let Some(n) = self.devices.networks.iter().find(|n| n.active) {
             &n.name
         } else if connected {
@@ -494,10 +484,10 @@ mod tests {
         let mut panel = Quick::new(false);
         panel.toggle();
         assert!(panel.open && panel.rows().is_empty());
-        panel.key(Key::Named(NamedKey::Enter), false);
+        panel.key(Key::Named(NamedKey::Enter), Default::default());
         panel.apply(Change::Radio(false));
         assert!(panel.job.is_none());
-        panel.key(Key::Named(NamedKey::Escape), false);
+        panel.key(Key::Named(NamedKey::Escape), Default::default());
         assert!(!panel.open);
     }
 
@@ -511,16 +501,24 @@ mod tests {
             security: "WPA2".into(),
             active: false,
         });
-        panel.key(Key::Named(NamedKey::Down), false);
-        panel.key(Key::Named(NamedKey::Enter), false);
+        panel.key(Key::Named(NamedKey::Down), Default::default());
+        panel.key(Key::Named(NamedKey::Enter), Default::default());
         assert_eq!(panel.title(), "Test Wi-Fi");
         for ch in "abc xyz".chars() {
-            panel.key(Key::Text(ch), false);
+            panel.key(Key::Text(ch), Default::default());
         }
-        panel.key(Key::Named(NamedKey::Backspace), false);
-        assert_eq!(panel.status(false), "\u{2022}".repeat(6));
+        panel.key(Key::Named(NamedKey::Backspace), Default::default());
+        let secret = &panel.prompt.as_ref().unwrap().1;
+        let layout = panel.field.layout(
+            senin_ui::Area::new(0., 0., 250., 20.),
+            secret,
+            true,
+            18.,
+            |_| 10.,
+        );
+        assert_eq!(layout.text, "••••••");
         assert!(panel.job.is_none());
-        panel.key(Key::Named(NamedKey::Escape), false);
+        panel.key(Key::Named(NamedKey::Escape), Default::default());
         assert!(panel.open && panel.prompt.is_none());
         assert_eq!(panel.title(), "Sound & network");
     }
@@ -537,9 +535,15 @@ mod tests {
             panel.scroll(true, 8);
         }
         assert_eq!(panel.selected, 11);
-        panel.key(Key::Named(NamedKey::Tab), false);
+        panel.key(Key::Named(NamedKey::Tab), Default::default());
         assert_eq!(panel.selected, 0);
-        panel.key(Key::Named(NamedKey::Tab), true);
+        panel.key(
+            Key::Named(NamedKey::Tab),
+            senin_display::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(panel.selected, 11);
     }
 
@@ -598,7 +602,7 @@ mod tests {
         panel.set_audio(false, 80);
         panel.selected = 3;
         assert!(panel.spoken_control().contains("Microphone volume"));
-        panel.key(Key::Named(NamedKey::Right), false);
+        panel.key(Key::Named(NamedKey::Right), Default::default());
         assert_eq!(panel.pending_audio.len(), 2);
         assert_eq!(
             panel.pending_audio[0],
@@ -615,9 +619,9 @@ mod tests {
             }
         );
         assert!(panel.devices.microphone.as_ref().unwrap().muted);
-        panel.key(Key::Text(' '), false);
+        panel.key(Key::Text(' '), Default::default());
         assert_eq!(panel.pending_audio.back(), Some(&Change::Mute(true)));
-        panel.key(Key::Text(' '), false);
+        panel.key(Key::Text(' '), Default::default());
         assert_eq!(panel.pending_audio.len(), 2);
     }
 

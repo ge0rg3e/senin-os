@@ -17,6 +17,7 @@ mod desktop_files;
 mod dock_menu;
 pub(crate) mod history;
 mod hud;
+mod input;
 pub(crate) mod installer;
 mod keyboard;
 mod launcher;
@@ -421,7 +422,7 @@ impl Shell {
             keyboard: Default::default(),
             hud: None,
             center: notifications::Center::new(session),
-            launcher: Launcher::default(),
+            launcher: Launcher::new(),
             recent: Default::default(),
             installed: Vec::new(),
             scan: None,
@@ -1274,6 +1275,12 @@ impl Shell {
     }
 
     pub fn motion(&mut self, size: Size<i32>, point: Point<f64>) -> bool {
+        if let Some((field, x, _)) = self.panel_input(size, point) {
+            if field.drag(x) {
+                self.invalidate();
+                return true;
+            }
+        }
         if self.dragging_volume() {
             self.drag_volume(size, point.x);
             return true;
@@ -1424,6 +1431,7 @@ impl Shell {
                     self.launcher.all = !self.launcher.all;
                 } else {
                     self.launcher.query.clear();
+                    self.launcher.field.reset();
                 }
                 self.launcher.navigating = false;
                 self.launcher.selected = 0;
@@ -1470,6 +1478,9 @@ impl Shell {
     }
 
     pub fn reset_pointer(&mut self) {
+        self.launcher.field.release();
+        self.quick.field.release();
+        self.desktop_files.release_name();
         self.dock_drag = None;
         self.hover = None;
         self.pressed = None;
@@ -1487,6 +1498,20 @@ impl Shell {
         let over = self.pointer_over(size, point);
         if !primary {
             return (over, None);
+        }
+        if !pressed {
+            self.launcher.field.release();
+            self.quick.field.release();
+        } else if let Some((field, x, y)) = self.panel_input(size, point) {
+            if field.contains(x, y) {
+                field.press(x);
+                self.launcher.navigating = false;
+                self.power.reset();
+                self.captures_button = true;
+                self.pressed = None;
+                self.invalidate();
+                return (true, None);
+            }
         }
         if pressed && self.center_press(size, point) {
             self.captures_button = true;
@@ -1689,8 +1714,8 @@ impl Shell {
         }
         if self.quick.open {
             self.invalidate();
-            if !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
-                self.quick.key(key, modifiers.shift);
+            if !modifiers.alt && !modifiers.logo && (!modifiers.ctrl || self.password_prompt()) {
+                self.quick.key(key, modifiers);
             }
             return Some(None);
         }
@@ -1771,6 +1796,15 @@ impl Shell {
             .into_iter()
             .map(|(action, _)| action)
             .collect();
+        if !self.launcher.query.is_empty()
+            && matches!(key, Key::Named(NamedKey::Left | NamedKey::Right))
+        {
+            self.launcher.navigating = false;
+            self.launcher
+                .field
+                .edit(&mut self.launcher.query, key, modifiers);
+            return Some(None);
+        }
         self.launcher.navigating = matches!(
             key,
             Key::Named(NamedKey::Left | NamedKey::Right | NamedKey::Up | NamedKey::Down)
@@ -1808,12 +1842,9 @@ impl Shell {
             return Some(None);
         }
         self.launcher.power_menu = false;
-        let action = self.launcher.key(
-            key,
-            &matches,
-            Self::visible_rows(self.size),
-            !modifiers.ctrl && !modifiers.alt && !modifiers.logo,
-        );
+        let action = self
+            .launcher
+            .key(key, &matches, Self::visible_rows(self.size), modifiers);
         self.launcher
             .fit(self.results().len(), Self::visible_rows(self.size));
         Some(action.and_then(|action| self.activate(action)))
@@ -2055,17 +2086,18 @@ impl Shell {
                 Icon::Search,
                 self.dock_ink([185, 197, 212, 255]),
             );
-            let query = if self.launcher.query.is_empty() {
-                "Search apps and settings"
-            } else {
-                &self.launcher.query
-            };
-            self.draw_label(
+            self.draw_input(
                 &mut pixels,
                 width,
                 Rectangle::new((57, 15).into(), (width - 76, 36).into()),
-                query,
-                false,
+                &self.launcher.field,
+                &self.launcher.query,
+                "Search apps and settings",
+                LabelStyle {
+                    size: 14.,
+                    color: self.dock_ink([235, 244, 241, 255]),
+                    centered: false,
+                },
             );
             if controls
                 .iter()
@@ -2419,6 +2451,20 @@ impl Shell {
         }
     }
 
+    fn label_size(&self, size: f32, height: i32) -> f32 {
+        (size
+            * match self
+                .preferences
+                .current
+                .value(senin_display::Setting::LargeText)
+            {
+                1 => 1.1,
+                2 => 0.9,
+                _ => 1.,
+            })
+        .min(height as f32)
+    }
+
     fn draw_text(
         &self,
         pixels: &mut [u8],
@@ -2432,17 +2478,7 @@ impl Shell {
             color,
             centered,
         } = style;
-        let mut size = (size
-            * match self
-                .preferences
-                .current
-                .value(senin_display::Setting::LargeText)
-            {
-                1 => 1.1,
-                2 => 0.9,
-                _ => 1.,
-            })
-        .min(bounds.size.h as f32);
+        let mut size = self.label_size(size, bounds.size.h);
         let available = bounds.size.w as f32 - 6.0;
         // Keep the entire date visible, including with larger labels enabled.
         if bounds.size.w == CLOCK_WIDTH && bounds.size.h == 16 && centered {

@@ -35,10 +35,23 @@ pub(crate) enum ExternalCommand {
     DropFiles(Point, Vec<Vec<u8>>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasteTarget {
+    Client(WindowId),
+    DesktopName,
+    Launcher,
+}
+
+impl From<WindowId> for PasteTarget {
+    fn from(id: WindowId) -> Self {
+        Self::Client(id)
+    }
+}
+
 pub(crate) enum ClipboardRequest {
     Copy(String),
     Image(Vec<u8>),
-    Paste(WindowId),
+    Paste(PasteTarget),
 }
 
 enum Grab {
@@ -665,7 +678,7 @@ impl Desktop {
                     self.redraw = true;
                 }
                 PeerAction::PasteText if self.focused == Some(id) => {
-                    clipboard.push(ClipboardRequest::Paste(id));
+                    clipboard.push(ClipboardRequest::Paste(id.into()));
                 }
                 PeerAction::Display(action) if self.focused == Some(id) && self.shell.is_some() => {
                     self.display_request = Some(action);
@@ -713,7 +726,17 @@ impl Desktop {
         }
     }
 
-    pub fn paste_text(&mut self, id: WindowId, text: String) {
+    pub fn paste_text(&mut self, target: impl Into<PasteTarget>, text: String) {
+        let target = target.into();
+        let PasteTarget::Client(id) = target else {
+            if self.greeter.is_none() && self.shell_visible() {
+                if let Some(shell) = &mut self.shell {
+                    shell.paste_field(target, &text);
+                    self.redraw = true;
+                }
+            }
+            return;
+        };
         if self.focused == Some(id) {
             if let Some(window) = self.window_mut(id) {
                 window.peer.send(Event::ClipboardText(text));
@@ -1356,18 +1379,8 @@ impl Desktop {
             .as_mut()
             .filter(|shell| shell.desktop_files.editing_name())
         {
-            if modifiers.ctrl
-                && !modifiers.alt
-                && !modifiers.logo
-                && matches!(key, Key::Text('c' | 'C'))
-            {
-                if let Some(name) = shell
-                    .desktop_files
-                    .edited_name()
-                    .filter(|name| !name.is_empty())
-                {
-                    self.clipboard_requests.push(ClipboardRequest::Copy(name));
-                }
+            if shell.field_clipboard(key, modifiers, &mut self.clipboard_requests) {
+                self.redraw = true;
                 return;
             }
             shell.desktop_files.name_key(key, modifiers, &self.socket);
@@ -1450,6 +1463,14 @@ impl Desktop {
             if let Some((command, path)) = action {
                 self.desktop_command(command, path);
             }
+            self.redraw = true;
+            return;
+        }
+        if visible
+            && self.shell.as_mut().is_some_and(|shell| {
+                shell.field_clipboard(key, modifiers, &mut self.clipboard_requests)
+            })
+        {
             self.redraw = true;
             return;
         }
@@ -1854,6 +1875,14 @@ impl Desktop {
             self.redraw |= greeter.hover_changed(&self.font, self.output, old, point);
             return;
         }
+        if self
+            .shell
+            .as_mut()
+            .is_some_and(|shell| shell.desktop_files.drag_name(point))
+        {
+            self.redraw = true;
+            return;
+        }
         let (output, usable) = (self.output, self.usable());
         if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
             self.redraw |= shell.dock_menu_motion(output, point);
@@ -1956,6 +1985,16 @@ impl Desktop {
             greeter.button(&self.font, self.output, self.pointer, pressed);
             self.redraw = true;
             return;
+        }
+        if let Some(shell) = &mut self.shell {
+            if if pressed {
+                shell.desktop_files.name_press(self.pointer)
+            } else {
+                shell.desktop_files.release_name()
+            } {
+                self.redraw = true;
+                return;
+            }
         }
         if pressed && self.finish_desktop_name() {
             return;

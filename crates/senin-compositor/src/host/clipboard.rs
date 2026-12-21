@@ -11,7 +11,7 @@ use x11rb::{
     COPY_FROM_PARENT, CURRENT_TIME, NONE,
 };
 
-use crate::{windows::WindowId, Error};
+use crate::{state::PasteTarget, Error};
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
@@ -44,7 +44,7 @@ struct Bridge {
 
 struct Incoming {
     window: Window,
-    client: Option<WindowId>,
+    client: Option<PasteTarget>,
     deadline: Instant,
     target: Atom,
     incremental: bool,
@@ -122,7 +122,7 @@ impl Clipboard {
         &mut self,
         connection: &RustConnection,
         window: Window,
-        client: WindowId,
+        client: PasteTarget,
     ) -> Result<Option<String>, Error> {
         let local = || {
             if self.image.is_some() {
@@ -163,7 +163,7 @@ impl Clipboard {
         &mut self,
         connection: &RustConnection,
         event: &Event,
-    ) -> Result<Option<(WindowId, String)>, Error> {
+    ) -> Result<Option<(PasteTarget, String)>, Error> {
         let Some(bridge) = &mut self.bridge else {
             return Ok(None);
         };
@@ -233,7 +233,7 @@ impl Bridge {
     fn request(
         &mut self,
         connection: &RustConnection,
-        client: Option<WindowId>,
+        client: Option<PasteTarget>,
         target: Atom,
     ) -> Result<(), Error> {
         // A fresh window isolates late replies from a previous conversion.
@@ -280,7 +280,10 @@ impl Bridge {
         Ok(())
     }
 
-    fn read(&mut self, connection: &RustConnection) -> Result<Option<(WindowId, String)>, Error> {
+    fn read(
+        &mut self,
+        connection: &RustConnection,
+    ) -> Result<Option<(PasteTarget, String)>, Error> {
         let Some(incoming) = &mut self.incoming else {
             return Ok(None);
         };
@@ -352,7 +355,11 @@ impl Bridge {
         Ok(self.finish(connection, text))
     }
 
-    fn finish(&mut self, connection: &RustConnection, text: String) -> Option<(WindowId, String)> {
+    fn finish(
+        &mut self,
+        connection: &RustConnection,
+        text: String,
+    ) -> Option<(PasteTarget, String)> {
         let incoming = self.incoming.take()?;
         if let Ok(cookie) = connection.destroy_window(incoming.window) {
             cookie.ignore_error();

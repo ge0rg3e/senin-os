@@ -136,21 +136,8 @@ struct Popup {
 
 struct NameEdit {
     path: PathBuf,
-    text: Vec<char>,
-    caret: usize,
-    all_selected: bool,
-}
-
-impl NameEdit {
-    fn clear_selection(&mut self) -> bool {
-        if !self.all_selected {
-            return false;
-        }
-        self.text.clear();
-        self.caret = 0;
-        self.all_selected = false;
-        true
-    }
+    text: String,
+    field: senin_ui::TextInput,
 }
 
 struct Landing {
@@ -535,20 +522,47 @@ impl DesktopFiles {
         let Some(entry) = self.entries.iter().find(|entry| entry.path == path) else {
             return;
         };
-        let text: Vec<char> = entry.label.chars().collect();
-        let caret = text.len();
+        let text = entry.label.clone();
+        let mut field = senin_ui::TextInput::bytes(255);
+        field.select_all();
         self.select(Some(path.clone()));
-        self.name = Some(NameEdit {
-            path,
-            text,
-            caret,
-            all_selected: true,
-        });
+        self.name = Some(NameEdit { path, text, field });
         self.image = None;
     }
 
-    pub fn edited_name(&self) -> Option<String> {
-        self.name.as_ref().map(|edit| edit.text.iter().collect())
+    pub fn name_input(&mut self) -> Option<(&mut senin_ui::TextInput, &mut String)> {
+        let edit = self.name.as_mut().filter(|_| !self.busy)?;
+        self.image = None;
+        Some((&mut edit.field, &mut edit.text))
+    }
+
+    pub fn name_press(&mut self, point: Point) -> bool {
+        let Some(edit) = self.name.as_mut() else {
+            return false;
+        };
+        let p = point - GRID_ORIGIN;
+        if !edit.field.contains(p.x as f32, p.y as f32) {
+            return false;
+        }
+        edit.field.press(p.x as f32);
+        self.image = None;
+        true
+    }
+
+    pub fn drag_name(&mut self, point: Point) -> bool {
+        if self
+            .name
+            .as_mut()
+            .is_some_and(|e| e.field.drag((point.x - GRID_ORIGIN.x) as f32))
+        {
+            self.image = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn release_name(&mut self) -> bool {
+        self.name.as_mut().is_some_and(|e| e.field.release())
     }
 
     pub fn editing_name(&self) -> bool {
@@ -563,7 +577,7 @@ impl DesktopFiles {
         match key {
             Key::Named(NamedKey::Escape) => self.name = None,
             Key::Named(NamedKey::Enter) => {
-                let name: String = edit.text.iter().collect();
+                let name = edit.text.clone();
                 let Some(parent) = edit.path.parent() else {
                     return;
                 };
@@ -582,33 +596,9 @@ impl DesktopFiles {
                     self.perform(socket.to_path_buf(), Operation::Rename { source, name });
                 }
             }
-            Key::Text('a' | 'A') if mods.ctrl => edit.all_selected = true,
-            Key::Text(ch) if !mods.ctrl && !mods.alt && !mods.logo && !ch.is_control() => {
-                edit.clear_selection();
-                edit.text.insert(edit.caret, ch);
-                edit.caret += 1;
+            _ => {
+                edit.field.edit(&mut edit.text, key, mods);
             }
-            Key::Named(NamedKey::Backspace) if !edit.clear_selection() && edit.caret > 0 => {
-                edit.caret -= 1;
-                edit.text.remove(edit.caret);
-            }
-            Key::Named(NamedKey::Delete)
-                if !edit.clear_selection() && edit.caret < edit.text.len() =>
-            {
-                edit.text.remove(edit.caret);
-            }
-            Key::Named(NamedKey::Left | NamedKey::Right | NamedKey::Home | NamedKey::End) => {
-                edit.caret = match key {
-                    Key::Named(NamedKey::Home) => 0,
-                    Key::Named(NamedKey::End) => edit.text.len(),
-                    Key::Named(NamedKey::Left) if edit.all_selected => 0,
-                    Key::Named(NamedKey::Right) if edit.all_selected => edit.text.len(),
-                    Key::Named(NamedKey::Left) => edit.caret.saturating_sub(1),
-                    _ => (edit.caret + 1).min(edit.text.len()),
-                };
-                edit.all_selected = false;
-            }
-            _ => {}
         }
         self.image = None;
     }
@@ -1330,9 +1320,7 @@ impl Shell {
                 self.material([42, 70, 102, 210]),
             );
         }
-        let mut label = entry.label.as_str();
-        let edited;
-        let mut caret = None;
+        let label = entry.label.as_str();
         let label_bounds = Rectangle::new((x + 9, y + size + 13).into(), (cell.w - 18, 20).into());
         let label_style = LabelStyle {
             size: 12.0,
@@ -1341,44 +1329,19 @@ impl Shell {
         };
         if let Some(edit) = edit {
             tile(4, size + 11, cell.w - 8, 25, 6, [143, 191, 247, 255]);
-            tile(
-                5,
-                size + 12,
-                cell.w - 10,
-                23,
-                5,
-                if edit.all_selected {
-                    [45, 99, 164, 255]
-                } else {
-                    [19, 30, 47, 255]
+            tile(5, size + 12, cell.w - 10, 23, 5, [19, 30, 47, 255]);
+            self.draw_input(
+                bgra,
+                width,
+                label_bounds,
+                &edit.field,
+                &edit.text,
+                "",
+                LabelStyle {
+                    centered: false,
+                    ..label_style
                 },
             );
-            let mut visible = edit.text.as_slice();
-            if !edit.all_selected {
-                let advance = |ch| self.font.metrics(ch, label_style.size).advance_width;
-                let available = label_bounds.size.w as f32 - 6.0;
-                let mut start = 0;
-                let mut pen: f32 = edit.text[..edit.caret].iter().copied().map(advance).sum();
-                while pen > available {
-                    pen -= advance(edit.text[start]);
-                    start += 1;
-                }
-                let mut end = edit.caret;
-                let mut visible_width = pen;
-                for &ch in &edit.text[end..] {
-                    let next = visible_width + advance(ch);
-                    if next > available {
-                        break;
-                    }
-                    visible_width = next;
-                    end += 1;
-                }
-                caret =
-                    Some((pen + (label_bounds.size.w as f32 - visible_width) * 0.5).round() as i32);
-                visible = &edit.text[start..end];
-            }
-            edited = visible.iter().collect::<String>();
-            label = &edited;
         } else if !entry.installer {
             self.draw_text(
                 bgra,
@@ -1422,17 +1385,8 @@ impl Shell {
                     },
                 );
             }
-        } else {
+        } else if edit.is_none() {
             self.draw_text(bgra, width, label_bounds, label, label_style);
-        }
-        if let Some(caret) = caret {
-            rounded(
-                bgra,
-                width,
-                Rectangle::new(label_bounds.loc + (caret, 4).into(), (1, 13).into()),
-                0,
-                [225, 238, 255, 255],
-            );
         }
     }
 }

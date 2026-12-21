@@ -128,6 +128,10 @@ impl Shell {
         )
     }
 
+    pub(super) fn password_prompt(&self) -> bool {
+        self.quick.open && self.quick.prompt.is_some()
+    }
+
     pub(super) fn quick_bounds(&self, size: Size) -> Option<Rectangle> {
         if !self.quick.open {
             return None;
@@ -221,16 +225,29 @@ impl Shell {
             },
             MUTED,
         );
-        c.text(
-            Area::new(49., 43., w - 65., 28.),
-            &self
-                .quick
-                .status(self.network != super::desktop::Network::Offline),
-            12.,
-            MUTED,
-            false,
-            false,
-        );
+        let status = Area::new(49., 43., w - 65., 28.);
+        if let Some((_, secret)) = &self.quick.prompt {
+            c.fill(status, 7., HOVER);
+            self.quick.field.paint(
+                &mut c,
+                status.inset(5.),
+                secret,
+                "Password or Enter for saved network",
+                12.,
+                true,
+            );
+        } else {
+            c.text(
+                status,
+                &self
+                    .quick
+                    .status(self.network != super::desktop::Network::Offline),
+                12.,
+                MUTED,
+                false,
+                false,
+            );
+        }
         c.fill(Area::new(20., 78., w - 40., 1.), 0., LINE);
         let controls = self.quick_controls(size);
         if let Some(y) = self.quick_layout(self.size.h).title() {

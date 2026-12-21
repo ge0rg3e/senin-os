@@ -8,14 +8,22 @@ pub(super) struct Launcher {
     pub power_menu: bool,
     pub navigating: bool,
     pub query: String,
+    pub field: senin_ui::TextInput,
     pub selected: usize,
     pub offset: usize,
     pub list_offset: usize,
 }
 
 impl Launcher {
+    pub fn new() -> Self {
+        Self {
+            field: senin_ui::TextInput::chars(48),
+            ..Self::default()
+        }
+    }
+
     pub fn close(&mut self) {
-        *self = Self::default();
+        *self = Self::new();
     }
 
     pub const LIST_ROWS: usize = 6;
@@ -61,7 +69,7 @@ impl Launcher {
         key: Key,
         matches: &[Action],
         visible: usize,
-        allow_text: bool,
+        mods: senin_display::Modifiers,
     ) -> Option<Action> {
         match key {
             Key::Named(NamedKey::Escape) => self.close(),
@@ -70,15 +78,11 @@ impl Launcher {
             Key::Named(NamedKey::Left) => self.selected = self.selected.saturating_sub(1),
             Key::Named(NamedKey::Right) => self.selected += 1,
             Key::Named(NamedKey::Enter) => return matches.get(self.selected).cloned(),
-            Key::Named(NamedKey::Backspace) if allow_text => {
-                self.query.pop();
-                self.selected = 0;
+            _ => {
+                if self.field.edit(&mut self.query, key, mods) {
+                    self.selected = 0;
+                }
             }
-            Key::Text(ch) if allow_text && self.query.chars().count() < 48 => {
-                self.query.push(ch);
-                self.selected = 0;
-            }
-            _ => {}
         }
         self.fit(matches.len(), visible);
         None

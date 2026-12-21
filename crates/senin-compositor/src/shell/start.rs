@@ -327,17 +327,13 @@ impl Shell {
         c.fill(field, 11., HOVER);
         c.outline_alpha(field, 11., TEAL, 155);
         c.icon(40., 38., 18., "search", TEAL);
-        c.text(
+        self.launcher.field.paint(
+            &mut c,
             Area::new(62., 18., 412., 39.),
-            if self.launcher.query.is_empty() {
-                "Search apps, files and settings"
-            } else {
-                &self.launcher.query
-            },
+            &self.launcher.query,
+            "Search apps, files and settings",
             13.,
-            TEXT,
-            false,
-            false,
+            !self.launcher.navigating && !self.launcher.power_menu,
         );
         let home = self.start_home(self.size);
         let query = !self.launcher.query.is_empty();
