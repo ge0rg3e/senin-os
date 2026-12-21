@@ -35,7 +35,7 @@ jobs:
             curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
             bash /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
             export PATH="$HOME/.cargo/bin:$PATH"
-            cargo build --locked --release --workspace --exclude senin-installer
+            cargo build --locked --release --workspace
             cargo test --locked -p senin-update -p senin-software -p senin-compositor
             bash tests/recovery.sh
             bash distro/common/package-desktop.sh target/release dist/desktop
