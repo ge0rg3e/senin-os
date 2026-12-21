@@ -4,21 +4,21 @@ use std::{
     ffi::{c_char, c_void, CStr, CString},
     ptr::{null, null_mut},
 };
-pub(crate) type Ptr = *mut c_void;
-pub(crate) type Str = *const c_char;
+pub type Ptr = *mut c_void;
+pub type Str = *const c_char;
 type Signal = unsafe extern "C" fn(Ptr, Str, Str, Str, Str, Ptr, Ptr);
 #[repr(C)]
-pub(crate) struct Methods {
-    pub(crate) call: unsafe extern "C" fn(Ptr, Str, Str, Str, Str, Ptr, Ptr, Ptr),
-    pub(crate) get: unsafe extern "C" fn(Ptr, Str, Str, Str, Str, Ptr, Ptr) -> Ptr,
-    pub(crate) unused: [usize; 9],
+pub struct Methods {
+    pub call: unsafe extern "C" fn(Ptr, Str, Str, Str, Str, Ptr, Ptr, Ptr),
+    pub get: unsafe extern "C" fn(Ptr, Str, Str, Str, Str, Ptr, Ptr) -> Ptr,
+    pub unused: [usize; 9],
 }
 
 macro_rules! bindings {
     ($($name:ident: $ty:ty),+ $(,)?) => {
-        pub(crate) struct Gio { $(pub(crate) $name: $ty,)+ _library: Library }
+        pub struct Gio { $(pub $name: $ty,)+ _library: Library }
         impl Gio {
-            pub(crate) unsafe fn load() -> Result<Self, libloading::Error> {
+            pub unsafe fn load() -> Result<Self, libloading::Error> {
                 let lib = Library::new("libgio-2.0.so.0")?;
                 Ok(Self { $($name: *lib.get(stringify!($name).as_bytes())?,)+ _library: lib })
             }
@@ -64,7 +64,7 @@ bindings! {
 
 // Keep owned GVariant references scoped to the worker. Borrowed strings
 // returned by "&s" must be copied before their containing variant is dropped.
-pub(crate) struct Value<'a>(pub(crate) &'a Gio, pub(crate) Ptr);
+pub struct Value<'a>(pub &'a Gio, pub Ptr);
 impl Drop for Value<'_> {
     fn drop(&mut self) {
         unsafe { (self.0.g_variant_unref)(self.1) }
@@ -72,11 +72,11 @@ impl Drop for Value<'_> {
 }
 
 impl Value<'_> {
-    pub(crate) unsafe fn child(&self, index: usize) -> Value<'_> {
+    pub unsafe fn child(&self, index: usize) -> Value<'_> {
         Value(self.0, (self.0.g_variant_get_child_value)(self.1, index))
     }
 
-    pub(crate) unsafe fn lookup(&self, key: &CStr, kind: &CStr) -> Option<Value<'_>> {
+    pub unsafe fn lookup(&self, key: &CStr, kind: &CStr) -> Option<Value<'_>> {
         let value = (self.0.g_variant_lookup_value)(self.1, key.as_ptr(), kind.as_ptr());
         if value.is_null() {
             None
@@ -85,10 +85,15 @@ impl Value<'_> {
         }
     }
 
-    pub(crate) unsafe fn text(&self, key: &CStr) -> String {
+    pub unsafe fn flag(&self, key: &CStr, default: bool) -> bool {
+        self.lookup(key, c"b")
+            .map_or(default, |v| (self.0.g_variant_get_boolean)(v.1) != 0)
+    }
+
+    pub unsafe fn text(&self, key: &CStr) -> String {
         self.limited_text(key, 96)
     }
-    pub(crate) unsafe fn limited_text(&self, key: &CStr, limit: usize) -> String {
+    pub unsafe fn limited_text(&self, key: &CStr, limit: usize) -> String {
         let Some(value) = self.lookup(key, c"s") else {
             return String::new();
         };
@@ -103,7 +108,7 @@ impl Value<'_> {
     }
 }
 impl Gio {
-    pub(crate) unsafe fn request(
+    pub unsafe fn request(
         &self,
         conn: Ptr,
         (service, path): (&CStr, &CStr),
@@ -132,7 +137,7 @@ impl Gio {
         }
     }
 
-    pub(crate) unsafe fn string(&self, params: Ptr, index: usize) -> CString {
+    pub unsafe fn string(&self, params: Ptr, index: usize) -> CString {
         let mut value: Str = null();
         (self.g_variant_get_child)(params, index, c"&s".as_ptr(), &mut value);
         CStr::from_ptr(value).to_owned()

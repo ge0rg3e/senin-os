@@ -16,13 +16,12 @@ fn label(text: &str) -> String {
     output
 }
 
-impl Value<'_> {
-    pub(super) unsafe fn flag(&self, key: &CStr, default: bool) -> bool {
-        self.lookup(key, c"b")
-            .map_or(default, |v| (self.0.g_variant_get_boolean)(v.1) != 0)
-    }
-
-    pub(super) unsafe fn menu_path(&self) -> Option<CString> {
+pub(super) trait MenuValue {
+    unsafe fn menu_path(&self) -> Option<CString>;
+    unsafe fn rows(&self, parent: i32) -> Option<Vec<Row>>;
+}
+impl MenuValue for Value<'_> {
+    unsafe fn menu_path(&self) -> Option<CString> {
         let path = self.lookup(c"Menu", c"o")?;
         let mut ptr = null::<std::ffi::c_char>();
         (self.0.g_variant_get)(path.1, c"&o".as_ptr(), &mut ptr);

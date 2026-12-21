@@ -3,6 +3,7 @@
 mod menu;
 use super::{Item, Layout, Request, LIMIT};
 use crate::gio::{Gio, Methods, Ptr, Str, Value};
+use menu::MenuValue;
 use std::{
     ffi::{c_void, CStr, CString},
     ptr::{null, null_mut},
@@ -53,7 +54,10 @@ struct Watcher {
     changed: bool,
 }
 
-impl Value<'_> {
+trait IconValue {
+    unsafe fn pixels(&self, key: &CStr) -> Option<Vec<u8>>;
+}
+impl IconValue for Value<'_> {
     unsafe fn pixels(&self, key: &CStr) -> Option<Vec<u8>> {
         let icons = self.lookup(key, c"a(iiay)")?;
         let mut best = None;
@@ -85,7 +89,10 @@ impl Value<'_> {
     }
 }
 
-impl Gio {
+trait Announce {
+    unsafe fn announce(&self, conn: Ptr, key: &CStr, signal: &CStr);
+}
+impl Announce for Gio {
     unsafe fn announce(&self, conn: Ptr, key: &CStr, signal: &CStr) {
         for interface in WATCHERS {
             (self.g_dbus_connection_emit_signal)(

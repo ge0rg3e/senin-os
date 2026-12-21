@@ -589,6 +589,7 @@ dependencies = [
  "rustix",
  "senin-display",
  "senin-files",
+ "senin-gio",
  "senin-ui",
  "senin-update",
  "serde_json",
@@ -630,6 +631,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "senin-gio"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "senin-installer"
 version = "0.1.0"
 dependencies = [
@@ -642,6 +650,7 @@ name = "senin-media"
 version = "0.1.0"
 dependencies = [
  "senin-display",
+ "senin-gio",
  "senin-ui",
  "tiny-skia",
 ]
