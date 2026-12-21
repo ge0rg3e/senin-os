@@ -32,6 +32,7 @@ pub(crate) enum ExternalCommand {
     Focus(u32),
     Minimize(u32),
     Close(u32),
+    DropFiles(Point, Vec<Vec<u8>>),
 }
 
 pub(crate) enum ClipboardRequest {
@@ -1488,6 +1489,15 @@ impl Desktop {
             return true;
         }
         if self.hit(point).is_none() {
+            if self
+                .external_windows
+                .iter()
+                .any(|bounds| bounds.contains(point))
+            {
+                self.external_commands
+                    .push(ExternalCommand::DropFiles(point, paths));
+                return true;
+            }
             if let Some(shell) = &mut self.shell {
                 let sources = paths
                     .into_iter()

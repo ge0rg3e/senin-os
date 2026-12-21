@@ -30,6 +30,7 @@ mod modes;
 mod overlay;
 pub(crate) mod present;
 mod screenshot;
+mod xdnd;
 use present::Presentation;
 
 const DEFAULT_HZ: f64 = 60.0;
@@ -56,6 +57,7 @@ pub(crate) struct Host {
     window_requests: Option<std::os::unix::net::UnixDatagram>,
     reduced_motion: std::sync::Arc<std::sync::atomic::AtomicBool>,
     clipboard: clipboard::Clipboard,
+    xdnd: Option<xdnd::Source>,
     keyboard_focus: bool,
     login_background: bool,
     root_wallpaper: Option<(u64, Size, Size)>,
@@ -260,6 +262,7 @@ impl Host {
             tab_code: None,
             manager_code: None,
             clipboard: clipboard::Clipboard::default(),
+            xdnd: None,
             keyboard_focus: false,
             login_background,
             root_wallpaper: None,
@@ -719,6 +722,9 @@ impl Host {
             if let Some(point) = motion.take() {
                 desktop.motion(point);
             }
+            if let Err(error) = xdnd::event(&self.connection, &mut self.xdnd, &event) {
+                tracing::debug!(%error, "could not process XDND event");
+            }
             match self.clipboard.event(&self.connection, &event) {
                 Ok(Some((client, text))) if self.keyboard_focus => desktop.paste_text(client, text),
                 Err(error) => tracing::debug!(%error, "could not transfer the X11 selection"),
@@ -1002,6 +1008,11 @@ impl Host {
                     compat::minimize(&self.connection, self.root, id)
                 }
                 ExternalCommand::Close(id) => compat::close(&self.connection, self.root, id),
+                ExternalCommand::DropFiles(point, paths) => {
+                    self.xdnd =
+                        xdnd::start(&self.connection, self.root, self.window, point, &paths)?;
+                    Ok(())
+                }
             };
             if let Err(error) = result {
                 tracing::debug!(%error,"X11 window request failed");
