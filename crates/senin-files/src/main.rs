@@ -717,6 +717,7 @@ impl Files {
         }
         let directory = self.directory().clone();
         match (command, target) {
+            (FileCommand::Properties, None) => self.show_properties(directory),
             (FileCommand::Properties, Some(path)) => self.show_properties(path),
             (FileCommand::Print, Some(path)) => self.perform(Operation::Print(path), false, None),
             (FileCommand::Wallpaper, Some(path)) => {
@@ -1933,6 +1934,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--new-file") => Some(FileCommand::NewFile),
         Some("--new-folder") => Some(FileCommand::NewFolder),
         Some("--rename") => Some(FileCommand::Rename),
+        Some("--properties") => Some(FileCommand::Properties),
         _ => None,
     };
     let initial_path = if prompt.is_some() || picking {
@@ -1995,7 +1997,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         files.request(files.home.clone(), Visit::Refresh);
     }
-    if let Some(command) = prompt {
+    if prompt == Some(FileCommand::Properties) {
+        if let Some(path) = initial_file {
+            files.show_properties(path.to_path_buf());
+        }
+    } else if let Some(command) = prompt {
         let parent = initial_directory.unwrap_or(&files.home).to_path_buf();
         files.start_name(
             parent,

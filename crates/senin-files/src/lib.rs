@@ -172,7 +172,7 @@ pub fn commands(item: bool) -> &'static [Command] {
             Open, Terminal, Cut, Copy, Paste, Properties, Rename, CopyPath, Trash,
         ]
     } else {
-        &[NewFile, NewFolder, Paste, Refresh, Terminal]
+        &[NewFile, NewFolder, Terminal, Paste, Refresh, Properties]
     }
 }
 

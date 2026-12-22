@@ -1,5 +1,6 @@
 use crate::shell::history::Clip;
 use std::{
+    ffi::OsString,
     io,
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
@@ -1727,6 +1728,13 @@ impl Desktop {
                 .desktop_files
                 .perform(self.socket.clone(), Operation::Wallpaper(None)),
             (FileCommand::Open, Some(path)) => App::Files.launch(socket, Some(&path)),
+            (FileCommand::Properties, _) => App::Files.launch_with(
+                socket,
+                [
+                    OsString::from("--properties"),
+                    directory.as_os_str().to_os_string(),
+                ],
+            ),
             (FileCommand::Rename, Some(path)) => {
                 shell.desktop_files.begin_rename(path);
             }
