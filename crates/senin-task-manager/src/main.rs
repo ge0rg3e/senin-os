@@ -2,7 +2,7 @@ mod view;
 use senin_display::{Configure, Event, Key, NamedKey as K, Settings};
 use senin_task_manager::{
     process::{self, Id, Processes, Task},
-    Sampler, Snapshot,
+    Device, Sampler, Snapshot,
 };
 use senin_ui::{Area, Fonts, WindowControls};
 use std::{
@@ -17,7 +17,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
     Page(bool),
-    Device(usize),
+    Device(Device),
     Pause,
     Interval,
     Search,
@@ -42,7 +42,9 @@ struct App {
     tasks: Vec<Task>,
     order: Vec<usize>,
     processes: bool,
-    device: usize,
+    device: Device,
+    device_scroll: usize,
+    device_rows: usize,
     paused: bool,
     interval: u64,
     popup: bool,
@@ -74,7 +76,9 @@ impl Default for App {
             tasks: vec![],
             order: vec![],
             processes: false,
-            device: 0,
+            device: Device::Cpu,
+            device_scroll: 0,
+            device_rows: 1,
             paused: false,
             interval: 1,
             popup: false,
@@ -106,12 +110,17 @@ impl App {
         })
     }
 
-    fn devices(&self) -> &'static [usize] {
+    fn devices(&self) -> Vec<Device> {
+        let mut devices = vec![Device::Cpu];
         if self.has_gpu() {
-            &[0, 1, 2, 3, 4]
-        } else {
-            &[0, 2, 3, 4]
+            devices.push(Device::Gpu);
         }
+        devices.push(Device::Memory);
+        if let Some(snapshot) = self.snapshots.back() {
+            devices.extend(snapshot.disks.keys().copied().map(Device::Disk));
+        }
+        devices.push(Device::Network);
+        devices
     }
 
     fn process_columns(&self, width: f32) -> &'static [usize] {
@@ -127,14 +136,18 @@ impl App {
     }
 
     fn sample(&mut self, snapshot: Snapshot, tasks: Vec<Task>) {
+        if snapshot.resource(self.device).is_none() {
+            self.device = Device::Cpu;
+            self.device_scroll = 0;
+        }
         self.snapshots.push_back(snapshot);
         if self.snapshots.len() > 60 {
             self.snapshots.pop_front();
         }
         let mut resort = !tasks.is_empty();
         if !self.has_gpu() {
-            if self.device == 1 {
-                self.device = 0;
+            if self.device == Device::Gpu {
+                self.device = Device::Cpu;
             }
             if matches!(self.sort, 4 | 5) {
                 self.sort = 2;
@@ -342,6 +355,10 @@ impl App {
                         .unwrap_or(0);
                     let delta = if key == Key::Named(K::Up) { -1 } else { 1 };
                     if let Some(&next) = devices.get(row.saturating_add_signed(delta)) {
+                        let index = row.saturating_add_signed(delta);
+                        self.device_scroll = self
+                            .device_scroll
+                            .clamp((index + 1).saturating_sub(self.device_rows), index);
                         self.activate(Hit::Device(next));
                     }
                 }
@@ -420,7 +437,14 @@ impl App {
                         .scroll
                         .saturating_add_signed(-(lines as isize) * 3)
                         .min(self.order.len().saturating_sub(self.rows))
-                } else if self.device == 0 {
+                } else if self.pointer.0
+                    < view::sidebar_width(self.config.map_or(0., |c| c.width as f32))
+                {
+                    self.device_scroll = self
+                        .device_scroll
+                        .saturating_add_signed(-(lines as isize))
+                        .min(self.devices().len().saturating_sub(self.device_rows));
+                } else if self.device == Device::Cpu {
                     self.core_scroll = self
                         .core_scroll
                         .saturating_add_signed(-(lines as isize) * self.cols as isize);
@@ -543,19 +567,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disk_selection_follows_the_device_across_hotplug() {
+        let mut app = App::default();
+        for ids in [vec![3, 4], vec![1, 4], vec![1]] {
+            let mut snap = Snapshot::default();
+            for id in ids {
+                snap.disks.insert(id, Default::default());
+            }
+            app.sample(snap, vec![]);
+            if app.devices().contains(&Device::Disk(3)) {
+                app.activate(Hit::Device(Device::Disk(4)));
+            }
+            if app.devices().contains(&Device::Disk(4)) {
+                assert_eq!(app.device, Device::Disk(4));
+            }
+        }
+        assert_eq!(app.device, Device::Cpu);
+    }
+
+    #[test]
     fn unavailable_gpu_is_skipped_in_both_tabs() {
         let mut app = App::default();
         let mut vm = Snapshot::default();
         vm.resources[1].model = "virtio_gpu".into();
         app.sample(vm, vec![]);
-        assert_eq!(app.devices(), &[0, 2, 3, 4]);
+        assert_eq!(
+            app.devices(),
+            &[Device::Cpu, Device::Memory, Device::Network]
+        );
         for w in [700., 1024.] {
             assert_eq!(app.process_columns(w), &[0, 1, 2, 3, 6]);
         }
         app.key(Key::Named(K::Down), Default::default(), &mut Vec::new());
-        assert_eq!(app.device, 2);
+        assert_eq!(app.device, Device::Memory);
         app.key(Key::Named(K::Up), Default::default(), &mut Vec::new());
-        assert_eq!(app.device, 0);
+        assert_eq!(app.device, Device::Cpu);
     }
 
     #[test]
@@ -565,11 +611,11 @@ mod tests {
         idle.resources[1].usage = Some(0.);
         app.sample(idle, vec![]);
         app.key(Key::Named(K::Down), Default::default(), &mut Vec::new());
-        assert_eq!(app.device, 1);
+        assert_eq!(app.device, Device::Gpu);
         assert_eq!(app.process_columns(1024.), &[0, 1, 2, 3, 4, 5, 6]);
         app.activate(Hit::Column(5));
         assert_eq!(app.sort, 5);
         app.sample(Snapshot::default(), vec![]);
-        assert_eq!((app.device, app.sort, app.desc), (0, 2, true));
+        assert_eq!((app.device, app.sort, app.desc), (Device::Cpu, 2, true));
     }
 }

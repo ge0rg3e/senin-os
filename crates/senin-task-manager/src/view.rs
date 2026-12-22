@@ -1,6 +1,6 @@
 use super::{App, Hit};
 use senin_display::{Configure, Setting};
-use senin_task_manager::{bytes, show, Value, COLORS, NAMES};
+use senin_task_manager::{bytes, show, Device, Value, COLORS};
 use senin_ui::{
     Area as A, Canvas, Fonts, Mark, Pixmap, BG, HOVER, LINE, MUTED, SELECT, SIDE, TEAL, TEXT,
 };
@@ -124,14 +124,6 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
         &mut c,
         A::new(33., h - 35., 110., 34.),
         &status,
-        12.,
-        MUTED,
-        false,
-    );
-    label(
-        &mut c,
-        A::new(148., h - 35., w - 320., 34.),
-        "Senin OS",
         12.,
         MUTED,
         false,
@@ -286,10 +278,13 @@ fn chart(c: &mut Canvas, a: A, values: impl Iterator<Item = Value>, tone: u32, g
         c.fill(A::new(x - 1., y - 1., 3., 3.), 1.5, tone)
     }
 }
+pub(super) fn sidebar_width(w: f32) -> f32 {
+    (w * 0.215).clamp(165., 220.)
+}
 fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     let snap = app.snapshots.back().unwrap();
     // Keep the overview dense enough to show the important data at once.
-    let side = (w * 0.21).clamp(160., 220.);
+    let side = sidebar_width(w);
     let light = app.settings.get(Setting::LightTheme) != 0;
     let colors = if light {
         [0xaa6100, 0x13816f, 0x7652b3, 0x2669ac, 0x087a9a]
@@ -297,16 +292,16 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         COLORS
     };
     // A virtual link may expose byte counters without a negotiated speed.
-    let throughput = snap.resources[4].usage.is_none() && snap.resources[4].throughput.is_some();
+    let throughput = snap.network.usage.is_none() && snap.network.throughput.is_some();
     let peak = app
         .snapshots
         .iter()
-        .filter_map(|s| s.resources[4].throughput)
+        .filter_map(|s| s.network.throughput)
         .fold(1000., f64::max);
-    let series = |i: usize| {
+    let series = |i: Device| {
         app.snapshots.iter().map(move |s| {
-            let r = &s.resources[i];
-            if i == 4 && throughput {
+            let r = s.resource(i)?;
+            if i == Device::Network && throughput {
                 r.throughput.map(|n| 100. * n / peak)
             } else {
                 r.usage
@@ -314,10 +309,33 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         })
     };
     let devices = app.devices();
-    let step = ((h - 88.) / devices.len() as f32).min(58.);
-    c.fill(A::new(0., 44., side, h - 74.), 0., SIDE);
-    for (row, &i) in devices.iter().enumerate() {
-        let r = &snap.resources[i];
+    let available = h - 88.;
+    app.device_rows = ((available / 46.) as usize).min(devices.len());
+    app.device_scroll = app.device_scroll.min(devices.len() - app.device_rows);
+    let step = (available / app.device_rows as f32).min(58.);
+    c.fill(A::new(0., 44., side, h - 80.), 0., SIDE);
+    if app.device_rows < devices.len() {
+        let unit = available / devices.len() as f32;
+        c.fill(
+            A::new(
+                side - 4.,
+                49. + app.device_scroll as f32 * unit,
+                3.,
+                app.device_rows as f32 * unit,
+            ),
+            1.5,
+            MUTED,
+        );
+    }
+    let names = ["CPU", "GPU", "Memory", "Storage", "Network"];
+    for (row, &i) in devices
+        .iter()
+        .skip(app.device_scroll)
+        .take(app.device_rows)
+        .enumerate()
+    {
+        let r = snap.resource(i).unwrap();
+        let disk = matches!(i, Device::Disk(_));
         let a = A::new(8., 49. + step * row as f32, side - 16., step - 5.);
         let target = Hit::Device(i);
         app.hits.push((a, target));
@@ -326,27 +344,29 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         } else if app.hover == Some(target) {
             c.fill_alpha(a, 10., TEXT, 12)
         }
-        let chart_w = (side * 0.3).floor();
-        let x = a.x + chart_w + 22.;
+        let chart_w = (side * 0.15).floor();
+        let x = a.x + chart_w + 16.;
         let yy = a.y + a.h / 2.;
         let width = side - x - 11.;
         chart(
             c,
-            A::new(a.x + 10., yy - 15., chart_w, 30.),
+            A::new(a.x + 8., yy - 15., chart_w, 30.),
             series(i),
-            colors[i],
+            colors[i.index()],
             false,
         );
         label(
             c,
             A::new(x, yy - 18., width, 20.),
-            NAMES[i],
-            13.5,
+            if disk { &r.name } else { names[i.index()] },
+            if disk { 11. } else { 13.5 },
             TEXT,
             true,
         );
         let mut value = show(r.usage, "%");
-        if !r.short.is_empty() && (width > 98. || r.usage.is_none()) {
+        if disk {
+            value = format!("{} · {value}", r.short);
+        } else if !r.short.is_empty() && (width > 98. || r.usage.is_none()) {
             value = if r.usage.is_some() {
                 format!("{value} · {}", r.short)
             } else {
@@ -363,29 +383,39 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         );
     }
     let k = app.device;
-    let r = &snap.resources[k];
+    let r = snap.resource(k).unwrap();
     let x = side + 14.;
     let width = w - x - 14.;
-    let tone = colors[k];
-    let use_rate = k == 4 && throughput;
+    let tone = colors[k.index()];
+    let use_rate = k == Device::Network && throughput;
+    let value_width = if use_rate { 145. } else { 88. };
+    let disk = matches!(k, Device::Disk(_));
     label(
         c,
-        A::new(x, 48., width - 95., 27.),
-        NAMES[k],
-        21.,
+        A::new(x, 48., width - value_width - 6., 27.),
+        if disk { &r.name } else { names[k.index()] },
+        if disk {
+            if width < 350. {
+                14.
+            } else {
+                17.
+            }
+        } else {
+            21.
+        },
         TEXT,
         true,
     );
     label(
         c,
-        A::new(x, 74., width - 92., 20.),
+        A::new(x, 74., width - value_width, 20.),
         &r.model,
         13.,
         MUTED,
         false,
     );
     c.text(
-        A::new(w - 172., 50., 160., 36.),
+        A::new(w - 14. - value_width, 50., value_width, 36.),
         &if use_rate {
             r.short.clone()
         } else {
@@ -398,7 +428,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     );
     let bottom = h - 50.;
     let room = bottom - 99.;
-    let core_h = if k == 0 {
+    let core_h = if k == Device::Cpu {
         (room * 0.42).clamp(92., 270.)
     } else if r.capacity.is_some() {
         63.
@@ -429,9 +459,9 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         );
     }
     if r.usage.is_none() && !use_rate {
-        let msg = if app.snapshots.len() < 2 && k == 0 {
+        let msg = if matches!(k, Device::Disk(_)) || (app.snapshots.len() < 2 && k == Device::Cpu) {
             "Collecting usage…"
-        } else if k == 4 {
+        } else if k == Device::Network {
             "Waiting for network traffic data"
         } else {
             "Usage unavailable from driver"
@@ -477,7 +507,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
             true,
         );
     }
-    if k == 0 {
+    if k == Device::Cpu {
         let y = bottom - core_h;
         let count = snap.cores.len().max(1);
         let row_count = count.div_ceil(((width / 119.) as usize).clamp(2, 8));
@@ -550,7 +580,11 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         label(
             c,
             A::new(x, bottom - 53., width - 118., 28.),
-            &format!("{name}    {} of {} used", bytes(used), bytes(total)),
+            &if width < 390. {
+                format!("{} / {}", bytes(used), bytes(total))
+            } else {
+                format!("{name}    {} of {} used", bytes(used), bytes(total))
+            },
             13.,
             TEXT,
             true,
