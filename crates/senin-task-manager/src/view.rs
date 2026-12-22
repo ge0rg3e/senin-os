@@ -288,7 +288,8 @@ fn chart(c: &mut Canvas, a: A, values: impl Iterator<Item = Value>, tone: u32, g
 }
 fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     let snap = app.snapshots.back().unwrap();
-    let side = (w * 0.23).clamp(145., 235.);
+    // Keep the overview dense enough to show the important data at once.
+    let side = (w * 0.21).clamp(160., 220.);
     let light = app.settings.get(Setting::LightTheme) != 0;
     let colors = if light {
         [0xaa6100, 0x13816f, 0x7652b3, 0x2669ac, 0x087a9a]
@@ -313,11 +314,11 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         })
     };
     let devices = app.devices();
-    let step = ((h - 92.) / devices.len() as f32).min(70.);
-    c.fill(A::new(0., 44., side, h - 80.), 0., SIDE);
+    let step = ((h - 88.) / devices.len() as f32).min(58.);
+    c.fill(A::new(0., 44., side, h - 74.), 0., SIDE);
     for (row, &i) in devices.iter().enumerate() {
         let r = &snap.resources[i];
-        let a = A::new(8., 50. + step * row as f32, side - 16., step - 4.);
+        let a = A::new(8., 49. + step * row as f32, side - 16., step - 5.);
         let target = Hit::Device(i);
         app.hits.push((a, target));
         if app.device == i {
@@ -328,17 +329,17 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         let chart_w = (side * 0.3).floor();
         let x = a.x + chart_w + 22.;
         let yy = a.y + a.h / 2.;
-        let width = side - x - 13.;
+        let width = side - x - 11.;
         chart(
             c,
-            A::new(a.x + 10., yy - 18., chart_w, 36.),
+            A::new(a.x + 10., yy - 15., chart_w, 30.),
             series(i),
             colors[i],
             false,
         );
         label(
             c,
-            A::new(x, yy - 21., width, 22.),
+            A::new(x, yy - 18., width, 20.),
             NAMES[i],
             13.5,
             TEXT,
@@ -354,7 +355,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         }
         label(
             c,
-            A::new(x, yy + 1., width, 20.),
+            A::new(x, yy + 1., width, 18.),
             &value,
             11.5,
             MUTED,
@@ -363,13 +364,13 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     }
     let k = app.device;
     let r = &snap.resources[k];
-    let x = side + 16.;
-    let width = w - x - 16.;
+    let x = side + 14.;
+    let width = w - x - 14.;
     let tone = colors[k];
     let use_rate = k == 4 && throughput;
     label(
         c,
-        A::new(x, 50., width - 95., 29.),
+        A::new(x, 48., width - 95., 27.),
         NAMES[k],
         21.,
         TEXT,
@@ -377,14 +378,14 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     );
     label(
         c,
-        A::new(x, 79., width - 92., 21.),
+        A::new(x, 74., width - 92., 20.),
         &r.model,
         13.,
         MUTED,
         false,
     );
     c.text(
-        A::new(w - 172., 53., 160., 40.),
+        A::new(w - 172., 50., 160., 36.),
         &if use_rate {
             r.short.clone()
         } else {
@@ -395,18 +396,18 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         false,
         true,
     );
-    let bottom = h - 56.;
-    let room = bottom - 116.;
+    let bottom = h - 50.;
+    let room = bottom - 99.;
     let core_h = if k == 0 {
-        (room * 0.46).clamp(100., 300.)
+        (room * 0.42).clamp(92., 270.)
     } else if r.capacity.is_some() {
         63.
     } else {
         0.
     };
-    let stats_y = bottom - core_h - 62.;
+    let stats_y = bottom - core_h - 52.;
     let axis = if use_rate { 81. } else { 37. };
-    let a = A::new(x, 116., width - axis, (stats_y - 151.).max(40.));
+    let a = A::new(x, 104., width - axis, (stats_y - 140.).max(38.));
     chart(c, a, series(k), tone, true);
     for i in 0..3 {
         label(
@@ -481,16 +482,16 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         let count = snap.cores.len().max(1);
         let row_count = count.div_ceil(((width / 119.) as usize).clamp(2, 8));
         let cols = count.div_ceil(row_count);
-        let rows = ((core_h - 30.) / 57.).floor().max(1.) as usize;
+        let rows = ((core_h - 26.) / 52.).floor().max(1.) as usize;
         let rows = rows.min(row_count);
         app.cols = cols;
         app.visible_cores = rows * cols;
         app.core_scroll = (app.core_scroll / cols).min(row_count - rows) * cols;
-        label(c, A::new(x, y, width, 24.), "Core usage", 14., TEXT, true);
+        label(c, A::new(x, y, width, 22.), "Core usage", 14., TEXT, true);
         if rows < row_count {
             label(
                 c,
-                A::new(x + width - 148., y, 148., 24.),
+                A::new(x + width - 148., y, 148., 22.),
                 &format!(
                     "Scroll · {}–{} of {}",
                     app.core_scroll + 1,
@@ -505,7 +506,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         let mut ids: Vec<_> = snap.cores.keys().collect();
         ids.sort_by_key(|s| s.parse::<usize>().unwrap_or_default());
         let cw = (width + 10.) / cols as f32;
-        let ch = ((core_h - 20.) / rows as f32).min(122.);
+        let ch = ((core_h - 16.) / rows as f32).min(108.);
         for (i, id) in ids
             .into_iter()
             .skip(app.core_scroll)
@@ -514,21 +515,21 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         {
             let a = A::new(
                 x + (i % cols) as f32 * cw,
-                y + 30. + (i / cols) as f32 * ch,
+                y + 26. + (i / cols) as f32 * ch,
                 cw - 10.,
                 ch - 10.,
             );
             c.fill(a, 9., SIDE);
             label(
                 c,
-                A::new(a.x + 9., a.y + 4., a.w - 59., 21.),
+                A::new(a.x + 9., a.y + 3., a.w - 59., 19.),
                 &format!("CPU {id}"),
                 11.5,
                 MUTED,
                 false,
             );
             c.text(
-                A::new(a.x + a.w - 49., a.y + 4., 46., 21.),
+                A::new(a.x + a.w - 49., a.y + 3., 46., 19.),
                 &show(snap.cores[id], "%"),
                 11.5,
                 TEXT,
@@ -537,7 +538,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
             );
             chart(
                 c,
-                A::new(a.x + 3., a.y + 26., a.w - 6., a.h - 30.),
+                A::new(a.x + 3., a.y + 23., a.w - 6., a.h - 26.),
                 app.snapshots
                     .iter()
                     .map(|s| s.cores.get(id).copied().flatten()),

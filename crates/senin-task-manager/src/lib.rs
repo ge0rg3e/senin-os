@@ -315,13 +315,83 @@ fn rates(last: &mut Counters, now: Counters, dt: f64) -> (Value, Value) {
 }
 fn storage(r: &mut Resource, last: &mut Counters, dt: f64) {
     use std::os::unix::fs::MetadataExt;
-    r.model = "Root filesystem · /".into();
-    if let Ok(s) = rustix::fs::statvfs("/") {
-        let unit = s.f_frsize as f64;
-        let used = s.f_blocks.saturating_sub(s.f_bfree) as f64 * unit;
-        let available = s.f_bavail as f64 * unit;
-        r.capacity("Storage", used, used + available);
+    // A single statvfs("/") misses mounted data disks and removable volumes.
+    // Read mountinfo and aggregate each mounted block device once, keeping
+    // bind mounts and multiple views of the same volume from being counted twice.
+    let mut volumes = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(data) = text("/proc/self/mountinfo") {
+        for line in data.lines() {
+            let Some((before, after)) = line.split_once(" - ") else {
+                continue;
+            };
+            let mut fields = before.split_whitespace();
+            let mount = fields.nth(4).map(unescape_mount);
+            let mut source_fields = after.split_whitespace();
+            let filesystem = source_fields.next();
+            let source = source_fields.next().unwrap_or_default();
+            let Some(mount) = mount else { continue };
+            if filesystem.is_none()
+                || !source.starts_with("/dev/")
+                || source.starts_with("/dev/loop")
+            {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&mount) else {
+                continue;
+            };
+            if !seen.insert(meta.dev()) {
+                continue;
+            }
+            let Ok(stat) = rustix::fs::statvfs(&mount) else {
+                continue;
+            };
+            let unit = stat.f_frsize as f64;
+            let used = stat.f_blocks.saturating_sub(stat.f_bfree) as f64 * unit;
+            let total = stat.f_blocks as f64 * unit;
+            if total > 0. {
+                volumes.push((source.to_owned(), mount, used, total));
+            }
+        }
     }
+    // Keep a useful result on minimal systems where mountinfo is unavailable.
+    if volumes.is_empty() {
+        if let Ok(stat) = rustix::fs::statvfs("/") {
+            let unit = stat.f_frsize as f64;
+            let used = stat.f_blocks.saturating_sub(stat.f_bfree) as f64 * unit;
+            let total = stat.f_blocks as f64 * unit;
+            volumes.push(("/".into(), "/".into(), used, total));
+        }
+    }
+    let used: f64 = volumes.iter().map(|(_, _, used, _)| used).sum();
+    let total: f64 = volumes.iter().map(|(_, _, _, total)| total).sum();
+    if total > 0. {
+        r.capacity("Storage", used, total);
+    }
+    let disks = dirs("/sys/block")
+        .into_iter()
+        .filter(|p| {
+            let name = p.file_name().and_then(|v| v.to_str()).unwrap_or_default();
+            !["loop", "ram", "fd", "zram", "dm-"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+                && number(p.join("size")).is_some_and(|size| size > 0.)
+        })
+        .collect::<Vec<_>>();
+    let disk_names = disks
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|v| v.to_str()))
+        .collect::<Vec<_>>();
+    r.model = if disk_names.is_empty() {
+        format!("{} mounted volumes", volumes.len())
+    } else {
+        format!(
+            "{} disks · {} volumes · {}",
+            disk_names.len(),
+            volumes.len(),
+            disk_names.join(" · ")
+        )
+    };
     let counts = (|| {
         let id = fs::metadata("/").ok()?.dev();
         let dir = fs::canonicalize(format!(
@@ -331,8 +401,6 @@ fn storage(r: &mut Resource, last: &mut Counters, dt: f64) {
         ))
         .ok()?;
         let name = dir.file_name()?.to_str()?;
-        let model = text(dir.join("device/model")).unwrap_or_default();
-        r.model = format!("/dev/{name}  {model}  ·  /");
         r.temperature = dir.ancestors().find_map(|a| {
             if a.starts_with("/sys/devices") && a.join("hwmon").is_dir() {
                 sensor(&["nvme", "drivetemp"], &a.join("hwmon"))
@@ -354,8 +422,33 @@ fn storage(r: &mut Resource, last: &mut Counters, dt: f64) {
         ("Read", format(read)),
         ("Write", format(write)),
         ("Temperature", show(r.temperature, " °C")),
-        ("Volume", "/".into()),
+        ("Volumes", volumes.len().to_string()),
     ];
+}
+fn unescape_mount(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 3 < bytes.len() && bytes[i] == b'\\' {
+            let code = &value[i + 1..i + 4];
+            let replacement = match code {
+                "040" => Some(' '),
+                "011" => Some('\t'),
+                "134" => Some('\\'),
+                _ => None,
+            };
+            if let Some(ch) = replacement {
+                out.push(ch);
+                i += 4;
+                continue;
+            }
+        }
+        let ch = value[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+        out.push(ch);
+    }
+    out
 }
 fn network(r: &mut Resource, last: &mut Counters, dt: f64) {
     let default = text("/proc/net/route").and_then(|s| {
