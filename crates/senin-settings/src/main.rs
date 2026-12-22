@@ -142,8 +142,8 @@ impl App {
                     }
                     Setting::ScreenReader => "Screen reader",
                     Setting::HighContrast => "High contrast",
-                    Setting::OpaquePanels => "Liquid glass",
-                    Setting::ReducedMotion => "Reduced motion",
+                    Setting::OpaquePanels => "Transparency",
+                    Setting::ReducedMotion => "Reduce motion",
                     Setting::NaturalScroll => "Natural scrolling",
                     Setting::KeyRepeat => "Key repeat",
                     Setting::TapToClick => "Tap to click",

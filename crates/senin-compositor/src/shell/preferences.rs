@@ -22,7 +22,7 @@ pub(super) struct Preferences {
     pub quiet: bool,
     pub screen_reader: bool,
     pub reduce_motion: bool,
-    /// Enables the translucent liquid-glass treatment for shell surfaces.
+    /// Transparency for native windows and panels. Keep the existing on-disk key.
     pub liquid_glass: bool,
     pub opaque_panels: bool,
     pub high_contrast: bool,

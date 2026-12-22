@@ -32,11 +32,14 @@ impl Page {
 
     pub fn search_scroll(self, query: &str) -> usize {
         let query = query.trim().to_lowercase();
-        if self == Self::Appearance
-            && !query.is_empty()
-            && "wallpaper background pictures photos images downloads fundal liquid glass transparency".contains(&query)
-        {
+        if self != Self::Appearance || query.is_empty() {
+            return 0;
+        }
+        if "wallpaper background pictures photos images downloads fundal".contains(&query) {
             Self::WALLPAPER_OFFSET
+        } else if "transparency reduce motion reduced motion animations".contains(&query) {
+            // Layout clamps to the last row for the current window size.
+            usize::MAX
         } else {
             0
         }
@@ -95,7 +98,7 @@ impl Page {
             Self::Updates => "system updates senin desktop operating system os packages security apt drivers graphics firmware nvidia intel amd rollback roll back",
             Self::Account => "profile user username local account home",
             Self::General => "desktop icons taskbar clock time 24 hour accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
-            Self::Appearance => "theme dark light liquid glass transparency reduced motion animations accent color spacing layout text size wallpaper background pictures photos images downloads fundal",
+            Self::Appearance => "theme dark light transparency reduce motion reduced motion animations accent color spacing layout text size wallpaper background pictures photos images downloads fundal",
             Self::Sound=>"sound speaker volume audio microphone mute output",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",
             Self::Defaults=>"default browser email applications pdf",
@@ -340,8 +343,8 @@ impl Layout {
                         }
                     }
                     for (key, y) in [
-                        (Setting::ReducedMotion, 157.),
-                        (Setting::OpaquePanels, 201.),
+                        (Setting::OpaquePanels, 157.),
+                        (Setting::ReducedMotion, 201.),
                     ] {
                         controls.push((Target::Value(key, None), Area::new(x, top + y, w, 44.)));
                     }
@@ -546,6 +549,34 @@ impl Switch {
             position.clamp(0.0, 1.0),
         );
         canvas.pixels
+    }
+}
+
+#[test]
+fn transparency_search_reveals_both_effects_in_display_order() {
+    let mut app = App::new();
+    app.page = Page::Appearance;
+    app.settings.available = true;
+    app.query = "Transparency".into();
+    assert!(app.pages().contains(&Page::Appearance));
+    app.pane_scroll = app.page.search_scroll(&app.query);
+    let layout = Layout::new(
+        &app,
+        Configure {
+            width: 376,
+            height: 285,
+            serial: 1,
+        },
+    );
+    let effects = &layout.controls[layout.controls.len() - 2..];
+    assert!(effects[0].1.y < effects[1].1.y);
+    for ((target, area), key) in effects
+        .iter()
+        .zip([Setting::OpaquePanels, Setting::ReducedMotion])
+    {
+        assert!(*target == Target::Value(key, None));
+        assert!(area.y + area.h <= layout.height);
+        assert!(layout.hit((area.x + 10., area.y + 10.)) == Some(*target));
     }
 }
 
@@ -911,8 +942,8 @@ fn pane(
                 ),
                 ("Spacing", top + 44., 159.),
                 ("Text size", top + 89., 168.),
-                ("Reduce motion", top + 179., 40.),
-                ("Liquid glass", top + 223., 40.),
+                ("Transparency", top + 179., 40.),
+                ("Reduce motion", top + 223., 40.),
             ] {
                 let w = reserve.min(card.w * 0.66);
                 if matches!(title, "Spacing" | "Text size") {

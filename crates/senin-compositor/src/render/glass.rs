@@ -1,8 +1,9 @@
 use super::{rgb, Canvas, Rectangle, Size};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Glass {
     pub light: bool,
+    pub amount: u8,
 }
 
 impl Glass {
@@ -98,6 +99,7 @@ impl Backdrop {
             .saturating_sub(40)
             .max((hi - lo).saturating_sub(8).saturating_mul(2));
         let weight = strength.saturating_sub(u32::from(fade));
+        let weight = (weight * u32::from(self.style.amount) + 127) / 255;
         if weight == 0 {
             return color;
         }
@@ -132,7 +134,13 @@ mod tests {
         };
         surface.pixels[0] = senin_ui::TEXT;
         surface.pixels[1] = senin_ui::TEAL;
-        scene.begin_glass(bounds, Glass { light: false });
+        scene.begin_glass(
+            bounds,
+            Glass {
+                amount: 255,
+                light: false,
+            },
+        );
         // A window draws its solid frame and rounded clip strips separately.
         scene.fill(bounds, 0);
         scene.surface(0, bounds, &surface, bounds, 255);
@@ -146,11 +154,41 @@ mod tests {
     }
 
     #[test]
+    fn transition_scales_only_backdrop_contribution() {
+        let mut scene = Canvas::new((16, 16).into());
+        scene.pixels.fill(0xffffff);
+        let bounds = Rectangle::from_size(scene.size);
+        let blue = |amount| {
+            let glass = Backdrop::capture(
+                &scene,
+                bounds,
+                Glass {
+                    light: false,
+                    amount,
+                },
+            )
+            .unwrap();
+            assert_eq!(glass.mix(0xffffff, 0, 0), 0xffffff);
+            glass.mix(senin_ui::BG, 0, 0) & 255
+        };
+        assert_eq!(blue(0), senin_ui::BG & 255);
+        assert!(blue(0) < blue(128) && blue(128) < blue(255));
+    }
+
+    #[test]
     fn saturated_wallpaper_only_slightly_tints_neutral_surfaces() {
         let mut scene = Canvas::new((16, 16).into());
         scene.pixels.fill(0x0000ff);
         let bounds = Rectangle::from_size(scene.size);
-        let glass = Backdrop::capture(&scene, bounds, Glass { light: false }).unwrap();
+        let glass = Backdrop::capture(
+            &scene,
+            bounds,
+            Glass {
+                amount: 255,
+                light: false,
+            },
+        )
+        .unwrap();
         let tint = |color| {
             let [_, r, _, b] = glass.mix(color, 0, 0).to_be_bytes();
             b - r
@@ -160,7 +198,15 @@ mod tests {
 
         // Compare brightness on white to avoid rounding away small tint differences.
         scene.pixels.fill(0xffffff);
-        let glass = Backdrop::capture(&scene, bounds, Glass { light: false }).unwrap();
+        let glass = Backdrop::capture(
+            &scene,
+            bounds,
+            Glass {
+                amount: 255,
+                light: false,
+            },
+        )
+        .unwrap();
         let lift = |color| (glass.mix(color, 0, 0) & 255) - (color & 255);
         assert!(lift(senin_ui::SIDE) > lift(senin_ui::BG));
         assert!(lift(senin_ui::SIDE) < 30);
@@ -173,7 +219,13 @@ mod tests {
         let bounds = Rectangle::new((-4, -5).into(), (10, 10).into());
         let mut pixels = vec![255; 400];
         pixels[54 * 4..55 * 4].fill(0);
-        scene.begin_glass(bounds, Glass { light: true });
+        scene.begin_glass(
+            bounds,
+            Glass {
+                amount: 255,
+                light: true,
+            },
+        );
         scene.overlay(bounds, &Image::new(bounds.size, pixels), 255);
         scene.end_glass();
         assert_eq!(scene.pixels[0], 0x102030);

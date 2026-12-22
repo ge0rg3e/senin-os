@@ -23,6 +23,18 @@ impl Slide {
         self.since.is_some()
     }
 
+    pub fn advance_fade(&mut self, now: Instant, immediate: bool) {
+        // A cold GPU can spend several frames preparing its first backdrop.
+        // Keep enough intermediate frames to see the fade after a stall.
+        if let Some(previous) = &mut self.since {
+            let max_step = std::time::Duration::from_secs_f64(1. / 30.);
+            if now.saturating_duration_since(*previous) > max_step {
+                *previous = now - max_step;
+            }
+        }
+        self.advance(now, immediate);
+    }
+
     pub fn advance(&mut self, now: Instant, immediate: bool) {
         let Some(previous) = self.since else { return };
         if immediate {
@@ -114,6 +126,26 @@ impl Popup {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn slow_first_frame_preserves_fade_unless_motion_is_reduced() {
+        let start = Instant::now();
+        let mut fade = Slide::default();
+        fade.set_visible(true, start, false);
+        let mut now = start + Duration::from_millis(450);
+        fade.advance_fade(now, false);
+        assert!((1..128).contains(&fade.opacity()));
+        for _ in 0..24 {
+            now += Duration::from_millis(16);
+            fade.advance_fade(now, false);
+        }
+        assert_eq!(fade.opacity(), 255);
+        assert!(!fade.active());
+        fade.set_visible(false, now, false);
+        fade.advance_fade(now + Duration::from_millis(16), true);
+        assert_eq!(fade.opacity(), 0);
+        assert!(!fade.active());
+    }
 
     #[test]
     fn reversing_motion_keeps_position_and_velocity() {

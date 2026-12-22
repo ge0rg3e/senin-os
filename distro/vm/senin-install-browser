@@ -18,7 +18,7 @@ Signed-By: /usr/share/keyrings/brave-browser-archive-keyring.gpg
 EOF
 chroot "$root" apt-get update
 chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    brave-origin openbox picom xdg-utils xdg-desktop-portal
+    brave-origin openbox xdg-utils xdg-desktop-portal
 chroot "$root" test -x /usr/bin/brave-origin
 test -f "$root/usr/share/applications/brave-origin.desktop"
 bash "$(dirname "$0")/senin-configure-x11" "$root"

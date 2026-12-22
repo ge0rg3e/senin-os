@@ -12,7 +12,7 @@ use x11rb::{
 
 use crate::{
     geometry::{Point, Rectangle, Size},
-    render::Canvas,
+    render::{Canvas, Glass, Scene},
     shell::{Panel, TaskId},
     state::Desktop,
     windows::{Corners, WindowId},
@@ -35,9 +35,18 @@ pub(super) struct Overlay {
     backing: Option<u32>,
     bounds: Option<Rectangle>,
     appearance: u64,
+    glass: Option<Glass>,
 }
 
 impl Host {
+    pub(super) fn invalidate_overlay_backdrops(&mut self) {
+        for overlay in &mut self.shell_overlays {
+            if overlay.glass.is_some() {
+                overlay.appearance = 0;
+            }
+        }
+    }
+
     pub(super) fn present_overlays(
         &mut self,
         desktop: &mut Desktop,
@@ -64,6 +73,7 @@ impl Host {
                     wallpaper.wallpaper(image);
                     self.retain_background(&wallpaper)?;
                     self.root_wallpaper = Some(key);
+                    self.invalidate_overlay_backdrops();
                 }
             }
         }
@@ -82,6 +92,7 @@ impl Host {
             }
         }
         let output = Rectangle::from_size(self.logical);
+        let glass = desktop.glass();
         let mut overlays = std::mem::take(&mut self.shell_overlays);
         let result = (|| {
             let mut used = 0;
@@ -105,7 +116,7 @@ impl Host {
                 if used == overlays.len() {
                     overlays.push(self.new_overlay()?);
                 }
-                self.place_overlay(&mut overlays[used], panel)?;
+                self.place_overlay(&mut overlays[used], panel, glass)?;
                 used += 1;
             }
             for overlay in &mut overlays[used..] {
@@ -137,7 +148,7 @@ impl Host {
                     overlay
                 }
             };
-            self.place_overlay(&mut overlay, panel)?;
+            self.place_overlay(&mut overlay, panel, glass)?;
             self.file_drag_overlay = Some(overlay);
         } else if let Some(overlay) = &mut self.file_drag_overlay {
             if overlay.bounds.take().is_some() {
@@ -186,10 +197,8 @@ impl Host {
                     regions.extend(desktop.native_regions(id).into_iter().filter_map(physical));
                 }
                 TaskId::X11(id) => {
-                    if let Some(&(_, bounds, radius)) =
-                        below.iter().find(|(window, ..)| *window == id)
-                    {
-                        for cut in crate::windows::window_regions(bounds, radius) {
+                    if let Some(frame) = below.iter().find(|f| f.client == id) {
+                        for cut in crate::windows::window_regions(frame.bounds, frame.radius) {
                             subtract(&mut regions, cut);
                         }
                     }
@@ -250,6 +259,14 @@ impl Host {
             scaled.scale_from(&pixels);
             pixels = scaled;
         }
+        // Keep the backdrop frozen with the drag texture until the next
+        // client revision, so moving it only needs an X11 configure request.
+        if let Some(style) = desktop.glass() {
+            let mut layer = self.overlay_backdrop(physical, style);
+            let area = Rectangle::from_size(size);
+            layer.surface_clipped(area, size, &pixels.pixels, area);
+            pixels = layer;
+        }
         let pixmap = c.generate_id()?;
         c.create_pixmap(self.depth, pixmap, self.root, size.w as u16, size.h as u16)?;
         self.upload(pixmap, &pixels, Point::default())?;
@@ -269,7 +286,6 @@ impl Host {
                 .override_redirect(1)
                 .background_pixmap(pixmap),
         )?;
-        self.tag_glass_overlay(window, b"senin-drag\0SeninDrag\0")?;
         c.free_pixmap(pixmap)?;
         let rows: Vec<_> = corners
             .regions(Rectangle::from_size(bounds.size))
@@ -324,21 +340,6 @@ impl Host {
             .any(|overlay| overlay.window == window)
     }
 
-    fn tag_glass_overlay(&self, window: u32, class: &[u8]) -> Result<(), Error> {
-        use x11rb::{
-            protocol::xproto::{AtomEnum, PropMode},
-            wrapper::ConnectionExt as _,
-        };
-        self.connection.change_property8(
-            PropMode::REPLACE,
-            window,
-            AtomEnum::WM_CLASS,
-            AtomEnum::STRING,
-            class,
-        )?;
-        Ok(())
-    }
-
     fn new_overlay(&self) -> Result<Overlay, Error> {
         let window = self.connection.generate_id()?;
         self.connection
@@ -362,16 +363,21 @@ impl Host {
                 ),
             )?
             .check()?;
-        self.tag_glass_overlay(window, b"senin-shell\0SeninShell\0")?;
         Ok(Overlay {
             window,
             backing: None,
             bounds: None,
             appearance: 0,
+            glass: None,
         })
     }
 
-    fn place_overlay(&self, overlay: &mut Overlay, panel: Panel<'_>) -> Result<(), Error> {
+    fn place_overlay(
+        &self,
+        overlay: &mut Overlay,
+        panel: Panel<'_>,
+        glass: Option<Glass>,
+    ) -> Result<(), Error> {
         let bounds = panel.bounds.map_output(self.logical, self.size);
         let size = bounds.size;
         let resize = overlay.bounds.is_none_or(|old| old.size != size);
@@ -403,11 +409,18 @@ impl Host {
                     .stack_mode(StackMode::ABOVE),
             )?;
         }
-        if resize || overlay.appearance != appearance {
-            let drawing = Rectangle::from_size(panel.bounds.size);
-            let mut canvas = Canvas::new(panel.bounds.size);
+        let backdrop_changed =
+            overlay.glass != glass || (glass.is_some() && overlay.bounds != Some(bounds));
+        if resize || overlay.appearance != appearance || backdrop_changed {
+            let mut canvas = if let Some(style) = glass {
+                self.overlay_backdrop(bounds, style)
+            } else {
+                Canvas::new(panel.bounds.size)
+            };
+            let drawing = Rectangle::from_size(canvas.size);
             canvas.fill(drawing, 0x121825);
             canvas.overlay(drawing, panel.image, 255);
+            canvas.end_glass();
             if size != canvas.size {
                 let mut scaled = Canvas::new(size);
                 scaled.scale_from(&canvas);
@@ -429,6 +442,7 @@ impl Host {
             self.connection.map_window(overlay.window)?;
         }
         overlay.bounds = Some(bounds);
+        overlay.glass = glass;
         overlay.appearance = appearance;
         Ok(())
     }

@@ -56,7 +56,7 @@ const FRAGMENT: &str = "
             float fade = max(tone * 255.0 - 40.0, 2.0 * ((hi-lo) * 255.0 - 8.0));
             bool side = all(lessThan(abs(color.rgb - sideColor), vec3(0.5/255.0)));
             float strength = side ? glass.z : glass.y;
-            float weight = clamp(strength - fade, 0.0, strength) / 256.0;
+            float weight = abs(glass.x) * clamp(strength - fade, 0.0, strength) / 256.0;
             highp vec2 pos = (gl_FragCoord.xy - glassRect.xy) * glassRect.zw;
             // Use implicit texture derivatives only in uniform control flow.
             vec3 blurred = frost(pos);
@@ -395,9 +395,11 @@ impl Scene for Renderer {
                 .to_be_bytes()
                 .map(|c| f32::from(c) / 255.);
             gl.uniform_3_f32(Some(&self.side_color), r, g, b);
+            // The sign selects the theme and the magnitude fades the backdrop.
+            let amount = f32::from(style.amount) / 255.;
             gl.uniform_3_f32(
                 Some(&self.glass),
-                if style.light { 1. } else { -1. },
+                if style.light { amount } else { -amount },
                 crate::render::Glass::STRENGTH as f32,
                 crate::render::Glass::SIDE_STRENGTH as f32,
             );

@@ -128,13 +128,21 @@ impl Client {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ExternalFrame {
+    pub client: Window,
+    pub frame: Window,
+    pub bounds: Rectangle,
+    pub radius: i32,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Windows {
     pub tasks: Vec<Task>,
     pub fullscreen: bool,
     pub above_desktop: Vec<Rectangle>,
     pub desktop_frame: Option<Window>,
-    pub external_frames: Vec<(Window, Rectangle, i32)>,
+    pub external_frames: Vec<ExternalFrame>,
 }
 
 pub(super) fn start(
@@ -383,11 +391,12 @@ fn overlapping_windows(
             result.above_desktop.push(bounds);
         }
         // Keep both sides in stacking order for hit testing and focus changes.
-        result.external_frames.push((
-            client.window,
+        result.external_frames.push(ExternalFrame {
+            client: client.window,
+            frame,
             bounds,
-            client.applied.map_or(0, |(_, _, radius)| radius),
-        ));
+            radius: client.applied.map_or(0, |(_, _, radius)| radius),
+        });
     }
 }
 

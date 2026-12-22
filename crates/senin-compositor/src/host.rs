@@ -54,7 +54,6 @@ pub(crate) struct Host {
     modes: Option<modes::Modes>,
     input: Option<input::Devices>,
     gpu: Option<gpu::Renderer>,
-    glass: glass::ExternalGlass,
     window_updates: Option<Receiver<compat::Windows>>,
     window_requests: Option<std::os::unix::net::UnixDatagram>,
     reduced_motion: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -75,7 +74,7 @@ pub(crate) struct Host {
     drag_overlay: Option<overlay::DragOverlay>,
     file_drag_overlay: Option<overlay::Overlay>,
     desktop_frame: Option<u32>,
-    external_frames: Vec<(Window, Rectangle, i32)>,
+    external_frames: Vec<compat::ExternalFrame>,
     frames_below_desktop: usize,
     desktop_shape: Option<Vec<Rectangle>>,
     last_poll: SystemTime,
@@ -270,7 +269,6 @@ impl Host {
             modes: session.then(modes::Modes::default),
             gpu,
             window_updates: None,
-            glass: Default::default(),
             window_requests: None,
             reduced_motion: Default::default(),
             selection: None,
@@ -715,6 +713,12 @@ impl Host {
                 self.desktop_frame = windows.desktop_frame;
                 self.desktop_shape = None;
             }
+            if self.external_frames != windows.external_frames
+                || self.frames_below_desktop
+                    != windows.external_frames.len() - windows.above_desktop.len()
+            {
+                self.invalidate_overlay_backdrops();
+            }
             self.external_frames = windows.external_frames;
             // QueryTree returns siblings bottom to top. The frames above the
             // desktop form a suffix, even when two windows have equal bounds.
@@ -725,7 +729,7 @@ impl Host {
                 windows.above_desktop,
                 self.external_frames
                     .iter()
-                    .map(|&(id, bounds, radius)| (id, self.logical_rectangle(bounds), radius))
+                    .map(|f| (f.client, self.logical_rectangle(f.bounds), f.radius))
                     .collect(),
                 windows.fullscreen,
             );

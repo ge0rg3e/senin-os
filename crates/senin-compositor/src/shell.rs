@@ -321,6 +321,7 @@ pub struct Shell {
     browser_available: bool,
     browser_icon: Option<Vec<u8>>,
     preferences: Store,
+    transparency: Slide,
     launcher_slide: Slide,
     quick_motion: motion::Popup,
     calendar_motion: motion::Popup,
@@ -435,6 +436,7 @@ impl Shell {
                 })
                 .flatten(),
             preferences,
+            transparency: Slide::default(),
             launcher_slide: Slide::default(),
             quick_motion: Default::default(),
             calendar_motion: Default::default(),
@@ -453,6 +455,7 @@ impl Shell {
             power: power::PowerMenu::new(session),
             history: history::History::load(),
         };
+        shell.retarget_transparency(true);
         shell.update_task_buttons();
         shell.refresh_apps();
         Ok(shell)
@@ -854,7 +857,8 @@ impl Shell {
                     "reduced motion",
                     "accent color",
                     "text size",
-                    "liquid glass",
+                    "transparency",
+                    "reduce motion",
                     "spacing",
                 ]
                 .iter()
@@ -987,7 +991,8 @@ impl Shell {
     }
 
     pub fn motion_active(&self) -> bool {
-        self.launcher_slide.active()
+        self.transparency.active()
+            || self.launcher_slide.active()
             || self.popups_moving()
             || self.hover_slide.active()
             || self.history.moving()
@@ -995,7 +1000,8 @@ impl Shell {
 
     pub fn advance_panel(&mut self, now: Instant, immediate: bool) -> Option<Rectangle> {
         let instant = immediate || self.reduce_motion();
-        let other = self.popups_moving();
+        let other = self.popups_moving() || self.transparency.active();
+        self.transparency.advance_fade(now, self.reduce_motion());
         let history_damage = self.history.advance(now, instant);
         self.quick_motion.advance(self.quick.open, now, instant);
         self.calendar_motion
@@ -1145,9 +1151,20 @@ impl Shell {
         changed
     }
 
+    fn retarget_transparency(&mut self, immediate: bool) {
+        let p = &self.preferences.current;
+        self.transparency.set_visible(
+            p.liquid_glass && !p.high_contrast,
+            Instant::now(),
+            immediate || p.reduce_motion || p.high_contrast,
+        );
+    }
+
     pub fn glass_style(&self) -> Option<crate::render::Glass> {
         let p = &self.preferences.current;
-        (p.liquid_glass && !p.high_contrast).then_some(crate::render::Glass {
+        let amount = self.transparency.opacity();
+        (amount > 0 && !p.high_contrast).then_some(crate::render::Glass {
+            amount,
             light: p.light_theme,
         })
     }
@@ -1194,6 +1211,13 @@ impl Shell {
             return;
         }
         if self.preferences.change_setting(setting, value) {
+            use senin_display::Setting;
+            if matches!(
+                setting,
+                Setting::OpaquePanels | Setting::HighContrast | Setting::ReducedMotion
+            ) {
+                self.retarget_transparency(setting != Setting::OpaquePanels);
+            }
             if setting == senin_display::Setting::HideDesktopItems {
                 self.desktop_files.set_visible(value == 0);
             }
@@ -2164,7 +2188,7 @@ impl Shell {
     fn panel_border(&self) -> [u8; 4] {
         if self.preferences.current.high_contrast {
             [190, 202, 217, 255]
-        } else if self.glass_style().is_some() {
+        } else if self.preferences.current.liquid_glass {
             [170, 196, 226, 190]
         } else {
             [108, 116, 128, 115]
