@@ -24,6 +24,7 @@ mod clipboard;
 mod compat;
 pub(crate) mod cursor;
 mod egl;
+mod glass;
 mod gpu;
 mod input;
 mod modes;
@@ -53,6 +54,7 @@ pub(crate) struct Host {
     modes: Option<modes::Modes>,
     input: Option<input::Devices>,
     gpu: Option<gpu::Renderer>,
+    glass: glass::ExternalGlass,
     window_updates: Option<Receiver<compat::Windows>>,
     window_requests: Option<std::os::unix::net::UnixDatagram>,
     reduced_motion: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -268,6 +270,7 @@ impl Host {
             modes: session.then(modes::Modes::default),
             gpu,
             window_updates: None,
+            glass: Default::default(),
             window_requests: None,
             reduced_motion: Default::default(),
             selection: None,

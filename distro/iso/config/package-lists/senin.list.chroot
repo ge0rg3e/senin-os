@@ -43,6 +43,7 @@ firmware-realtek
 lvm2
 network-manager
 openbox
+picom
 pipewire-audio
 pipewire-bin
 wireplumber

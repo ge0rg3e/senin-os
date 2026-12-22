@@ -27,11 +27,38 @@ const FRAGMENT: &str = "
     uniform vec4 modulation;
     uniform float opaque;
     uniform bool screenCopy;
+    uniform sampler2D backdrop;
+    uniform highp vec4 glassRect;
+    uniform float glass;
+    uniform float blurLevel;
+
+    vec3 frost(highp vec2 pos) {
+        highp vec2 d = exp2(blurLevel) * glassRect.zw;
+        vec3 sum = vec3(0.0);
+        for (int j = -1; j <= 1; ++j) {
+            for (int i = -1; i <= 1; ++i) {
+                float weight = (i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0);
+                sum += texture2D(backdrop, pos + vec2(float(i),float(j))*d, blurLevel).rgb * weight;
+            }
+        }
+        return sum / 16.0;
+    }
     varying highp vec2 uv;
     void main() {
         vec4 color = texture2D(pixels, uv);
         if (!screenCopy) color = color.bgra;
         color.a = max(color.a, opaque);
+        if (glass != 0.0) {
+            float hi = max(max(color.r, color.g), color.b);
+            float lo = min(min(color.r, color.g), color.b);
+            float tone = glass > 0.0 ? 1.0 - lo : hi;
+            float fade = max(2.0 * (tone * 255.0 - 40.0), 4.0 * ((hi-lo) * 255.0 - 8.0));
+            float weight = clamp(106.0 - fade, 0.0, 106.0) / 256.0;
+            highp vec2 pos = (gl_FragCoord.xy - glassRect.xy) * glassRect.zw;
+            // Use implicit texture derivatives only in uniform control flow.
+            vec3 blurred = frost(pos);
+            if (color.a > 0.999) color.rgb = mix(color.rgb, blurred, weight);
+        }
         gl_FragColor = color * modulation;
     }";
 
@@ -60,6 +87,10 @@ pub(super) struct Renderer {
     opaque: NativeUniformLocation,
     screen_copy: NativeUniformLocation,
     lens: NativeTexture,
+    backdrop: NativeTexture,
+    glass: NativeUniformLocation,
+    glass_rect: NativeUniformLocation,
+    blur_level: NativeUniformLocation,
     viewport: Size,
     white: NativeTexture,
     textures: HashMap<Key, Texture>,
@@ -142,6 +173,18 @@ impl Renderer {
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             let screen_copy = uniform("screenCopy")?;
+            let glass = uniform("glass")?;
+            let glass_rect = uniform("glassRect")?;
+            let blur_level = uniform("blurLevel")?;
+            gl.uniform_1_i32(Some(&uniform("backdrop")?), 1);
+            gl.active_texture(glow::TEXTURE1);
+            let backdrop = create_texture(&gl, true)?;
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::LINEAR_MIPMAP_LINEAR as i32,
+            );
+            gl.active_texture(glow::TEXTURE0);
             let lens = create_texture(&gl, true)?;
             let white = create_texture(&gl, false)?;
             upload(&gl, (1, 1).into(), &[255; 4], false);
@@ -162,6 +205,10 @@ impl Renderer {
                 opaque,
                 screen_copy,
                 lens,
+                backdrop,
+                glass,
+                glass_rect,
+                blur_level,
                 viewport: Size::default(),
                 white,
                 textures: HashMap::new(),
@@ -307,6 +354,44 @@ impl Renderer {
 }
 
 impl Scene for Renderer {
+    fn begin_glass(&mut self, bounds: Rectangle, style: crate::render::Glass) {
+        // Copy only the visible area. The source is in physical framebuffer
+        // coordinates (bottom left), while Senin clips in logical coordinates.
+        let Some(area) = bounds
+            .map_output(self.output, self.viewport)
+            .intersection(Rectangle::from_size(self.viewport))
+        else {
+            return;
+        };
+        let Size { w, h } = area.size;
+        let x = area.loc.x;
+        let y = self.viewport.h - area.loc.y - h;
+        let level = (16. * self.viewport.w as f32 / self.output.w as f32).log2();
+        unsafe {
+            let gl = &self.gl;
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.backdrop));
+            gl.copy_tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB, x, y, w, h, 0);
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.active_texture(glow::TEXTURE0);
+            gl.uniform_4_f32(
+                Some(&self.glass_rect),
+                x as f32,
+                y as f32,
+                1. / w as f32,
+                1. / h as f32,
+            );
+            gl.uniform_1_f32(Some(&self.blur_level), level);
+            gl.uniform_1_f32(Some(&self.glass), if style.light { 1. } else { -1. });
+        }
+    }
+
+    fn end_glass(&mut self) {
+        unsafe {
+            self.gl.uniform_1_f32(Some(&self.glass), 0.);
+        }
+    }
+
     fn magnify(&mut self, source: Rectangle, target: Rectangle) {
         // EGL uses physical pixels and a bottom-left origin. The copied
         // framebuffer already has RGB channel order, unlike client buffers.

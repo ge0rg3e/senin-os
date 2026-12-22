@@ -88,16 +88,8 @@ impl Drop for DisplaySocket {
     }
 }
 
-pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a mut Command {
-    command.env_remove("SENIN_X11_DISPLAY");
-    if std::env::var_os("SENIN_X11_APPS").is_some() {
-        if let Some(display) = std::env::var_os("DISPLAY") {
-            command.env("SENIN_X11_DISPLAY", display);
-        }
-    }
-    // External applications belong to this graphical login. If the compositor
-    // exits during logout, terminate them instead of leaving stale processes
-    // behind in the next session.
+// A helper left running after logout could affect the next graphical login.
+fn session_child(command: &mut Command) {
     unsafe {
         command.pre_exec(|| {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
@@ -106,6 +98,16 @@ pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a
             Ok(())
         });
     }
+}
+
+pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a mut Command {
+    command.env_remove("SENIN_X11_DISPLAY");
+    if std::env::var_os("SENIN_X11_APPS").is_some() {
+        if let Some(display) = std::env::var_os("DISPLAY") {
+            command.env("SENIN_X11_DISPLAY", display);
+        }
+    }
+    session_child(command);
     command
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")

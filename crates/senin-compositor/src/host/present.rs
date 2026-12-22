@@ -50,6 +50,8 @@ impl Host {
         scene: &mut Canvas,
         motion_damage: Option<Rectangle>,
     ) -> Result<(), Error> {
+        let glass = desktop.glass().is_some();
+        self.glass.update(glass && self.window_updates.is_some());
         let previous = self
             .drag_overlay
             .as_ref()
@@ -101,11 +103,11 @@ impl Host {
             self.copy(target, self.window, output, output.loc)?;
             return self.present_overlays(desktop, omit);
         }
-        let partial = !desktop.redraw && !desktop.drag_moved && scene.size == self.size;
+        let partial = !glass && !desktop.redraw && !desktop.drag_moved && scene.size == self.size;
         if scene.size != self.size {
             *scene = Canvas::new(self.size);
         }
-        if let Some((id, bounds, corners)) = desktop.drag_window() {
+        if let Some((id, bounds, corners)) = desktop.drag_window().filter(|_| !glass) {
             let rebuild = desktop.redraw
                 || self.presentation.drag.as_ref().is_none_or(|drag| {
                     drag.id != id || drag.corners != corners || drag.layer.size != bounds.size

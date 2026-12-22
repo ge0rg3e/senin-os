@@ -2,6 +2,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fontdue::Font;
 
+mod glass;
+pub(crate) use glass::Glass;
+
 use crate::geometry::{Rectangle, Size};
 
 #[derive(Clone)]
@@ -30,6 +33,9 @@ pub(crate) struct Surface {
 }
 
 pub(crate) trait Scene {
+    // Capture once per layer, before drawing its frame or any rounded clip strips.
+    fn begin_glass(&mut self, bounds: Rectangle, style: Glass);
+    fn end_glass(&mut self);
     fn magnify(&mut self, source: Rectangle, target: Rectangle);
     fn fill(&mut self, bounds: Rectangle, color: u32);
     fn fill_translucent(&mut self, bounds: Rectangle, color: u32, alpha: u8);
@@ -60,9 +66,16 @@ pub(crate) struct Canvas {
     pub size: Size,
     pub pixels: Vec<u32>,
     pub clip_region: Option<Rectangle>,
+    backdrop: Option<glass::Backdrop>,
 }
 
 impl Scene for Canvas {
+    fn begin_glass(&mut self, bounds: Rectangle, style: Glass) {
+        self.backdrop = glass::Backdrop::capture(self, bounds, style);
+    }
+    fn end_glass(&mut self) {
+        self.backdrop = None;
+    }
     fn magnify(&mut self, source: Rectangle, target: Rectangle) {
         let mut patch = Canvas::new(Size::default());
         patch.copy_region_from(self, source);
@@ -147,6 +160,7 @@ impl Canvas {
             size,
             pixels: vec![0; (size.w * size.h) as usize],
             clip_region: None,
+            backdrop: None,
         }
     }
 
@@ -193,8 +207,12 @@ impl Canvas {
             let b = &pixels[y1 * sw..][..sw];
             let start = (y * self.size.w + left) as usize;
             let row = &mut self.pixels[start..start + xs.len()];
-            for (dst, &(l, r, u)) in row.iter_mut().zip(&xs) {
+            for (i, (dst, &(l, r, u))) in row.iter_mut().zip(&xs).enumerate() {
                 let rgb = blend(blend(a[l], a[r], u), blend(b[l], b[r], u), v);
+                let rgb = self
+                    .backdrop
+                    .as_ref()
+                    .map_or(rgb, |glass| glass.mix(rgb, left + i as i32, y));
                 *dst = if opacity == 255 {
                     rgb
                 } else {
@@ -309,6 +327,12 @@ impl Canvas {
                 if a == 0 {
                     continue;
                 }
+                let [_, r, g, b] = if let Some(glass) = self.backdrop.as_ref().filter(|_| a == 255)
+                {
+                    glass.mix(rgb(r, g, b), x, y).to_be_bytes()
+                } else {
+                    [0, r, g, b]
+                };
                 let under = self.pixels[dest];
                 let a = u32::from(a) * opacity / 255;
                 let blend = |over: u8, shift: u32| {
@@ -341,7 +365,15 @@ impl Canvas {
         for y in top..bottom {
             let from = ((y - bounds.loc.y) * size.w + left - bounds.loc.x) as usize;
             let to = (y * self.size.w + left) as usize;
-            self.pixels[to..to + width].copy_from_slice(&pixels[from..from + width]);
+            let src = &pixels[from..from + width];
+            let dst = &mut self.pixels[to..to + width];
+            if let Some(glass) = &self.backdrop {
+                for (i, (out, pixel)) in dst.iter_mut().zip(src).enumerate() {
+                    *out = glass.mix(*pixel, left + i as i32, y);
+                }
+            } else {
+                dst.copy_from_slice(src);
+            }
         }
     }
 

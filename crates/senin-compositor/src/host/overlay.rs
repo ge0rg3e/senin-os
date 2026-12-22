@@ -89,9 +89,11 @@ impl Host {
             // Keep the opaque taskbar mapped throughout the X11 session, even
             // when the last external window is minimized. Native-only popups
             // still use the desktop renderer for translucent animations.
+            // In glass mode the native taskbar already samples its backdrop.
+            // A second copy above it would obscure that blur.
             let panels = if !self.external_frames.is_empty() {
                 desktop.panels(None)
-            } else if self.window_updates.is_some() {
+            } else if self.window_updates.is_some() && desktop.glass().is_none() {
                 desktop.taskbar().into_iter().collect()
             } else {
                 Vec::new()
@@ -267,6 +269,7 @@ impl Host {
                 .override_redirect(1)
                 .background_pixmap(pixmap),
         )?;
+        self.tag_glass_overlay(window, b"senin-drag\0SeninDrag\0")?;
         c.free_pixmap(pixmap)?;
         let rows: Vec<_> = corners
             .regions(Rectangle::from_size(bounds.size))
@@ -321,6 +324,21 @@ impl Host {
             .any(|overlay| overlay.window == window)
     }
 
+    fn tag_glass_overlay(&self, window: u32, class: &[u8]) -> Result<(), Error> {
+        use x11rb::{
+            protocol::xproto::{AtomEnum, PropMode},
+            wrapper::ConnectionExt as _,
+        };
+        self.connection.change_property8(
+            PropMode::REPLACE,
+            window,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            class,
+        )?;
+        Ok(())
+    }
+
     fn new_overlay(&self) -> Result<Overlay, Error> {
         let window = self.connection.generate_id()?;
         self.connection
@@ -344,6 +362,7 @@ impl Host {
                 ),
             )?
             .check()?;
+        self.tag_glass_overlay(window, b"senin-shell\0SeninShell\0")?;
         Ok(Overlay {
             window,
             backing: None,

@@ -2354,6 +2354,13 @@ impl Desktop {
         scene.clip_region = None;
     }
 
+    pub fn glass(&self) -> Option<crate::render::Glass> {
+        if self.greeter.is_some() || self.reveal.is_some() {
+            return None;
+        }
+        self.shell.as_ref()?.glass_style()
+    }
+
     pub fn wallpaper(&self) -> Option<&Image> {
         self.shell.as_ref().map(Shell::wallpaper)
     }
@@ -2390,17 +2397,24 @@ impl Desktop {
                 }
             }
         }
+        let glass = self.glass();
         let start = self
             .windows
             .iter()
             .rposition(|w| {
-                w.visible_on(self.space) && w.mode == Mode::Fullscreen && !w.transitioning()
+                glass.is_none()
+                    && w.visible_on(self.space)
+                    && w.mode == Mode::Fullscreen
+                    && !w.transitioning()
             })
             .unwrap_or(0);
         for window in self.windows[start..]
             .iter()
             .filter(|window| window.visible_on(self.space) && Some(window.id) != omit)
         {
+            if let Some(style) = glass {
+                scene.begin_glass(self.visual_bounds(window), style);
+            }
             if let Some(t) = self.lifecycle.as_ref().filter(|t| t.id == window.id) {
                 t.draw(
                     scene,
@@ -2408,29 +2422,38 @@ impl Desktop {
                     self.has_external_frames,
                     self.shell.as_ref().is_none_or(Shell::shadows),
                 );
-                continue;
+            } else {
+                window.draw(
+                    scene,
+                    self.shell.as_ref().is_none_or(Shell::shadows),
+                    &self.font,
+                    self.focused == Some(window.id),
+                    if omit.is_some() {
+                        (-1, -1).into()
+                    } else {
+                        self.pointer
+                    },
+                    matches!(self.grab, Some(Grab::Resize(id, ..)) if id == window.id),
+                );
             }
-            window.draw(
-                scene,
-                self.shell.as_ref().is_none_or(Shell::shadows),
-                &self.font,
-                self.focused == Some(window.id),
-                if omit.is_some() {
-                    (-1, -1).into()
-                } else {
-                    self.pointer
-                },
-                matches!(self.grab, Some(Grab::Resize(id, ..)) if id == window.id),
-            );
+            if glass.is_some() {
+                scene.end_glass();
+            }
         }
         if let Some(t) = &self.lifecycle {
             if let Some(frame) = &t.last_frame {
+                if let Some(style) = glass {
+                    scene.begin_glass(t.bounds(), style);
+                }
                 t.draw(
                     scene,
                     frame,
                     self.has_external_frames,
                     self.shell.as_ref().is_none_or(Shell::shadows),
                 );
+                if glass.is_some() {
+                    scene.end_glass();
+                }
             }
         }
         if let Some(Grab::Move(
@@ -2473,7 +2496,13 @@ impl Desktop {
                     scene.overlay(area, &image, panel.opacity);
                     shadow = Some(image);
                 }
+                if let Some(style) = glass {
+                    scene.begin_glass(panel.bounds, style);
+                }
                 scene.overlay(panel.bounds, panel.image, panel.opacity);
+                if glass.is_some() {
+                    scene.end_glass();
+                }
             }
         }
         self.panel_shadow = shadow;

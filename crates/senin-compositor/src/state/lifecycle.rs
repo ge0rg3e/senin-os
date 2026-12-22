@@ -60,7 +60,7 @@ impl Transition {
         elapsed < duration
     }
 
-    fn bounds(&self) -> Rectangle {
+    pub(super) fn bounds(&self) -> Rectangle {
         let mut b = self.target;
         let amount = 1. - self.progress;
         let inset = |size: i32| (size as f32 * 0.024 * amount).round() as i32;
