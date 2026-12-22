@@ -210,6 +210,7 @@ impl Choice {
                 action: v,
                 shortcut: "",
                 icon: if v == current { "tick" } else { "blank" },
+                image: None,
                 enabled: true,
                 starts_group: false,
             }),

@@ -1,10 +1,10 @@
-use std::{borrow::Cow, ffi::CString};
+use std::{borrow::Cow, ffi::CString, sync::Arc};
 
 use senin_display::{Key, NamedKey};
-use senin_ui::{Area, ContextMenu, MenuInput, MenuItem};
+use senin_ui::{Area, ContextMenu, MenuInput, MenuItem, Pixmap};
 
 use super::{
-    desktop_actions, desktop_files::context_panel, tray, Action, App, Panel, Shell, TaskId,
+    assets, desktop_actions, desktop_files::context_panel, tray, Action, App, Panel, Shell, TaskId,
 };
 use crate::{
     geometry::{Point, Rectangle, Size},
@@ -46,13 +46,24 @@ impl DockMenu {
 fn add_row(
     items: &mut Vec<MenuItem<usize>>,
     commands: &mut Vec<DockCommand>,
-    label: impl Into<Cow<'static, str>>,
+    label: Cow<'static, str>,
     command: DockCommand,
     starts_group: bool,
 ) {
+    add_row_with_image(items, commands, label, command, starts_group, None);
+}
+
+fn add_row_with_image(
+    items: &mut Vec<MenuItem<usize>>,
+    commands: &mut Vec<DockCommand>,
+    label: Cow<'static, str>,
+    command: DockCommand,
+    starts_group: bool,
+    image: Option<Arc<Pixmap>>,
+) {
     items.push(MenuItem {
         action: commands.len(),
-        label: label.into(),
+        label,
         icon: match &command {
             DockCommand::Activate(Action::SoundSettings) => "vol",
             DockCommand::Activate(Action::NetworkSettings) => "globe",
@@ -62,6 +73,7 @@ fn add_row(
             | DockCommand::CloseWindows(..) => "close",
             _ => "open",
         },
+        image,
         shortcut: "",
         enabled: true,
         starts_group,
@@ -73,9 +85,11 @@ impl Shell {
     pub(crate) fn open_dock_menu(&mut self, size: Size, point: Point) -> bool {
         let mut items = Vec::new();
         let mut commands = Vec::new();
-        let mut row = |label: Cow<'static, str>, command, starts_group| {
-            add_row(&mut items, &mut commands, label, command, starts_group);
-        };
+        macro_rules! row {
+            ($label:expr, $command:expr, $starts_group:expr $(,)?) => {
+                add_row(&mut items, &mut commands, $label, $command, $starts_group)
+            };
+        }
         let external_pin = |app: &super::desktop_actions::Installed| {
             let pinned = self.preferences.current.external_pins.contains(&app.id);
             let label = if pinned {
@@ -90,18 +104,24 @@ impl Shell {
                 let Some(app) = self.installed.iter().find(|app| app.path == path) else {
                     return false;
                 };
-                row(
-                    format!("Open {}", app.name).into(),
+                add_row_with_image(
+                    &mut items,
+                    &mut commands,
+                    app.name.clone().into(),
                     DockCommand::Activate(Action::External(path.clone())),
                     false,
+                    app.icon
+                        .as_deref()
+                        .and_then(assets::tile_pixmap)
+                        .map(Arc::new),
                 );
                 let (label, command) = external_pin(app);
-                row(label.into(), command, true);
+                row!(label.into(), command, true);
                 for (index, action) in desktop_actions::actions_for_path(&path)
                     .into_iter()
                     .enumerate()
                 {
-                    row(
+                    row!(
                         action.name.into(),
                         DockCommand::CustomExternal(path.clone(), action.id),
                         index == 0,
@@ -124,16 +144,16 @@ impl Shell {
                     } else {
                         "Close window"
                     };
-                    row(label.into(), DockCommand::CloseWindows(windows), false);
+                    row!(label.into(), DockCommand::CloseWindows(windows), false);
                 }
             }
             Some(Action::ToggleQuick) => {
-                row(
+                row!(
                     "Sound settings".into(),
                     DockCommand::Activate(Action::SoundSettings),
                     false,
                 );
-                row(
+                row!(
                     "Network settings".into(),
                     DockCommand::Activate(Action::NetworkSettings),
                     false,
@@ -144,13 +164,13 @@ impl Shell {
                 return true;
             }
             Some(Action::DockApp(app) | Action::App(app)) => {
-                row(
+                row!(
                     format!("Open {}", app.name()).into(),
                     DockCommand::Activate(Action::App(app)),
                     false,
                 );
                 for (index, action) in desktop_actions::actions(app).into_iter().enumerate() {
-                    row(
+                    row!(
                         action.name.into(),
                         DockCommand::Custom(app, action.id),
                         index == 0,
@@ -163,7 +183,7 @@ impl Shell {
                     } else {
                         task.title.clone()
                     };
-                    row(
+                    row!(
                         name.into(),
                         DockCommand::Activate(Action::Window(task.window)),
                         count == 0,
@@ -176,18 +196,18 @@ impl Shell {
                 } else {
                     "Pin to taskbar"
                 };
-                row(pin_label.into(), DockCommand::Pin(app, !pinned), true);
+                row!(pin_label.into(), DockCommand::Pin(app, !pinned), true);
                 if count > 0 {
                     let close = if count > 1 {
                         "Close all windows"
                     } else {
                         "Close window"
                     };
-                    row(close.into(), DockCommand::CloseApp(app), false);
+                    row!(close.into(), DockCommand::CloseApp(app), false);
                 }
             }
             Some(Action::ToggleWindow(id)) => {
-                row(
+                row!(
                     self.tasks
                         .iter()
                         .find(|task| task.window == id && !task.title.is_empty())
@@ -202,9 +222,9 @@ impl Shell {
                     .and_then(|task| self.installed_for(task))
                 {
                     let (label, command) = external_pin(app);
-                    row(label.into(), command, true);
+                    row!(label.into(), command, true);
                 }
-                row("Close window".into(), DockCommand::CloseWindow(id), true);
+                row!("Close window".into(), DockCommand::CloseWindow(id), true);
             }
             None if self
                 .dock_bounds(size)
@@ -218,6 +238,7 @@ impl Shell {
                         action: commands.len(),
                         label: app.name().into(),
                         icon,
+                        image: None,
                         shortcut,
                         enabled: true,
                         starts_group: false,

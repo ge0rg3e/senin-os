@@ -1,8 +1,8 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use senin_display::{Key, NamedKey};
 
-use super::{Area, Canvas, MUTED, TEXT};
+use super::{Area, Canvas, Pixmap, MUTED, TEXT};
 
 const WIDTH: f32 = 250.0;
 const PAD: f32 = 6.0;
@@ -14,6 +14,7 @@ pub struct MenuItem<A> {
     pub action: A,
     pub label: Cow<'static, str>,
     pub icon: &'static str,
+    pub image: Option<Arc<Pixmap>>,
     pub shortcut: &'static str,
     pub enabled: bool,
     pub starts_group: bool,
@@ -52,6 +53,7 @@ impl<A: Copy> ContextMenu<A> {
                     action: map(item.action),
                     label: item.label,
                     icon: item.icon,
+                    image: item.image,
                     shortcut: item.shortcut,
                     enabled: item.enabled,
                     starts_group: item.starts_group,
@@ -225,7 +227,10 @@ impl<A: Copy> ContextMenu<A> {
                 canvas.fill(row, 8., super::HOVER);
             }
             let color = if item.enabled { TEXT } else { 0x88898b };
-            let inset = if item.icon.is_empty() {
+            let inset = if let Some(image) = &item.image {
+                canvas.image(row.x + 18., row.y + row.h * 0.5, 16., image);
+                34.
+            } else if item.icon.is_empty() {
                 9.
             } else {
                 canvas.icon(
@@ -282,6 +287,7 @@ mod tests {
             action,
             label: "Action".into(),
             icon: "",
+            image: None,
             shortcut: "",
             enabled,
             starts_group: false,
@@ -315,6 +321,7 @@ mod tests {
                 action: (),
                 label: "New folder".into(),
                 icon: "",
+                image: None,
                 shortcut: "",
                 enabled: true,
                 starts_group: false,

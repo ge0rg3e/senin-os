@@ -57,6 +57,7 @@ impl IconSize {
             action: DesktopAction::Back,
             label: "Icon size".into(),
             icon: "left",
+            image: None,
             shortcut: "",
             enabled: true,
             starts_group: false,
@@ -65,6 +66,7 @@ impl IconSize {
             action: DesktopAction::Resize(size),
             label: size.label().into(),
             icon: if size == self { "tick" } else { "blank" },
+            image: None,
             shortcut: ["32 px", "40 px", "48 px", "64 px"][size as usize],
             enabled: true,
             starts_group: size == Self::Small,
@@ -634,6 +636,7 @@ impl DesktopFiles {
                 action: DesktopAction::IconSize,
                 label: "Icon size".into(),
                 icon: "apps",
+                image: None,
                 shortcut: ["Small  ›", "Medium  ›", "Large  ›", "Extra large  ›"]
                     [self.icon_size as usize],
                 enabled: true,

@@ -72,7 +72,11 @@ pub fn context_menu(
     };
     let mut items = items.to_vec();
     if !trash && path.is_some_and(wallpaper::supported) {
-        items.push(Command::Wallpaper);
+        let index = items
+            .iter()
+            .position(|command| *command == Command::Cut)
+            .unwrap_or(items.len());
+        items.insert(index, Command::Wallpaper);
     } else if desktop && !target && wallpaper::location().is_some_and(|p| p.is_file()) {
         items.push(Command::ResetWallpaper);
     }
@@ -89,9 +93,13 @@ pub fn context_menu(
                 )
             })
     {
-        items.push(Command::Print);
+        let index = items
+            .iter()
+            .position(|command| *command == Command::Cut)
+            .unwrap_or(items.len());
+        items.insert(index, Command::Print);
     }
-    file_menu(anchor, &items, paste, target)
+    file_menu(anchor, &items, paste)
 }
 
 pub fn selection_menu(anchor: (f32, f32)) -> senin_ui::ContextMenu<Command> {
@@ -99,16 +107,10 @@ pub fn selection_menu(anchor: (f32, f32)) -> senin_ui::ContextMenu<Command> {
         anchor,
         &[Command::Cut, Command::Copy, Command::Trash],
         false,
-        true,
     )
 }
 
-fn file_menu(
-    anchor: (f32, f32),
-    items: &[Command],
-    paste: bool,
-    target: bool,
-) -> senin_ui::ContextMenu<Command> {
+fn file_menu(anchor: (f32, f32), items: &[Command], paste: bool) -> senin_ui::ContextMenu<Command> {
     senin_ui::ContextMenu::new(
         anchor,
         items
@@ -134,11 +136,14 @@ fn file_menu(
                     Command::Wallpaper | Command::ResetWallpaper => "photo",
                     Command::Print => "print",
                 },
+                image: None,
                 shortcut: action.shortcut(),
                 enabled: action != Command::Paste || paste,
                 starts_group: index != 0
-                    && (matches!(action, Command::Paste if !target)
-                        || matches!(action, Command::Cut | Command::Trash | Command::Refresh)),
+                    && matches!(
+                        action,
+                        Command::Cut | Command::Properties | Command::Trash | Command::Refresh
+                    ),
             }),
     )
 }
@@ -164,7 +169,7 @@ pub fn commands(item: bool) -> &'static [Command] {
     use Command::*;
     if item {
         &[
-            Open, Properties, Rename, CopyPath, Cut, Copy, Paste, Trash, Terminal,
+            Open, Terminal, Cut, Copy, Paste, Properties, Rename, CopyPath, Trash,
         ]
     } else {
         &[NewFile, NewFolder, Paste, Refresh, Terminal]

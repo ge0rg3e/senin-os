@@ -193,6 +193,21 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    pub fn image(&mut self, x: f32, y: f32, size: f32, image: &Pixmap) {
+        let scale = size / image.width().max(image.height()) as f32;
+        self.pixels.draw_pixmap(
+            0,
+            0,
+            image.as_ref(),
+            &PixmapPaint::default(),
+            Transform::from_scale(scale, scale).post_translate(
+                self.scale * (x - image.width() as f32 * scale / 2.),
+                self.scale * (y - image.height() as f32 * scale / 2.),
+            ),
+            None,
+        );
+    }
+
     pub fn fill(&mut self, area: Area, radius: f32, color: u32) {
         self.fill_alpha(area, radius, color, 255);
     }
