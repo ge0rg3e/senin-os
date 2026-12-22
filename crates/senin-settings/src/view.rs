@@ -69,12 +69,7 @@ impl Page {
     pub fn service(self) -> bool {
         matches!(
             self,
-            Self::Network
-                | Self::Bluetooth
-                | Self::Printers
-                | Self::Defaults
-                | Self::Storage
-                | Self::Users
+            Self::Bluetooth | Self::Printers | Self::Defaults | Self::Storage | Self::Users
         )
     }
 
@@ -104,7 +99,7 @@ impl Page {
             Self::Account => "profile user username local account home",
             Self::General => "desktop icons taskbar clock time 24 hour accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
             Self::Appearance => "theme dark light transparency reduce motion reduced motion animations accent color spacing layout text size wallpaper background pictures photos images downloads fundal",
-            Self::Network => "network settings internet wi-fi wifi ethernet lan wired wireless connection adapter ip address dns gateway",
+            Self::Network => "network settings internet wi-fi wifi ethernet lan wired wireless connection adapter ip address dns gateway dhcp subnet ipv4 ipv6 mtu mac autoconnect",
             Self::Sound=>"sound speaker volume audio microphone mute output input headphones speakers mixer playback recording",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",
             Self::Defaults=>"default browser email applications pdf",
@@ -121,6 +116,7 @@ impl Page {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
     Wallpaper(crate::wallpaper::Action),
+    Network(crate::network::Action),
     Update(crate::updates::Action),
     Search,
     Clear,
@@ -210,7 +206,7 @@ impl Layout {
         let row_height = ((height - 115.) / rows_in_card as f32).clamp(38., 56.);
         let panel = panel::Panel::new(app, w, height);
         let h = match app.page {
-            Page::Network => network::height(app),
+            Page::Network => network::height(app, w),
             Page::Sound => sound::height(app),
             Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
                 panel.height()
@@ -233,13 +229,7 @@ impl Layout {
         let pane_max = match app.page {
             Page::General => (82. + h + 7. - height).max(0.) as usize,
             Page::Appearance | Page::Sound | Page::Network => {
-                let status_height = if app.page == Page::Network && !app.services.status.is_empty()
-                {
-                    27.
-                } else {
-                    0.
-                };
-                (51. + h + status_height + 12. - height).ceil().max(0.) as usize
+                (51. + h + 12. - height).ceil().max(0.) as usize
             }
             _ => updates.max_scroll,
         };
@@ -499,6 +489,7 @@ impl Layout {
                     | Target::Choose(_)
                     | Target::Next(_)
                     | Target::Display(_)
+                    | Target::Network(_)
                     | Target::Mute(_)
                     | Target::Volume(_)
                     | Target::Select(_)
@@ -1060,7 +1051,7 @@ fn pane(
             }
         }
         Page::Updates => unreachable!(),
-        Page::Network => network::paint(canvas, app, card, palette),
+        Page::Network => network::paint(canvas, app, card, palette, hover),
         Page::Sound => sound::paint(canvas, app, layout, palette, hover),
         Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
             layout.panel.paint(canvas, app, card, palette);

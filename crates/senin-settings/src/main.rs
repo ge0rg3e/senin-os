@@ -1,4 +1,5 @@
 mod frame;
+mod network;
 mod select;
 mod services;
 mod updates;
@@ -14,6 +15,7 @@ use std::{
 };
 
 use frame::Frames;
+use network::Action as Net;
 use senin_audio::{Id, Setting as Audio};
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, Setting, Settings};
 use senin_ui::{Fonts, WindowControls};
@@ -69,6 +71,7 @@ struct App {
     wallpaper: wallpaper::Gallery,
     menu: Option<select::Menu>,
     services: services::Services,
+    network: network::Network,
     mixer: senin_audio::Mixer,
     updates: Updates,
     account: Account,
@@ -100,6 +103,7 @@ impl App {
 
         match self.focus {
             Some(Target::Wallpaper(action)) => self.wallpaper.label(action),
+            Some(Target::Network(action)) => self.network.label(action),
             Some(Target::Update(action)) => self.updates.description(action),
             Some(Target::Search) => format!("Search. {} results", self.pages().len()),
             Some(Target::Clear) => "Clear search".into(),
@@ -229,6 +233,7 @@ impl App {
             services: Default::default(),
             menu: None,
             account: Account::current(),
+            network: Default::default(),
             mixer: senin_audio::Mixer::with_devices(),
             updates: Updates::default(),
             page: Page::Appearance,
@@ -273,6 +278,10 @@ impl App {
             if page == Page::Updates {
                 self.updates.load();
             }
+            self.network.confirm = None;
+            if page == Page::Network {
+                self.network.refresh();
+            }
             self.services = Default::default();
             if page.service() {
                 self.services.activate(page, None);
@@ -302,6 +311,30 @@ impl App {
                 if let Some(d) = self.mixer.channel(id) {
                     self.audio(id, Audio::Muted(!d.muted));
                     self.focus = Some(target);
+                }
+            }
+            Target::Network(action) => {
+                if self.page != Page::Network || !self.settings.available {
+                    return Ok(());
+                }
+                self.network.activate(action);
+                self.focus = if self.network.busy() {
+                    None
+                } else {
+                    Some(target)
+                };
+                if matches!(
+                    action,
+                    Net::Back | Net::Configure | Net::Refresh | Net::Save
+                ) {
+                    self.pane_scroll = 0;
+                    self.focus = None;
+                }
+                if self.network.confirm.is_some() {
+                    self.focus = Some(Target::Network(Net::Cancel));
+                    if let Some(config) = self.config {
+                        self.reveal_focused(&Layout::new(self, config));
+                    }
                 }
             }
             Target::Update(action) => {
@@ -444,6 +477,41 @@ impl App {
         key: Key,
         modifiers: Modifiers,
     ) -> io::Result<bool> {
+        if self.page == Page::Network && self.focus != Some(Target::Search) {
+            if key == Key::Named(NamedKey::Escape) && self.network.confirm.is_some() {
+                self.network.confirm = None;
+                self.focus = None;
+                return Ok(true);
+            }
+            if let Some(Target::Network(Net::Input(field))) = self.focus {
+                match key {
+                    Key::Named(NamedKey::Tab) => (),
+                    Key::Named(NamedKey::Escape | NamedKey::Enter) => {
+                        self.focus = None;
+                        return Ok(true);
+                    }
+                    _ => {
+                        let net = &mut self.network;
+                        if let Some(editor) = &mut net.editor {
+                            let i = field as usize;
+                            if net.inputs[i].key(
+                                &mut editor.draft.values[i],
+                                key,
+                                modifiers,
+                                stream,
+                            ) {
+                                net.changed();
+                            }
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            if key == Key::Named(NamedKey::Escape) && self.network.editor.is_some() {
+                self.activate(stream, Target::Network(Net::Back), false)?;
+                return Ok(true);
+            }
+        }
         if let Some(Target::Volume(id)) = self
             .focus
             .filter(|_| !modifiers.ctrl && !modifiers.alt && !modifiers.logo)
@@ -684,6 +752,10 @@ impl App {
                                 select::Value::Display(mode) => mode.send(stream)?,
                                 select::Value::Device(Some(id)) => self.audio(id, Audio::Default),
                                 select::Value::Device(None) => (),
+                                select::Value::Profile(i) => {
+                                    self.network.profile = i;
+                                    self.network.changed();
+                                }
                             }
                         }
                     }
@@ -692,6 +764,27 @@ impl App {
             return Ok(true);
         }
         let hover_changed = old_hover != layout.hover(self, self.pointer);
+        if self.page == Page::Network && self.network.editor.is_some() && !self.network.busy() {
+            let hit = layout.hit(self.pointer);
+            for field in network::Field::ALL {
+                let t = Target::Network(Net::Input(field));
+                if self.network.inputs[field as usize].pointer(&event, hit == Some(t)) {
+                    self.pressed = None;
+                    self.focus = Some(t);
+                    return Ok(true);
+                }
+            }
+            if let (Event::ClipboardText(text), Some(Target::Network(Net::Input(field)))) =
+                (&event, self.focus)
+            {
+                let i = field as usize;
+                let net = &mut self.network;
+                if net.inputs[i].paste(&mut net.editor.as_mut().unwrap().draft.values[i], text) {
+                    net.changed();
+                }
+                return Ok(true);
+            }
+        }
         if let Some(Target::Volume(id)) = self.pressed {
             if matches!(
                 event,
@@ -822,7 +915,9 @@ fn main() -> Result<(), Error> {
     'display: loop {
         let first = if frames.animating()
             || app.page == Page::Sound
+            || (app.page == Page::Network && app.network.editor.is_none())
             || app.mixer.busy()
+            || app.network.busy()
             || app.services.busy()
             || app.wallpaper.busy()
             || app.updates.busy()
@@ -857,6 +952,18 @@ fn main() -> Result<(), Error> {
         if app.updates.poll() && app.page == Page::Updates {
             if matches!(app.pressed, Some(Target::Update(_))) {
                 app.pressed = None;
+            }
+            dirty = true;
+        }
+        let scan_network = app.page == Page::Network && app.menu.is_none() && app.pressed.is_none();
+        if app.network.poll(scan_network) && app.page == Page::Network {
+            app.pressed = None;
+            if matches!(
+                app.focus,
+                Some(Target::Network(_) | Target::Select(select::Choice::Profile))
+            ) {
+                app.focus = None;
+                app.menu = None;
             }
             dirty = true;
         }

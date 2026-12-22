@@ -9,12 +9,14 @@ pub(super) enum Choice {
     Resolution,
     Rate,
     Scale,
+    Profile,
     Device(Direction),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Value {
     Input(Setting, u8),
     Display(Mode),
+    Profile(usize),
     Device(Option<Id>),
 }
 pub(super) struct Menu {
@@ -27,6 +29,7 @@ impl Choice {
         let s = app.settings;
         match self {
             Self::Input(k) => Value::Input(k, s.get(k)),
+            Self::Profile => Value::Profile(app.network.profile),
             Self::Device(dir) => Value::Device(app.mixer.current(dir).map(|d| d.id)),
             _ => Value::Display(Mode::Select {
                 width: s.width,
@@ -39,6 +42,11 @@ impl Choice {
 
     pub fn label(self, app: &App, value: Value) -> String {
         match value {
+            Value::Profile(i) => app
+                .network
+                .profiles()
+                .get(i)
+                .map_or_else(String::new, |p| p.name.clone()),
             Value::Device(id) => id
                 .and_then(|id| app.mixer.channel(id))
                 .map(|d| d.name.clone())
@@ -101,6 +109,9 @@ impl Choice {
                 };
                 (0..count).map(|n| Value::Input(k, n)).collect()
             }
+            Self::Profile => (0..app.network.profiles().len())
+                .map(Value::Profile)
+                .collect(),
             Self::Device(dir) => app
                 .mixer
                 .devices
@@ -204,7 +215,7 @@ impl Choice {
             }),
         );
         let mut bounds = view.bounds(viewport);
-        if matches!(self, Self::Device(_)) {
+        if matches!(self, Self::Device(_) | Self::Profile) {
             // Keep long device names readable in narrow windows.
             bounds.w = a.w.max(250.).min(layout.width - layout.side - 24.);
             bounds.x = a.x + a.w - bounds.w;
