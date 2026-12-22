@@ -57,12 +57,15 @@ fn volume_bounds(width: i32, y: i32, app: bool) -> Rectangle {
     Rectangle::new((54, y).into(), (width - 66, h - 4).into())
 }
 
-fn slider(bounds: Rectangle, app: bool) -> (i32, i32) {
-    if app {
-        (bounds.loc.x + 10, bounds.size.w - 28)
-    } else {
-        (bounds.loc.x + 18, bounds.size.w - 80)
-    }
+const PERCENT_WIDTH: i32 = 52;
+
+fn percent_x(bounds: Rectangle) -> i32 {
+    bounds.loc.x + bounds.size.w - 5 - PERCENT_WIDTH
+}
+
+fn slider(bounds: Rectangle) -> (i32, i32) {
+    let left = bounds.loc.x + 18;
+    (left, percent_x(bounds) - 11 - left)
 }
 
 impl Shell {
@@ -134,7 +137,7 @@ impl Shell {
             return;
         };
         let app = matches!(action, Change::AppVolume(_));
-        let (left, length) = slider(volume_bounds(panel.size.w, 0, app), app);
+        let (left, length) = slider(volume_bounds(panel.size.w, 0, app));
         let fraction = (x - f64::from(panel.loc.x + left)) / f64::from(length);
         let percent = (fraction.clamp(0., 1.) * 100.).round() as u16;
         match action {
@@ -328,25 +331,15 @@ impl Shell {
             };
             if let Some(Action::Quick(Change::AppMute(name) | Change::AppVolume(name))) = active {
                 if let Some(app) = self.quick.mixer.find(name) {
-                    let level = if app.muted {
-                        format!("Muted ({}%)", app.volume)
+                    let label = if app.muted {
+                        format!("{name} · Muted")
                     } else {
-                        format!("{}%", app.volume)
+                        name.clone()
                     };
-                    let amount = c.label_width(&level, 12.).ceil() + 2.;
-                    let right = w - 21. - amount;
+                    let width = (c.label_width(&label, 12.).ceil() + 2.).min(w - 151.);
                     c.text(
-                        Area::new(right, y + 4., amount, 27.),
-                        &level,
-                        12.,
-                        MUTED,
-                        false,
-                        false,
-                    );
-                    let width = (c.label_width(name, 12.).ceil() + 2.).min(right - 140.);
-                    c.text(
-                        Area::new(right - 10. - width, y + 4., width, 27.),
-                        name,
+                        Area::new(w - 21. - width, y + 4., width, 27.),
+                        &label,
                         12.,
                         MUTED,
                         false,
@@ -389,11 +382,19 @@ impl Shell {
                         _ => unreachable!(),
                     };
                     let app = matches!(change, Change::AppVolume(_));
-                    let (left, length) = slider(bounds, app);
+                    let (left, length) = slider(bounds);
                     let x = left as f32;
                     let width = length.max(1) as f32;
                     let fill = width * level.min(100) as f32 / 100.;
                     let ink = if muted { MUTED } else { TEAL };
+                    c.text(
+                        Area::new(percent_x(bounds) as f32, a.y, PERCENT_WIDTH as f32, a.h),
+                        &item.label,
+                        12.,
+                        TEXT,
+                        false,
+                        true,
+                    );
                     if app {
                         c.fill_alpha(
                             Area::new(x, cy - 2., width, 4.),
@@ -425,38 +426,24 @@ impl Shell {
                         c.fill(Area::new(x, cy - 2.5, fill, 5.), 2.5, ink);
                     }
                     c.fill(Area::new(x + fill - 7., cy - 7., 14., 14.), 7., ink);
-                    c.text(
-                        Area::new(w - 69., a.y, 52., a.h),
-                        &item.label,
-                        12.,
-                        TEXT,
-                        false,
-                        true,
-                    );
                     continue;
                 }
                 Change::AppMute(ref name) => {
                     let app = self.quick.mixer.find(name)?;
+                    let icon_area = Area::new(22., cy - 11., 22., 22.);
                     if let Some(icon) = &app.icon {
-                        c.photo(Area::new(21., cy - 12., 24., 24.), icon);
+                        c.photo(icon_area, icon);
                     } else if let Some(icon) = self.playback_icon(name) {
-                        c.photo(Area::new(21., cy - 12., 24., 24.), &icon);
+                        c.photo(icon_area, &icon);
                     } else {
-                        c.fill_alpha(Area::new(22., cy - 11., 22., 22.), 7., TEAL, 38);
+                        c.fill_alpha(icon_area, 7., TEAL, 38);
                         let initial = name
                             .chars()
                             .next()
                             .unwrap_or('?')
                             .to_uppercase()
                             .to_string();
-                        c.text(
-                            Area::new(22., cy - 11., 22., 22.),
-                            &initial,
-                            12.,
-                            TEAL,
-                            true,
-                            true,
-                        );
+                        c.text(icon_area, &initial, 12., TEAL, true, true);
                     }
                     if app.muted {
                         c.fill(Area::new(35., cy + 1., 14., 14.), 7., BG);
@@ -564,13 +551,14 @@ mod tests {
     }
 
     #[test]
-    fn app_slider_keeps_both_endpoints_inside_the_hit_area() {
+    fn app_slider_aligns_with_device_sliders_and_leaves_room_for_percentages() {
         for width in [280, 390] {
             let bounds = volume_bounds(width, HEADER, true);
-            let (x, length) = slider(bounds, true);
+            let (x, length) = slider(bounds);
             assert!(x - 10 >= bounds.loc.x);
-            assert!(x + length + 10 <= bounds.loc.x + bounds.size.w);
-            assert!(length > slider(volume_bounds(width, HEADER, false), false).1);
+            assert!(length > 0 && x + length + 10 < percent_x(bounds));
+            assert!(percent_x(bounds) + PERCENT_WIDTH <= bounds.loc.x + bounds.size.w);
+            assert_eq!((x, length), slider(volume_bounds(width, HEADER, false)));
         }
     }
 }
