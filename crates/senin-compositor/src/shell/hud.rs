@@ -185,11 +185,18 @@ impl Shell {
         self.render_task_grid(&tasks, Some(next), output, windows, index, None);
     }
 
-    pub(super) fn show_group_preview(&mut self, tasks: &[Task], output: Size) {
+    pub(super) fn show_group_preview(&mut self, tasks: &[Task], output: Size, windows: &[Window]) {
         if tasks.is_empty() || self.selection().is_some() {
             return;
         }
-        self.render_task_grid(tasks, None, output, &[], 0, Some(Duration::from_secs(8)));
+        self.render_task_grid(
+            tasks,
+            None,
+            output,
+            windows,
+            0,
+            Some(Duration::from_secs(8)),
+        );
     }
 
     pub(crate) fn take_group_preview_refresh(&mut self) -> bool {
@@ -203,7 +210,7 @@ impl Shell {
         true
     }
 
-    pub(crate) fn refresh_group_preview(&mut self, output: Size) {
+    pub(crate) fn refresh_group_preview(&mut self, output: Size, windows: &[Window]) {
         let Some(hud) = self.hud.as_ref().filter(|hud| hud.group) else {
             return;
         };
@@ -213,7 +220,7 @@ impl Shell {
             .filter_map(|id| self.tasks.iter().find(|task| task.window == id).cloned())
             .collect();
         if tasks.iter().any(|task| task.preview.is_some()) {
-            self.show_group_preview(&tasks, output);
+            self.show_group_preview(&tasks, output, windows);
         }
     }
 

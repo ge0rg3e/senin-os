@@ -1343,7 +1343,12 @@ impl Shell {
             .map(|item| item.action)
     }
 
-    pub fn motion(&mut self, size: Size<i32>, point: Point<f64>) -> bool {
+    pub fn motion(
+        &mut self,
+        size: Size<i32>,
+        point: Point<f64>,
+        windows: &[crate::windows::Window],
+    ) -> bool {
         if let Some((field, x, _)) = self.panel_input(size, point) {
             if field.drag(x) {
                 self.invalidate();
@@ -1408,6 +1413,9 @@ impl Shell {
             .zip(self.dock_bounds(size))
             .is_some_and(|(panel, dock)| panel.bounds.union(dock).to_f64().contains(point));
         let same_group_bridge = bridge && (hover.is_none() || self.hover == hover);
+        if self.hud.as_ref().is_some_and(|hud| hud.group) && same_group_bridge {
+            return notice_changed;
+        }
         if self.hud.as_ref().is_some_and(|hud| hud.group) && !grouped_hover && !same_group_bridge {
             self.hud = None;
             self.invalidate();
@@ -1455,7 +1463,7 @@ impl Shell {
                     Action::DockApp(_) | Action::App(_) | Action::External(_)
                 )
             {
-                self.show_group_preview(&group, self.size);
+                self.show_group_preview(&group, self.size, windows);
             }
         }
         self.invalidate();

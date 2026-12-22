@@ -968,7 +968,7 @@ impl Desktop {
                 &self.windows,
                 self.output,
             );
-            shell.refresh_group_preview(self.output);
+            shell.refresh_group_preview(self.output, &self.windows);
         }
     }
 
@@ -2021,7 +2021,7 @@ impl Desktop {
         }
         let covered = self.shell_visible()
             && self.shell.as_mut().is_some_and(|shell| {
-                self.redraw |= shell.motion(output, point.to_f64());
+                self.redraw |= shell.motion(output, point.to_f64(), &self.windows);
                 if shell.take_group_preview_refresh() {
                     self.external_commands
                         .push(ExternalCommand::RefreshPreviews);
