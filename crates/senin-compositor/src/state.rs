@@ -174,6 +174,8 @@ impl Desktop {
     }
 
     pub fn record_clip(&mut self, clip: Clip) {
+        // A newer text or image selection supersedes the session's file list.
+        senin_files::discard_file_selection(&self.socket);
         if let Some(shell) = self.input_shell() {
             shell.history.record(clip);
             self.redraw |= shell.history.open;
@@ -1747,10 +1749,6 @@ impl Desktop {
                     | FileCommand::NewFolder
             );
         match (command, target) {
-            (FileCommand::CopyPath, Some(path)) => {
-                self.clipboard_requests
-                    .push(ClipboardRequest::Copy(path.to_string_lossy().into_owned()));
-            }
             (FileCommand::Wallpaper, Some(path)) => shell
                 .desktop_files
                 .perform(self.socket.clone(), Operation::Wallpaper(Some(path))),

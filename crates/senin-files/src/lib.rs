@@ -37,7 +37,6 @@ pub enum Command {
     Open,
     Properties,
     Rename,
-    CopyPath,
     Cut,
     Copy,
     Paste,
@@ -55,12 +54,12 @@ pub enum Command {
 pub fn context_menu(
     anchor: (f32, f32),
     path: Option<&Path>,
+    directory: &Path,
     socket: &Path,
     desktop: bool,
     trash: bool,
 ) -> senin_ui::ContextMenu<Command> {
     let target = path.is_some();
-    let paste = socket.with_extension("files-clipboard").is_file();
     let items = if trash {
         if target {
             &[Command::Open, Command::Restore][..]
@@ -71,6 +70,9 @@ pub fn context_menu(
         commands(target)
     };
     let mut items = items.to_vec();
+    if !trash && !can_paste(socket, path.filter(|p| p.is_dir()).unwrap_or(directory)) {
+        items.retain(|action| *action != Command::Paste);
+    }
     if !trash && path.is_some_and(wallpaper::supported) {
         let index = items
             .iter()
@@ -99,18 +101,14 @@ pub fn context_menu(
             .unwrap_or(items.len());
         items.insert(index, Command::Print);
     }
-    file_menu(anchor, &items, paste)
+    file_menu(anchor, &items)
 }
 
 pub fn selection_menu(anchor: (f32, f32)) -> senin_ui::ContextMenu<Command> {
-    file_menu(
-        anchor,
-        &[Command::Cut, Command::Copy, Command::Trash],
-        false,
-    )
+    file_menu(anchor, &[Command::Cut, Command::Copy, Command::Trash])
 }
 
-fn file_menu(anchor: (f32, f32), items: &[Command], paste: bool) -> senin_ui::ContextMenu<Command> {
+fn file_menu(anchor: (f32, f32), items: &[Command]) -> senin_ui::ContextMenu<Command> {
     senin_ui::ContextMenu::new(
         anchor,
         items
@@ -124,7 +122,6 @@ fn file_menu(anchor: (f32, f32), items: &[Command], paste: bool) -> senin_ui::Co
                     Command::Open => "open",
                     Command::Properties => "info",
                     Command::Rename => "rename",
-                    Command::CopyPath => "copy",
                     Command::Cut => "cut",
                     Command::Copy => "copy",
                     Command::Paste => "paste",
@@ -138,12 +135,10 @@ fn file_menu(anchor: (f32, f32), items: &[Command], paste: bool) -> senin_ui::Co
                 },
                 image: None,
                 shortcut: action.shortcut(),
-                enabled: action != Command::Paste || paste,
+                enabled: true,
                 starts_group: index != 0
                     && match action {
-                        Command::Cut | Command::CopyPath | Command::Trash | Command::Refresh => {
-                            true
-                        }
+                        Command::Cut | Command::Rename | Command::Trash | Command::Refresh => true,
                         Command::Properties => items[index - 1] == Command::Refresh,
                         _ => false,
                     },
@@ -171,9 +166,7 @@ pub fn shortcut(key: senin_display::Key, modifiers: senin_display::Modifiers) ->
 pub fn commands(item: bool) -> &'static [Command] {
     use Command::*;
     if item {
-        &[
-            Open, Terminal, Cut, Copy, Paste, CopyPath, Rename, Properties, Trash,
-        ]
+        &[Open, Terminal, Cut, Copy, Paste, Rename, Properties, Trash]
     } else {
         &[NewFile, NewFolder, Terminal, Paste, Refresh, Properties]
     }
@@ -186,7 +179,7 @@ mod command_tests {
     #[test]
     fn item_menu_keeps_properties_next_to_trash() {
         use Command::*;
-        assert!(commands(true).ends_with(&[CopyPath, Rename, Properties, Trash]));
+        assert!(commands(true).ends_with(&[Rename, Properties, Trash]));
     }
 }
 
@@ -196,7 +189,6 @@ impl Command {
             Self::Open => "Open",
             Self::Properties => "Properties",
             Self::Rename => "Rename…",
-            Self::CopyPath => "Copy Full Path",
             Self::Cut => "Cut",
             Self::Copy => "Copy",
             Self::Paste => "Paste",
@@ -315,26 +307,7 @@ impl Operation {
                 })
             }),
             Self::Paste(directory) => clipboard(socket, |state| {
-                let mut bytes = Vec::new();
-                let file = fs::File::open(state).map_err(|err| {
-                    if err.kind() == ErrorKind::NotFound {
-                        io::Error::other("There is no file to paste")
-                    } else {
-                        err
-                    }
-                })?;
-                file.take(MAX_CLIPBOARD + 1).read_to_end(&mut bytes)?;
-                if !(2..=MAX_CLIPBOARD as usize).contains(&bytes.len()) || bytes[0] > 1 {
-                    return Err(invalid_path());
-                }
-                let cut = bytes[0] == 1;
-                let mut paths: Vec<PathBuf> = bytes[1..]
-                    .split(|&byte| byte == 0)
-                    .map(|path| std::ffi::OsStr::from_bytes(path).into())
-                    .collect();
-                if paths.iter().any(|path| !path.is_absolute()) {
-                    return Err(invalid_path());
-                }
+                let (cut, mut paths) = read_clipboard(state)?;
                 let count = paths.len();
                 let result = apply_paths(&mut paths, |path| transfer(path, &directory, cut));
                 if cut && paths.len() < count {
@@ -373,6 +346,11 @@ pub fn named(parent: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(parent.join(name))
 }
 
+pub fn discard_file_selection(socket: &Path) {
+    // Keep the lock inode in place while the session is running.
+    let _ = fs::remove_file(socket.with_extension("files-clipboard"));
+}
+
 pub fn clear_clipboard(socket: &Path) {
     for extension in ["files-clipboard", "files-clipboard-lock"] {
         let _ = fs::remove_file(socket.with_extension(extension));
@@ -391,6 +369,73 @@ fn clipboard<T>(socket: &Path, access: impl FnOnce(&Path) -> io::Result<T>) -> i
 }
 
 const MAX_CLIPBOARD: u64 = 1024 * 1024;
+
+fn read_clipboard(state: &Path) -> io::Result<(bool, Vec<PathBuf>)> {
+    let mut bytes = Vec::new();
+    let file = fs::File::open(state).map_err(|err| {
+        if err.kind() == ErrorKind::NotFound {
+            io::Error::other("There is no file to paste")
+        } else {
+            err
+        }
+    })?;
+    file.take(MAX_CLIPBOARD + 1).read_to_end(&mut bytes)?;
+    if !(2..=MAX_CLIPBOARD as usize).contains(&bytes.len()) || bytes[0] > 1 {
+        return Err(invalid_path());
+    }
+    let cut = bytes[0] == 1;
+    let paths: Vec<PathBuf> = bytes[1..]
+        .split(|&byte| byte == 0)
+        .map(|path| std::ffi::OsStr::from_bytes(path).into())
+        .collect();
+    if paths.iter().any(|path| !path.is_absolute()) {
+        return Err(invalid_path());
+    }
+    Ok((cut, paths))
+}
+
+// The writer publishes by atomic rename. Never wait for the transfer lock on the UI thread.
+fn can_paste(socket: &Path, directory: &Path) -> bool {
+    use rustix::fs::{access, Access};
+    let state = socket.with_extension("files-clipboard");
+    if !fs::symlink_metadata(&state).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok((cut, paths)) = read_clipboard(&state) else {
+        return false;
+    };
+    let Ok(dir) = fs::canonicalize(directory) else {
+        return false;
+    };
+    let writable = Access::WRITE_OK | Access::EXEC_OK;
+    if !dir.is_dir() || access(&dir, writable).is_err() {
+        return false;
+    }
+    paths.iter().any(|path| {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        if meta.is_dir() && fs::canonicalize(path).is_ok_and(|src| dir.starts_with(src)) {
+            return false;
+        }
+        if cut {
+            if !path
+                .parent()
+                .is_some_and(|parent| access(parent, writable).is_ok())
+            {
+                return false;
+            }
+        } else if !meta.is_symlink()
+            && (!(meta.is_file() || meta.is_dir()) || access(path, Access::READ_OK).is_err())
+        {
+            return false;
+        }
+        let Ok(Some(target)) = transfer_target(path, &dir, cut) else {
+            return false;
+        };
+        fs::symlink_metadata(target).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    })
+}
 
 fn write_clipboard(state: &Path, paths: &[PathBuf], cut: bool) -> io::Result<()> {
     let mut bytes = vec![u8::from(cut)];
@@ -436,32 +481,31 @@ fn apply_paths(
     }
 }
 
-fn transfer(path: &Path, directory: &Path, cut: bool) -> io::Result<&'static str> {
+fn transfer_target(path: &Path, directory: &Path, cut: bool) -> io::Result<Option<PathBuf>> {
     let filename = path.file_name().ok_or_else(invalid_path)?;
-    let target = directory.join(filename);
+    if directory != fs::canonicalize(path.parent().ok_or_else(invalid_path)?)? {
+        return Ok(Some(directory.join(filename)));
+    }
     if cut {
-        if fs::canonicalize(directory)?
-            == fs::canonicalize(path.parent().ok_or_else(invalid_path)?)?
-        {
-            return Ok("Already in this folder");
-        }
+        return Ok(None);
+    }
+    let mut name = path.file_stem().unwrap_or(filename).to_os_string();
+    name.push(" copy");
+    if let Some(extension) = path.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    Ok(Some(directory.join(name)))
+}
+
+fn transfer(path: &Path, directory: &Path, cut: bool) -> io::Result<&'static str> {
+    let Some(target) = transfer_target(path, &fs::canonicalize(directory)?, cut)? else {
+        return Ok("Already in this folder");
+    };
+    if cut {
         move_path(path, &target)?;
         Ok("Moved")
     } else {
-        let directory = fs::canonicalize(directory)?;
-        let stem = path.file_stem().unwrap_or(filename);
-        let same_folder = directory == fs::canonicalize(path.parent().ok_or_else(invalid_path)?)?;
-        let target = if same_folder {
-            let mut name = stem.to_os_string();
-            name.push(" copy");
-            if let Some(extension) = path.extension() {
-                name.push(".");
-                name.push(extension);
-            }
-            directory.join(name)
-        } else {
-            target
-        };
         copy_path(path, &target)?;
         Ok("Copied")
     }
@@ -732,6 +776,42 @@ mod tests {
     }
 
     #[test]
+    fn paste_only_appears_for_a_usable_file_clipboard() -> io::Result<()> {
+        let workspace = Temporary::create(&env::temp_dir())?;
+        let root = &workspace.0;
+        let socket = root.join("senin.sock");
+        let state = socket.with_extension("files-clipboard");
+        let source = root.join("file");
+        let folder = root.join("folder");
+        fs::create_dir(&folder)?;
+        fs::write(&source, "test")?;
+        let has_paste = |path: Option<&Path>, desktop| {
+            let mut menu = context_menu((0., 0.), path, root, &socket, desktop, false);
+            (0..12).any(|i| {
+                menu.select_index(i);
+                menu.selected_action() == Some(Command::Paste)
+            })
+        };
+        for desktop in [false, true] {
+            assert!(!has_paste(None, desktop));
+            fs::write(&state, b"invalid")?;
+            assert!(!has_paste(Some(&folder), desktop));
+            write_clipboard(&state, std::slice::from_ref(&source), true)?;
+            assert!(!has_paste(None, desktop));
+            assert!(has_paste(Some(&folder), desktop));
+            write_clipboard(&state, std::slice::from_ref(&source), false)?;
+            assert!(has_paste(None, desktop));
+            write_clipboard(&state, std::slice::from_ref(&folder), false)?;
+            assert!(!has_paste(Some(&folder), desktop));
+            discard_file_selection(&socket);
+        }
+        write_clipboard(&state, std::slice::from_ref(&source), false)?;
+        fs::remove_file(source)?;
+        assert!(!has_paste(None, false));
+        Ok(())
+    }
+
+    #[test]
     fn cut_and_paste_never_overwrite_an_existing_file() -> io::Result<()> {
         let workspace = Temporary::create(&env::temp_dir())?;
         let socket = workspace.0.join("senin.sock");
@@ -755,8 +835,11 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&source)?, "original");
         assert_eq!(fs::read_to_string(&target)?, "existing");
+        assert!(!can_paste(&socket, &folder));
         fs::remove_file(&target)?;
-        Operation::Paste(folder).run(&socket)?;
+        assert!(can_paste(&socket, &folder));
+        Operation::Paste(folder.clone()).run(&socket)?;
+        assert!(!can_paste(&socket, &folder));
         assert_eq!(fs::read_to_string(&target)?, "original");
         assert!(!source.exists());
         Ok(())

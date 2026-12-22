@@ -614,9 +614,9 @@ impl DesktopFiles {
     }
 
     pub fn open_menu(&mut self, size: Size, point: Point, socket: &Path) {
-        if self.directory.is_none() {
+        let Some(directory) = self.directory.clone() else {
             return;
-        }
+        };
         let target = self.path_at(size, point).map(Path::to_path_buf);
         if target
             .as_ref()
@@ -628,7 +628,7 @@ impl DesktopFiles {
         let mut view = if self.selected.len() > 1 {
             senin_files::selection_menu(anchor)
         } else {
-            senin_files::context_menu(anchor, target.as_deref(), socket, true, false)
+            senin_files::context_menu(anchor, target.as_deref(), &directory, socket, true, false)
         }
         .map_actions(DesktopAction::File);
         if target.is_none() {
