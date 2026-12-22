@@ -1392,16 +1392,22 @@ impl Shell {
             self.quick_image = None;
         }
         let notice_changed = self.center.hover(size, point);
+        let hover = self.action_at(size, point);
         if Shell::hud_panel(&self.hud, size)
             .is_some_and(|panel| panel.bounds.to_f64().contains(point))
         {
             return notice_changed;
         }
-        if self.hud.as_ref().is_some_and(|hud| hud.group) {
+        let grouped_hover = hover.as_ref().is_some_and(|action| {
+            matches!(
+                action,
+                Action::DockApp(_) | Action::App(_) | Action::External(_)
+            ) && self.grouped_tasks(action).len() > 1
+        });
+        if self.hud.as_ref().is_some_and(|hud| hud.group) && !grouped_hover {
             self.hud = None;
             self.invalidate();
         }
-        let hover = self.action_at(size, point);
         if self.launcher.navigating && hover.is_some() {
             self.launcher.navigating = false;
             self.menu = None;
