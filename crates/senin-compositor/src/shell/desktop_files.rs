@@ -1,7 +1,7 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs, io,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::DirEntryExt},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
@@ -110,6 +110,7 @@ impl IconSize {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Entry {
+    inode: u64,
     path: PathBuf,
     label: String,
     folder: bool,
@@ -181,6 +182,8 @@ pub(crate) struct DesktopFiles {
     selection_box: Option<Rectangle>,
     icon_size: IconSize,
     positions: BTreeMap<PathBuf, GridCell>,
+    positions_dirty: bool,
+    create_cell: Option<GridCell>,
     name: Option<NameEdit>,
     name_after_create: Option<PathBuf>,
     rename_to: Option<PathBuf>,
@@ -244,6 +247,8 @@ impl DesktopFiles {
                 .map(IconSize::load)
                 .unwrap_or_default(),
             positions,
+            positions_dirty: false,
+            create_cell: None,
             name: None,
             name_after_create: None,
             rename_to: None,
@@ -334,7 +339,21 @@ impl DesktopFiles {
             .retain(|path| entries.iter().any(|entry| &entry.path == path));
         self.outgoing
             .retain(|path, _| entries.iter().any(|entry| &entry.path == path));
+        // A rename made outside the desktop shell should keep the old cell too.
+        let current: BTreeSet<_> = entries.iter().map(|e| &e.path).collect();
+        let removed: BTreeMap<_, _> = self
+            .entries
+            .iter()
+            .filter(|e| !current.contains(&e.path))
+            .filter_map(|e| Some((e.inode, *self.positions.get(&e.path)?)))
+            .collect();
+        for entry in &entries {
+            if let Some(cell) = removed.get(&entry.inode) {
+                self.positions.entry(entry.path.clone()).or_insert(*cell);
+            }
+        }
         self.entries = entries;
+        self.positions_dirty = true;
         if self
             .name_after_create
             .as_ref()
@@ -505,7 +524,9 @@ impl DesktopFiles {
             .chain((2..).map(|number| format!("{base} {number}")))
             .find(|name| fs::symlink_metadata(parent.join(name)).is_err())
             .unwrap();
-        self.name_after_create = Some(parent.join(&name));
+        let path = parent.join(&name);
+        self.incoming = self.create_cell.take().map(|cell| (path.clone(), cell));
+        self.name_after_create = Some(path);
         self.perform(
             socket,
             Operation::Create {
@@ -617,6 +638,7 @@ impl DesktopFiles {
         let Some(directory) = self.directory.clone() else {
             return;
         };
+        self.create_cell = self.free_cell(size, point);
         let target = self.path_at(size, point).map(Path::to_path_buf);
         if target
             .as_ref()
@@ -800,6 +822,25 @@ impl DesktopFiles {
         let rows = ((area.loc.y + area.size.h - GRID_ORIGIN.y) / tile.h).max(0) as usize;
         let columns = ((area.loc.x + area.size.w - GRID_ORIGIN.x) / tile.w).max(0) as usize;
         (rows, columns)
+    }
+
+    fn settle_positions(&mut self, size: Size) {
+        if !self.positions_dirty || !self.visible || self.busy {
+            return;
+        }
+        let (rows, columns) = self.grid(size);
+        if rows == 0 || columns == 0 {
+            return;
+        }
+        self.positions_dirty = false;
+        if assign_cells(&self.entries, &mut self.positions, rows) {
+            self.remember_positions();
+        }
+        // Keep the visible page stable when new names sort ahead of existing ones.
+        if self.entries.len() > rows * columns {
+            self.entries.sort_by_key(|e| self.positions[&e.path]);
+        }
+        self.image = None;
     }
 
     fn layout(&self, size: Size) -> Option<(Rectangle, usize, Vec<Option<usize>>)> {
@@ -1138,6 +1179,37 @@ fn desktop_config(name: &str) -> Option<PathBuf> {
         .map(|config| config.join("senin").join(name))
 }
 
+// Reserve every existing cell before placing new icons. Keep off-screen
+// positions so a temporary resolution change never rewrites the saved layout.
+fn assign_cells(
+    entries: &[Entry],
+    positions: &mut BTreeMap<PathBuf, GridCell>,
+    rows: usize,
+) -> bool {
+    let mut occupied = BTreeSet::new();
+    let mut placed = BTreeMap::new();
+    for entry in entries {
+        if let Some(&cell) = positions.get(&entry.path) {
+            if occupied.insert(cell) {
+                placed.insert(entry.path.clone(), cell);
+            }
+        }
+    }
+    let mut free = (0..)
+        .map(|i| (i / rows, i % rows))
+        .filter(|cell| !occupied.contains(cell));
+    for entry in entries {
+        if !placed.contains_key(&entry.path) {
+            placed.insert(entry.path.clone(), free.next().unwrap());
+        }
+    }
+    if *positions == placed {
+        return false;
+    }
+    *positions = placed;
+    true
+}
+
 fn load_positions(directory: &Path) -> BTreeMap<PathBuf, (usize, usize)> {
     let Some(config) = desktop_config("desktop-positions") else {
         return BTreeMap::new();
@@ -1180,6 +1252,7 @@ impl Shell {
             label.push_str(&format!(" (+{})", paths.len() - 1));
         }
         let image = self.drag_icon(&Entry {
+            inode: 0,
             label,
             folder: false,
             path,
@@ -1233,6 +1306,7 @@ impl Shell {
     }
 
     pub(crate) fn desktop_items(&mut self, size: Size) -> Option<Panel<'_>> {
+        self.desktop_files.settle_positions(size);
         let (bounds, rows, slots) = self.desktop_files.layout(size)?;
         let entries = &self.desktop_files.entries;
         self.desktop_files.previews.request(
@@ -1382,6 +1456,7 @@ fn read_entries(directory: &Path) -> Vec<Entry> {
             let path = item.path();
             let folder = kind.is_dir() || (kind.is_symlink() && path.is_dir());
             (folder || kind.is_file() || kind.is_symlink()).then_some(Entry {
+                inode: item.ino(),
                 media: if kind.is_file() {
                     thumbnails::Source::new(&path)
                 } else {
@@ -1400,6 +1475,31 @@ fn read_entries(directory: &Path) -> Vec<Entry> {
             .then_with(|| a.path.cmp(&b.path))
     });
     entries
+}
+
+#[test]
+fn desktop_changes_leave_existing_icons_in_place() {
+    let entry = |name: &str| Entry {
+        inode: 0,
+        path: name.into(),
+        label: name.into(),
+        folder: false,
+        media: None,
+    };
+    let mut positions = BTreeMap::new();
+    let mut entries = vec![entry("b"), entry("c"), entry("d")];
+    assert!(assign_cells(&entries, &mut positions, 4));
+    entries.remove(0);
+    assert!(assign_cells(&entries, &mut positions, 4));
+    assert_eq!(positions[Path::new("c")], (0, 1));
+    assert_eq!(positions[Path::new("d")], (0, 2));
+    entries.insert(0, entry("a"));
+    positions.insert("d".into(), (7, 3));
+    assert!(assign_cells(&entries, &mut positions, 4));
+    assert_eq!(positions[Path::new("a")], (0, 0));
+    assert_eq!(positions[Path::new("c")], (0, 1));
+    assert_eq!(positions[Path::new("d")], (7, 3));
+    assert!(!assign_cells(&entries, &mut positions, 2));
 }
 
 #[test]
