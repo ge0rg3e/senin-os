@@ -980,8 +980,17 @@ impl Desktop {
     }
 
     pub fn set_external_tasks(&mut self, tasks: Vec<Task>) {
+        let previous_active = self
+            .external_tasks
+            .iter()
+            .find(|task| task.active)
+            .map(|task| task.window);
         let was_external_active = self.external_active();
         let is_external_active = tasks.iter().any(|task| task.active);
+        let active = tasks
+            .iter()
+            .find(|task| task.active)
+            .map(|task| task.window);
         if let Some(active) = tasks.iter().find(|t| t.active) {
             if !self
                 .external_tasks
@@ -992,7 +1001,9 @@ impl Desktop {
             }
         }
         self.external_tasks = tasks;
-        if is_external_active && !was_external_active {
+        if is_external_active
+            && (!was_external_active || active.is_some() && active != previous_active)
+        {
             if let Some(shell) = &mut self.shell {
                 shell.close_app_panels();
                 shell.close_dock_menu();
