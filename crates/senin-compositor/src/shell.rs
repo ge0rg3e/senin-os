@@ -2117,7 +2117,7 @@ impl Shell {
         } else if preferences.liquid_glass {
             // Keep the shell readable while letting the wallpaper and windows show through.
             // This is the common material path for every shell surface and control background.
-            color[3] = ((u16::from(color[3]) * 218) / 255) as u8;
+            color[3] = ((u16::from(color[3]) * 160) / 255) as u8;
         }
         color
     }
@@ -2141,7 +2141,7 @@ impl Shell {
         }
         let delta = (18 * level / 255) as u8;
         let alpha = if self.preferences.current.liquid_glass {
-            218
+            190
         } else {
             255
         };
@@ -2165,7 +2165,7 @@ impl Shell {
         if self.preferences.current.high_contrast {
             [190, 202, 217, 255]
         } else if self.preferences.current.liquid_glass {
-            [150, 174, 202, 150]
+            [170, 196, 226, 190]
         } else {
             [108, 116, 128, 115]
         }
