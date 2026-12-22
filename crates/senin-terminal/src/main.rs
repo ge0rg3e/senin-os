@@ -1,3 +1,4 @@
+mod damage;
 mod keyboard;
 mod links;
 mod pty;
@@ -547,12 +548,13 @@ fn main() -> Result<(), Error> {
         }
     });
 
+    let mut previous = damage::PreviousFrame::default();
     let mut dirty = true;
     let mut next_frame = Instant::now();
     loop {
         if dirty && Instant::now() >= next_frame {
             let frame = renderer.draw(&terminal);
-            if let Err(error) = senin_display::present(&mut stream, terminal.config, frame) {
+            if let Err(error) = previous.present(&mut stream, terminal.config, frame) {
                 if disconnected(&error) {
                     return Ok(());
                 }
