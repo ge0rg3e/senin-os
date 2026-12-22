@@ -200,7 +200,7 @@ impl Layout {
         let row_height = ((height - 115.) / rows_in_card as f32).clamp(38., 56.);
         let panel = panel::Panel::new(app, w, height);
         let h = match app.page {
-            Page::Sound => sound::height(app, w),
+            Page::Sound => sound::height(app),
             Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
                 panel.height()
             }
@@ -912,11 +912,7 @@ fn pane(
         layout.updates.paint(canvas, app, layout, palette, hover);
         return;
     }
-    if app.page == Page::Sound {
-        sound::paint(canvas, app, layout, palette, hover);
-        return;
-    }
-    if !matches!(app.page, Page::Appearance | Page::General) {
+    if !matches!(app.page, Page::Appearance | Page::General | Page::Sound) {
         let heading = match app.page {
             Page::General => unreachable!(),
             Page::Updates => unreachable!(),
@@ -1039,7 +1035,8 @@ fn pane(
                 }
             }
         }
-        Page::Updates | Page::Sound => unreachable!(),
+        Page::Updates => unreachable!(),
+        Page::Sound => sound::paint(canvas, app, layout, palette, hover),
         Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
             layout.panel.paint(canvas, app, card, palette);
         }

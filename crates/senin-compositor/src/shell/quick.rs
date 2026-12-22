@@ -208,8 +208,8 @@ impl Shell {
     }
 
     fn sound_link(&self, width: i32) -> Option<Rectangle> {
-        (self.quick.session && self.quick.prompt.is_none() && width >= 320)
-            .then(|| Rectangle::new((width - 143, 10).into(), (129, 30).into()))
+        (self.quick.session && self.quick.prompt.is_none() && width >= 244)
+            .then(|| Rectangle::new((width - 46, 8).into(), (34, 34).into()))
     }
 
     pub(super) fn quick_at(&self, bounds: Rectangle, point: Point<f64>) -> Option<Action> {
@@ -253,15 +253,15 @@ impl Shell {
             );
             let active = self.hover == Some(Action::SoundSettings)
                 || self.pressed == Some(Action::SoundSettings);
-            c.fill_alpha(a, 9., TEXT, if active { 28 } else { 12 });
-            c.icon(a.x + 16., 25., 15., "sliders", TEAL);
-            c.text(
-                Area::new(a.x + 29., a.y, a.w - 32., a.h),
-                "Sound settings",
-                12.,
-                TEXT,
-                false,
-                false,
+            if active {
+                c.fill(a, 9., HOVER);
+            }
+            c.icon(
+                a.x + 17.,
+                a.y + 17.,
+                17.,
+                "sliders",
+                if active { TEXT } else { MUTED },
             );
         }
         c.text(
@@ -466,16 +466,14 @@ impl Shell {
                 }
                 Change::Mute(mic) => {
                     let muted = self.quick.devices.audio(mic).is_some_and(|l| l.muted);
-                    c.icon(
+                    c.audio_icon(
                         a.x + 21.,
                         cy,
                         20.,
-                        if mic { "mic" } else { "vol" },
+                        mic,
+                        muted,
                         if muted { MUTED } else { TEXT },
                     );
-                    if muted {
-                        c.icon(a.x + 30., cy, 12., "close", TEXT);
-                    }
                     continue;
                 }
                 Change::Brightness(_) => "sun",

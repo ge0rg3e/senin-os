@@ -52,6 +52,7 @@ fn add_row(
         action: commands.len(),
         label: label.into(),
         icon: match &command {
+            DockCommand::Activate(Action::SoundSettings) => "vol",
             DockCommand::Pin(..) | DockCommand::PinExternal(..) => "pin",
             DockCommand::CloseWindow(..) | DockCommand::CloseApp(..) => "close",
             _ => "open",
@@ -91,6 +92,13 @@ impl Shell {
                 );
                 let (label, command) = external_pin(app);
                 row(label.into(), command, true);
+            }
+            Some(Action::ToggleQuick) => {
+                row(
+                    "Sound settings".into(),
+                    DockCommand::Activate(Action::SoundSettings),
+                    false,
+                );
             }
             Some(Action::Tray(id)) => {
                 self.tray_click(id, true, point);

@@ -205,8 +205,9 @@ impl Choice {
         );
         let mut bounds = view.bounds(viewport);
         if matches!(self, Self::Device(_)) {
-            bounds.x = a.x;
-            bounds.w = a.w;
+            // Keep long device names readable in narrow windows.
+            bounds.w = a.w.max(250.).min(layout.width - layout.side - 24.);
+            bounds.x = a.x + a.w - bounds.w;
         }
         bounds.h = 12. + ((bounds.h - 12.) / 34.).floor() * 34.;
         bounds.y = if bounds.h <= below {

@@ -11,6 +11,15 @@ impl Canvas<'_> {
             color,
         );
     }
+    pub fn audio_icon(&mut self, x: f32, y: f32, size: f32, mic: bool, muted: bool, color: u32) {
+        let name = match (mic, muted) {
+            (true, true) => "mic-off",
+            (true, false) => "mic",
+            (false, true) => "vol-off",
+            (false, false) => "vol",
+        };
+        self.icon(x, y, size, name, color);
+    }
     pub fn icon(&mut self, x: f32, y: f32, size: f32, name: &str, color: u32) {
         let mut p = PathBuilder::new();
         match name {
@@ -101,7 +110,7 @@ impl Canvas<'_> {
                 p.line_to(8., 8.);
                 p.close();
             }
-            "mic" => {
+            "mic" | "mic-off" => {
                 p.move_to(9., 6.);
                 p.cubic_to(9., 2., 15., 2., 15., 6.);
                 p.line_to(15., 11.);
@@ -111,6 +120,10 @@ impl Canvas<'_> {
                 p.cubic_to(5., 20., 19., 20., 19., 11.);
                 p.move_to(12., 18.);
                 p.line_to(12., 22.);
+                if name == "mic-off" {
+                    p.move_to(3., 3.);
+                    p.line_to(21., 21.);
+                }
             }
             "wifi" => {
                 for (inset, y) in [(2., 9.), (5., 13.), (8., 17.)] {
@@ -529,7 +542,7 @@ impl Canvas<'_> {
                 p.move_to(5.0, 19.0);
                 p.line_to(19.0, 5.0);
             }
-            "vol" => {
+            "vol" | "vol-off" => {
                 p.move_to(3.0, 9.0);
                 p.line_to(7.0, 9.0);
                 p.line_to(12.0, 5.0);
@@ -538,10 +551,17 @@ impl Canvas<'_> {
                 p.line_to(3.0, 15.0);
                 p.line_to(3.0, 9.0);
                 p.close();
-                p.move_to(16.0, 9.0);
-                p.quad_to(19.0, 12.0, 16.0, 15.0);
-                p.move_to(19.0, 6.0);
-                p.quad_to(24.0, 12.0, 19.0, 18.0);
+                if name == "vol-off" {
+                    p.move_to(16., 9.5);
+                    p.line_to(21., 14.5);
+                    p.move_to(21., 9.5);
+                    p.line_to(16., 14.5);
+                } else {
+                    p.move_to(16.0, 9.0);
+                    p.quad_to(19.0, 12.0, 16.0, 15.0);
+                    p.move_to(19.0, 6.0);
+                    p.quad_to(24.0, 12.0, 19.0, 18.0);
+                }
             }
             "list" => {
                 p.move_to(3.0, 6.0);
