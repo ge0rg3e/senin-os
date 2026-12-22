@@ -244,6 +244,9 @@ impl Direct {
                     desktop.motion(point);
                     match event.button() {
                         0x110 => desktop.button(event.button_state() == ButtonState::Pressed),
+                        0x112 if event.button_state() == ButtonState::Pressed => {
+                            desktop.middle_click()
+                        }
                         0x111 if event.button_state() == ButtonState::Pressed => {
                             desktop.context_menu()
                         }

@@ -902,6 +902,7 @@ impl Host {
                     ));
                     match event.detail {
                         1 => desktop.button(true),
+                        2 => desktop.middle_click(),
                         3 => desktop.context_menu(),
                         4 => desktop.scroll(1),
                         5 => desktop.scroll(-1),

@@ -20,6 +20,7 @@ pub const REGION_VERSION: u32 = 7;
 pub const ACCESSIBILITY_VERSION: u32 = 12;
 pub const APPEARANCE_VERSION: u32 = 13;
 pub const IDLE_VERSION: u32 = 14;
+pub const MIDDLE_CLICK_VERSION: u32 = 15;
 pub const DRAG_WIDTH: u32 = 112;
 pub const DRAG_HEIGHT: u32 = 96;
 const DRAG_BYTES: usize = (DRAG_WIDTH * DRAG_HEIGHT * 4) as usize;
@@ -196,6 +197,7 @@ pub enum Event {
     Key { key: Key, modifiers: Modifiers },
     Close,
     ContextMenu { x: i32, y: i32 },
+    MiddleClick { x: i32, y: i32 },
     FileDrop { x: i32, y: i32, paths: Vec<Vec<u8>> },
     ClipboardText(String),
     Settings(Settings),
@@ -240,6 +242,11 @@ impl Event {
                 bytes.extend(x.to_le_bytes());
                 bytes.extend(y.to_le_bytes());
                 23
+            }
+            Self::MiddleClick { x, y } => {
+                bytes.extend(x.to_le_bytes());
+                bytes.extend(y.to_le_bytes());
+                27
             }
             Self::FileDrop { x, y, paths } => {
                 bytes.extend(x.to_le_bytes());
@@ -326,6 +333,10 @@ impl Event {
             }),
             (22, 0) => Ok(Self::Close),
             (23, 8) => Ok(Self::ContextMenu {
+                x: signed(&bytes[..4])?,
+                y: signed(&bytes[4..])?,
+            }),
+            (27, 8) => Ok(Self::MiddleClick {
                 x: signed(&bytes[..4])?,
                 y: signed(&bytes[4..])?,
             }),
@@ -514,6 +525,11 @@ pub fn hello_clipboard(stream: &mut impl Write) -> io::Result<()> {
 pub fn hello_with_regions(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
     stream.write_all(&REGION_VERSION.to_le_bytes())
+}
+
+pub fn hello_middle_click(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&MIDDLE_CLICK_VERSION.to_le_bytes())
 }
 
 pub fn hello_idle(stream: &mut impl Write) -> io::Result<()> {
@@ -756,6 +772,11 @@ mod tests {
         assert!(
             matches!(Event::read_from(&mut Event::Configure(config).encode().as_slice()).unwrap(), Event::Configure(got) if got == config)
         );
+        let click = Event::MiddleClick { x: 237, y: -3 };
+        assert!(matches!(
+            Event::read_from(&mut click.encode().as_slice()).unwrap(),
+            Event::MiddleClick { x: 237, y: -3 }
+        ));
         let event = Event::Button {
             x: -18,
             y: 200,

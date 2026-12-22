@@ -1662,6 +1662,37 @@ impl Desktop {
         }
     }
 
+    pub fn middle_click(&mut self) {
+        let point = self.pointer;
+        if self.greeter.is_some()
+            || self.grab.is_some()
+            || self.switching()
+            || self.history_open()
+            || self.shell_visible()
+                && self.shell.as_ref().is_some_and(|s| {
+                    s.dock_menu_open()
+                        || s.desktop_files.has_menu()
+                        || s.pointer_over(self.output, point.to_f64())
+                })
+        {
+            return;
+        }
+        let Some(window) = self
+            .hit(point)
+            .filter(|w| w.peer.middle_click && w.content().contains(point))
+        else {
+            return;
+        };
+        let local = point - window.content().loc;
+        let id = window.id;
+        if let Some(window) = self.window_mut(id) {
+            window.peer.send(Event::MiddleClick {
+                x: local.x,
+                y: local.y,
+            });
+        }
+    }
+
     pub fn context_menu(&mut self) {
         if self.switching() {
             self.finish_switch(false);

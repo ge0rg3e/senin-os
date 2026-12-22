@@ -47,6 +47,7 @@ pub(crate) struct Peer {
     pub class: Option<String>,
     pub decorated: bool,
     pub context_input: bool,
+    pub middle_click: bool,
     pub file_drop: bool,
     clipboard: bool,
     settings_client: bool,
@@ -105,6 +106,7 @@ impl Peer {
             class,
             decorated: false,
             context_input: false,
+            middle_click: false,
             file_drop: false,
             clipboard: false,
             settings_client: false,
@@ -228,11 +230,13 @@ impl Peer {
                         | senin_display::INPUT_VERSION
                         | senin_display::DESKTOP_VERSION
                         | senin_display::ACCESSIBILITY_VERSION
+                        | senin_display::MIDDLE_CLICK_VERSION
                         | senin_display::IDLE_VERSION
                         | senin_display::APPEARANCE_VERSION),
                     ),
                 ) => {
                     self.decorated = true;
+                    self.middle_click = version >= senin_display::MIDDLE_CLICK_VERSION;
                     self.idle = version >= senin_display::IDLE_VERSION;
                     self.appearance = version >= senin_display::APPEARANCE_VERSION;
                     self.accessible = version >= senin_display::ACCESSIBILITY_VERSION;
