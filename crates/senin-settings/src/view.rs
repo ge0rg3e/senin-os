@@ -95,7 +95,7 @@ impl Page {
             Self::Updates => "system updates senin desktop operating system os packages security apt drivers graphics firmware nvidia intel amd rollback roll back",
             Self::Account => "profile user username local account home",
             Self::General => "desktop icons taskbar clock time 24 hour accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
-            Self::Appearance => "theme dark light liquid glass transparency reduced motion animations accent color spacing layout text size shadows wallpaper background pictures photos images downloads fundal",
+            Self::Appearance => "theme dark light liquid glass transparency reduced motion animations accent color spacing layout text size wallpaper background pictures photos images downloads fundal",
             Self::Sound=>"sound speaker volume audio microphone mute output",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",
             Self::Defaults=>"default browser email applications pdf",
@@ -209,7 +209,7 @@ impl Layout {
             Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
             Page::Appearance => {
-                wallpaper::Panel::new(x, Page::WALLPAPER_OFFSET as f32, w).bottom + 313.
+                wallpaper::Panel::new(x, Page::WALLPAPER_OFFSET as f32, w).bottom + 269.
             }
             Page::Account => 186.,
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
@@ -340,9 +340,8 @@ impl Layout {
                         }
                     }
                     for (key, y) in [
-                        (Setting::DisableShadows, 157.),
-                        (Setting::ReducedMotion, 201.),
-                        (Setting::OpaquePanels, 245.),
+                        (Setting::ReducedMotion, 157.),
+                        (Setting::OpaquePanels, 201.),
                     ] {
                         controls.push((Target::Value(key, None), Area::new(x, top + y, w, 44.)));
                     }
@@ -912,9 +911,8 @@ fn pane(
                 ),
                 ("Spacing", top + 44., 159.),
                 ("Text size", top + 89., 168.),
-                ("Window shadows", top + 179., 40.),
-                ("Reduce motion", top + 223., 40.),
-                ("Liquid glass", top + 267., 40.),
+                ("Reduce motion", top + 179., 40.),
+                ("Liquid glass", top + 223., 40.),
             ] {
                 let w = reserve.min(card.w * 0.66);
                 if matches!(title, "Spacing" | "Text size") {

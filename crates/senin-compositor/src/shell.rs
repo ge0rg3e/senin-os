@@ -854,7 +854,7 @@ impl Shell {
                     "reduced motion",
                     "accent color",
                     "text size",
-                    "window shadows",
+                    "liquid glass",
                     "spacing",
                 ]
                 .iter()
@@ -1146,7 +1146,7 @@ impl Shell {
     }
 
     pub fn shadows(&self) -> bool {
-        self.preferences.current.appearance[1] == 0
+        false
     }
     pub fn reduce_motion(&self) -> bool {
         self.preferences.current.reduce_motion
