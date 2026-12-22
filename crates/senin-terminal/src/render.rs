@@ -11,7 +11,16 @@ use crate::Error;
 
 type Rgb = [u8; 3];
 const BACKGROUND: Rgb = [28, 29, 31];
+const LIGHT_BACKGROUND: Rgb = [246, 246, 247];
 const FOREGROUND: Rgb = [241, 240, 235];
+
+pub(super) fn defaults(light: bool) -> (Rgb, Rgb) {
+    if light {
+        ([35, 35, 38], LIGHT_BACKGROUND)
+    } else {
+        (FOREGROUND, BACKGROUND)
+    }
+}
 
 const SELECTION: Rgb = [90, 70, 44];
 const CELL_WIDTH: usize = 9;
@@ -144,8 +153,8 @@ impl Renderer {
         let hovered = terminal.hovered_link();
         let screen = terminal.sessions[terminal.active].parser.screen();
         let light = terminal.settings.get(senin_display::Setting::LightTheme) != 0;
-        let background = if light { [246, 246, 247] } else { BACKGROUND };
-        let foreground = if light { [35, 35, 38] } else { FOREGROUND };
+        let (foreground, background) = defaults(light);
+        let mut last_text = None;
         let [_, r, g, b] = senin_ui::accents(light)
             [terminal.settings.get(senin_display::Setting::Accent) as usize]
             .to_be_bytes();
@@ -205,6 +214,28 @@ impl Renderer {
                 }
                 if bg != background {
                     self.frame.rect(x, y, width, CELL_HEIGHT, bg);
+                }
+                // Leave block art, emoji and explicitly concealed text untouched.
+                let graphics = cell
+                    .contents()
+                    .starts_with(|ch| matches!(ch, '\u{2580}'..='\u{259f}'));
+                let concealed = fg == bg
+                    && cell.fgcolor() != Color::Default
+                    && cell.bgcolor() != Color::Default;
+                if !graphics
+                    && !concealed
+                    && emoji.is_none()
+                    && (cell.has_contents() || cell.underline())
+                {
+                    let key = (fg, bg, cell.dim());
+                    fg = match last_text {
+                        Some((previous, ink)) if previous == key => ink,
+                        _ => {
+                            let ink = readable_text(fg, bg, cell.dim());
+                            last_text = Some((key, ink));
+                            ink
+                        }
+                    };
                 }
                 if let Some((emoji, _)) = emoji {
                     let side = width.min(CELL_HEIGHT - 2);
@@ -487,6 +518,56 @@ fn color(color: Color, default: Rgb) -> Rgb {
     }
 }
 
+// Linear sRGB luminance. Compute the transfer function once, outside the
+// per-glyph path. Runs of text typically share a single foreground/background.
+fn luminance(rgb: Rgb) -> f32 {
+    static LINEAR: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let table = LINEAR.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let c = i as f32 / 255.;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    });
+    let [r, g, b] = rgb.map(|c| table[c as usize]);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn readable_text(fg: Rgb, bg: Rgb, dim: bool) -> Rgb {
+    let base = luminance(bg) + 0.05;
+    // Leave headroom for the compositor tinting a theme background.
+    let ratio = match (dim, bg == BACKGROUND || bg == LIGHT_BACKGROUND) {
+        (true, true) => 4.,
+        (true, false) => 3.,
+        (false, true) => 5.75,
+        (false, false) => 4.5,
+    };
+    let readable = |rgb| {
+        let ink = luminance(rgb) + 0.05;
+        ink.max(base) >= ratio * ink.min(base)
+    };
+    if readable(fg) {
+        return fg;
+    }
+    // Preserve the application's background, nudging the text only as far
+    // toward black or white as necessary for this cell.
+    let target = if base / 0.05 > 1.05 / base {
+        [0; 3]
+    } else {
+        [255; 3]
+    };
+    for alpha in (16..=240).step_by(16) {
+        let candidate = blend(fg, target, alpha);
+        if readable(candidate) {
+            return candidate;
+        }
+    }
+    target
+}
+
 fn rgba([r, g, b]: Rgb) -> [u8; 4] {
     [r, g, b, 255]
 }
@@ -502,6 +583,23 @@ fn blend(background: Rgb, foreground: Rgb, alpha: u8) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_text_adapts_to_the_actual_cell_background() {
+        for light in [false, true] {
+            let (default, background) = defaults(light);
+            assert_eq!(readable_text(default, background, false), default);
+            for bg in [background, [68; 3], [118; 3]] {
+                for fg in [default, [255, 215, 150], [255, 124, 160], [100, 220, 200]] {
+                    for dim in [false, true] {
+                        let ink = luminance(readable_text(fg, bg, dim)) + 0.05;
+                        let base = luminance(bg) + 0.05;
+                        assert!(ink.max(base) / ink.min(base) >= if dim { 3. } else { 4.5 });
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn emoji_clusters_keep_the_following_cell_aligned() {

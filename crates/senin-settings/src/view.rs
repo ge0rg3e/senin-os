@@ -466,9 +466,12 @@ impl Layout {
         track.y -= f32::from(region.y);
         Some(Switch {
             track,
-            card: palette.card,
-            off: palette.off,
-            on: palette.blue,
+            card: if app.page == Page::Appearance {
+                palette.main
+            } else {
+                palette.card
+            },
+            palette,
             position: switch_position(setting, app.settings.get(setting)),
         })
     }
@@ -520,14 +523,12 @@ struct Palette {
     text: u32,
     muted: u32,
     blue: u32,
-    off: u32,
 }
 
 pub(super) struct Switch {
     track: Area,
     card: u32,
-    off: u32,
-    on: u32,
+    palette: Palette,
     pub position: f32,
 }
 
@@ -544,8 +545,7 @@ impl Switch {
         paint_switch(
             &mut canvas,
             self.track,
-            self.off,
-            self.on,
+            &self.palette,
             position.clamp(0.0, 1.0),
         );
         canvas.pixels
@@ -647,14 +647,41 @@ fn switch_position(setting: Setting, value: u8) -> f32 {
     ))
 }
 
-fn paint_switch(canvas: &mut Canvas<'_>, track: Area, off: u32, on: u32, position: f32) {
-    canvas.fill(track, 11.5, off);
-    if position > 0.0 {
-        canvas.fill_alpha(track, 11.5, on, (position * 255.0).round() as u8);
+fn paint_switch(canvas: &mut Canvas<'_>, track: Area, palette: &Palette, position: f32) {
+    canvas.fill(track, 10., palette.main);
+    canvas.fill_alpha(track, 10., palette.blue, (position * 255.).round() as u8);
+    let active = position > 0.5;
+    canvas.outline_alpha(
+        track,
+        10.,
+        if active { palette.blue } else { palette.muted },
+        255,
+    );
+    let knob = Area::new(track.x + 3. + 15. * position, track.y + 3., 13., 13.);
+    canvas.fill(knob, 6.5, if active { palette.main } else { palette.muted });
+}
+
+#[test]
+fn switch_thumb_contrasts_with_the_track_in_both_themes() {
+    let fonts = Fonts::load().unwrap();
+    let mut settings = senin_display::Settings::default();
+    for light in [0, 1] {
+        settings.set(Setting::LightTheme, light);
+        for accent in 0..6 {
+            settings.set(Setting::Accent, accent);
+            let palette = Palette::new(settings);
+            let mut canvas = Canvas::new(Pixmap::new(34, 19).unwrap(), 1., &fonts);
+            let track = Area::new(0., 0., 34., 19.);
+            for (position, knob, fill) in [(0., 9, 24), (1., 24, 9)] {
+                paint_switch(&mut canvas, track, &palette, position);
+                let luma = |x| {
+                    let p = canvas.pixels.pixel(x, 9).unwrap();
+                    (3 * i32::from(p.red()) + 6 * i32::from(p.green()) + i32::from(p.blue())) / 10
+                };
+                assert!((luma(knob) - luma(fill)).abs() > 100);
+            }
+        }
     }
-    canvas.outline_alpha(track, 10., if position > 0.5 { on } else { 0xaaaaaa }, 240);
-    let knob = Area::new(track.x + 4. + 15. * position, track.y + 4., 11., 11.);
-    canvas.fill(knob, 6., if position > 0.5 { 0x232426 } else { 0xb3b4b6 });
 }
 
 impl Palette {
@@ -666,14 +693,13 @@ impl Palette {
                 main: 0xf6f6f7,
                 side: 0xeaeaec,
                 card: 0xffffff,
-                field: 0xdfdfe2,
+                field: 0xfafafb,
                 hover: 0xe8e8ec,
                 selected: 0xd7d8dc,
-                line: 0xe4e4e6,
+                line: 0xd1d2d6,
                 text: 0x232326,
-                muted: 0x5c5c64,
+                muted: 0x50515a,
                 blue,
-                off: 0xb7b7bf,
             }
         } else {
             Self {
@@ -683,11 +709,10 @@ impl Palette {
                 field: senin_ui::WELL,
                 hover: senin_ui::HOVER,
                 selected: senin_ui::SELECT,
-                line: senin_ui::LINE,
+                line: 0x404145,
                 text: 0xeaeaea,
-                muted: 0xa6a6a6,
+                muted: senin_ui::MUTED,
                 blue,
-                off: senin_ui::BG,
             }
         }
     }
@@ -708,7 +733,11 @@ pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -
         0.0,
         palette.side,
     );
-    canvas.fill(Area::new(layout.side, 0., 1., layout.height), 0., 0x343537);
+    canvas.fill(
+        Area::new(layout.side, 0., 1., layout.height),
+        0.,
+        palette.line,
+    );
     canvas.text(
         Area::new(45., 0., layout.side - 48., senin_ui::HEADER_HEIGHT),
         "Settings",
@@ -762,20 +791,17 @@ pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -
         senin_ui::Mark::Settings,
         app.settings.get(senin_display::Setting::LightTheme) != 0,
     );
+    // The shared text field and menu resolve colors through Canvas. The rest
+    // of Settings already draws with the resolved palette.
+    canvas.appearance(app.settings);
+    paint_search(&mut canvas, app, layout, &palette);
     if let Some(menu) = &app.menu {
-        canvas.appearance(app.settings);
         menu.view.paint(&mut canvas, menu.bounds);
     }
     canvas.pixels
 }
 
-fn sidebar(
-    canvas: &mut Canvas<'_>,
-    app: &App,
-    layout: &Layout,
-    palette: &Palette,
-    hover: Option<Target>,
-) {
+fn paint_search(canvas: &mut Canvas<'_>, app: &App, layout: &Layout, palette: &Palette) {
     let search = layout.search;
     canvas.fill(search, 11., palette.field);
     canvas.outline_alpha(search, 11., palette.text, 20);
@@ -803,6 +829,15 @@ fn sidebar(
         canvas.stroke(&[(x - 3.0, y - 3.0), (x + 3.0, y + 3.0)], palette.muted);
         canvas.stroke(&[(x + 3.0, y - 3.0), (x - 3.0, y + 3.0)], palette.muted);
     }
+}
+
+fn sidebar(
+    canvas: &mut Canvas<'_>,
+    app: &App,
+    layout: &Layout,
+    palette: &Palette,
+    hover: Option<Target>,
+) {
     for &(page, bounds) in &layout.nav {
         let target = Some(Target::Page(page));
         if app.pressed == target && hover == target {
@@ -847,7 +882,7 @@ fn sidebar(
             false,
         );
     }
-    if layout.nav.is_empty() && populated {
+    if layout.nav.is_empty() && layout.populated {
         canvas.text(
             Area::new(15.0, 88.0, layout.side - 30.0, 21.0),
             "No matches",
@@ -1284,7 +1319,7 @@ fn pane(
                 let radio = Area::new(x, y, 18., 18.);
                 if current == value {
                     canvas.fill(radio, 9., palette.blue);
-                    canvas.fill(radio.inset(5.), 4., 0xffffff);
+                    canvas.fill(radio.inset(5.), 4., palette.main);
                 } else {
                     canvas.outline_alpha(radio, 9., palette.muted, 200);
                 }
@@ -1367,7 +1402,9 @@ fn pane(
                 );
             }
             (Setting::LargeText | Setting::Compact, Some(v)) => {
-                if current == v || pressed || hover == Some(target) {
+                if current == v {
+                    canvas.fill(bounds, 8., palette.blue);
+                } else if pressed || hover == Some(target) {
                     canvas.fill(bounds, 8., palette.hover);
                 }
                 let name = if setting == Setting::Compact {
@@ -1379,17 +1416,22 @@ fn pane(
                 } else {
                     ["100%", "110%", "90%"][v as usize]
                 };
-                canvas.text(bounds, name, 11.5, palette.text, false, true);
+                canvas.text(
+                    bounds,
+                    name,
+                    11.5,
+                    if current == v {
+                        palette.main
+                    } else {
+                        palette.text
+                    },
+                    false,
+                    true,
+                );
             }
             (_, None) => {
                 let track = switch_track(bounds);
-                paint_switch(
-                    canvas,
-                    track,
-                    palette.off,
-                    palette.blue,
-                    switch_position(setting, current),
-                );
+                paint_switch(canvas, track, palette, switch_position(setting, current));
                 if focused || pressed {
                     canvas.outline_alpha(track, 11.5, palette.text, 230);
                 }

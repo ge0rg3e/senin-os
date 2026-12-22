@@ -383,6 +383,8 @@ impl Terminal {
                 let Some(tab) = self.sessions.iter_mut().find(|s| s.id == id) else {
                     return Ok(Update::Keep);
                 };
+                tab.parser.callbacks_mut().light =
+                    self.settings.get(senin_display::Setting::LightTheme) != 0;
                 tab.parser.process(&bytes);
                 for reply in tab.parser.callbacks_mut().replies.drain(..) {
                     tab.pty.send(reply);
@@ -444,12 +446,26 @@ fn scroll(screen: &mut vt100::Screen, lines: i32, (col, row): (u16, u16)) -> Opt
 
 #[derive(Default)]
 struct Replies {
+    light: bool,
     replies: Vec<Vec<u8>>,
     links: links::Links,
 }
 
 impl vt100::Callbacks for Replies {
     fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        // TUI clients query the default colors before choosing a theme.
+        if let [code @ (b"10" | b"11"), b"?"] = params {
+            if self.replies.len() < 32 {
+                let (fg, bg) = render::defaults(self.light);
+                let [r, g, b] = if *code == b"10" { fg } else { bg };
+                let n = if *code == b"10" { 10 } else { 11 };
+                self.replies.push(
+                    format!("\x1b]{n};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x1b\\")
+                        .into_bytes(),
+                );
+            }
+            return;
+        }
         self.links.osc(screen, params);
     }
 
@@ -577,6 +593,31 @@ fn disconnected(error: &io::Error) -> bool {
 mod tests {
     use super::*;
     use std::num::NonZeroU16;
+
+    #[test]
+    fn reports_theme_colors_on_request() {
+        let mut parser = vt100::Parser::new_with_callbacks(
+            1.try_into().unwrap(),
+            10.try_into().unwrap(),
+            0,
+            Replies::default(),
+        );
+        parser.process(b"\x1b]11;?\x07");
+        assert_eq!(
+            parser.callbacks().replies[0],
+            b"\x1b]11;rgb:1c1c/1d1d/1f1f\x1b\\"
+        );
+        parser.callbacks_mut().light = true;
+        parser.process(b"\x1b]10;?\x1b\\\x1b]11;?\x07");
+        assert_eq!(
+            parser.callbacks().replies[1],
+            b"\x1b]10;rgb:2323/2323/2626\x1b\\"
+        );
+        assert_eq!(
+            parser.callbacks().replies[2],
+            b"\x1b]11;rgb:f6f6/f6f6/f7f7\x1b\\"
+        );
+    }
 
     #[test]
     fn codex_click_reports_use_one_based_cells_and_ignore_padding() {

@@ -159,7 +159,7 @@ impl<'a> Canvas<'a> {
             HOVER => 0xe0e0e3,
             SELECT | 0x363027 | 0x463b2d => 0xe4ded3,
             TEXT => 0x232326,
-            MUTED => 0x5c5c64,
+            MUTED => 0x50515a,
             0xffffff => 0x202124,
             _ => color,
         }
@@ -497,7 +497,7 @@ fn rounded_path(area: Area, radius: f32) -> Option<Path> {
 /// RGB swatches shared by Settings and the shell, ordered by preference ID.
 pub fn accents(light: bool) -> [u32; 6] {
     if light {
-        [0xa76005, 0x087d65, 0x1261c9, 0x7d42cc, 0xc03068, 0x515e66]
+        [0x874b03, 0x046450, 0x0d51ab, 0x6a34b4, 0xa42056, 0x414f58]
     } else {
         [0xf7bd65, 0x76d4b8, 0x7db5ff, 0xb69ef6, 0xf38695, 0xafb8be]
     }
