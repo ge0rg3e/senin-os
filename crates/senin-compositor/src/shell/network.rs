@@ -2,15 +2,11 @@ use senin_gio::{Gio, Ptr};
 use std::{fs, ptr::null_mut, sync::mpsc, thread, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Network {
+pub(crate) enum Network {
     Offline,
     Limited,
     Wired,
     Wifi,
-}
-
-pub(crate) fn network_connected() -> bool {
-    link() != Network::Offline
 }
 
 // A bridge, VPN or container interface can remain up after unplugging Ethernet.

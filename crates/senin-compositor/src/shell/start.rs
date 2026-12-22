@@ -1,4 +1,4 @@
-use super::{Action, App, Control, Image, Point, Power, Rectangle, Shell, Size};
+use super::{Action, App, Control, Image, Point, Power, PowerMenu, Rectangle, Shell, Size};
 use senin_ui::{Area, Canvas, Mark, BG, HOVER, MUTED, SIDE, TEAL, TEXT};
 use std::{
     os::unix::ffi::OsStringExt,
@@ -225,7 +225,10 @@ impl Shell {
         let (w, h) = if self.power.confirmation.is_some() {
             (246, 80)
         } else {
-            (175, 12 + self.power.options.len() as i32 * 34)
+            (
+                PowerMenu::WIDTH,
+                12 + (2 + Power::SYSTEM.len() as i32) * PowerMenu::ROW,
+            )
         };
         Some(Rectangle::new(
             (panel.loc.x + 534 - w, panel.loc.y + 382 - h).into(),
@@ -233,13 +236,6 @@ impl Shell {
         ))
     }
     fn power_rows(&self) -> Vec<(Action, String, &'static str, bool)> {
-        let icon = |power| match power {
-            Power::Logout => "lock",
-            Power::SignOut => "signout",
-            Power::Suspend => "moon",
-            Power::Restart => "restart",
-            Power::Shutdown => "power",
-        };
         if let Some(power) = self.power.confirmation {
             return vec![
                 (
@@ -249,42 +245,35 @@ impl Shell {
                     } else {
                         format!("Confirm {}", power.label().to_lowercase())
                     },
-                    icon(power),
+                    power.icon(),
                     true,
                 ),
                 (Action::PowerMenu, "Cancel".into(), "close", true),
             ];
         }
-        [
-            Power::Logout,
-            Power::SignOut,
-            Power::Suspend,
-            Power::Restart,
-            Power::Shutdown,
-        ]
-        .into_iter()
-        .map(|power| {
-            (
-                Action::Power(power),
-                power.label().into(),
-                icon(power),
-                self.power.options.contains(&power),
-            )
-        })
-        .collect()
+        [Power::Logout, Power::SignOut]
+            .into_iter()
+            .chain(Power::SYSTEM)
+            .map(|power| {
+                (
+                    Action::Power(power),
+                    power.label().into(),
+                    power.icon(),
+                    self.power.options.contains(&power),
+                )
+            })
+            .collect()
     }
     pub(super) fn power_at(&self, bounds: Rectangle, point: Point<f64>) -> Option<Action> {
         let local = point - bounds.loc.to_f64();
-        self.power_rows()
-            .into_iter()
-            .enumerate()
-            .find(|(i, (_, _, _, enabled))| {
-                *enabled
-                    && local.x >= 6.
-                    && local.x < f64::from(bounds.size.w - 6)
-                    && (6. + *i as f64 * 34. ..40. + *i as f64 * 34.).contains(&local.y)
-            })
-            .map(|(_, row)| row.0)
+        if !(6. ..f64::from(bounds.size.w - 6)).contains(&local.x)
+            || !(6. ..f64::from(bounds.size.h - 6)).contains(&local.y)
+        {
+            return None;
+        }
+        let index = ((local.y - 6.) / f64::from(PowerMenu::ROW)) as usize;
+        let (action, _, _, enabled) = self.power_rows().into_iter().nth(index)?;
+        enabled.then_some(action)
     }
     pub(super) fn power_popup_image(&self, size: Size) -> Option<Image> {
         let mut c = Canvas::new(
@@ -294,26 +283,17 @@ impl Shell {
         );
         c.appearance(self.settings());
         let area = Area::new(0., 0., size.w as f32, size.h as f32);
-        c.fill(area, 13., SIDE);
-        c.outline_alpha(area, 13., 0xffffff, 38);
-        for (i, (action, label, icon, enabled)) in self.power_rows().into_iter().enumerate() {
-            let row = Area::new(6., 6. + i as f32 * 34., area.w - 12., 34.);
-            let active = self.hover.as_ref() == Some(&action)
-                || (self.hover.is_none() && self.power.focus.map(Action::Power) == Some(action));
-            if active && enabled {
-                c.fill(row, 8., HOVER);
-            }
-            let color = if enabled { TEXT } else { 0x848589 };
-            c.icon(24., row.y + 17., 17., icon, color);
-            c.text(
-                Area::new(45., row.y, area.w - 54., 34.),
-                &label,
-                13.,
-                color,
-                false,
-                false,
-            );
-        }
+        let rows = self.power_rows();
+        PowerMenu::paint(
+            &mut c,
+            area,
+            rows.iter().map(|(action, label, icon, enabled)| {
+                let active = self.hover.as_ref() == Some(action)
+                    || (self.hover.is_none()
+                        && self.power.focus.map(Action::Power).as_ref() == Some(action));
+                (label.as_str(), *icon, *enabled, active)
+            }),
+        );
         Some(image(size, c))
     }
 

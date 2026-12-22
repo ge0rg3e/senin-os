@@ -2,14 +2,13 @@ use super::{
     art::{paint, AMBER, WHITE},
     rect, Greeter, Layout, Point, Rectangle, Scene, Target,
 };
-use crate::shell::{network_connected, AudioChange, Power, PowerMenu, Quick};
-use senin_display::{Key, NamedKey, LAYOUTS};
+use crate::shell::{icon, AudioChange, Icon, Network, Power, PowerMenu, Quick};
+use senin_display::{Key, NamedKey};
 use senin_ui::Area;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Menu {
     Accounts,
-    Layout,
     Network,
     Sound,
     Power,
@@ -25,24 +24,22 @@ pub(super) enum Tool {
 pub(super) struct Controls {
     pub menu: Option<Menu>,
     cursor: usize,
-    layout: Option<u8>,
-    checked: bool,
-    request: Option<u8>,
-    connected: bool,
+    network: Network,
     sound: Quick,
     power: PowerMenu,
     error: Option<String>,
 }
 impl Controls {
     pub fn new(login: bool) -> Self {
+        let mut sound = Quick::new(login);
+        if login {
+            sound.apply(AudioChange::Load);
+        }
         Self {
             menu: None,
             cursor: 0,
-            layout: None,
-            checked: false,
-            request: None,
-            connected: false,
-            sound: Quick::new(login),
+            network: Network::Offline,
+            sound,
             power: PowerMenu::new(login),
             error: None,
         }
@@ -59,21 +56,22 @@ impl Controls {
         }
         self.sound.poll() || changed
     }
-    fn actions(&self) -> impl Iterator<Item = Power> + '_ {
-        self.power
-            .options
-            .iter()
-            .copied()
-            .filter(|a| !matches!(a, Power::Logout | Power::SignOut))
+}
+
+impl Menu {
+    fn row_height(self) -> i32 {
+        match self {
+            Self::Power | Self::Confirm(_) => PowerMenu::ROW,
+            _ => 38,
+        }
     }
 }
 
 impl Layout {
-    fn footer(&self) -> [(Menu, Rectangle); 4] {
+    fn footer(&self) -> [(Menu, Rectangle); 3] {
         let x = self.output.w - self.pad - 30;
         let y = self.footer_y;
         [
-            (Menu::Layout, rect(x - 148, y, 46, 40)),
             (Menu::Network, rect(x - 100, y, 40, 40)),
             (Menu::Sound, rect(x - 58, y, 40, 40)),
             (Menu::Power, rect(x, y, 40, 40)),
@@ -81,27 +79,16 @@ impl Layout {
     }
 }
 
-const ROW: i32 = 38;
 const PAGE: usize = 8;
 impl Greeter {
-    pub(crate) fn layout_known(&self) -> bool {
-        self.controls.checked
-    }
-    pub(crate) fn report_layout(&mut self, value: Option<u8>) {
-        self.controls.layout = value;
-        self.controls.checked = true;
-    }
-    pub(crate) fn take_layout_request(&mut self) -> Option<u8> {
-        self.controls.request.take()
+    pub(crate) fn update_network(&mut self, network: Network) -> bool {
+        std::mem::replace(&mut self.controls.network, network) != network
     }
 
     fn rows(&self, menu: Menu) -> usize {
         match menu {
             Menu::Accounts => self.accounts.len(),
-            Menu::Layout => LAYOUTS.len(),
-            Menu::Power => {
-                self.controls.actions().count() + usize::from(self.controls.error.is_some())
-            }
+            Menu::Power => Power::SYSTEM.len() + usize::from(self.controls.error.is_some()),
             Menu::Confirm(_) => 2,
             Menu::Network => 1,
             Menu::Sound => {
@@ -116,11 +103,12 @@ impl Greeter {
     }
     fn panel(&self, layout: &Layout, menu: Menu) -> Rectangle {
         let width = match menu {
-            Menu::Power | Menu::Confirm(_) => 220,
+            Menu::Power if self.controls.error.is_some() => 246,
+            Menu::Power | Menu::Confirm(_) => PowerMenu::WIDTH,
             _ => 282,
         }
         .min(layout.output.w - 24);
-        let height = self.rows(menu).min(PAGE) as i32 * ROW + 12;
+        let height = self.rows(menu).min(PAGE) as i32 * menu.row_height() + 12;
         let (x, y) = if menu == Menu::Accounts {
             ((layout.output.w - width) / 2, layout.account.loc.y - 8)
         } else {
@@ -144,7 +132,7 @@ impl Greeter {
         if !(6..panel.size.w - 6).contains(&x) || !(6..panel.size.h - 6).contains(&y) {
             return None;
         }
-        let index = self.first() + ((y - 6) / ROW) as usize;
+        let index = self.first() + ((y - 6) / menu.row_height()) as usize;
         if menu == Menu::Sound && index == 1 {
             return Some(Tool::Level(
                 ((x - 21) * 100 / (panel.size.w - 92)).clamp(0, 100) as u16,
@@ -166,13 +154,12 @@ impl Greeter {
         self.controls.menu = Some(menu);
         self.controls.cursor = match menu {
             Menu::Accounts => self.selected,
-            Menu::Layout => self.controls.layout.unwrap_or_default().into(),
+            Menu::Power => Power::SYSTEM
+                .iter()
+                .position(|a| self.controls.power.options.contains(a))
+                .unwrap_or_default(),
             Menu::Sound => {
                 self.controls.sound.apply(AudioChange::Load);
-                0
-            }
-            Menu::Network => {
-                self.controls.connected = network_connected();
                 0
             }
             _ => 0,
@@ -195,7 +182,6 @@ impl Greeter {
             return;
         }
         match menu {
-            Menu::Layout => self.controls.request = Some(index as u8),
             Menu::Accounts if !self.waiting() && index != self.selected => {
                 self.selected = index;
                 self.denied = false;
@@ -208,12 +194,16 @@ impl Greeter {
                 return;
             }
             Menu::Power => {
-                let action = self.controls.actions().nth(index);
-                if let Some(action) = action {
-                    return self.open_menu(Menu::Confirm(action));
+                if let Some(&action) = Power::SYSTEM.get(index) {
+                    if self.controls.power.options.contains(&action) {
+                        self.open_menu(Menu::Confirm(action));
+                    }
+                    return;
                 }
             }
-            Menu::Confirm(action) if index == 1 && self.controls.actions().any(|a| a == action) => {
+            Menu::Confirm(action)
+                if index == 1 && self.controls.power.options.contains(&action) =>
+            {
                 self.controls.power.run(action);
             }
             _ => {}
@@ -248,21 +238,14 @@ impl Greeter {
                 &self.accounts[i].label,
                 if self.selected == i { "tick" } else { "" },
             ),
-            Menu::Layout => (
-                LAYOUTS[i].0,
-                if self.controls.layout == Some(i as u8) {
-                    "tick"
-                } else {
-                    ""
-                },
-            ),
             Menu::Network => (
-                if self.controls.connected {
-                    "Network connected"
-                } else {
-                    "No network connection"
+                match self.controls.network {
+                    Network::Offline => "No network connection",
+                    Network::Limited => "No internet access",
+                    Network::Wired => "Ethernet connected",
+                    Network::Wifi => "Wi-Fi connected",
                 },
-                "desk",
+                "",
             ),
             Menu::Sound => (
                 match self.controls.sound.output_level() {
@@ -270,33 +253,36 @@ impl Greeter {
                     Some(_) => "Mute",
                     None => "No audio output",
                 },
-                "vol",
+                "",
             ),
-            Menu::Power => match self.controls.actions().nth(i) {
-                Some(action) => (
-                    action.label(),
-                    match action {
-                        Power::Restart => "restart",
-                        Power::Suspend => "moon",
-                        _ => "power",
-                    },
-                ),
-                None => (
-                    self.controls
-                        .error
-                        .as_deref()
-                        .unwrap_or("Power unavailable"),
-                    "",
-                ),
+            Menu::Power => match Power::SYSTEM.get(i) {
+                Some(action) => (action.label(), action.icon()),
+                None => (self.controls.error.as_deref().unwrap_or_default(), ""),
             },
             Menu::Confirm(action) => {
                 if i == 0 {
-                    ("Cancel", "")
+                    ("Cancel", "close")
                 } else {
-                    (action.label(), "power")
+                    (action.label(), action.icon())
                 }
             }
         }
+    }
+
+    fn status_icon(&self, menu: Menu, c: &mut senin_ui::Canvas<'_>, x: i32, y: i32) {
+        let glyph = match menu {
+            Menu::Network => Icon::Network(self.controls.network),
+            Menu::Sound => Icon::Speaker(self.controls.sound.muted()),
+            _ => return,
+        };
+        let stride = c.pixels.width() as i32;
+        icon(
+            c.pixels.data_mut(),
+            stride,
+            (x - 9, y - 9),
+            glyph,
+            [240, 240, 240, 255],
+        );
     }
 
     pub(super) fn draw_controls(&self, scene: &mut impl Scene, layout: &Layout, pointer: Point) {
@@ -304,24 +290,17 @@ impl Greeter {
             return;
         }
         let hover = self.tool_at(layout, pointer);
-        let power = layout.footer()[3].1;
+        let power = layout.footer()[2].1;
         scene.fill_translucent(rect(power.loc.x - 9, power.loc.y + 12, 1, 16), WHITE, 75);
         for (menu, bounds) in layout.footer() {
             paint(scene, bounds, |c, a| {
                 if hover == Some(Tool::Open(menu)) || self.controls.menu == Some(menu) {
                     c.fill_alpha(a, 10., WHITE, 30);
                 }
-                match menu {
-                    Menu::Layout => {
-                        let code = self.controls.layout.map_or("KBD", |i| {
-                            ["ENG", "UK", "RO", "RO", "DE", "FR", "ES", "IT"][i as usize]
-                        });
-                        c.text(a, code, 12., WHITE, true, true);
-                    }
-                    Menu::Network => c.icon(20., 20., 19., "desk", WHITE),
-                    Menu::Sound => c.icon(20., 20., 19., "vol", WHITE),
-                    Menu::Power => c.icon(20., 20., 19., "power", WHITE),
-                    _ => unreachable!(),
+                if menu == Menu::Power {
+                    c.icon(20., 20., 16., "power", WHITE);
+                } else {
+                    self.status_icon(menu, c, 20, 20);
                 }
             });
         }
@@ -330,11 +309,28 @@ impl Greeter {
         };
         let panel = self.panel(layout, menu);
         paint(scene, panel, |c, a| {
+            let active =
+                |i| hover == Some(Tool::Row(i)) || (hover.is_none() && self.controls.cursor == i);
+            if matches!(menu, Menu::Power | Menu::Confirm(_)) {
+                PowerMenu::paint(
+                    c,
+                    a,
+                    (0..self.rows(menu)).map(|i| {
+                        let (label, icon) = self.row_label(menu, i);
+                        let enabled = menu != Menu::Power
+                            || Power::SYSTEM
+                                .get(i)
+                                .is_some_and(|action| self.controls.power.options.contains(action));
+                        (label, icon, enabled, active(i))
+                    }),
+                );
+                return;
+            }
             c.fill(a, 15., 0x222326);
             c.outline_alpha(a, 15., WHITE, 36);
             let first = self.first();
             for i in first..self.rows(menu).min(first + PAGE) {
-                let y = 6. + (i - first) as f32 * ROW as f32;
+                let y = 6. + (i - first) as f32 * menu.row_height() as f32;
                 let mid = y + 19.;
                 let area = Area::new(6., y, a.w - 12., 38.);
                 if menu == Menu::Sound && i == 1 {
@@ -355,26 +351,19 @@ impl Greeter {
                     }
                     continue;
                 }
-                if hover == Some(Tool::Row(i)) || (hover.is_none() && self.controls.cursor == i) {
+                if active(i) {
                     c.fill_alpha(area, 9., WHITE, 23);
                 }
                 let (label, icon) = self.row_label(menu, i);
-                if !icon.is_empty() {
-                    c.icon(
-                        25.,
-                        mid,
-                        17.,
-                        icon,
-                        if icon == "tick" { AMBER } else { WHITE },
-                    );
-                }
-                let x = if icon.is_empty() && !matches!(menu, Menu::Accounts | Menu::Layout) {
-                    18.
+                if menu == Menu::Accounts {
+                    if !icon.is_empty() {
+                        c.icon(25., mid, 17., icon, AMBER);
+                    }
                 } else {
-                    45.
-                };
+                    self.status_icon(menu, c, 25, mid as i32);
+                }
                 c.text(
-                    Area::new(x, y, a.w - x - 10., 38.),
+                    Area::new(45., y, a.w - 55., 38.),
                     label,
                     13.,
                     WHITE,

@@ -13,6 +13,18 @@ pub(crate) enum Power {
 }
 
 impl Power {
+    pub const SYSTEM: [Self; 3] = [Self::Suspend, Self::Restart, Self::Shutdown];
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Logout => "lock",
+            Self::SignOut => "signout",
+            Self::Suspend => "moon",
+            Self::Restart => "restart",
+            Self::Shutdown => "power",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Logout => "Lock",
@@ -50,7 +62,7 @@ fn login_manager() -> Command {
 
 fn available(mut allowed: impl FnMut(&str) -> bool) -> Vec<Power> {
     let mut options = vec![Power::Logout, Power::SignOut];
-    for action in [Power::Suspend, Power::Restart, Power::Shutdown] {
+    for action in Power::SYSTEM {
         if allowed(&format!("Can{}", action.method())) {
             options.push(action);
         }
@@ -67,6 +79,36 @@ pub(crate) struct PowerMenu {
 }
 
 impl PowerMenu {
+    pub const WIDTH: i32 = 175;
+    pub const ROW: i32 = 34;
+
+    pub fn paint<'a>(
+        c: &mut senin_ui::Canvas<'_>,
+        area: senin_ui::Area,
+        rows: impl Iterator<Item = (&'a str, &'a str, bool, bool)>,
+    ) {
+        use senin_ui::{Area, HOVER, SIDE, TEXT};
+        c.fill(area, 13., SIDE);
+        c.outline_alpha(area, 13., 0xffffff, 38);
+        let height = Self::ROW as f32;
+        for (i, (label, icon, enabled, active)) in rows.enumerate() {
+            let row = Area::new(6., 6. + i as f32 * height, area.w - 12., height);
+            if active && enabled {
+                c.fill(row, 8., HOVER);
+            }
+            let color = if enabled { TEXT } else { 0x848589 };
+            c.icon(24., row.y + height / 2., 17., icon, color);
+            c.text(
+                Area::new(45., row.y, area.w - 54., height),
+                label,
+                13.,
+                color,
+                false,
+                false,
+            );
+        }
+    }
+
     pub fn new(session: bool) -> Self {
         Self {
             options: if session {

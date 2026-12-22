@@ -547,6 +547,9 @@ impl Desktop {
 
     pub fn poll(&mut self, listener: &UnixListener) -> io::Result<Vec<ClipboardRequest>> {
         if let Some(greeter) = &mut self.greeter {
+            if let Some(shell) = &mut self.shell {
+                self.redraw |= greeter.update_network(shell.poll_network());
+            }
             let (changed, signed_in) = greeter.poll();
             self.redraw |= changed;
             self.running &= !signed_in;

@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     geometry::{Point, Rectangle, Size},
-    render::{Canvas, Image, Scene},
+    render::{Canvas, Glass, Image, Scene},
     shell::Clock,
     Error,
 };
@@ -637,7 +637,7 @@ pub(crate) fn dim(scene: &mut impl Scene, output: Size) {
 
 fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     use art::{paint, AMBER, WHITE};
-    use senin_ui::{Area, HOVER, MUTED, TEAL, TEXT};
+    use senin_ui::{Area, MUTED, TEAL, TEXT, WELL};
     let layout = Layout::new(output, font, view.account);
     art::footer(scene, &layout, view.clock);
     if let Some(account) = view.account {
@@ -674,6 +674,13 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
 
     let password = view.editor.filter(|editor| editor.masked());
     let focused = view.editing && view.focus == Some(Target::Answer);
+    scene.begin_glass(
+        layout.field,
+        Glass {
+            light: false,
+            amount: 255,
+        },
+    );
     paint(scene, layout.field, |c, a| {
         let (color, alpha) = if view.error {
             (0xff9a8b, 255)
@@ -682,7 +689,7 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
         } else {
             (TEXT, 32)
         };
-        c.fill(a, 11., HOVER);
+        c.fill(a, 11., WELL);
         c.outline_alpha(a, 11., color, alpha);
         c.icon(19., 20., 17., "lock", if focused { color } else { MUTED });
         let right = if password.is_some() {
@@ -701,7 +708,7 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
             c.text(text, view.prompt, 13., MUTED, false, false);
         }
     });
-
+    scene.end_glass();
     if let Some(editor) = password {
         let active = editor.showing();
         let hover = layout.reveal.contains(view.pointer);
@@ -861,6 +868,37 @@ mod tests {
                 |_| 8.,
             )
             .text
+    }
+
+    #[test]
+    fn password_field_filters_the_backdrop_and_keeps_the_foreground_opaque() {
+        let font =
+            Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
+        let size = (640, 480).into();
+        let g = prompt();
+        let field = Layout::new(size, &font, g.accounts.first()).field;
+        let render = |checker: bool| {
+            let mut canvas = Canvas::new(size);
+            if checker {
+                for (i, pixel) in canvas.pixels.iter_mut().enumerate() {
+                    if (i + i / size.w as usize) % 2 == 0 {
+                        *pixel = 0xffffff;
+                    }
+                }
+            }
+            g.draw(&mut canvas, &font, size, (0, 0).into());
+            let start = ((field.loc.y + field.size.h / 2) * size.w + field.loc.x) as usize;
+            canvas.pixels[start..start + field.size.w as usize].to_vec()
+        };
+        let dark = render(false);
+        let mixed = render(true);
+        let center = field.size.w as usize / 2;
+        assert!(mixed[center] > dark[center]);
+        assert_eq!(mixed[center], mixed[center + 1]);
+        assert!(mixed
+            .iter()
+            .zip(dark)
+            .any(|(&a, b)| a == senin_ui::TEAL && a == b));
     }
 
     #[test]

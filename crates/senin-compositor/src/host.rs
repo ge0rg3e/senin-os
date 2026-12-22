@@ -679,25 +679,6 @@ impl Host {
             }
             self.refresh_keys()?;
         }
-        if let Some(greeter) = &mut desktop.greeter {
-            if !greeter.layout_known() {
-                greeter.report_layout(input::current_layout(&self.connection, self.root));
-            }
-            if let Some(value) = greeter.take_layout_request() {
-                let result = input::Devices::default().apply(
-                    &self.connection,
-                    senin_display::Setting::Layout,
-                    value,
-                );
-                if result.is_ok() {
-                    self.refresh_keys()?;
-                }
-                if let Some(greeter) = &mut desktop.greeter {
-                    greeter.report_layout(input::current_layout(&self.connection, self.root));
-                    desktop.redraw = true;
-                }
-            }
-        }
         if self.modes.is_some() && desktop.input_shell().is_some() {
             let input = self.input.get_or_insert_with(input::Devices::default);
             if input.update(&self.connection, self.root, desktop) {

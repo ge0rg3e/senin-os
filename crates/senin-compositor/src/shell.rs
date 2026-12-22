@@ -32,7 +32,7 @@ mod preferences;
 mod quick;
 mod speech;
 mod tray;
-pub(crate) use network::network_connected;
+pub(crate) use network::Network;
 pub(crate) use power::{Power, PowerMenu};
 pub(crate) use quick::{Change as AudioChange, Quick};
 pub(crate) use start::image as ui_image;
@@ -43,7 +43,7 @@ use desktop_files::DesktopFiles;
 pub(crate) use dock_menu::DockCommand;
 use launcher::Launcher;
 use motion::Slide;
-use palette::{icon, Icon};
+pub(crate) use palette::{icon, Icon};
 use preferences::Store;
 
 const HEIGHT: i32 = 44;
@@ -1098,6 +1098,13 @@ impl Shell {
         }
     }
 
+    pub(crate) fn poll_network(&mut self) -> Network {
+        if let Ok(network) = self.network_updates.try_recv() {
+            self.network = network;
+        }
+        self.network
+    }
+
     pub fn poll_preferences(&mut self) -> bool {
         let lock_changed = self.poll_lock();
         let (power_changed, error) = self.power.poll();
@@ -1134,13 +1141,11 @@ impl Shell {
             self.dock = None;
             changed = true;
         }
-        if let Ok(network) = self.network_updates.try_recv() {
-            if self.network != network {
-                self.network = network;
-                self.quick_image = None;
-                self.dock = None;
-                changed = true;
-            }
+        let previous = self.network;
+        if self.poll_network() != previous {
+            self.quick_image = None;
+            self.dock = None;
+            changed = true;
         }
         if now >= self.clock_check {
             self.clock_check = now + std::time::Duration::from_secs(2);

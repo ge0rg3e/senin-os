@@ -3,7 +3,7 @@ use crate::geometry::Rectangle;
 
 pub(super) const FALLBACK_TILE: [u8; 4] = [40, 47, 57, 255];
 
-pub(super) enum Icon {
+pub(crate) enum Icon {
     Window,
     Power,
     Search,
@@ -11,7 +11,7 @@ pub(super) enum Icon {
     Speaker(bool),
 }
 
-pub(super) fn icon(
+pub(crate) fn icon(
     pixels: &mut [u8],
     stride: i32,
     origin: (i32, i32),
@@ -156,7 +156,7 @@ pub(super) fn icon(
                     continue;
                 }
                 let start = ((py * stride + px) * 4) as usize;
-                if let Some(dest) = pixels.get_mut(start..start + 3) {
+                if let Some(dest) = pixels.get_mut(start..start + 4) {
                     for (dst, src) in dest.iter_mut().zip(color) {
                         let a = u32::from(alpha);
                         *dst = ((u32::from(*dst) * (255 - a) + u32::from(src) * a) / 255) as u8;
@@ -170,6 +170,20 @@ pub(super) fn icon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_glyph_covers_transparent_login_background() {
+        let mut pixels = [0; 18 * 18 * 4];
+        icon(
+            &mut pixels,
+            18,
+            (0, 0),
+            Icon::Network(Network::Wired),
+            [255; 4],
+        );
+        assert!(pixels.chunks_exact(4).any(|p| p[3] > 0));
+        assert!(pixels.chunks_exact(4).all(|p| p[0] == p[3]));
+    }
 
     #[test]
     fn network_icons_are_distinct_on_both_themes() {
