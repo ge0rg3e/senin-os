@@ -12,44 +12,45 @@ pub(super) struct Panel {
 impl Panel {
     pub fn new(x: f32, y: f32, w: f32) -> Self {
         let stacked = w < 360.;
-        let (heading, browse) = if w < 260. {
-            (Area::new(x, y, w, 24.), Area::new(x, y + 30., w, 30.))
+        let heading = Area::new(x, y, w, 30.);
+        let images = heading.y + heading.h + 10.;
+        let tile_w = if stacked {
+            (w - 10.) / 2.
         } else {
-            (
-                Area::new(x, y, w - 154., 30.),
-                Area::new(x + w - 144., y, 144., 30.),
+            ((w - 28.) / 4.).min(165.)
+        };
+        let tile_h = (tile_w * if stacked { 0.5625 } else { 0.45 }).round();
+        let preview = if stacked {
+            Area::new(x, images, w, (w * 0.5625).round())
+        } else {
+            Area::new(x, images, w - 2. * tile_w - 28., 2. * tile_h + 30.)
+        };
+        let top = if stacked {
+            preview.y + preview.h + 30.
+        } else {
+            images
+        };
+        let left = x + w - 2. * tile_w - 10.;
+        let tile = |col: f32, row: f32| {
+            Area::new(
+                left + col * (tile_w + 10.),
+                top + row * (tile_h + 30.),
+                tile_w,
+                tile_h,
             )
         };
-        let images = browse.y + browse.h + 10.;
-        let count = PRESETS.len() as f32;
-        let gap = 10.;
-        let preview_w = if stacked { w } else { (w * 0.32).round() };
-        let preview = Area::new(x, images, preview_w, (preview_w * 0.5625).round().min(160.));
-        let (left, top) = if stacked {
-            (x, preview.y + preview.h + 30.)
-        } else {
-            (x + preview.w + 18., images)
-        };
-        let tile_w = (x + w - left - (count - 1.) * gap) / count;
-        let tile_h = if stacked {
-            (tile_w * 0.5625).round()
-        } else {
-            preview.h
-        };
-        let tiles = std::array::from_fn(|i| {
-            Area::new(left + i as f32 * (tile_w + gap), top, tile_w, tile_h)
-        });
+        let tiles = [tile(0., 0.), tile(1., 0.), tile(0., 1.)];
+        let browse = tile(1., 1.);
         Self {
             heading,
             browse,
             preview,
             tiles,
-            bottom: top + tile_h + 24.,
+            bottom: top + 2. * tile_h + 54.,
         }
     }
 
     pub fn controls(&self, app: &App, out: &mut Vec<(Target, Area)>) {
-        out.push((Target::Wallpaper(Action::Browse), self.browse));
         for (i, &area) in self
             .tiles
             .iter()
@@ -58,6 +59,7 @@ impl Panel {
         {
             out.push((Target::Wallpaper(Action::Pick(i)), area));
         }
+        out.push((Target::Wallpaper(Action::Browse), self.browse));
     }
 
     pub fn paint(
@@ -108,26 +110,49 @@ impl Panel {
                         c.text(badge, "\u{2713}", 12., p.main, true, true);
                     }
                 }
-                c.text(
-                    Area::new(a.x, a.y + a.h + 3., a.w, 21.),
-                    item.name,
-                    11.5,
-                    p.muted,
-                    false,
-                    true,
-                );
             } else {
-                c.fill(a, 8., if hot { p.hover } else { p.field });
-                c.text(a, &g.label(action), 12., p.text, true, true);
+                c.fill(a, 9., if hot { p.hover } else { p.field });
+                c.icon(
+                    a.x + a.w * 0.5,
+                    a.y + a.h * 0.5,
+                    24.,
+                    "plus",
+                    if hot { p.blue } else { p.text },
+                );
             }
+            let label = g.label(action);
+            let text = if action == Action::Browse && c.label_width(&label, 11.5) > a.w {
+                "Browse…"
+            } else {
+                &label
+            };
+            c.text(
+                Area::new(a.x, a.y + a.h + 3., a.w, 21.),
+                text,
+                11.5,
+                p.muted,
+                false,
+                true,
+            );
             c.outline_alpha(
                 a,
-                8.,
+                9.,
                 if hot { p.blue } else { p.text },
                 if hot { 225 } else { 22 },
             );
         }
     }
+}
+
+#[test]
+fn wallpaper_preview_spans_both_rows_on_wide_windows() {
+    let panel = Panel::new(0., 0., 476.);
+    let [senin, lagoon, sunset] = panel.tiles;
+    assert_eq!(panel.preview.w, 224.);
+    assert_eq!(panel.preview.y, senin.y);
+    assert_eq!(panel.preview.y + panel.preview.h, sunset.y + sunset.h);
+    assert_eq!(panel.preview.x + panel.preview.w + 18., senin.x);
+    assert_eq!(lagoon.x + lagoon.w, 476.);
 }
 
 #[test]
@@ -169,12 +194,17 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
         assert_eq!(picks.len(), 4);
         for (i, name) in ["Senin", "Lagoon", "Sunset"].iter().enumerate() {
             let action = Action::Pick(i);
-            assert!(picks[i + 1].0 == Target::Wallpaper(action));
+            assert!(picks[i].0 == Target::Wallpaper(action));
             assert_eq!(app.wallpaper.label(action), *name);
-            assert_eq!(picks[i + 1].1.y, picks[1].1.y);
         }
-        let browse = picks[0].1;
-        assert!(browse.y >= senin_ui::HEADER_HEIGHT && browse.y + browse.h <= layout.height);
+        assert!(picks[3].0 == Target::Wallpaper(Action::Browse));
+        let [senin, lagoon, sunset, browse] = std::array::from_fn(|i| picks[i].1);
+        assert_eq!(senin.x, sunset.x);
+        assert_eq!(senin.y, lagoon.y);
+        assert_eq!(browse.x, lagoon.x);
+        assert_eq!(browse.y, sunset.y);
+        assert!(senin.y + senin.h < sunset.y);
+        assert!(senin.x + senin.w < lagoon.x);
         for &(target, _) in picks {
             app.focus = Some(target);
             app.reveal_focused(&Layout::new(&app, config));
