@@ -14,11 +14,12 @@ pub(super) struct Hud {
     selection: Option<TaskId>,
     // Card order is retained for taskbar hover clicks.
     tasks: Vec<TaskId>,
+    anchor: Option<i32>,
     bottom: bool,
     pub(super) group: bool,
-    preview_requested: bool,
 }
 
+pub(super) const PREVIEW_TRAVEL: i32 = 8;
 const CARD_W: i32 = 264;
 const CARD_H: i32 = 198;
 const GAP: i32 = 10;
@@ -37,8 +38,11 @@ pub(crate) struct Preview {
 impl Preview {
     // Scale only the client surface, never the desktop behind or above it.
     pub fn new(size: Size, pixels: &[u32]) -> Self {
-        let scale = (PREVIEW.w as f32 / size.w as f32)
-            .min(PREVIEW.h as f32 / size.h as f32)
+        Self::fit(size, pixels, PREVIEW)
+    }
+    fn fit(size: Size, pixels: &[u32], limit: Size) -> Self {
+        let scale = (limit.w as f32 / size.w as f32)
+            .min(limit.h as f32 / size.h as f32)
             .min(1.);
         let dim = |v: i32| ((v as f32 * scale).round() as i32).max(1);
         let target = (dim(size.w), dim(size.h)).into();
@@ -74,7 +78,17 @@ impl Preview {
     }
 }
 
+fn close_bounds(card: Rectangle) -> Rectangle {
+    Rectangle::new(
+        (card.loc.x + card.size.w - 28, card.loc.y).into(),
+        (28, 28).into(),
+    )
+}
+
 struct Grid {
+    card_size: Size,
+    pad: i32,
+    gap: i32,
     size: Size,
     columns: usize,
     first: usize,
@@ -82,16 +96,24 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(output: Size, total: usize, selected: usize) -> Self {
-        let fit = |space: i32, side: i32| ((space - 2 * PAD + GAP) / (side + GAP)).max(1) as usize;
-        let capacity = fit(output.w, CARD_W) * fit(output.h, CARD_H);
+    fn new(output: Size, total: usize, selected: usize, group: bool) -> Self {
+        let (width, height, pad, gap) = if group {
+            (202, 140, 7, 8)
+        } else {
+            (CARD_W, CARD_H, PAD, GAP)
+        };
+        let fit = |space: i32, side: i32| ((space - 2 * pad + gap) / (side + gap)).max(1) as usize;
+        let capacity = fit(output.w, width) * fit(output.h, height);
         let count = total.min(capacity);
         let first = (selected / capacity * capacity).min(total - count);
-        let rows = count.div_ceil(fit(output.w, CARD_W));
+        let rows = count.div_ceil(fit(output.w, width));
         let columns = count.div_ceil(rows);
-        let extent = |n: usize, side: i32| 2 * PAD + n as i32 * (side + GAP) - GAP;
+        let extent = |n: usize, side: i32| 2 * pad + n as i32 * (side + gap) - gap;
         Self {
-            size: (extent(columns, CARD_W), extent(rows, CARD_H)).into(),
+            card_size: (width, height).into(),
+            pad,
+            gap,
+            size: (extent(columns, width), extent(rows, height)).into(),
             columns,
             first,
             count,
@@ -99,16 +121,42 @@ impl Grid {
     }
 
     fn card(&self, i: usize) -> Rectangle {
+        let (width, height, pad, gap) = (self.card_size.w, self.card_size.h, self.pad, self.gap);
         let row = i / self.columns;
         let cols = (self.count - row * self.columns).min(self.columns);
-        let inset = (self.columns - cols) as i32 * (CARD_W + GAP) / 2;
-        let x = PAD + inset + (i % self.columns) as i32 * (CARD_W + GAP);
-        let y = PAD + row as i32 * (CARD_H + GAP);
-        Rectangle::new((x, y).into(), (CARD_W, CARD_H).into())
+        let inset = (self.columns - cols) as i32 * (width + gap) / 2;
+        let x = pad + inset + (i % self.columns) as i32 * (width + gap);
+        let y = pad + row as i32 * (height + gap);
+        Rectangle::new((x, y).into(), (width, height).into())
     }
 }
 
 impl Shell {
+    pub(crate) fn group_open(&self) -> bool {
+        self.hud.as_ref().is_some_and(|h| h.group)
+    }
+
+    pub(super) fn dismiss_preview(&mut self) {
+        self.group_hover_since = None;
+        if self.group_open() {
+            self.hud = None;
+        }
+    }
+
+    pub(crate) fn preview_bridge(&self, size: Size, point: Point<f64>) -> bool {
+        if !self.group_open() {
+            return false;
+        }
+        let Some(panel) = Self::hud_panel(&self.hud, size) else {
+            return false;
+        };
+        let b = panel.bounds;
+        point.x >= b.loc.x as f64
+            && point.x < (b.loc.x + b.size.w) as f64
+            && point.y >= (b.loc.y + b.size.h) as f64
+            && point.y < (size.h - super::HEIGHT + 4) as f64
+    }
+
     pub(crate) fn showing_hud(&self) -> bool {
         self.hud.is_some() || self.keyboard.bounds(self.size).is_some()
     }
@@ -124,13 +172,17 @@ impl Shell {
         if size.w < image.size.w || size.h < image.size.h {
             return None;
         }
-        let y = if hud.as_ref()?.bottom {
+        let h = hud.as_ref()?;
+        let x = (h.anchor.unwrap_or(size.w / 2) - image.size.w / 2).clamp(0, size.w - image.size.w);
+        let y = if h.group {
+            (size.h - super::HEIGHT - image.size.h - 8).max(0)
+        } else if h.bottom {
             (size.h - super::HEIGHT - image.size.h - 18).max(0)
         } else {
             (size.h - image.size.h) / 2
         };
         Some(Panel {
-            bounds: Rectangle::new(((size.w - image.size.w) / 2, y).into(), image.size),
+            bounds: Rectangle::new((x, y).into(), image.size),
             image,
             opacity: 255,
         })
@@ -182,44 +234,38 @@ impl Shell {
         let Some(index) = tasks.iter().position(|t| t.window == next) else {
             return;
         };
-        self.render_task_grid(&tasks, Some(next), output, windows, index, None);
+        self.render_task_grid(&tasks, Some(next), output, windows, index, false);
     }
 
     pub(super) fn show_group_preview(&mut self, tasks: &[Task], output: Size, windows: &[Window]) {
         if tasks.is_empty() || self.selection().is_some() {
             return;
         }
-        self.render_task_grid(
-            tasks,
-            None,
-            output,
-            windows,
-            0,
-            Some(Duration::from_secs(8)),
-        );
+        self.render_task_grid(tasks, None, output, windows, 0, true);
     }
 
-    pub(crate) fn take_group_preview_refresh(&mut self) -> bool {
-        let Some(hud) = self.hud.as_mut().filter(|hud| hud.group) else {
-            return false;
-        };
-        if hud.preview_requested {
-            return false;
-        }
-        hud.preview_requested = true;
-        true
+    pub(crate) fn tracking_preview(&self) -> bool {
+        self.group_open() || self.group_hover_since.is_some()
     }
 
-    pub(crate) fn refresh_group_preview(&mut self, output: Size, windows: &[Window]) {
-        let Some(hud) = self.hud.as_ref().filter(|hud| hud.group) else {
+    pub(crate) fn preview_needs_external_frames(&self) -> bool {
+        self.hud
+            .as_ref()
+            .is_some_and(|h| h.group && h.tasks.iter().any(|id| matches!(id, TaskId::X11(_))))
+    }
+
+    pub(super) fn refresh_group_preview(&mut self, output: Size, windows: &[Window]) {
+        if !self.group_open() {
             return;
-        };
-        let ids = hud.tasks.clone();
-        let tasks: Vec<_> = ids
-            .into_iter()
-            .filter_map(|id| self.tasks.iter().find(|task| task.window == id).cloned())
-            .collect();
-        if tasks.iter().any(|task| task.preview.is_some()) {
+        }
+        let tasks = self
+            .hover
+            .as_ref()
+            .map(|action| self.grouped_tasks(action))
+            .unwrap_or_default();
+        if tasks.is_empty() {
+            self.dismiss_preview();
+        } else {
             self.show_group_preview(&tasks, output, windows);
         }
     }
@@ -231,34 +277,51 @@ impl Shell {
         output: Size,
         windows: &[Window],
         index: usize,
-        until: Option<Duration>,
+        group: bool,
     ) {
-        let grid = Grid::new(output, tasks.len(), index);
+        let grid = Grid::new(output, tasks.len(), index, group);
+        let anchor = self
+            .dock_buttons(output)
+            .iter()
+            .position(|b| Some(&b.action) == self.hover.as_ref())
+            .filter(|_| group)
+            .map(|i| {
+                let b = Self::dock_button_bounds(self.taskbar_start(output), i);
+                b.loc.x + b.size.w / 2
+            });
         let w = grid.size.w;
         let mut pixels = self.glass(grid.size);
         for (i, task) in tasks.iter().skip(grid.first).take(grid.count).enumerate() {
             let card = grid.card(i);
             let selected = selected == Some(task.window);
             let (x, y) = (card.loc.x, card.loc.y);
-            let outline = if selected {
-                self.accent()
+            if !group {
+                let outline = if selected {
+                    self.accent()
+                } else {
+                    self.dock_material([59, 60, 63, 255])
+                };
+                rounded(&mut pixels, w, card, 14, outline);
+                let pad = if selected { 2 } else { 1 };
+                let inner = Rectangle::new(
+                    (x + pad, y + pad).into(),
+                    (CARD_W - 2 * pad, CARD_H - 2 * pad).into(),
+                );
+                let fill = if selected {
+                    [51, 52, 55, 255]
+                } else {
+                    [36, 37, 39, 255]
+                };
+                rounded(&mut pixels, w, inner, 14 - pad, self.dock_material(fill));
+            }
+            let area = if group {
+                Rectangle::new(
+                    (x + 1, y + 30).into(),
+                    (card.size.w - 2, card.size.h - 30).into(),
+                )
             } else {
-                self.dock_material([59, 60, 63, 255])
+                Rectangle::new((x + 12, y + 12).into(), PREVIEW)
             };
-            rounded(&mut pixels, w, card, 14, outline);
-            let pad = if selected { 2 } else { 1 };
-            let inner = Rectangle::new(
-                (x + pad, y + pad).into(),
-                (CARD_W - 2 * pad, CARD_H - 2 * pad).into(),
-            );
-            let fill = if selected {
-                [51, 52, 55, 255]
-            } else {
-                [36, 37, 39, 255]
-            };
-            rounded(&mut pixels, w, inner, 14 - pad, self.dock_material(fill));
-
-            let area = Rectangle::new((x + 12, y + 12).into(), PREVIEW);
             let tile = self
                 .installed_for(task)
                 .and_then(|app| app.icon.as_deref())
@@ -273,11 +336,19 @@ impl Shell {
                     .iter()
                     .find(|win| win.id == id)
                     .and_then(|win| win.peer.frame.as_ref())
-                    .map(|frame| Preview::new(frame.size, &frame.pixels)),
+                    .map(|frame| Preview::fit(frame.size, &frame.pixels, area.size)),
                 TaskId::X11(_) => None,
             };
             if let Some(preview) = native.as_ref().or(task.preview.as_deref()) {
-                preview.draw(&mut pixels, w, area);
+                if preview.size.w > area.size.w || preview.size.h > area.size.h {
+                    Preview::fit(preview.size, &preview.pixels, area.size).draw(
+                        &mut pixels,
+                        w,
+                        area,
+                    );
+                } else {
+                    preview.draw(&mut pixels, w, area);
+                }
             } else {
                 let (size, icon) = tile.map_or((assets::STATUS_SIZE, assets::LOGO), |image| {
                     (assets::TILE_SIZE, image)
@@ -285,20 +356,21 @@ impl Shell {
                 assets::draw(
                     &mut pixels,
                     w,
-                    x + (CARD_W - size) / 2,
-                    area.loc.y + (PREVIEW.h - size) / 2,
+                    x + (card.size.w - size) / 2,
+                    area.loc.y + (area.size.h - size) / 2,
                     size,
                     icon,
                 );
             }
-            let bottom = y + CARD_H - 24;
+            let bottom = if group { y + 14 } else { y + CARD_H - 24 };
+            let icon_x = if group { x + 1 } else { x + 12 };
             if let Some(icon) = tile {
-                assets::task_icon(&mut pixels, w, x + 12, bottom - 13, icon);
+                assets::task_icon(&mut pixels, w, icon_x, bottom - 13, icon);
             } else {
                 assets::draw(
                     &mut pixels,
                     w,
-                    x + 15,
+                    icon_x + 3,
                     bottom - 10,
                     assets::STATUS_SIZE,
                     assets::start_logo(self.preferences.current.light_theme),
@@ -312,18 +384,41 @@ impl Shell {
             } else {
                 &task.title
             };
-            let reserve = if task.minimized { 32 } else { 12 };
+            let reserve = if group {
+                30
+            } else if task.minimized {
+                32
+            } else {
+                12
+            };
             self.draw_label(
                 &mut pixels,
                 w,
                 Rectangle::new(
-                    (x + 44, bottom - 13).into(),
-                    (CARD_W - 44 - reserve, 26).into(),
+                    (icon_x + 32, bottom - 13).into(),
+                    (card.size.w - (icon_x - x) - 32 - reserve, 26).into(),
                 ),
                 title,
                 false,
             );
-            if task.minimized {
+            if group {
+                let b = close_bounds(card);
+                let ink = self.dock_ink([225, 226, 229, 255]);
+                for i in -5..=5 {
+                    for dy in [i, -i] {
+                        rounded(
+                            &mut pixels,
+                            w,
+                            Rectangle::new(
+                                (b.loc.x + 13 + i, b.loc.y + 13 + dy).into(),
+                                (2, 2).into(),
+                            ),
+                            1,
+                            ink,
+                        );
+                    }
+                }
+            } else if task.minimized {
                 rounded(
                     &mut pixels,
                     w,
@@ -335,26 +430,44 @@ impl Shell {
         }
         self.hud = Some(Hud {
             image: Image::new(grid.size, pixels),
-            until: until.map(|duration| Instant::now() + duration),
+            until: None,
+            anchor,
             selection: selected,
             tasks: tasks.iter().map(|task| task.window).collect(),
-            bottom: until.is_some(),
-            group: until.is_some(),
-            preview_requested: false,
+            bottom: group,
+            group,
         });
     }
 
-    pub(crate) fn hud_hit(&self, size: Size, point: Point<f64>) -> Option<TaskId> {
+    pub(crate) fn hud_hit(&self, size: Size, point: Point<f64>) -> Option<Action> {
         let hud = self.hud.as_ref()?;
         let panel = Self::hud_panel(&self.hud, size)?;
         if !panel.bounds.to_f64().contains(point) {
             return None;
         }
-        let grid = Grid::new(size, hud.tasks.len(), 0);
-        let local = point - panel.bounds.loc.to_f64();
+        let grid = Grid::new(
+            size,
+            hud.tasks.len(),
+            hud.tasks
+                .iter()
+                .position(|id| Some(*id) == hud.selection)
+                .unwrap_or(0),
+            hud.group,
+        );
+        let mut local = point - panel.bounds.loc.to_f64();
+        if hud.group {
+            local.y -= self.preview_motion.offset(PREVIEW_TRAVEL) as f64;
+        }
         (0..grid.count)
             .find(|index| grid.card(*index).to_f64().contains(local))
-            .and_then(|index| hud.tasks.get(grid.first + index).copied())
+            .map(|index| {
+                let id = hud.tasks[grid.first + index];
+                if hud.group && close_bounds(grid.card(index)).to_f64().contains(local) {
+                    Action::CloseWindow(id)
+                } else {
+                    Action::Window(id)
+                }
+            })
     }
 
     pub(super) fn show_volume(&mut self, mic: bool, volume: u16, muted: bool) {
@@ -399,9 +512,9 @@ impl Shell {
             until: Some(Instant::now() + Duration::from_millis(1100)),
             selection: None,
             tasks: Vec::new(),
+            anchor: None,
             bottom: true,
             group: false,
-            preview_requested: false,
         });
     }
 
@@ -430,9 +543,9 @@ impl Shell {
             until: Some(Instant::now() + Duration::from_millis(850)),
             selection: None,
             tasks: Vec::new(),
+            anchor: None,
             bottom: false,
             group: false,
-            preview_requested: false,
         });
     }
 }
@@ -456,12 +569,25 @@ mod tests {
     }
 
     #[test]
+    fn compact_grid_reserves_a_close_target_on_each_card() {
+        let grid = Grid::new((1280, 720).into(), 3, 0, true);
+        assert_eq!(grid.size, (636, 154).into());
+        for index in 0..3 {
+            let card = grid.card(index);
+            let close = close_bounds(card);
+            assert_eq!(card.intersection(close), Some(close));
+            assert_eq!(close.loc.x + close.size.w, card.loc.x + card.size.w);
+            assert_eq!(close.loc.y, card.loc.y);
+        }
+    }
+
+    #[test]
     fn every_selection_is_visible_and_each_row_is_centered() {
         for size in [(640, 480), (1280, 800), (1920, 1080)] {
             let output: Size = size.into();
             for total in 1..36 {
                 for selected in 0..total {
-                    let grid = Grid::new(output, total, selected);
+                    let grid = Grid::new(output, total, selected, false);
                     assert!(grid.size.w <= output.w && grid.size.h <= output.h);
                     assert!((grid.first..grid.first + grid.count).contains(&selected));
                     for i in (0..grid.count).step_by(grid.columns) {
@@ -474,4 +600,66 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires installed desktop fonts and wallpaper"]
+fn grouped_hover_switch_and_close_target() {
+    let mut shell = Shell::new(std::path::Path::new("../../wallpaper.png"), false).unwrap();
+    let size: Size = (1280, 720).into();
+    shell.size = size;
+    let tasks = (1..=3)
+        .map(|id| Task {
+            window: TaskId::X11(id),
+            preview: Some(std::sync::Arc::new(Preview::new(
+                (640, 400).into(),
+                &vec![0x203045; 640 * 400],
+            ))),
+            app: Some(if id == 3 {
+                super::App::Files
+            } else {
+                super::App::Terminal
+            }),
+            title: format!("Terminal {id}"),
+            class: None,
+            icon: None,
+            minimized: false,
+            active: false,
+        })
+        .collect();
+    shell.update_tasks(tasks, &[], size);
+    let at = |app| {
+        let c = shell
+            .dock_controls(size)
+            .into_iter()
+            .find(|c| c.action == Action::DockApp(app))
+            .unwrap();
+        Point::<f64>::from(((c.bounds.loc.x + 18) as f64, 698.))
+    };
+    let terminal = at(super::App::Terminal);
+    let files = at(super::App::Files);
+    shell.motion(size, terminal);
+    let now = Instant::now();
+    assert!(!shell.advance_group_preview(now + Duration::from_millis(300), &[]));
+    assert!(shell.advance_group_preview(now + Duration::from_millis(450), &[]));
+    let panel = Shell::hud_panel(&shell.hud, size).unwrap();
+    let bounds = panel.bounds;
+    assert_eq!(bounds.size, (426, 154).into());
+    shell.motion(size, (terminal.x, 672.).into());
+    assert!(shell.group_open());
+    let point = bounds.loc.to_f64() + (405., 21.).into();
+    shell.motion(size, point);
+    shell.click(size, point, true, true);
+    assert!(matches!(
+        shell.click(size, point, false, true).1,
+        Some(Action::CloseWindow(TaskId::X11(2)))
+    ));
+    shell.motion(size, files);
+    assert!(!shell.advance_group_preview(Instant::now() + Duration::from_secs(2), &[]));
+    assert!(shell.advance_group_preview(Instant::now() + Duration::from_secs(3), &[]));
+    shell.motion(size, terminal);
+    assert!(!shell.group_open());
+    assert!(shell.advance_group_preview(Instant::now() + Duration::from_secs(1), &[]));
+    shell.motion(size, (0., 200.).into());
+    assert!(!shell.group_open());
 }

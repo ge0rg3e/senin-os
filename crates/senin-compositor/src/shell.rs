@@ -63,7 +63,13 @@ const CLOCK_WIDTH: i32 = 72;
 const NETWORK_WIDTH: i32 = 52;
 const QUICK_WIDTH: i32 = NETWORK_WIDTH + CLOCK_WIDTH;
 const SHOW_DESKTOP_WIDTH: i32 = 10;
-const GROUP_PREVIEW_DELAY: Duration = Duration::from_secs(3);
+fn preview_delay(count: usize) -> Duration {
+    if count > 1 {
+        Duration::from_millis(380)
+    } else {
+        Duration::from_secs(3)
+    }
+}
 const STATUS_WIDTH: i32 = QUICK_WIDTH + SHOW_DESKTOP_WIDTH;
 const TRAY_WIDTH: i32 = GAP + QUICK_WIDTH;
 const MENU_HEADER: i32 = 68;
@@ -235,6 +241,7 @@ pub(crate) enum Action {
     External(std::path::PathBuf),
     DockApp(App),
     Window(TaskId),
+    CloseWindow(TaskId),
     ToggleWindow(TaskId),
     CycleWindows { backwards: bool },
     CloseFocused,
@@ -335,6 +342,7 @@ pub struct Shell {
     preferences: Store,
     transparency: Slide,
     launcher_slide: Slide,
+    preview_motion: motion::Popup,
     quick_motion: motion::Popup,
     calendar_motion: motion::Popup,
     session_motion: motion::Popup,
@@ -452,6 +460,7 @@ impl Shell {
             preferences,
             transparency: Slide::default(),
             launcher_slide: Slide::default(),
+            preview_motion: Default::default(),
             quick_motion: Default::default(),
             calendar_motion: Default::default(),
             session_motion: Default::default(),
@@ -538,6 +547,7 @@ impl Shell {
                 }
             }
             self.tasks = tasks;
+            self.refresh_group_preview(output, windows);
             if let Some(selected) = self.selection() {
                 self.show_switcher(selected, output, windows);
             }
@@ -631,6 +641,12 @@ impl Shell {
                     self.installed_for(task)
                         .is_some_and(|app| &app.path == path)
                 })
+                .cloned()
+                .collect(),
+            Action::ToggleWindow(id) => self
+                .tasks
+                .iter()
+                .filter(|t| t.window == *id)
                 .cloned()
                 .collect(),
             _ => Vec::new(),
@@ -995,7 +1011,8 @@ impl Shell {
     }
 
     fn popups_moving(&self) -> bool {
-        self.quick_motion.active(self.quick.open)
+        self.preview_motion.active(self.group_open())
+            || self.quick_motion.active(self.quick.open)
             || self
                 .calendar_motion
                 .active(self.center.bounds(self.size).is_some())
@@ -1010,17 +1027,22 @@ impl Shell {
             || self.launcher_slide.active()
             || self.popups_moving()
             || self.hover_slide.active()
-            || self.group_hover_since.is_some()
+            || self
+                .group_hover_since
+                .as_ref()
+                .is_some_and(|(_, deadline)| Instant::now() >= *deadline)
             || self.history.moving()
     }
 
     pub fn advance_group_preview(&mut self, now: Instant, windows: &[Window]) -> bool {
-        let Some((action, since)) = self.group_hover_since.as_ref() else {
+        let Some((action, deadline)) = self.group_hover_since.as_ref() else {
             return false;
         };
-        if self.hud.as_ref().is_some_and(|hud| hud.group)
-            || now.saturating_duration_since(*since) < GROUP_PREVIEW_DELAY
-        {
+        if now < *deadline {
+            return false;
+        }
+        if self.hover.as_ref() != Some(action) || self.hud.is_some() {
+            self.group_hover_since = None;
             return false;
         }
         let group = self.grouped_tasks(action);
@@ -1038,6 +1060,8 @@ impl Shell {
         let other = self.popups_moving() || self.transparency.active();
         self.transparency.advance_fade(now, self.reduce_motion());
         let history_damage = self.history.advance(now, instant);
+        self.preview_motion
+            .advance_preview(self.group_open(), now, instant);
         self.quick_motion.advance(self.quick.open, now, instant);
         self.calendar_motion
             .advance(self.center.bounds(self.size).is_some(), now, instant);
@@ -1483,21 +1507,11 @@ impl Shell {
         {
             return notice_changed;
         }
-        let grouped_hover = hover.as_ref().is_some_and(|action| {
-            matches!(
-                action,
-                Action::DockApp(_) | Action::App(_) | Action::External(_)
-            ) && !self.grouped_tasks(action).is_empty()
-        });
-        let bridge = Shell::hud_panel(&self.hud, size)
-            .zip(self.dock_bounds(size))
-            .is_some_and(|(panel, dock)| panel.bounds.union(dock).to_f64().contains(point));
-        let same_group_bridge = bridge && (hover.is_none() || self.hover == hover);
-        if self.hud.as_ref().is_some_and(|hud| hud.group) && same_group_bridge {
-            return notice_changed;
-        }
-        if self.hud.as_ref().is_some_and(|hud| hud.group) && !grouped_hover && !same_group_bridge {
-            self.hud = None;
+        if self.group_open() {
+            if self.hover == hover && hover.is_some() || self.preview_bridge(size, point) {
+                return notice_changed;
+            }
+            self.dismiss_preview();
             self.invalidate();
         }
         if self.launcher.navigating && hover.is_some() {
@@ -1535,25 +1549,12 @@ impl Shell {
                 .set_visible(true, Instant::now(), self.reduce_motion());
         }
         self.hover = hover.clone();
-        if let Some(action) = hover.as_ref() {
-            let group = self.grouped_tasks(action);
-            if !group.is_empty()
-                && matches!(
-                    action,
-                    Action::DockApp(_) | Action::App(_) | Action::External(_)
-                )
-            {
-                if self
-                    .group_hover_since
-                    .as_ref()
-                    .is_none_or(|(current, _)| current != action)
-                {
-                    self.group_hover_since = Some((action.clone(), Instant::now()));
-                }
-            }
-        } else {
-            self.group_hover_since = None;
-        }
+        self.group_hover_since = hover
+            .filter(|action| self.dock_buttons(size).iter().any(|b| b.action == *action))
+            .and_then(|action| {
+                let count = self.grouped_tasks(&action).len();
+                (count > 0).then(|| (action, Instant::now() + preview_delay(count)))
+            });
         self.invalidate();
         true
     }
@@ -1568,6 +1569,7 @@ impl Shell {
     }
 
     fn close_panels(&mut self) {
+        self.dismiss_preview();
         self.center.close();
         self.quick.close();
         self.launcher.open = false;
@@ -1728,14 +1730,17 @@ impl Shell {
                 .is_some_and(|panel| panel.bounds.to_f64().contains(point))
         {
             let hit = self.hud_hit(size, point);
-            if !pressed {
+            if pressed {
+                self.pressed = hit;
+            } else if let Some(action) = self.pressed.take().filter(|a| Some(a) == hit.as_ref()) {
                 self.hud = None;
-                return (true, hit.map(Action::Window));
+                return (true, Some(action));
             }
             return (true, None);
         }
         let action = self.action_at(size, point);
         if pressed {
+            self.dismiss_preview();
             self.dock_drag = self
                 .dock_bounds(size)
                 .filter(|dock| dock.to_f64().contains(point))
@@ -2189,7 +2194,12 @@ impl Shell {
         }
         panels.extend(self.keyboard.panel(size));
         panels.extend(self.calendar_motion.present(self.center.panel(size), 14));
-        panels.extend(Self::hud_panel(&self.hud, size));
+        let hud = Self::hud_panel(&self.hud, size);
+        if self.hud.as_ref().is_some_and(|h| !h.group) {
+            panels.extend(hud);
+        } else {
+            panels.extend(self.preview_motion.present(hud, hud::PREVIEW_TRAVEL));
+        }
         panels.extend(self.history.panel(size));
         panels
     }

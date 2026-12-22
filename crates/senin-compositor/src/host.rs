@@ -719,6 +719,9 @@ impl Host {
         let mut login_position = None;
         let mut motion: Option<Point> = None;
         let mut drained = false;
+        // X11 sends no more motion to us while crossing an external client
+        // between the taskbar and the preview's separate overlay window.
+        let mut check_preview = desktop.crossing_preview_gap();
         let mut output_changed = resumed;
         for _ in 0..256 {
             let Some(event) = self.connection.poll_for_event()? else {
@@ -807,6 +810,14 @@ impl Host {
                     if !desktop.pointer_grab_active() {
                         desktop.leave();
                     }
+                }
+                Event::LeaveNotify(event)
+                    if event.mode != NotifyMode::GRAB
+                        && (event.event == self.window || self.is_shell_overlay(event.event))
+                        && desktop.tracking_preview()
+                        && !desktop.pointer_grab_active() =>
+                {
+                    check_preview = true;
                 }
                 // Mapping the switcher over the pointer can itself produce LeaveNotify.
                 Event::LeaveNotify(event)
@@ -946,6 +957,18 @@ impl Host {
         }
         if let Some(point) = motion {
             desktop.motion(point);
+        }
+        if check_preview && desktop.tracking_preview() && !desktop.pointer_grab_active() {
+            let pos = self.connection.query_pointer(self.root)?.reply()?;
+            let point = self.logical_point(pos.root_x, pos.root_y);
+            let output = desktop.output;
+            if desktop.input_shell().is_some_and(|s| {
+                s.preview_bridge(output, point.to_f64()) || s.pointer_over(output, point.to_f64())
+            }) {
+                desktop.motion(point);
+            } else {
+                desktop.leave();
+            }
         }
         if output_changed {
             self.close_selection()?;

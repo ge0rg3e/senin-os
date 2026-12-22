@@ -36,6 +36,10 @@ impl Slide {
     }
 
     pub fn advance(&mut self, now: Instant, immediate: bool) {
+        self.step(now, immediate, 20.);
+    }
+
+    fn step(&mut self, now: Instant, immediate: bool, rate: f64) {
         let Some(previous) = self.since else { return };
         if immediate {
             self.finish();
@@ -44,9 +48,6 @@ impl Slide {
         let dt = now.saturating_duration_since(previous).as_secs_f64();
         // Critically damped spring with a closed-form step. Retargeting keeps
         // both the presented position and velocity.
-        // A critically damped Apple-style response. The lower rate gives
-        // panels enough time to settle without feeling slow or springy.
-        let rate = 20.0;
         let distance = self.progress - self.target;
         let coefficient = self.velocity + rate * distance;
         let decay = (-rate * dt).exp();
@@ -95,10 +96,22 @@ impl Popup {
     }
 
     pub fn advance(&mut self, open: bool, now: Instant, immediate: bool) {
+        self.advance_at_rate(open, now, immediate, 20.);
+    }
+
+    pub fn advance_preview(&mut self, open: bool, now: Instant, immediate: bool) {
+        self.advance_at_rate(open, now, immediate, if open { 36. } else { 54. });
+    }
+
+    pub fn offset(&self, travel: i32) -> i32 {
+        self.slide.offset(travel)
+    }
+
+    fn advance_at_rate(&mut self, open: bool, now: Instant, immediate: bool, rate: f64) {
         if (self.slide.target > 0.) != open {
             self.slide.set_visible(open, now, immediate);
         } else {
-            self.slide.advance(now, immediate);
+            self.slide.step(now, immediate, rate);
         }
         if !open && !self.slide.active() {
             self.last = None;
@@ -128,6 +141,24 @@ impl Popup {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn preview_reverses_without_jumping_and_settles_quickly() {
+        let start = Instant::now();
+        let mut popup = Popup::default();
+        popup.advance_preview(true, start, false);
+        let mid = start + Duration::from_millis(65);
+        popup.advance_preview(true, mid, false);
+        let opacity = popup.opacity();
+        assert!((1..255).contains(&opacity));
+        popup.advance_preview(false, mid, false);
+        assert_eq!(popup.opacity(), opacity);
+        popup.advance_preview(false, mid + Duration::from_millis(165), false);
+        assert!(!popup.active(false));
+        assert_eq!(popup.opacity(), 0);
+        popup.advance_preview(true, mid, true);
+        assert_eq!(popup.opacity(), 255);
+    }
 
     #[test]
     fn slow_first_frame_preserves_fade_unless_motion_is_reduced() {

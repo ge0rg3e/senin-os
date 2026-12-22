@@ -333,6 +333,10 @@ impl Desktop {
             .map(|shell| {
                 let preview = shell.advance_group_preview(now, &self.windows);
                 let damage = shell.advance_panel(now, immediate);
+                if preview && shell.preview_needs_external_frames() {
+                    self.external_commands
+                        .push(ExternalCommand::RefreshPreviews);
+                }
                 self.redraw |= preview;
                 damage
             })
@@ -981,7 +985,6 @@ impl Desktop {
                 &self.windows,
                 self.output,
             );
-            shell.refresh_group_preview(self.output, &self.windows);
         }
     }
 
@@ -1041,6 +1044,14 @@ impl Desktop {
         self.external_tasks.iter().any(|task| task.active)
     }
 
+    pub fn tracking_preview(&self) -> bool {
+        self.shell.as_ref().is_some_and(Shell::tracking_preview)
+    }
+    pub fn crossing_preview_gap(&self) -> bool {
+        self.shell
+            .as_ref()
+            .is_some_and(|s| s.preview_bridge(self.output, self.pointer.to_f64()))
+    }
     pub fn switching(&self) -> bool {
         self.shell.as_ref().and_then(Shell::selection).is_some()
     }
@@ -1273,6 +1284,7 @@ impl Desktop {
             {
                 self.minimize(id)
             }
+            Action::CloseWindow(id) => self.dock_command(DockCommand::CloseWindow(id)),
             Action::Window(TaskId::Native(id)) | Action::ToggleWindow(TaskId::Native(id)) => {
                 self.focus(Some(id))
             }
@@ -2071,10 +2083,6 @@ impl Desktop {
         let covered = self.shell_visible()
             && self.shell.as_mut().is_some_and(|shell| {
                 self.redraw |= shell.motion(output, point.to_f64());
-                if shell.take_group_preview_refresh() {
-                    self.external_commands
-                        .push(ExternalCommand::RefreshPreviews);
-                }
                 shell.pointer_over(output, point.to_f64())
             });
         let hit = (!covered).then(|| self.hit(point)).flatten();
