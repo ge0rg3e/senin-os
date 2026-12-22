@@ -1,38 +1,7 @@
 use std::{
-    fs,
     mem::MaybeUninit,
     time::{SystemTime, UNIX_EPOCH},
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Network {
-    Offline,
-    Wired,
-    Wifi,
-}
-
-pub(crate) fn network_connected() -> bool {
-    network() != Network::Offline
-}
-
-pub(super) fn network() -> Network {
-    let mut result = Network::Offline;
-    if let Ok(interfaces) = fs::read_dir("/sys/class/net") {
-        for entry in interfaces.flatten() {
-            if entry.file_name() == "lo"
-                || !fs::read_to_string(entry.path().join("operstate"))
-                    .is_ok_and(|state| state.trim() == "up")
-            {
-                continue;
-            }
-            if entry.path().join("wireless").is_dir() || entry.path().join("phy80211").exists() {
-                return Network::Wifi;
-            }
-            result = Network::Wired;
-        }
-    }
-    result
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Clock {

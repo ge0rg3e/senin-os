@@ -24,6 +24,7 @@ mod start;
 pub(crate) use hud::{Preview, SPACES};
 mod locker;
 mod motion;
+mod network;
 mod notifications;
 mod palette;
 mod power;
@@ -31,7 +32,7 @@ mod preferences;
 mod quick;
 mod speech;
 mod tray;
-pub(crate) use desktop::network_connected;
+pub(crate) use network::network_connected;
 pub(crate) use power::{Power, PowerMenu};
 pub(crate) use quick::{Change as AudioChange, Quick};
 pub(crate) use start::image as ui_image;
@@ -304,7 +305,8 @@ pub struct Shell {
     dock_drag: Option<DockDrag>,
     clock: Option<Clock>,
     clock_check: Instant,
-    network: desktop::Network,
+    network: network::Network,
+    network_updates: std::sync::mpsc::Receiver<network::Network>,
     menu: Option<Image>,
     size: Size<i32>,
     tasks: Vec<Task>,
@@ -409,7 +411,8 @@ impl Shell {
             dock_drag: None,
             clock: Clock::now(),
             clock_check: Instant::now(),
-            network: desktop::network(),
+            network: network::link(),
+            network_updates: network::watch(),
             menu: None,
             size: (0, 0).into(),
             tasks: Vec::new(),
@@ -1129,6 +1132,14 @@ impl Shell {
             self.dock = None;
             changed = true;
         }
+        if let Ok(network) = self.network_updates.try_recv() {
+            if self.network != network {
+                self.network = network;
+                self.quick_image = None;
+                self.dock = None;
+                changed = true;
+            }
+        }
         if now >= self.clock_check {
             self.clock_check = now + std::time::Duration::from_secs(2);
             if self.quick.refresh_battery() {
@@ -1136,12 +1147,10 @@ impl Shell {
                 changed = true;
             }
             let clock = Clock::now();
-            let network = desktop::network();
-            if self.clock != clock || self.network != network {
+            if self.clock != clock {
                 self.clock = clock;
                 self.center.image = None;
                 self.menu = None;
-                self.network = network;
                 self.quick_image = None;
                 self.dock = None;
                 changed = true;

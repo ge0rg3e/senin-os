@@ -1,4 +1,4 @@
-use super::{desktop::Network, rounded};
+use super::{network::Network, rounded};
 use crate::geometry::Rectangle;
 
 pub(super) const FALLBACK_TILE: [u8; 4] = [40, 47, 57, 255];
@@ -74,21 +74,33 @@ pub(super) fn icon(
             // 18 px line icons. Even without a link, keep a recognizable globe.
             let mut path = tiny_skia::PathBuilder::new();
             match state {
-                Network::Offline => {
-                    path.push_circle(9., 9., 7.);
-                    path.move_to(2., 9.);
-                    path.line_to(16., 9.);
+                Network::Offline | Network::Limited => {
+                    path.push_circle(9., 9., 7.5);
+                    path.move_to(1.5, 9.);
+                    path.line_to(16.5, 9.);
                     for x in [2., 16.] {
-                        path.move_to(9., 2.);
-                        path.quad_to(x, 9., 9., 16.);
+                        path.move_to(9., 1.5);
+                        path.quad_to(x, 9., 9., 16.5);
                     }
                 }
                 Network::Wired => {
-                    path.push_rect(tiny_skia::Rect::from_xywh(1.5, 2.5, 15., 10.).unwrap());
-                    path.move_to(9., 13.);
-                    path.line_to(9., 15.5);
-                    path.move_to(5.5, 15.5);
-                    path.line_to(12.5, 15.5);
+                    // Leave the bottom right corner of the monitor open for the plug.
+                    path.move_to(15.5, 4.5);
+                    path.line_to(15.5, 2.);
+                    path.line_to(1.5, 2.);
+                    path.line_to(1.5, 12.);
+                    path.line_to(8., 12.);
+                    path.move_to(7., 12.);
+                    path.line_to(7., 15.5);
+                    path.move_to(4., 15.5);
+                    path.line_to(9.5, 15.5);
+                    path.push_rect(tiny_skia::Rect::from_xywh(10.5, 9.5, 6., 4.).unwrap());
+                    for x in [12., 15.] {
+                        path.move_to(x, 6.75);
+                        path.line_to(x, 9.5);
+                    }
+                    path.move_to(13.5, 13.5);
+                    path.line_to(13.5, 16.5);
                 }
                 Network::Wifi => {
                     for (left, top) in [(1.5, 6.), (4., 9.), (6.5, 12.)] {
@@ -105,13 +117,37 @@ pub(super) fn icon(
                 line_join: tiny_skia::LineJoin::Round,
                 ..Default::default()
             };
-            if let Some(outline) = path.finish().unwrap().stroke(&stroke, 1.) {
-                mask.fill_path(
-                    &outline,
-                    tiny_skia::FillRule::Winding,
-                    true,
-                    tiny_skia::Transform::identity(),
-                );
+            let draw = |mask: &mut tiny_skia::Mask, path: tiny_skia::PathBuilder| {
+                if let Some(outline) = path.finish().and_then(|p| p.stroke(&stroke, 1.)) {
+                    mask.fill_path(
+                        &outline,
+                        tiny_skia::FillRule::Winding,
+                        true,
+                        tiny_skia::Transform::identity(),
+                    );
+                }
+            };
+            draw(&mut mask, path);
+            if matches!(state, Network::Offline | Network::Limited) {
+                // Cut a transparent gap around the mark, including on translucent panels.
+                let mut mark = tiny_skia::PathBuilder::new();
+                if state == Network::Offline {
+                    for (i, alpha) in mask.data_mut().iter_mut().enumerate() {
+                        if (i % 18).abs_diff(i / 18) <= 3 {
+                            *alpha = 0;
+                        }
+                    }
+                    mark.move_to(2., 2.);
+                    mark.line_to(16., 16.);
+                } else {
+                    for row in mask.data_mut().chunks_exact_mut(18).skip(7) {
+                        row[12..].fill(0);
+                    }
+                    mark.move_to(14.5, 9.);
+                    mark.line_to(14.5, 13.);
+                    mark.push_circle(14.5, 16., 0.35);
+                }
+                draw(&mut mask, mark);
             }
             for (i, &alpha) in mask.data().iter().enumerate() {
                 let px = x + i as i32 % 18;
@@ -126,6 +162,30 @@ pub(super) fn icon(
                         *dst = ((u32::from(*dst) * (255 - a) + u32::from(src) * a) / 255) as u8;
                     }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_icons_are_distinct_on_both_themes() {
+        for (bg, fg) in [(25, 240), (235, 29)] {
+            let mut seen = Vec::new();
+            for state in [
+                Network::Wired,
+                Network::Limited,
+                Network::Offline,
+                Network::Wifi,
+            ] {
+                let mut pixels = vec![bg; 18 * 18 * 4];
+                icon(&mut pixels, 18, (0, 0), Icon::Network(state), [fg; 4]);
+                assert!(pixels.contains(&fg));
+                assert!(!seen.contains(&pixels));
+                seen.push(pixels);
             }
         }
     }

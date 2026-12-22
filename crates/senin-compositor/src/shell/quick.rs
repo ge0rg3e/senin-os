@@ -240,16 +240,12 @@ impl Shell {
             true,
             false,
         );
-        c.icon(
-            30.,
-            57.,
-            17.,
-            if self.quick.devices.wifi.is_some() {
-                "wifi"
-            } else {
-                "desk"
-            },
-            MUTED,
+        super::icon(
+            c.pixels.data_mut(),
+            size.w,
+            (21, 48),
+            super::Icon::Network(self.network),
+            self.dock_ink([179, 180, 182, 255]),
         );
         let status = Area::new(49., 43., w - 65., 28.);
         if let Some((_, secret)) = &self.quick.prompt {
@@ -265,9 +261,7 @@ impl Shell {
         } else {
             c.text(
                 status,
-                &self
-                    .quick
-                    .status(self.network != super::desktop::Network::Offline),
+                &self.quick.status(self.network),
                 12.,
                 MUTED,
                 false,

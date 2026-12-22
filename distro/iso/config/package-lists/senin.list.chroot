@@ -42,6 +42,7 @@ firmware-misc-nonfree
 firmware-realtek
 lvm2
 network-manager
+network-manager-config-connectivity-debian
 openbox
 pipewire-audio
 pipewire-bin

@@ -1,5 +1,6 @@
 use super::devices::{Change, Devices};
 use super::mixer::{Mixer, Setting};
+use crate::shell::network::Network as Connectivity;
 use senin_display::{Key, NamedKey};
 use std::thread::{self, JoinHandle};
 use zeroize::Zeroizing;
@@ -446,21 +447,23 @@ impl Quick {
             .map_or("Sound & network", |n| &n.name)
     }
 
-    pub(super) fn status(&self, connected: bool) -> String {
+    pub(super) fn status(&self, connectivity: Connectivity) -> String {
         if !self.session {
             return "Preview · System controls disabled".into();
         }
         if self.failed {
             return "Request failed · Check device or permissions".into();
         }
-        let network = if let Some(n) = self.devices.networks.iter().find(|n| n.active) {
-            &n.name
-        } else if connected {
-            self.devices.address.as_deref().unwrap_or("Connected")
-        } else if self.devices.wifi.is_none() {
-            "No Wi-Fi adapter"
-        } else {
-            "Offline"
+        let network = match connectivity {
+            Connectivity::Offline => "Not connected",
+            Connectivity::Limited => "No internet access",
+            Connectivity::Wired => self.devices.address.as_deref().unwrap_or("Connected"),
+            Connectivity::Wifi => self
+                .devices
+                .networks
+                .iter()
+                .find(|n| n.active)
+                .map_or("Connected", |n| n.name.as_str()),
         };
         if let Some(battery) = &self.devices.battery {
             return format!("{network}   {battery}");
@@ -548,6 +551,23 @@ mod tests {
     }
 
     #[test]
+    fn network_status_overrides_cached_address_and_ssid() {
+        let mut panel = Quick::new(true);
+        panel.devices.speaker = super::super::devices::pipewire("Volume: 0.75");
+        panel.devices.address = Some("192.0.2.1".into());
+        panel.devices.networks.push(Network {
+            name: "Home".into(),
+            bssid: String::new(),
+            security: String::new(),
+            active: true,
+        });
+        assert_eq!(panel.status(Connectivity::Wifi), "Home");
+        assert_eq!(panel.status(Connectivity::Wired), "192.0.2.1");
+        assert_eq!(panel.status(Connectivity::Limited), "No internet access");
+        assert_eq!(panel.status(Connectivity::Offline), "Not connected");
+    }
+
+    #[test]
     fn pending_audio_tracks_the_latest_target_without_replacing_network_status() {
         let mut panel = Quick::new(true);
         panel.devices.speaker = super::super::devices::pipewire("Volume: 0.75");
@@ -564,7 +584,7 @@ mod tests {
             })
         );
         assert_eq!(panel.devices.speaker.as_ref().unwrap().volume, 50);
-        assert_eq!(panel.status(true), "Connected");
+        assert_eq!(panel.status(Connectivity::Wired), "Connected");
         panel.set_volume(200);
         assert_eq!(
             panel.pending_audio.back(),

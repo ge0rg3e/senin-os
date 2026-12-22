@@ -127,6 +127,13 @@ DHCP fails, continue past the network warning, decline the network mirror, and
 keep the installation source on the ISO. After the first boot, NetworkManager
 can configure the Ethernet connection in the installed desktop.
 
+The taskbar shows a monitor with a plug for connected Ethernet, a globe with
+an exclamation mark for a local link without Internet access, and a crossed-out
+globe when disconnected. NetworkManager periodically checks
+`http://network-test.debian.org/nm` using Debian's connectivity configuration.
+If connectivity checks are disabled, the reported state may only reflect a
+configured route.
+
 If the live desktop also has no link, check the cable and router first. The
 next ISO build includes Debian's common Ethernet firmware packages so that
 Realtek, Broadcom and miscellaneous controllers are available during boot.
