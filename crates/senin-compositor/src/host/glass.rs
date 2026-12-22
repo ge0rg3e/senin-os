@@ -32,10 +32,10 @@ impl ExternalGlass {
         crate::session_child(&mut command);
         command.stdin(Stdio::null()).args([
             "--config", "/dev/null", "--blur-background", "--blur-background-fixed",
-            "--opacity-rule", "72:class_g = 'SeninShell'",
-            "--opacity-rule", "71:class_g = 'SeninDrag'",
-            "--opacity-rule", "72:window_type *= 'menu' || window_type = 'tooltip' || window_type = 'combo' || window_type = 'notification'",
-            "--opacity-rule", "78:!override_redirect && class_g && class_g != 'Senin' && \
+            "--opacity-rule", "90:class_g = 'SeninShell'",
+            "--opacity-rule", "90:class_g = 'SeninDrag'",
+            "--opacity-rule", "90:window_type *= 'menu' || window_type = 'tooltip' || window_type = 'combo' || window_type = 'notification'",
+            "--opacity-rule", "92:!override_redirect && class_g && class_g != 'Senin' && \
              class_g != 'XSecureLock' && class_g != 'xsecurelock' && (window_type = 'normal' || \
              window_type = 'dialog' || window_type = 'utility' || window_type = 'splash')",
         ]);

@@ -29,7 +29,8 @@ const FRAGMENT: &str = "
     uniform bool screenCopy;
     uniform sampler2D backdrop;
     uniform highp vec4 glassRect;
-    uniform float glass;
+    uniform vec3 glass;
+    uniform vec3 sideColor;
     uniform float blurLevel;
 
     vec3 frost(highp vec2 pos) {
@@ -48,15 +49,19 @@ const FRAGMENT: &str = "
         vec4 color = texture2D(pixels, uv);
         if (!screenCopy) color = color.bgra;
         color.a = max(color.a, opaque);
-        if (glass != 0.0) {
+        if (glass.x != 0.0) {
             float hi = max(max(color.r, color.g), color.b);
             float lo = min(min(color.r, color.g), color.b);
-            float tone = glass > 0.0 ? 1.0 - lo : hi;
-            float fade = max(2.0 * (tone * 255.0 - 40.0), 4.0 * ((hi-lo) * 255.0 - 8.0));
-            float weight = clamp(106.0 - fade, 0.0, 106.0) / 256.0;
+            float tone = glass.x > 0.0 ? 1.0 - lo : hi;
+            float fade = max(tone * 255.0 - 40.0, 2.0 * ((hi-lo) * 255.0 - 8.0));
+            bool side = all(lessThan(abs(color.rgb - sideColor), vec3(0.5/255.0)));
+            float strength = side ? glass.z : glass.y;
+            float weight = clamp(strength - fade, 0.0, strength) / 256.0;
             highp vec2 pos = (gl_FragCoord.xy - glassRect.xy) * glassRect.zw;
             // Use implicit texture derivatives only in uniform control flow.
             vec3 blurred = frost(pos);
+            float gray = dot(blurred, vec3(0.25, 0.5, 0.25));
+            blurred = mix(vec3(gray), blurred, 0.25);
             if (color.a > 0.999) color.rgb = mix(color.rgb, blurred, weight);
         }
         gl_FragColor = color * modulation;
@@ -89,6 +94,7 @@ pub(super) struct Renderer {
     lens: NativeTexture,
     backdrop: NativeTexture,
     glass: NativeUniformLocation,
+    side_color: NativeUniformLocation,
     glass_rect: NativeUniformLocation,
     blur_level: NativeUniformLocation,
     viewport: Size,
@@ -174,6 +180,7 @@ impl Renderer {
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             let screen_copy = uniform("screenCopy")?;
             let glass = uniform("glass")?;
+            let side_color = uniform("sideColor")?;
             let glass_rect = uniform("glassRect")?;
             let blur_level = uniform("blurLevel")?;
             gl.uniform_1_i32(Some(&uniform("backdrop")?), 1);
@@ -207,6 +214,7 @@ impl Renderer {
                 lens,
                 backdrop,
                 glass,
+                side_color,
                 glass_rect,
                 blur_level,
                 viewport: Size::default(),
@@ -382,13 +390,23 @@ impl Scene for Renderer {
                 1. / h as f32,
             );
             gl.uniform_1_f32(Some(&self.blur_level), level);
-            gl.uniform_1_f32(Some(&self.glass), if style.light { 1. } else { -1. });
+            let [_, r, g, b] = style
+                .side_color()
+                .to_be_bytes()
+                .map(|c| f32::from(c) / 255.);
+            gl.uniform_3_f32(Some(&self.side_color), r, g, b);
+            gl.uniform_3_f32(
+                Some(&self.glass),
+                if style.light { 1. } else { -1. },
+                crate::render::Glass::STRENGTH as f32,
+                crate::render::Glass::SIDE_STRENGTH as f32,
+            );
         }
     }
 
     fn end_glass(&mut self) {
         unsafe {
-            self.gl.uniform_1_f32(Some(&self.glass), 0.);
+            self.gl.uniform_3_f32(Some(&self.glass), 0., 0., 0.);
         }
     }
 

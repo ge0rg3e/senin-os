@@ -5,6 +5,20 @@ pub(crate) struct Glass {
     pub light: bool,
 }
 
+impl Glass {
+    // Background contribution in 256ths, shared by software and EGL.
+    pub const STRENGTH: u32 = 26;
+    pub const SIDE_STRENGTH: u32 = 31;
+
+    pub fn side_color(self) -> u32 {
+        if self.light {
+            0xeaeaec
+        } else {
+            senin_ui::SIDE
+        }
+    }
+}
+
 pub(super) struct Backdrop {
     bounds: Rectangle,
     pixels: Vec<u32>,
@@ -52,8 +66,11 @@ impl Backdrop {
                         }
                     }
                 }
-                let [r, g, b] = sum.map(|v| (v / 16) as u8);
-                filtered.push(rgb(r, g, b));
+                // Mute the wallpaper tint before upscaling the small blur grid.
+                let [r, g, b] = sum;
+                let gray = (r + 2 * g + b) / 4;
+                let tint = |c: u32| ((c + 3 * gray) / (4 * 16)) as u8;
+                filtered.push(rgb(tint(r), tint(g), tint(b)));
             }
         }
         let mut blurred = Canvas::new(bounds.size);
@@ -72,9 +89,15 @@ impl Backdrop {
         let hi = r.max(g).max(b);
         let lo = r.min(g).min(b);
         let distance = if self.style.light { 255 - lo } else { hi };
-        let weight = (106 - i32::from(distance.saturating_sub(40)) * 2)
-            .min(106 - i32::from((hi - lo).saturating_sub(8)) * 4)
-            .max(0) as u32;
+        let strength = if color == self.style.side_color() {
+            Glass::SIDE_STRENGTH
+        } else {
+            Glass::STRENGTH
+        };
+        let fade = distance
+            .saturating_sub(40)
+            .max((hi - lo).saturating_sub(8).saturating_mul(2));
+        let weight = strength.saturating_sub(u32::from(fade));
         if weight == 0 {
             return color;
         }
@@ -116,10 +139,31 @@ mod tests {
         scene.end_glass();
         assert_eq!(&scene.pixels[..2], &surface.pixels[..2]);
         let mixed = scene.pixels[2];
-        assert!((60..80).contains(&(mixed & 255)));
+        assert!((38..43).contains(&(mixed & 255)));
         assert!(scene.pixels[2..].iter().all(|&p| p == mixed));
         scene.surface(0, bounds, &surface, bounds, 255);
         assert_eq!(scene.pixels, surface.pixels);
+    }
+
+    #[test]
+    fn saturated_wallpaper_only_slightly_tints_neutral_surfaces() {
+        let mut scene = Canvas::new((16, 16).into());
+        scene.pixels.fill(0x0000ff);
+        let bounds = Rectangle::from_size(scene.size);
+        let glass = Backdrop::capture(&scene, bounds, Glass { light: false }).unwrap();
+        let tint = |color| {
+            let [_, r, _, b] = glass.mix(color, 0, 0).to_be_bytes();
+            b - r
+        };
+        assert!((7..=10).contains(&tint(senin_ui::BG)));
+        assert!((8..=12).contains(&tint(senin_ui::SIDE)));
+
+        // Compare brightness on white to avoid rounding away small tint differences.
+        scene.pixels.fill(0xffffff);
+        let glass = Backdrop::capture(&scene, bounds, Glass { light: false }).unwrap();
+        let lift = |color| (glass.mix(color, 0, 0) & 255) - (color & 255);
+        assert!(lift(senin_ui::SIDE) > lift(senin_ui::BG));
+        assert!(lift(senin_ui::SIDE) < 30);
     }
 
     #[test]
@@ -133,7 +177,7 @@ mod tests {
         scene.overlay(bounds, &Image::new(bounds.size, pixels), 255);
         scene.end_glass();
         assert_eq!(scene.pixels[0], 0x102030);
-        assert!((140..190).contains(&(scene.pixels[1] & 255)));
+        assert!((230..237).contains(&(scene.pixels[1] & 255)));
         assert_eq!(scene.pixels[6], 0x102030);
     }
 }
