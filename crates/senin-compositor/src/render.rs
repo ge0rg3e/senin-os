@@ -30,6 +30,8 @@ pub(crate) struct Surface {
     pub size: Size,
     pub pixels: Vec<u32>,
     pub revision: u64,
+    // Valid only for the transition from the immediately preceding revision.
+    pub patch: Option<Rectangle>,
 }
 
 pub(crate) trait Scene {
@@ -489,6 +491,7 @@ mod tests {
             size: (2, 2).into(),
             pixels: vec![0x112233, 0x445566, 0x778899, 0xaabbcc],
             revision: 1,
+            patch: None,
         };
         let mut canvas = Canvas::new((4, 4).into());
         canvas.surface_native(

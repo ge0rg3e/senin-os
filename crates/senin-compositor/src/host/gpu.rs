@@ -278,7 +278,8 @@ impl Renderer {
         let size = (image.size.w as f32, image.size.h as f32);
         let factor = (output.0 / size.0).max(output.1 / size.1);
         let (w, h) = (output.0 / (size.0 * factor), output.1 / (size.1 * factor));
-        if let Some(texture) = self.texture(Key::Image(image.id), image.size, 0, &image.bgra, true)
+        if let Some(texture) =
+            self.texture(Key::Image(image.id), image.size, 0, &image.bgra, true, None)
         {
             self.quad(
                 texture,
@@ -297,6 +298,7 @@ impl Renderer {
         revision: u64,
         bytes: &[u8],
         linear: bool,
+        patch: Option<Rectangle>,
     ) -> Option<NativeTexture> {
         let entry = self.textures.get_mut(&key);
         if let Some(texture) = entry {
@@ -304,7 +306,28 @@ impl Renderer {
             if texture.revision != revision || texture.size != size {
                 unsafe {
                     self.gl.bind_texture(glow::TEXTURE_2D, Some(texture.name));
-                    upload(&self.gl, size, bytes, texture.size == size);
+                    if let Some(area) = patch.filter(|_| {
+                        texture.size == size && texture.revision.wrapping_add(1) == revision
+                    }) {
+                        // GLES 2 has no unpack row length. Upload contiguous rows
+                        // including the unchanged columns to avoid a staging copy.
+                        let stride = size.w as usize * 4;
+                        let start = area.loc.y as usize * stride;
+                        let rows = &bytes[start..start + area.size.h as usize * stride];
+                        self.gl.tex_sub_image_2d(
+                            glow::TEXTURE_2D,
+                            0,
+                            0,
+                            area.loc.y,
+                            size.w,
+                            area.size.h,
+                            glow::RGBA,
+                            glow::UNSIGNED_BYTE,
+                            glow::PixelUnpackData::Slice(Some(rows)),
+                        );
+                    } else {
+                        upload(&self.gl, size, bytes, texture.size == size);
+                    }
                 }
                 texture.revision = revision;
                 texture.size = size;
@@ -449,8 +472,14 @@ impl Scene for Renderer {
         if opacity == 0 {
             return;
         }
-        if let Some(texture) = self.texture(Key::Image(image.id), image.size, 0, &image.bgra, false)
-        {
+        if let Some(texture) = self.texture(
+            Key::Image(image.id),
+            image.size,
+            0,
+            &image.bgra,
+            false,
+            None,
+        ) {
             self.quad(
                 texture,
                 bounds,
@@ -492,6 +521,7 @@ impl Scene for Renderer {
             surface.revision,
             bytemuck::cast_slice(&surface.pixels),
             true,
+            surface.patch,
         ) {
             self.quad(
                 texture,
@@ -527,6 +557,7 @@ impl Scene for Renderer {
             surface.revision,
             bytemuck::cast_slice(&surface.pixels),
             true,
+            surface.patch,
         ) {
             self.quad(
                 texture,
@@ -574,6 +605,7 @@ impl Scene for Renderer {
             self.uploaded.wrapping_add(1),
             &mask,
             false,
+            None,
         ) {
             self.quad(texture, clip, [0.0, 0.0, 1.0, 1.0], [1.0; 4], false);
         }

@@ -261,6 +261,7 @@ impl Peer {
                     let frame = self.frame.get_or_insert_with(Default::default);
                     frame.size = (config.width as i32, config.height as i32).into();
                     frame.revision = frame.revision.wrapping_add(1);
+                    frame.patch = None;
                     frame.pixels.clear();
                     frame
                         .pixels
@@ -302,6 +303,7 @@ impl Peer {
                         (i32::from(region.x), i32::from(region.y)).into(),
                         (i32::from(region.width), i32::from(region.height)).into(),
                     );
+                    frame.patch = Some(damage);
                     self.damage = Some(self.damage.map_or(damage, |old| old.union(damage)));
                 }
                 (Some(config), Request::PresentRegion { serial, .. })
