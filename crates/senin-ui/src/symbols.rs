@@ -17,30 +17,9 @@ impl Canvas<'_> {
         self.draw_avatar(area, color, &tint, 0.58);
     }
 
-    /// The compositor mixes this dark base with the blurred wallpaper.
-    pub fn frosted_avatar(&mut self, area: Area, color: u32) {
-        use tiny_skia::{Color, GradientStop, LinearGradient, Paint, Point, SpreadMode};
-        let Some(shader) = LinearGradient::new(
-            Point::from_xy(area.x, area.y),
-            Point::from_xy(area.x, area.y + area.h),
-            vec![
-                GradientStop::new(0., Color::from_rgba8(50, 52, 62, 255)),
-                GradientStop::new(1., Color::from_rgba8(25, 26, 34, 255)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) else {
-            return;
-        };
-        self.draw_avatar(
-            area,
-            color,
-            &Paint {
-                shader,
-                ..Paint::default()
-            },
-            0.5,
-        );
+    /// The compositor mixes the base color with the blurred wallpaper.
+    pub fn frosted_avatar(&mut self, area: Area, color: u32, background: u32) {
+        self.draw_avatar(area, color, &crate::paint(self.ink(background)), 0.5);
     }
 
     fn draw_avatar(

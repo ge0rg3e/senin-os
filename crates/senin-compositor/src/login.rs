@@ -651,7 +651,7 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
         if layout.avatar.size.w > 0 {
             scene.begin_glass(layout.avatar, glass);
             paint(scene, layout.avatar, |c, area| {
-                c.frosted_avatar(area, if hot { AMBER } else { 0xe4e6ed });
+                c.frosted_avatar(area, if hot { AMBER } else { 0xe4e6ed }, WELL);
             });
             scene.end_glass();
         }
@@ -903,11 +903,18 @@ mod tests {
             assert!(mixed.pixels[at] > dark.pixels[at]);
             assert_eq!(mixed.pixels[at], mixed.pixels[at + 1]);
         }
+        // With identical backdrop pixels both controls must have the same tint.
         let avatar = layout.avatar;
+        let field = layout.field;
+        let field_sample =
+            (field.loc.y + field.size.h / 2) * size.w + field.loc.x + field.size.w / 2;
+        for y in [avatar.size.h / 4, avatar.size.h * 3 / 4] {
+            let at = (avatar.loc.y + y) * size.w + avatar.loc.x + avatar.size.w / 5;
+            assert_eq!(dark.pixels[at as usize], dark.pixels[field_sample as usize]);
+        }
         let head = ((avatar.loc.y + avatar.size.h / 3) * size.w + avatar.loc.x + avatar.size.w / 2)
             as usize;
         assert_eq!(mixed.pixels[head], dark.pixels[head]);
-        let field = layout.field;
         let start = ((field.loc.y + field.size.h / 2) * size.w + field.loc.x) as usize;
         assert!((start..start + field.size.w as usize)
             .any(|i| { mixed.pixels[i] == senin_ui::TEAL && mixed.pixels[i] == dark.pixels[i] }));
