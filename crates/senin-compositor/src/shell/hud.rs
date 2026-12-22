@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 pub(crate) const SPACES: u8 = 4;
 pub(super) struct Hud {
     image: Image,
+    highlight: Option<(Action, Image)>,
     until: Option<Instant>,
     selection: Option<TaskId>,
     // Card order is retained for taskbar hover clicks.
@@ -20,6 +21,7 @@ pub(super) struct Hud {
 }
 
 pub(super) const PREVIEW_TRAVEL: i32 = 8;
+const PREVIEW_CARD: [u8; 4] = [32, 34, 37, 255];
 const CARD_W: i32 = 264;
 const CARD_H: i32 = 198;
 const GAP: i32 = 10;
@@ -80,9 +82,33 @@ impl Preview {
 
 fn close_bounds(card: Rectangle) -> Rectangle {
     Rectangle::new(
-        (card.loc.x + card.size.w - 28, card.loc.y).into(),
+        (card.loc.x + card.size.w - 30, card.loc.y + 2).into(),
         (28, 28).into(),
     )
+}
+
+fn draw_close(pixels: &mut [u8], stride: i32, card: Rectangle, ink: [u8; 4], hovered: bool) {
+    let center = close_bounds(card).loc + (14, 14).into();
+    if hovered {
+        rounded(
+            pixels,
+            stride,
+            Rectangle::new(center - (11, 11).into(), (22, 22).into()),
+            7,
+            [196, 53, 61, 255],
+        );
+    }
+    for i in -4..=4 {
+        for dy in [i, -i] {
+            rounded(
+                pixels,
+                stride,
+                Rectangle::new(center + (i - 1, dy - 1).into(), (2, 2).into()),
+                1,
+                ink,
+            );
+        }
+    }
 }
 
 struct Grid {
@@ -168,11 +194,11 @@ impl Shell {
     }
 
     pub(super) fn hud_panel(hud: &Option<Hud>, size: Size) -> Option<Panel<'_>> {
-        let image = &hud.as_ref()?.image;
+        let h = hud.as_ref()?;
+        let image = h.highlight.as_ref().map_or(&h.image, |(_, image)| image);
         if size.w < image.size.w || size.h < image.size.h {
             return None;
         }
-        let h = hud.as_ref()?;
         let x = (h.anchor.unwrap_or(size.w / 2) - image.size.w / 2).clamp(0, size.w - image.size.w);
         let y = if h.group {
             (size.h - super::HEIGHT - image.size.h - 8).max(0)
@@ -295,7 +321,9 @@ impl Shell {
             let card = grid.card(i);
             let selected = selected == Some(task.window);
             let (x, y) = (card.loc.x, card.loc.y);
-            if !group {
+            if group {
+                rounded(&mut pixels, w, card, 12, self.dock_material(PREVIEW_CARD));
+            } else {
                 let outline = if selected {
                     self.accent()
                 } else {
@@ -316,8 +344,8 @@ impl Shell {
             }
             let area = if group {
                 Rectangle::new(
-                    (x + 1, y + 30).into(),
-                    (card.size.w - 2, card.size.h - 30).into(),
+                    (x + 5, y + 32).into(),
+                    (card.size.w - 10, card.size.h - 37).into(),
                 )
             } else {
                 Rectangle::new((x + 12, y + 12).into(), PREVIEW)
@@ -362,8 +390,8 @@ impl Shell {
                     icon,
                 );
             }
-            let bottom = if group { y + 14 } else { y + CARD_H - 24 };
-            let icon_x = if group { x + 1 } else { x + 12 };
+            let bottom = if group { y + 16 } else { y + CARD_H - 24 };
+            let icon_x = if group { x + 5 } else { x + 12 };
             if let Some(icon) = tile {
                 assets::task_icon(&mut pixels, w, icon_x, bottom - 13, icon);
             } else {
@@ -402,22 +430,13 @@ impl Shell {
                 false,
             );
             if group {
-                let b = close_bounds(card);
-                let ink = self.dock_ink([225, 226, 229, 255]);
-                for i in -5..=5 {
-                    for dy in [i, -i] {
-                        rounded(
-                            &mut pixels,
-                            w,
-                            Rectangle::new(
-                                (b.loc.x + 13 + i, b.loc.y + 13 + dy).into(),
-                                (2, 2).into(),
-                            ),
-                            1,
-                            ink,
-                        );
-                    }
-                }
+                draw_close(
+                    &mut pixels,
+                    w,
+                    card,
+                    self.dock_ink([196, 198, 202, 255]),
+                    false,
+                );
             } else if task.minimized {
                 rounded(
                     &mut pixels,
@@ -429,6 +448,7 @@ impl Shell {
             }
         }
         self.hud = Some(Hud {
+            highlight: None,
             image: Image::new(grid.size, pixels),
             until: None,
             anchor,
@@ -439,7 +459,64 @@ impl Shell {
         });
     }
 
+    pub(crate) fn highlight_preview(&mut self, size: Size, point: Point<f64>) -> bool {
+        if !self.group_open() {
+            return false;
+        }
+        let hit = self.hud_target(size, point);
+        let accent = self.accent();
+        let [red, green, blue, _] = self.dock_material(PREVIEW_CARD);
+        let hud = self.hud.as_mut().unwrap();
+        if hud.highlight.as_ref().map(|(action, _)| action)
+            == hit.as_ref().map(|(action, _)| action)
+        {
+            return false;
+        }
+        // Keep the original thumbnails intact. Only rebuild the highlighted
+        // image when entering another card or its close button.
+        hud.highlight = hit.map(|(action, card)| {
+            let stride = hud.image.size.w;
+            let mut pixels = (*hud.image.bgra).clone();
+            let close = matches!(action, Action::CloseWindow(_));
+            let (w, h) = (card.size.w, card.size.h);
+            let [r, g, b, _] = accent;
+            for y in 0..h {
+                for x in 0..w {
+                    let dx = 12 - x.min(w - 1 - x);
+                    let dy = 12 - y.min(h - 1 - y);
+                    let outer = super::corner_coverage(12, dx, dy);
+                    let inner = if dx >= 12 || dy >= 12 {
+                        0
+                    } else {
+                        super::corner_coverage(11, dx, dy)
+                    };
+                    let start = ((stride * (card.loc.y + y) + card.loc.x + x) * 4) as usize;
+                    // Tint the card material, leaving the title, icon and preview untouched.
+                    let fill = if pixels[start..start + 3] == [blue, green, red] {
+                        inner / 12
+                    } else {
+                        0
+                    };
+                    let alpha = (outer - inner) * 3 / 4 + fill;
+                    for (dst, src) in pixels[start..start + 3].iter_mut().zip([b, g, r]) {
+                        *dst = ((u16::from(*dst) * (255 - alpha) + u16::from(src) * alpha) / 255)
+                            as u8;
+                    }
+                }
+            }
+            if close {
+                draw_close(&mut pixels, stride, card, [255; 4], true);
+            }
+            (action, Image::new(hud.image.size, pixels))
+        });
+        true
+    }
+
     pub(crate) fn hud_hit(&self, size: Size, point: Point<f64>) -> Option<Action> {
+        self.hud_target(size, point).map(|(action, _)| action)
+    }
+
+    fn hud_target(&self, size: Size, point: Point<f64>) -> Option<(Action, Rectangle)> {
         let hud = self.hud.as_ref()?;
         let panel = Self::hud_panel(&self.hud, size)?;
         if !panel.bounds.to_f64().contains(point) {
@@ -462,11 +539,13 @@ impl Shell {
             .find(|index| grid.card(*index).to_f64().contains(local))
             .map(|index| {
                 let id = hud.tasks[grid.first + index];
-                if hud.group && close_bounds(grid.card(index)).to_f64().contains(local) {
+                let card = grid.card(index);
+                let action = if hud.group && close_bounds(card).to_f64().contains(local) {
                     Action::CloseWindow(id)
                 } else {
                     Action::Window(id)
-                }
+                };
+                (action, card)
             })
     }
 
@@ -508,6 +587,7 @@ impl Shell {
             );
         }
         self.hud = Some(Hud {
+            highlight: None,
             image: Image::new(size, pixels),
             until: Some(Instant::now() + Duration::from_millis(1100)),
             selection: None,
@@ -539,6 +619,7 @@ impl Shell {
             rounded(&mut pixels, w, slot, 6, color);
         }
         self.hud = Some(Hud {
+            highlight: None,
             image: Image::new(size, pixels),
             until: Some(Instant::now() + Duration::from_millis(850)),
             selection: None,
@@ -576,8 +657,8 @@ mod tests {
             let card = grid.card(index);
             let close = close_bounds(card);
             assert_eq!(card.intersection(close), Some(close));
-            assert_eq!(close.loc.x + close.size.w, card.loc.x + card.size.w);
-            assert_eq!(close.loc.y, card.loc.y);
+            assert_eq!(close.loc.x + close.size.w, card.loc.x + card.size.w - 2);
+            assert_eq!(close.loc.y, card.loc.y + 2);
         }
     }
 
@@ -647,8 +728,37 @@ fn grouped_hover_switch_and_close_target() {
     assert_eq!(bounds.size, (426, 154).into());
     shell.motion(size, (terminal.x, 672.).into());
     assert!(shell.group_open());
+    let original = Shell::hud_panel(&shell.hud, size).unwrap().image.clone();
+    let first = bounds.loc.to_f64() + (60., 80.).into();
+    assert!(shell.motion(size, first));
+    assert!(matches!(
+        shell.hud_hit(size, first),
+        Some(Action::Window(TaskId::X11(1)))
+    ));
+    let hovered = Shell::hud_panel(&shell.hud, size).unwrap().image.clone();
+    assert_ne!(original.id, hovered.id);
+    let at = |image: &Image, x: usize, y: usize| {
+        let start = (y * image.size.w as usize + x) * 4;
+        image.bgra[start..start + 4].to_vec()
+    };
+    assert_ne!(at(&original, 7, 70), at(&hovered, 7, 70));
+    assert_eq!(at(&original, 217, 70), at(&hovered, 217, 70));
+    assert_eq!(at(&original, 60, 80), at(&hovered, 60, 80));
+    shell.motion(size, first + (1., 1.).into());
+    assert_eq!(
+        Shell::hud_panel(&shell.hud, size).unwrap().image.id,
+        hovered.id
+    );
+    assert!(shell.motion(size, bounds.loc.to_f64() + (213., 80.).into()));
+    assert_eq!(
+        Shell::hud_panel(&shell.hud, size).unwrap().image.id,
+        original.id
+    );
     let point = bounds.loc.to_f64() + (405., 21.).into();
-    shell.motion(size, point);
+    assert!(shell.motion(size, point));
+    let close = Shell::hud_panel(&shell.hud, size).unwrap().image;
+    assert_eq!(at(close, 403, 16), [61, 53, 196, 255]);
+    assert_eq!(at(close, 7, 70), at(&original, 7, 70));
     shell.click(size, point, true, true);
     assert!(matches!(
         shell.click(size, point, false, true).1,

@@ -1494,7 +1494,8 @@ impl Shell {
             self.quick.keyboard = false;
             self.quick_image = None;
         }
-        let notice_changed = self.center.hover(size, point);
+        let mut notice_changed = self.center.hover(size, point);
+        notice_changed |= self.highlight_preview(size, point);
         let hover = self.action_at(size, point);
         if Shell::hud_panel(&self.hud, size)
             .is_some_and(|panel| panel.bounds.to_f64().contains(point))

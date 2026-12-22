@@ -441,7 +441,11 @@ impl Desktop {
             .filter(|shell| {
                 visible && area.is_none_or(|area| shell.panels_intersect(self.output, area))
             })
-            .map_or_else(Vec::new, |shell| shell.panels(self.output))
+            .map_or_else(Vec::new, |shell| {
+                // Animation and task updates can move a card under a stationary pointer.
+                shell.highlight_preview(self.output, self.pointer.to_f64());
+                shell.panels(self.output)
+            })
     }
 
     fn usable(&self) -> Rectangle {
