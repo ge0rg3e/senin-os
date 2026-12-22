@@ -8,6 +8,8 @@ use std::{
 };
 use tiny_skia::Pixmap;
 
+pub const PRESETS: [&str; 3] = ["Senin", "Lagoon", "Sunset"];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Browse,
@@ -100,7 +102,7 @@ impl Gallery {
         }
         self.status.clear();
         if self.items.is_empty() {
-            self.items = ["Senin", "Classic", "Lagoon", "Sunset"]
+            self.items = PRESETS
                 .into_iter()
                 .map(|name| Item { name, image: None })
                 .collect();

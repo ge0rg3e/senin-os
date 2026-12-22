@@ -1,11 +1,11 @@
 use super::{App, Area, Canvas, Layout, Palette, Target};
-use crate::wallpaper::Action;
+use crate::wallpaper::{Action, PRESETS};
 
 pub(super) struct Panel {
     heading: Area,
     browse: Area,
     preview: Area,
-    tiles: [Area; 4],
+    tiles: [Area; PRESETS.len()],
     pub bottom: f32,
 }
 
@@ -21,36 +21,30 @@ impl Panel {
             )
         };
         let images = browse.y + browse.h + 10.;
-        let tile_w = if stacked {
-            (w - 10.) / 2.
+        let count = PRESETS.len() as f32;
+        let gap = 10.;
+        let preview_w = if stacked { w } else { (w * 0.32).round() };
+        let preview = Area::new(x, images, preview_w, (preview_w * 0.5625).round().min(160.));
+        let (left, top) = if stacked {
+            (x, preview.y + preview.h + 30.)
         } else {
-            ((w - 28.) / 4.).min(165.)
+            (x + preview.w + 18., images)
         };
-        let tile_h = (tile_w * if stacked { 0.5625 } else { 0.45 }).round();
-        let preview = if stacked {
-            Area::new(x, images, w, (w * 0.5625).round())
+        let tile_w = (x + w - left - (count - 1.) * gap) / count;
+        let tile_h = if stacked {
+            (tile_w * 0.5625).round()
         } else {
-            Area::new(x, images, w - 2. * tile_w - 28., 2. * tile_h + 30.)
-        };
-        let top = if stacked {
-            preview.y + preview.h + 30.
-        } else {
-            images
+            preview.h
         };
         let tiles = std::array::from_fn(|i| {
-            Area::new(
-                x + w - tile_w - (1 - i % 2) as f32 * (tile_w + 10.),
-                top + (i / 2) as f32 * (tile_h + 30.),
-                tile_w,
-                tile_h,
-            )
+            Area::new(left + i as f32 * (tile_w + gap), top, tile_w, tile_h)
         });
         Self {
             heading,
             browse,
             preview,
             tiles,
-            bottom: top + 2. * tile_h + 54.,
+            bottom: top + tile_h + 24.,
         }
     }
 
@@ -143,7 +137,7 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
     let (mut stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     let mut app = App::new();
     app.settings.available = true;
-    app.wallpaper.items = ["Senin", "Classic", "Lagoon", "Sunset"]
+    app.wallpaper.items = PRESETS
         .into_iter()
         .map(|name| Item { name, image: None })
         .collect();
@@ -172,7 +166,13 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
             .iter()
             .filter(|(t, _)| matches!(t, Target::Wallpaper(_)))
             .collect();
-        assert_eq!(picks.len(), 5);
+        assert_eq!(picks.len(), 4);
+        for (i, name) in ["Senin", "Lagoon", "Sunset"].iter().enumerate() {
+            let action = Action::Pick(i);
+            assert!(picks[i + 1].0 == Target::Wallpaper(action));
+            assert_eq!(app.wallpaper.label(action), *name);
+            assert_eq!(picks[i + 1].1.y, picks[1].1.y);
+        }
         let browse = picks[0].1;
         assert!(browse.y >= senin_ui::HEADER_HEIGHT && browse.y + browse.h <= layout.height);
         for &(target, _) in picks {

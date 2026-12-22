@@ -45,7 +45,7 @@ install -Dm644 "$assets/distro/common/fastfetch.jsonc" "$root/etc/xdg/fastfetch/
 install -Dm644 "$assets/distro/common/senin-refresh.service" "$root/usr/lib/systemd/system/senin-refresh.service"
 install -Dm644 "$assets/distro/common/50-senin-refresh.rules" "$root/usr/share/polkit-1/rules.d/50-senin-refresh.rules"
 install -Dm 644 "$assets/wallpaper.png" "$root/usr/local/share/senin/wallpaper.png"
-install -Dm 644 "$assets/wallpapers/Classic.jpg" "$root/usr/local/share/senin/wallpapers/Classic.jpg"
+install -d "$root/usr/local/share/senin/wallpapers"
 install -Dm 644 "$assets/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 bash "$(dirname "$0")/senin-install-login" "$root"
 sh "$assets/distro/common/senin-system-identity" "$root"
