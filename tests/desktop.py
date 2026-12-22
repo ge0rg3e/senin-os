@@ -110,7 +110,26 @@ def test_switcher(runtime):
         assert struct.unpack("<IB", b.event(21)) == (ord("x"), 0)
         run("xdotool", "key", "alt+Tab", "key", "y")
         assert struct.unpack("<IB", a.event(21)) == (ord("y"), 0)
-    print("PASS Start excludes window titles, Alt+Tab preview, cancel and selection")
+        from nested import mouse
+        run("xdotool", "keydown", "alt", "key", "Tab")
+        until(lambda: cards(1), "keyboard selection")
+        mouse(window, w//2 - 137, h//2)
+        until(lambda: cards(0), "pointer moves the selection border")
+        mouse(window, w//2 + 137, h//2)
+        until(lambda: cards(1), "pointer moves back to second card")
+        run("xdotool", "key", "Tab")
+        until(lambda: cards(0), "keyboard retakes selection with pointer stationary")
+        run("xdotool", "click", "1")
+        until(lambda: not cards(0) and not cards(1), "click dismisses switcher before Alt release", timeout=3)
+        run("xdotool", "keyup", "alt", "key", "j")
+        assert struct.unpack("<IB", b.event(21)) == (ord("j"), 0)
+        run("xdotool", "keydown", "alt", "key", "Tab")
+        until(lambda: cards(0), "stationary pointer preserves keyboard selection")
+        mouse(window, w//2 + 130, h//2)
+        until(lambda: cards(1), "hover before releasing Alt")
+        run("xdotool", "keyup", "alt", "key", "k")
+        assert struct.unpack("<IB", b.event(21)) == (ord("k"), 0)
+    print("PASS Start search and Alt+Tab keyboard, hover and click selection")
 
 
 def test_external_switch_order(runtime):
@@ -118,7 +137,7 @@ def test_external_switch_order(runtime):
     with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True) as (_, address, window), \
             Client(address) as first, Client(address) as second:
         root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
-        width, _, _ = capture(root)
+        width, height, _ = capture(root)
         for i, client in enumerate((first, second)):
             client.send(1, struct.pack("<I", 1))
             client.send(2, f"Native {i}".encode())
@@ -152,6 +171,19 @@ def test_external_switch_order(runtime):
                 until(lambda: visible() == (0x229977, 0x229977), "external window reactivated")
             run("xdotool", "key", "alt+Tab")
             until(lambda: visible() == (0xDE6E46, 0x229977), "native window selected again")
+            # The X11 client is the third card. Confirm focus before releasing Alt.
+            run("xdotool", "keydown", "alt", "key", "Tab")
+            center = width//2 + 274
+            until(lambda: capture(root)[2][(height//2-15)*width+center] == 0x229977,
+                  "external thumbnail above native window")
+            mouse(root, center, height//2)
+            until(lambda: capture(root)[2][(height//2-99)*width+center] == 0xF7BD65,
+                  "external card hover border")
+            run("xdotool", "click", "1")
+            until(lambda: run("xdotool", "getactivewindow").decode().strip() == other,
+                  "click activates external window while holding Alt", timeout=4)
+            run("xdotool", "keyup", "alt", "key", "alt+Tab")
+            until(lambda: visible() == (0xDE6E46, 0x229977), "native activation after mouse switch")
             first.socket.close()
             until(lambda: run("xdotool", "getactivewindow").decode().strip() == other,
                   "closing the selected window restores external focus")

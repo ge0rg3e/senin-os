@@ -1663,6 +1663,10 @@ impl Desktop {
     }
 
     pub fn context_menu(&mut self) {
+        if self.switching() {
+            self.finish_switch(false);
+            return;
+        }
         if self.history_open() {
             self.toggle_clipboard();
             return;
@@ -2004,6 +2008,15 @@ impl Desktop {
         self.redraw |= self.magnifier;
         let old = self.pointer;
         self.pointer = point;
+        if let Some(shell) = self.shell.as_mut().filter(|s| s.selection().is_some()) {
+            if let Some(Action::Window(id)) = shell.hud_hit(self.output, point.to_f64()) {
+                if shell.selection() != Some(id) {
+                    shell.show_switcher(id, self.output, &self.windows);
+                    self.redraw = true;
+                }
+            }
+            return;
+        }
         if self.history_open() {
             self.redraw |= self
                 .shell
@@ -2122,7 +2135,20 @@ impl Desktop {
         if pressed && self.lifecycle.take().is_some() {
             self.redraw = true;
         }
-        self.finish_switch(false);
+        if self.switching() {
+            if pressed {
+                // A keyboard step may have changed the selection under a still pointer.
+                let hit = self
+                    .shell
+                    .as_ref()
+                    .and_then(|shell| shell.hud_hit(self.output, self.pointer.to_f64()));
+                self.finish_switch(false);
+                if let Some(action) = hit {
+                    self.apply(action);
+                }
+            }
+            return;
+        }
         if let Some(greeter) = &mut self.greeter {
             greeter.button(&self.font, self.output, self.pointer, pressed);
             self.redraw = true;
@@ -2320,6 +2346,9 @@ impl Desktop {
     }
 
     pub fn scroll(&mut self, lines: i32) {
+        if self.switching() {
+            return;
+        }
         if self.history_open() {
             self.shell
                 .as_mut()

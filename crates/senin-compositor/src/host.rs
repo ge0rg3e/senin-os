@@ -68,6 +68,7 @@ pub(crate) struct Host {
     shortcut_keys: Vec<(u8, ModMask)>,
     last_release: Option<(u8, u32)>,
     shell_grab: bool,
+    switch_pointer_grab: bool,
     tab_code: Option<u8>,
     manager_code: Option<u8>,
     shell_overlays: Vec<overlay::Overlay>,
@@ -275,6 +276,7 @@ impl Host {
             shortcut_keys: Vec::new(),
             last_release: None,
             shell_grab: false,
+            switch_pointer_grab: false,
             tab_code: None,
             manager_code: None,
             clipboard: clipboard::Clipboard::default(),
@@ -829,6 +831,9 @@ impl Host {
                 {
                     desktop.leave()
                 }
+                // Mapping the switcher under a stationary cursor must not
+                // override the selection made with the keyboard.
+                Event::EnterNotify(_) if desktop.switching() => {}
                 Event::EnterNotify(event) => desktop.motion(self.point(
                     event.event,
                     event.event_x,
@@ -1050,6 +1055,28 @@ impl Host {
                     .contains(KeyButMask::MOD1))
         {
             desktop.finish_switch(true);
+        }
+        // Openbox normally grabs Alt+left for moving a frame. Route mouse
+        // input to the switcher only for the lifetime of the Alt+Tab HUD.
+        if desktop.switching() && !self.switch_pointer_grab {
+            self.switch_pointer_grab = self
+                .connection
+                .grab_pointer(
+                    false,
+                    self.window,
+                    EventMask::POINTER_MOTION | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                    x11rb::NONE,
+                    x11rb::NONE,
+                    x11rb::CURRENT_TIME,
+                )?
+                .reply()?
+                .status
+                == GrabStatus::SUCCESS;
+        } else if self.switch_pointer_grab && !desktop.switching() {
+            self.connection.ungrab_pointer(x11rb::CURRENT_TIME)?;
+            self.switch_pointer_grab = false;
         }
         if self.shell_grab && !desktop.switching() && !panel_grab {
             self.connection.ungrab_keyboard(x11rb::CURRENT_TIME)?;

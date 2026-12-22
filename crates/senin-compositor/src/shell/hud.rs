@@ -255,7 +255,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn show_switcher(&mut self, next: TaskId, output: Size, windows: &[Window]) {
+    pub(crate) fn show_switcher(&mut self, next: TaskId, output: Size, windows: &[Window]) {
         let tasks = self.tasks.clone();
         let Some(index) = tasks.iter().position(|t| t.window == next) else {
             return;
