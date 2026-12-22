@@ -89,7 +89,6 @@ struct Layout {
     footer_y: i32,
     pad: i32,
     field: Rectangle,
-    answer: Rectangle,
     reveal: Rectangle,
     submit: Rectangle,
     message: Rectangle,
@@ -100,7 +99,7 @@ impl Layout {
         let pad = (output.w / 40).clamp(16, 36);
         let width = (output.w - 2 * pad).clamp(100, 308);
         let x = (output.w - width) / 2;
-        let (name_h, gap, field_h) = (38, 14, 44);
+        let (name_h, gap, field_h) = (38, 14, 39);
         let y = (output.h - name_h - gap - field_h) / 2;
         let field_y = y + name_h + gap;
 
@@ -122,9 +121,8 @@ impl Layout {
             name: rect(name_x, y, name_width, name_h),
             account: rect(name_x - 24, y, name_width + 48, name_h),
             field: rect(x, field_y, width, field_h),
-            answer: rect(x, field_y, width - 72, field_h),
-            reveal: rect(x + width - 72, field_y + 5, 34, 34),
-            submit: rect(x + width - 36, field_y + 7, 30, 30),
+            reveal: rect(x + width - 66, field_y + 4, 30, 31),
+            submit: rect(x + width - 34, field_y + 4, 30, 31),
             message: rect(pad, field_y + field_h + 8, output.w - 2 * pad, 24),
         }
     }
@@ -220,25 +218,10 @@ impl Greeter {
         self.reveal_key || self.revealed_until.is_some()
     }
 
-    fn input_layout(&self, font: &Font, bounds: Rectangle) -> senin_ui::InputLayout<'_> {
+    fn input(&self) -> &senin_ui::TextInput {
         self.selection
             .set_revealed(!self.masked() || self.showing());
-        self.selection.layout(
-            senin_ui::Area::new(
-                bounds.loc.x as f32,
-                bounds.loc.y as f32,
-                bounds.size.w as f32,
-                bounds.size.h as f32,
-            ),
-            &self.answer,
-            self.focus == Target::Answer,
-            21.,
-            |g| {
-                senin_ui::emoji::symbols(g)
-                    .map(|s| s.advance(font, 16., 1.))
-                    .sum()
-            },
-        )
+        &self.selection
     }
 
     pub fn reveal(&mut self, held: bool) -> bool {
@@ -323,10 +306,12 @@ impl Greeter {
     fn select_at(&mut self, font: &Font, layout: &Layout, point: Point, extend: bool) {
         match self.pressed {
             Some(Target::Answer) => {
+                // TextInput records positions relative to the field canvas.
+                let x = (point.x - layout.field.loc.x) as f32;
                 if extend {
-                    self.selection.drag(point.x as f32);
+                    self.selection.drag(x);
                 } else {
-                    self.selection.press(point.x as f32);
+                    self.selection.press(x);
                 }
             }
             Some(Target::Name) => {
@@ -368,7 +353,7 @@ impl Greeter {
                 Some(Target::Account)
             } else if layout.name.contains(point) {
                 Some(Target::Name)
-            } else if layout.answer.contains(point) {
+            } else if layout.field.contains(point) {
                 Some(Target::Answer)
             } else {
                 None
@@ -646,6 +631,7 @@ pub(crate) fn dim(scene: &mut impl Scene, output: Size) {
 
 fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     use art::{paint, AMBER, WHITE};
+    use senin_ui::{Area, HOVER, MUTED, TEAL, TEXT};
     let layout = Layout::new(output, font, view.account);
     art::footer(scene, &layout, view.clock);
     if let Some(account) = view.account {
@@ -678,66 +664,55 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
         }
     }
 
+    let password = view.editor.filter(|editor| editor.masked());
+    let focused = view.editing && view.focus == Some(Target::Answer);
     paint(scene, layout.field, |c, a| {
-        c.fill_alpha(a, 11., 0x191a20, 200);
         let (color, alpha) = if view.error {
             (0xff9a8b, 255)
-        } else if view.editing && view.focus == Some(Target::Answer) {
-            (AMBER, 192)
+        } else if focused {
+            (TEAL, 155)
         } else {
-            (WHITE, 90)
+            (TEXT, 32)
         };
+        c.fill(a, 11., HOVER);
         c.outline_alpha(a, 11., color, alpha);
+        c.icon(19., 20., 17., "lock", if focused { color } else { MUTED });
+        let right = if password.is_some() {
+            layout.reveal
+        } else {
+            layout.submit
+        };
+        let start = 37.;
+        let end = (right.loc.x - layout.field.loc.x) as f32;
+        let text = Area::new(start, 0., (end - start - 2.).max(1.), a.h);
+        if let Some(editor) = view.editor.filter(|_| view.editing) {
+            editor
+                .input()
+                .paint(c, text, &editor.answer, view.prompt, 13., focused);
+        } else {
+            c.text(text, view.prompt, 13., MUTED, false, false);
+        }
     });
-    let area = layout.answer;
-    let input_bounds = rect(
-        area.loc.x + 14,
-        area.loc.y,
-        (area.size.w - 18).max(1),
-        area.size.h,
-    );
-    let input = view.editor.map(|e| e.input_layout(font, input_bounds));
-    if let Some(field) = input.as_ref().filter(|f| !f.text.is_empty()) {
-        if let Some(r) = field.highlight {
-            scene.fill(
-                rect(
-                    r.x.round() as i32,
-                    r.y.round() as i32,
-                    r.w.round() as i32,
-                    r.h.round() as i32,
-                ),
-                0x805a32,
-            );
-        }
-        scene.label(font, input_bounds, &field.text, 0xf6f7ff, 16.);
-    } else {
-        let hint = rect(
-            input_bounds.loc.x + 5,
-            input_bounds.loc.y,
-            (input_bounds.size.w - 5).max(1),
-            input_bounds.size.h,
-        );
-        scene.label(font, hint, view.prompt, 0xd3d7e5, 14.);
-    }
-    if view.editing {
-        if let Some(r) = input.and_then(|f| f.caret) {
-            scene.fill(rect(r.x.round() as i32, area.loc.y + 13, 1, 18), AMBER);
-        }
-    }
 
-    if let Some(editor) = view.editor.filter(|editor| editor.masked()) {
+    if let Some(editor) = password {
         let active = editor.showing();
         let hover = layout.reveal.contains(view.pointer);
         paint(scene, layout.reveal, |c, a| {
             if hover {
-                c.fill_alpha(a, 10., WHITE, 25);
+                c.fill_alpha(a, 8., TEXT, 25);
             }
             c.icon(
-                17.,
-                17.,
-                18.,
+                15.,
+                16.,
+                16.,
                 if active { "eye-off" } else { "eye" },
-                if active { AMBER } else { 0xd7dbe8 },
+                if active {
+                    TEAL
+                } else if hover {
+                    TEXT
+                } else {
+                    MUTED
+                },
             );
         });
         if hover && !view.error && editor.controls.menu.is_none() {
@@ -751,28 +726,18 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
             });
         }
     }
-    let input_present = view.editor.is_some_and(|e| !e.answer.is_empty());
     paint(scene, layout.submit, |c, a| {
         let hover = view.focus == Some(Target::Submit) || layout.submit.contains(view.pointer);
-        let active = view.enabled && (hover || input_present);
-        let background = if view.pressed {
-            0xe7a652
-        } else if hover {
-            0xffd69a
-        } else {
-            AMBER
-        };
-        if active {
-            c.fill(a, 7., background);
-        } else {
-            c.fill_alpha(a, 7., WHITE, 28);
+        if view.enabled && hover {
+            c.fill_alpha(a, 8., TEAL, if view.pressed { 65 } else { 32 });
         }
+        let active = hover || view.editor.is_some_and(|e| !e.answer.is_empty());
         c.icon(
             15.,
-            15.,
-            18.,
+            16.,
+            17.,
             "arrow-right",
-            if active { 0x1a1b1e } else { WHITE },
+            if view.enabled && active { TEAL } else { MUTED },
         );
     });
     if view.error {
@@ -853,7 +818,6 @@ mod tests {
                 assert!(layout.message.loc.y + layout.message.size.h <= layout.footer_y);
                 for button in [layout.reveal, layout.submit] {
                     assert_eq!(layout.field.intersection(button), Some(button));
-                    assert!(layout.answer.intersection(button).is_none());
                 }
             }
         }
@@ -871,6 +835,36 @@ mod tests {
         assert_eq!(reveal.progress, 0.5);
         assert!(!reveal.advance(start + Reveal::DURATION, false));
         assert!(!reveal.advance(start + Duration::from_millis(120), true));
+    }
+
+    fn displayed_answer(g: &Greeter) -> std::borrow::Cow<'_, str> {
+        g.input()
+            .layout(
+                senin_ui::Area::new(0., 0., 320., 39.),
+                &g.answer,
+                true,
+                18.,
+                |_| 8.,
+            )
+            .text
+    }
+
+    #[test]
+    fn centered_password_field_uses_local_coordinates_for_selection() {
+        let font =
+            Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
+        let size = (960, 580).into();
+        let mut g = prompt();
+        let field = Layout::new(size, &font, g.accounts.first()).field;
+        let left = (field.loc.x + 8, field.loc.y + 20).into();
+        let right = (field.loc.x + 140, field.loc.y + 20).into();
+        g.draw(&mut Canvas::new(size), &font, size, left);
+        g.button(&font, size, left, true);
+        g.hover_changed(&font, size, left, right);
+        g.button(&font, size, right, false);
+        g.key(Key::Text('z'), Modifiers::default());
+        assert_eq!(g.answer.as_str(), "z");
+        assert!(!g.showing());
     }
 
     #[test]
@@ -892,25 +886,23 @@ mod tests {
                 g.button(&font, size, p, true);
                 g.button(&font, size, p, false);
                 g.hover_changed(&font, size, p, outside);
-                assert_eq!(g.input_layout(&font, rect(0, 0, 320, 40)).text, expected);
+                assert_eq!(displayed_answer(&g), expected);
             }
         }
         assert!(g.reveal(true));
-        assert_eq!(g.input_layout(&font, rect(0, 0, 320, 40)).text, "abcș");
+        assert_eq!(displayed_answer(&g), "abcș");
         assert!(g.reveal(false));
         assert!(!g.showing());
     }
 
     #[test]
     fn revealed_password_is_transient() {
-        let font =
-            Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
         let mut g = prompt();
         let now = Instant::now();
         g.revealed_until = Some(now + Duration::from_secs(15));
         assert!(!g.expire_reveal(now));
         assert!(g.expire_reveal(now + Duration::from_secs(15)));
-        assert_eq!(g.input_layout(&font, rect(0, 0, 320, 40)).text, "••••");
+        assert_eq!(displayed_answer(&g), "••••");
         for key in [NamedKey::Tab, NamedKey::Escape, NamedKey::Enter] {
             let mut g = prompt();
             g.revealed_until = Some(now + Duration::from_secs(15));
