@@ -1061,6 +1061,13 @@ impl Desktop {
                     window.peer.send(Event::Close);
                 }
             }
+            DockCommand::CloseWindows(windows) => {
+                for window in windows {
+                    if let TaskId::X11(id) = window {
+                        self.external_commands.push(ExternalCommand::Close(id));
+                    }
+                }
+            }
             DockCommand::PinExternal(id, pinned) => {
                 if let Some(shell) = &mut self.shell {
                     shell.set_external_pin(id, pinned);

@@ -15,6 +15,7 @@ pub(crate) enum DockCommand {
     Activate(Action),
     CloseWindow(TaskId),
     CloseApp(App),
+    CloseWindows(Vec<TaskId>),
     Pin(App, bool),
     PinExternal(String, bool),
     Custom(App, CString),
@@ -55,7 +56,9 @@ fn add_row(
             DockCommand::Activate(Action::SoundSettings) => "vol",
             DockCommand::Activate(Action::NetworkSettings) => "globe",
             DockCommand::Pin(..) | DockCommand::PinExternal(..) => "pin",
-            DockCommand::CloseWindow(..) | DockCommand::CloseApp(..) => "close",
+            DockCommand::CloseWindow(..)
+            | DockCommand::CloseApp(..)
+            | DockCommand::CloseWindows(..) => "close",
             _ => "open",
         },
         shortcut: "",
@@ -88,11 +91,30 @@ impl Shell {
                 };
                 row(
                     format!("Open {}", app.name).into(),
-                    DockCommand::Activate(Action::External(path)),
+                    DockCommand::Activate(Action::External(path.clone())),
                     false,
                 );
                 let (label, command) = external_pin(app);
                 row(label.into(), command, true);
+                let windows: Vec<_> = self
+                    .tasks
+                    .iter()
+                    .filter(|task| {
+                        matches!(task.window, TaskId::X11(_))
+                            && self
+                                .installed_for(task)
+                                .is_some_and(|candidate| candidate.path == path)
+                    })
+                    .map(|task| task.window)
+                    .collect();
+                if !windows.is_empty() {
+                    let label = if windows.len() > 1 {
+                        "Close all windows"
+                    } else {
+                        "Close window"
+                    };
+                    row(label.into(), DockCommand::CloseWindows(windows), false);
+                }
             }
             Some(Action::ToggleQuick) => {
                 row(
