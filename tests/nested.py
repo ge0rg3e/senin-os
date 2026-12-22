@@ -1070,6 +1070,86 @@ def test_terminal_links(runtime):
     print("PASS: clickable terminal labels, selection, local file URI and video playback")
 
 
+def test_terminal_pairs(runtime):
+    home = runtime / "terminal-pairs"
+    home.mkdir()
+    with server(runtime, home=home) as (process, address, window):
+        env = dict(os.environ, HOME=str(home), SHELL="/bin/sh", SENIN_DISPLAY=str(address),
+                   XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / ".config"))
+        app = subprocess.Popen([SERVER.with_name("senin-terminal")], env=env)
+        try:
+            def command(text):
+                run("xdotool", "type", "--delay", "5", text)
+                run("xdotool", "key", "Return")
+
+            def measure(name):
+                command(f"stty size > {name}; echo $$ > {name}pid")
+                marker = home / (name + "pid")
+                pid = until(lambda: marker.is_file() and marker.read_text().strip(), name)
+                return read_terminal_size(home / name), pid
+
+            until(lambda: bounds(window, 0x1C1D1F), "terminal mapped")
+            left, top, _, _ = bounds(window, 0x1C1D1F)
+            x, y = left - 1, top - 1
+            stride, _, pixels = capture(window)
+            # Measure an empty scanline inside the one-pixel window border.
+            width = 2
+            while pixels[(top + 90) * stride + x + width] == 0x1C1D1F:
+                width += 1
+            width += 1
+
+            def click(dx, dy):
+                mouse(window, x + dx, y + dy, "click", "1")
+
+            original, first = measure("first")
+            run("xdotool", "key", "ctrl+shift+t")
+            time.sleep(.2)
+            _, second = measure("second")
+            assert first != second
+            drag(window, x + 315, y + 22, -140, 0)
+            right_size, pid = measure("right")
+            assert pid == second and right_size[1] < original[1]
+            click(80, 110)
+            left_size, pid = measure("left")
+            assert pid == first and left_size == right_size
+            drag(window, x + width//2, y + 150, 90, 0)
+            assert measure("wide")[0][1] > left_size[1]
+            click(width - 220, 22)
+            stacked, pid = measure("stacked")
+            assert pid == first and stacked[0] < original[0] and stacked[1] == original[1]
+            click(80, 255)
+            assert measure("lower")[1] == second
+            click(width - 220, 22)
+            assert measure("single") == (original, second)
+            run("xdotool", "key", "ctrl+shift+d")
+            assert measure("again")[0] == right_size
+            run("xdotool", "key", "ctrl+shift+t")
+            time.sleep(.2)
+            _, third = measure("third")
+            run("xdotool", "key", "ctrl+shift+d")
+            time.sleep(.2)
+            other_size, fourth = measure("fourth")
+            assert other_size == right_size and len({first, second, third, fourth}) == 4
+            click(80, 110)
+            assert measure("otherleft")[1] == third
+            run("xdotool", "key", "ctrl+shift+w")
+            assert measure("otherright") == (original, fourth)
+            run("xdotool", "key", "ctrl+shift+w")
+            assert measure("back") == (right_size, second)
+            command("exit")
+            time.sleep(.25)
+            assert measure("restored") == (original, first)
+            command("exit")
+            assert app.wait(timeout=5) == 0
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                app.wait()
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS Terminal tab pairing, resizing, focus, split direction and shell exit")
+
+
 def test_terminal(runtime):
     home = runtime / "terminal-home"
     home.mkdir()
@@ -1359,6 +1439,7 @@ if __name__ == "__main__":
         test_start_power(runtime)
         test_x11_window_move(runtime)
         test_terminal_links(runtime)
+        test_terminal_pairs(runtime)
         test_terminal(runtime)
         test_editor(runtime)
         test_settings(runtime)

@@ -3,6 +3,7 @@ mod keyboard;
 mod links;
 mod pty;
 mod render;
+mod split;
 
 use std::{
     env, io,
@@ -38,6 +39,7 @@ enum Update {
 }
 
 struct Session {
+    split: Option<split::Split>,
     id: u64,
     pty: Pty,
     parser: vt100::Parser<Replies>,
@@ -47,6 +49,7 @@ impl Session {
         let grid = Grid::from_config(config);
         Ok(Self {
             id,
+            split: None,
             pty: Pty::spawn(id, grid.pty_size(), tx)?,
             parser: vt100::Parser::new_with_callbacks(
                 grid.rows,
@@ -62,6 +65,7 @@ enum Tool {
     Tab(usize),
     Close(usize),
     New,
+    Split(bool),
     Search,
     Copy,
 }
@@ -86,11 +90,14 @@ struct Terminal {
     selecting: bool,
     click: Option<Click>,
     pointer: (i32, i32),
+    tab_drag: Option<(usize, i32)>,
+    resizing: bool,
 }
 
 impl Terminal {
     fn click_at(&self, point: (i32, i32)) -> Option<Click> {
-        let cell = Grid::from_config(self.config).link_cell(point)?;
+        let pane = self.pane(self.active);
+        let cell = pane.grid().link_cell(pane.local(point))?;
         let parser = &self.sessions[self.active].parser;
         let screen = parser.screen();
         if let Some(link) = parser.callbacks().links.at(screen, cell) {
@@ -109,26 +116,72 @@ impl Terminal {
         }
     }
 
+    fn drop_target(&self) -> Option<usize> {
+        let (from, start) = self.tab_drag?;
+        if start.abs_diff(self.pointer.0) < 6 {
+            return None;
+        }
+        self.tools().into_iter().find_map(|(a, tool)| match tool {
+            Tool::Tab(i)
+                if i != from
+                    && self.pair(i).is_none()
+                    && a.contains((self.pointer.0 as f32, self.pointer.1 as f32)) =>
+            {
+                Some(i)
+            }
+            _ => None,
+        })
+    }
+
+    fn tab_space(&self) -> (f32, f32) {
+        let w = self.config.width as f32;
+        let start = if w < 590. { 44. } else { 123. };
+        let end = w - if w >= 422. { 274. } else { 206. };
+        (start, end)
+    }
+
+    fn split_hover(&self, point: (i32, i32)) -> Option<Tool> {
+        if point.1 >= HEADER_HEIGHT as i32 || point.1 < 0 {
+            return None;
+        }
+        self.tools().into_iter().find_map(|(a, tool)| {
+            (matches!(tool, Tool::Split(_)) && a.contains((point.0 as f32, point.1 as f32)))
+                .then_some(tool)
+        })
+    }
+
     fn tools(&self) -> Vec<(Area, Tool)> {
         let w = self.config.width as f32;
         let mut items = vec![
             (Area::new(w - 202., 6., 32., 32.), Tool::Search),
             (Area::new(w - 168., 6., 32., 32.), Tool::Copy),
         ];
-        let mut x = 123.;
-        for (i, a) in senin_ui::tabs(x, w - 206., self.sessions.len(), self.active, 136.) {
+        if w >= 422. {
+            items.push((Area::new(w - 270., 6., 32., 32.), Tool::Split(false)));
+            items.push((Area::new(w - 236., 6., 32., 32.), Tool::Split(true)));
+        }
+        let (mut x, end) = self.tab_space();
+        // Keep both members of the active pair in the visible tab strip.
+        let anchor = self
+            .pair(self.active)
+            .filter(|_| end - x >= 190.)
+            .map_or(self.active, |(left, _)| left + 1);
+        for (i, a) in senin_ui::tabs(x, end, self.sessions.len(), anchor, 136.) {
             items.push((Area::new(a.x + a.w - 26., a.y, 26., a.h), Tool::Close(i)));
             items.push((a, Tool::Tab(i)));
             x = a.x + a.w + 5.;
         }
-        if x + 30. < w - 202. {
+        if x + 30. < end + 4. {
             items.push((Area::new(x, 8., 30., 28.), Tool::New));
         }
         items
     }
     fn tool(&mut self, tool: Tool, stream: &mut UnixStream) -> Result<Update, Error> {
         self.click = None;
+        self.tab_drag = None;
+        self.resizing = false;
         match tool {
+            Tool::Split(stacked) => self.toggle_split(stacked)?,
             Tool::Tab(i) => self.active = i,
             Tool::New => {
                 let tab = Session::open(self.next, self.config, self.tx.clone())?;
@@ -140,10 +193,17 @@ impl Terminal {
                 if self.sessions.len() == 1 {
                     return Ok(Update::Close);
                 }
+                if let Some((left, _)) = self.pair(i) {
+                    self.sessions[left].split = None;
+                    if self.active == i {
+                        self.active = left;
+                    }
+                }
                 self.sessions.remove(i);
                 if self.active > i || self.active == self.sessions.len() {
                     self.active -= 1;
                 }
+                self.layout()?;
             }
             Tool::Search => {
                 self.find.reset();
@@ -221,6 +281,40 @@ impl Terminal {
             if let Event::Motion { x, y } | Event::Button { x, y, .. } = event {
                 self.pointer = (*x, *y);
             }
+            if matches!(
+                event,
+                Event::Configure(_) | Event::Focus(false) | Event::Key { .. }
+            ) {
+                self.tab_drag = None;
+                self.resizing = false;
+            }
+            if self.resizing {
+                match event {
+                    Event::Motion { x, y } if *x >= 0 && *y >= 0 => {
+                        self.move_divider((*x, *y))?;
+                        return Ok(Update::Repaint);
+                    }
+                    Event::Button { pressed: false, .. } => {
+                        self.resizing = false;
+                        return Ok(Update::Repaint);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((from, _)) = self.tab_drag {
+                match event {
+                    Event::Button { pressed: false, .. } => {
+                        let target = self.drop_target();
+                        self.tab_drag = None;
+                        if let Some(to) = target {
+                            self.join(from, to, false)?;
+                        }
+                        return Ok(Update::Repaint);
+                    }
+                    Event::Motion { .. } => return Ok(Update::Repaint),
+                    _ => {}
+                }
+            }
             if let Event::Button {
                 x,
                 y,
@@ -232,7 +326,13 @@ impl Terminal {
                     .into_iter()
                     .find(|(a, _)| a.contains((*x as f32, *y as f32)))
                 {
-                    return self.tool(tool, stream);
+                    let update = self.tool(tool, stream)?;
+                    if let Tool::Tab(i) = tool {
+                        if self.pair(i).is_none() {
+                            self.tab_drag = Some((i, *x));
+                        }
+                    }
+                    return Ok(update);
                 }
             }
             let header = Area::new(0.0, 0.0, self.config.width as f32, HEADER_HEIGHT);
@@ -250,16 +350,12 @@ impl Terminal {
         match message {
             Message::Display(Ok(Event::Settings(s))) => self.settings = s,
             Message::Display(Ok(Event::Configure(config))) => {
-                if (config.width, config.height) != (self.config.width, self.config.height) {
-                    self.selection = None;
-                    self.selecting = false;
-                    let grid = Grid::from_config(config);
-                    for session in &mut self.sessions {
-                        session.parser.set_size(grid.rows, grid.cols);
-                        session.pty.resize(grid.pty_size())?;
-                    }
-                }
+                let changed =
+                    (config.width, config.height) != (self.config.width, self.config.height);
                 self.config = config;
+                if changed {
+                    self.layout()?;
+                }
             }
             Message::Display(Ok(Event::Focus(focused))) => {
                 self.focused = focused;
@@ -268,7 +364,23 @@ impl Terminal {
             Message::Display(Ok(Event::Button { x, y, pressed })) => {
                 self.selecting = pressed && y >= HEADER_HEIGHT as i32;
                 if self.selecting {
-                    let start = Grid::from_config(self.config).text_position(x, y);
+                    if self
+                        .pair(self.active)
+                        .is_some_and(|(_, s)| s.on_divider(self.config, (x, y)))
+                    {
+                        self.selecting = false;
+                        self.resizing = true;
+                        return Ok(Update::Repaint);
+                    }
+                    if let Some(i) = self.visible().find(|&i| self.pane(i).contains((x, y))) {
+                        if i != self.active {
+                            self.search = None;
+                        }
+                        self.active = i;
+                    }
+                    let pane = self.pane(self.active);
+                    let (local_x, local_y) = pane.local((x, y));
+                    let start = pane.grid().text_position(local_x, local_y);
                     self.selection = Some((start, start));
                     self.click = self.click_at((x, y));
                 } else if let Some(action) = self.click.take() {
@@ -288,15 +400,24 @@ impl Terminal {
                 }
             }
             Message::Display(Ok(Event::Motion { x, y })) => {
-                let grid = Grid::from_config(self.config);
-                let changed = grid.link_cell(previous) != grid.link_cell((x, y));
+                let pane = self.pane(self.active);
+                let grid = pane.grid();
+                let (local_x, local_y) = pane.local((x, y));
+                let changed =
+                    grid.link_cell(pane.local(previous)) != grid.link_cell((local_x, local_y));
                 if changed {
                     self.click = None;
                 }
                 if self.selecting && x >= 0 && y >= 0 {
                     if let Some((_, end)) = &mut self.selection {
-                        *end = grid.text_position(x, y);
+                        *end = grid.text_position(local_x, local_y);
                     }
+                } else if self.split_hover(previous) != self.split_hover((x, y))
+                    || self.pair(self.active).is_some_and(|(_, s)| {
+                        s.on_divider(self.config, previous) != s.on_divider(self.config, (x, y))
+                    })
+                {
+                    return Ok(Update::Repaint);
                 } else if !changed
                     || (!matches!(self.click_at(previous), Some(Click::Open(_)))
                         && self.hovered_link().is_none())
@@ -307,9 +428,13 @@ impl Terminal {
             Message::Display(Ok(Event::Scroll { lines })) => {
                 self.selection = None;
                 self.selecting = false;
-                let session = &mut self.sessions[self.active];
-                let grid = Grid::from_config(self.config);
-                let cell = grid.mouse_cell(self.pointer);
+                let i = self
+                    .visible()
+                    .find(|&i| self.pane(i).contains(self.pointer))
+                    .unwrap_or(self.active);
+                let pane = self.pane(i);
+                let cell = pane.grid().mouse_cell(pane.local(self.pointer));
+                let session = &mut self.sessions[i];
                 if let Some(bytes) = scroll(session.parser.screen_mut(), lines, cell) {
                     session.pty.send(bytes);
                 }
@@ -331,6 +456,8 @@ impl Terminal {
                             return self
                                 .tool(Tool::Tab((self.active + 1) % self.sessions.len()), stream)
                         }
+                        Key::Text('d' | 'D') => return self.tool(Tool::Split(false), stream),
+                        Key::Text('e' | 'E') => return self.tool(Tool::Split(true), stream),
                         Key::Text('c' | 'C') => return self.tool(Tool::Copy, stream),
                         Key::Text('f' | 'F') => return self.tool(Tool::Search, stream),
                         Key::Text('t' | 'T') => return self.tool(Tool::New, stream),
@@ -390,8 +517,12 @@ impl Terminal {
                 for reply in tab.parser.callbacks_mut().replies.drain(..) {
                     tab.pty.send(reply);
                 }
-                if tab.id != self.sessions[self.active].id {
-                    return Ok(Update::Keep);
+                if id != self.sessions[self.active].id {
+                    return Ok(if self.visible().any(|i| self.sessions[i].id == id) {
+                        Update::Repaint
+                    } else {
+                        Update::Keep
+                    });
                 }
                 self.selection = None;
                 self.selecting = false;
@@ -539,6 +670,8 @@ fn main() -> Result<(), Error> {
         selecting: false,
         click: None,
         pointer: (0, 0),
+        tab_drag: None,
+        resizing: false,
     };
     thread::spawn(move || loop {
         let event = Event::read_from(&mut reader);

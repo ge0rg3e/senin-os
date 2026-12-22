@@ -147,14 +147,10 @@ impl Renderer {
 
     pub fn draw(&mut self, terminal: &Terminal) -> &[u8] {
         let config = terminal.config;
-        let focused = terminal.focused;
         let chrome = &terminal.chrome;
-        let selection = terminal.selection();
         let hovered = terminal.hovered_link();
-        let screen = terminal.sessions[terminal.active].parser.screen();
         let light = terminal.settings.get(senin_display::Setting::LightTheme) != 0;
-        let (foreground, background) = defaults(light);
-        let mut last_text = None;
+        let (_, background) = defaults(light);
         let [_, r, g, b] = senin_ui::accents(light)
             [terminal.settings.get(senin_display::Setting::Accent) as usize]
             .to_be_bytes();
@@ -165,10 +161,154 @@ impl Renderer {
             .pixels
             .resize(self.frame.w * self.frame.h, rgba(background));
         self.frame.pixels.fill(rgba(background));
+        for i in terminal.visible() {
+            self.draw_pane(terminal, i, hovered.as_ref(), cursor_rgb);
+        }
+        let pair = terminal.pair(terminal.active);
+        if let Some((_, split)) = pair {
+            let right = split.panes(config)[1];
+            let line = if terminal.resizing || split.on_divider(config, terminal.pointer) {
+                cursor_rgb
+            } else if light {
+                [187, 188, 193]
+            } else {
+                [69, 70, 75]
+            };
+            let active = terminal.pane(terminal.active);
+            if split.stacked {
+                self.frame.rect(0, right.y as usize, self.frame.w, 1, line);
+                self.frame
+                    .rect(0, active.y as usize, 2, active.h as usize, cursor_rgb);
+            } else {
+                self.frame
+                    .rect(right.x as usize, HEADER, 1, self.frame.h, line);
+                self.frame
+                    .rect(active.x as usize, HEADER, active.w as usize, 2, cursor_rgb);
+            }
+        }
+        let mut header = Canvas::new(
+            senin_ui::Pixmap::new(config.width, HEADER as u32).unwrap(),
+            1.,
+            &self.ui,
+        );
+        header.appearance(terminal.settings);
+        header.fill(
+            Area::new(0., 0., config.width as f32, HEADER_HEIGHT),
+            0.,
+            BG,
+        );
+        let (start, end) = terminal.tab_space();
+        if start > 44. {
+            header.text(
+                Area::new(45., 0., 73., HEADER_HEIGHT),
+                "Terminal",
+                13.5,
+                TEXT,
+                true,
+                false,
+            );
+        }
+        header.fill(
+            Area::new(config.width as f32 - 126., 14., 1., 17.),
+            0.,
+            0x404143,
+        );
+        let target = terminal.drop_target();
+        for (a, tool) in terminal.tools() {
+            match tool {
+                Tool::Tab(i) => {
+                    let paired = terminal.pair(i).is_some();
+                    header.tab(
+                        a,
+                        if paired { "split" } else { "term" },
+                        &terminal.sessions[i].pty.process_title(),
+                        terminal.active == i,
+                        terminal.visible().contains(&i) || target == Some(i),
+                    );
+                    if target == Some(i) {
+                        header.outline_alpha(a, 10., TEAL, 255);
+                    }
+                }
+                Tool::Split(stacked) => {
+                    let enabled = pair.is_some_and(|(_, s)| s.stacked == stacked);
+                    let over = a.contains((terminal.pointer.0 as f32, terminal.pointer.1 as f32));
+                    if enabled || over {
+                        header.fill(a, 8., senin_ui::HOVER);
+                    }
+                    let ink = if enabled { TEAL } else { MUTED };
+                    let (x, y) = (a.x + 16., a.y + 16.);
+                    if stacked {
+                        header.outline_alpha(Area::new(x - 7., y - 6., 14., 12.), 1.5, ink, 255);
+                        header.fill(Area::new(x - 6., y, 12., 1.), 0., ink);
+                    } else {
+                        header.icon(x, y, 18., "split", ink);
+                    }
+                }
+                Tool::Close(_) => {}
+                _ => header.icon(
+                    a.x + 16.,
+                    HEADER_HEIGHT / 2.,
+                    17.,
+                    match tool {
+                        Tool::Copy => "copy",
+                        Tool::Search => "search",
+                        _ => "plus",
+                    },
+                    MUTED,
+                ),
+            }
+        }
+        if let Some(q) = &terminal.search {
+            let a = Area::new(start, 8., (end - start - 4.).max(40.), 28.);
+            header.fill(a, 9., senin_ui::HOVER);
+            header.outline_alpha(a, 9., TEAL, 220);
+            terminal.find.paint(
+                &mut header,
+                Area::new(a.x + 8., a.y, a.w - 16., a.h),
+                q,
+                "Find in terminal",
+                13.,
+                true,
+            );
+        }
+        if let Some(link) = hovered {
+            let area = Area::new(start, 0., (end - start).max(0.), HEADER_HEIGHT);
+            header.fill(area, 0., BG);
+            header.text(area, link.target.label(), 12., TEXT, false, false);
+        }
+        let n = self.frame.h.min(HEADER) * self.frame.w * 4;
+        bytemuck::cast_slice_mut::<_, u8>(&mut self.frame.pixels)[..n]
+            .copy_from_slice(&header.pixels.data()[..n]);
+        chrome.paint(
+            bytemuck::cast_slice_mut(&mut self.frame.pixels),
+            config.width,
+            config.height,
+            senin_ui::Mark::Terminal,
+            light,
+        );
+        bytemuck::cast_slice(&self.frame.pixels)
+    }
+
+    fn draw_pane(
+        &mut self,
+        terminal: &Terminal,
+        i: usize,
+        hovered: Option<&crate::links::Link>,
+        cursor_rgb: Rgb,
+    ) {
+        let light = terminal.settings.get(senin_display::Setting::LightTheme) != 0;
+        let (foreground, background) = defaults(light);
+        let active = terminal.active == i;
+        let focused = active && terminal.focused;
+        let selection = terminal.selection().filter(|_| active);
+        let hovered = hovered.filter(|_| active);
+        let screen = terminal.sessions[i].parser.screen();
+        let pane = terminal.pane(i);
+        let mut last_text = None;
         let (rows, cols) = screen.size();
         let style = screen.cursor_style();
-        let cursor =
-            (!screen.hide_cursor() && screen.scrollback() == 0).then(|| screen.cursor_position());
+        let cursor = (active && !screen.hide_cursor() && screen.scrollback() == 0)
+            .then(|| screen.cursor_position());
         for row in 0..rows.get() {
             let mut covered_until = 0;
             for col in 0..cols.get() {
@@ -181,8 +321,8 @@ impl Renderer {
                 if cell.is_wide_continuation() {
                     continue;
                 }
-                let x = INSET + usize::from(col) * CELL_WIDTH;
-                let y = HEADER + TOP + usize::from(row) * CELL_HEIGHT;
+                let x = pane.x as usize + INSET + usize::from(col) * CELL_WIDTH;
+                let y = pane.y as usize + TOP + usize::from(row) * CELL_HEIGHT;
                 let emoji = cell_emoji(screen, row, col);
                 let span = emoji.map_or(if cell.is_wide() { 2 } else { 1 }, |(_, span)| span);
                 covered_until = col + span;
@@ -305,96 +445,20 @@ impl Renderer {
         let offset = screen.scrollback();
         if offset != 0 {
             let history = screen.scrollback_len().max(offset);
-            let height = self.frame.h.saturating_sub(HEADER + INSET * 2);
+            let height = (pane.h as usize).saturating_sub(INSET * 2);
             let total = history + usize::from(rows.get());
             let thumb = (height * usize::from(rows.get()) / total)
                 .max(10)
                 .min(height);
-            let y = HEADER + TOP + (height - thumb) * (history - offset) / history;
-            self.frame
-                .rect(self.frame.w.saturating_sub(6), y, 2, thumb, [81, 117, 110]);
-        }
-        let mut header = Canvas::new(
-            senin_ui::Pixmap::new(config.width, HEADER as u32).unwrap(),
-            1.,
-            &self.ui,
-        );
-        header.appearance(terminal.settings);
-        header.fill(
-            Area::new(0., 0., config.width as f32, HEADER_HEIGHT),
-            0.,
-            BG,
-        );
-        header.text(
-            Area::new(45., 0., 73., HEADER_HEIGHT),
-            "Terminal",
-            13.5,
-            TEXT,
-            true,
-            false,
-        );
-        header.fill(
-            Area::new(config.width as f32 - 126., 14., 1., 17.),
-            0.,
-            0x404143,
-        );
-        for (a, tool) in terminal.tools() {
-            match tool {
-                Tool::Tab(i) => header.tab(
-                    a,
-                    "term",
-                    &terminal.sessions[i].pty.process_title(),
-                    terminal.active == i,
-                    false,
-                ),
-                Tool::Close(_) => {}
-                _ => header.icon(
-                    a.x + 16.,
-                    HEADER_HEIGHT / 2.,
-                    17.,
-                    match tool {
-                        Tool::Copy => "copy",
-                        Tool::Search => "search",
-                        _ => "plus",
-                    },
-                    MUTED,
-                ),
-            }
-        }
-        if let Some(q) = &terminal.search {
-            let a = Area::new(123., 8., (config.width as f32 - 333.).max(40.), 28.);
-            header.fill(a, 9., senin_ui::HOVER);
-            header.outline_alpha(a, 9., TEAL, 220);
-            terminal.find.paint(
-                &mut header,
-                Area::new(a.x + 8., a.y, a.w - 16., a.h),
-                q,
-                "Find in terminal",
-                13.,
-                true,
+            let y = pane.y as usize + TOP + (height - thumb) * (history - offset) / history;
+            self.frame.rect(
+                ((pane.x + pane.w) as usize).saturating_sub(6),
+                y,
+                2,
+                thumb,
+                [81, 117, 110],
             );
         }
-        if let Some(link) = hovered {
-            let area = Area::new(
-                120.,
-                0.,
-                (config.width as f32 - 327.).max(0.),
-                HEADER_HEIGHT,
-            );
-            header.fill(area, 0., BG);
-            header.text(area, link.target.label(), 12., TEXT, false, false);
-        }
-        let n = self.frame.h.min(HEADER) * self.frame.w * 4;
-        bytemuck::cast_slice_mut::<_, u8>(&mut self.frame.pixels)[..n]
-            .copy_from_slice(&header.pixels.data()[..n]);
-        chrome.paint(
-            bytemuck::cast_slice_mut(&mut self.frame.pixels),
-            config.width,
-            config.height,
-            senin_ui::Mark::Terminal,
-            light,
-        );
-        bytemuck::cast_slice(&self.frame.pixels)
     }
 }
 
