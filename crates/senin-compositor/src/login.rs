@@ -105,7 +105,7 @@ impl Layout {
         let field_y = y + name_h + gap;
 
         // Leave the username and password centered as a pair.
-        let side = (y - pad - 14).clamp(0, if output.h < 540 { 72 } else { 96 });
+        let side = (y - pad - 14).clamp(0, if output.h < 540 { 72 } else { 88 });
         let avatar = rect((output.w - side) / 2, y - 14 - side, side, side);
 
         // Keep the text itself centered even when the account picker is available.
@@ -639,14 +639,22 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     use art::{paint, AMBER, WHITE};
     use senin_ui::{Area, MUTED, TEAL, TEXT, WELL};
     let layout = Layout::new(output, font, view.account);
+    let glass = Glass {
+        light: false,
+        amount: 255,
+    };
     art::footer(scene, &layout, view.clock);
     if let Some(account) = view.account {
         let hot = view.multiple
             && (layout.account.contains(view.pointer) || view.focus == Some(Target::Account));
         let color = if hot { AMBER } else { WHITE };
-        paint(scene, layout.avatar, |c, area| {
-            c.avatar_on(area, color, senin_ui::BG, 152);
-        });
+        if layout.avatar.size.w > 0 {
+            scene.begin_glass(layout.avatar, glass);
+            paint(scene, layout.avatar, |c, area| {
+                c.frosted_avatar(area, if hot { AMBER } else { 0xe4e6ed });
+            });
+            scene.end_glass();
+        }
         if let Some(editor) = view.editor {
             selection::highlight(
                 scene,
@@ -676,13 +684,7 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
 
     let password = view.editor.filter(|editor| editor.masked());
     let focused = view.editing && view.focus == Some(Target::Answer);
-    scene.begin_glass(
-        layout.field,
-        Glass {
-            light: false,
-            amount: 255,
-        },
-    );
+    scene.begin_glass(layout.field, glass);
     paint(scene, layout.field, |c, a| {
         let (color, alpha) = if view.error {
             (0xff9a8b, 255)
@@ -873,12 +875,12 @@ mod tests {
     }
 
     #[test]
-    fn password_field_filters_the_backdrop_and_keeps_the_foreground_opaque() {
+    fn avatar_and_password_field_blur_the_backdrop_but_keep_the_foreground_opaque() {
         let font =
             Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
         let size = (640, 480).into();
         let g = prompt();
-        let field = Layout::new(size, &font, g.accounts.first()).field;
+        let layout = Layout::new(size, &font, g.accounts.first());
         let render = |checker: bool| {
             let mut canvas = Canvas::new(size);
             if checker {
@@ -889,18 +891,26 @@ mod tests {
                 }
             }
             g.draw(&mut canvas, &font, size, (0, 0).into());
-            let start = ((field.loc.y + field.size.h / 2) * size.w + field.loc.x) as usize;
-            canvas.pixels[start..start + field.size.w as usize].to_vec()
+            canvas
         };
         let dark = render(false);
         let mixed = render(true);
-        let center = field.size.w as usize / 2;
-        assert!(mixed[center] > dark[center]);
-        assert_eq!(mixed[center], mixed[center + 1]);
-        assert!(mixed
-            .iter()
-            .zip(dark)
-            .any(|(&a, b)| a == senin_ui::TEAL && a == b));
+        for (area, sample) in [
+            (layout.field, layout.field.size.w / 2),
+            (layout.avatar, layout.avatar.size.w / 6),
+        ] {
+            let at = ((area.loc.y + area.size.h / 2) * size.w + area.loc.x + sample) as usize;
+            assert!(mixed.pixels[at] > dark.pixels[at]);
+            assert_eq!(mixed.pixels[at], mixed.pixels[at + 1]);
+        }
+        let avatar = layout.avatar;
+        let head = ((avatar.loc.y + avatar.size.h / 3) * size.w + avatar.loc.x + avatar.size.w / 2)
+            as usize;
+        assert_eq!(mixed.pixels[head], dark.pixels[head]);
+        let field = layout.field;
+        let start = ((field.loc.y + field.size.h / 2) * size.w + field.loc.x) as usize;
+        assert!((start..start + field.size.w as usize)
+            .any(|i| { mixed.pixels[i] == senin_ui::TEAL && mixed.pixels[i] == dark.pixels[i] }));
     }
 
     #[test]

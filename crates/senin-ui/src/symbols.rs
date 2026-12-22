@@ -13,10 +13,43 @@ impl Canvas<'_> {
     }
 
     pub fn avatar(&mut self, area: Area, color: u32) {
-        self.avatar_on(area, color, color, 38);
+        let tint = crate::paint_alpha(self.ink(color), 38);
+        self.draw_avatar(area, color, &tint, 0.58);
     }
 
-    pub fn avatar_on(&mut self, area: Area, color: u32, background: u32, opacity: u8) {
+    /// The compositor mixes this dark base with the blurred wallpaper.
+    pub fn frosted_avatar(&mut self, area: Area, color: u32) {
+        use tiny_skia::{Color, GradientStop, LinearGradient, Paint, Point, SpreadMode};
+        let Some(shader) = LinearGradient::new(
+            Point::from_xy(area.x, area.y),
+            Point::from_xy(area.x, area.y + area.h),
+            vec![
+                GradientStop::new(0., Color::from_rgba8(50, 52, 62, 255)),
+                GradientStop::new(1., Color::from_rgba8(25, 26, 34, 255)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        self.draw_avatar(
+            area,
+            color,
+            &Paint {
+                shader,
+                ..Paint::default()
+            },
+            0.5,
+        );
+    }
+
+    fn draw_avatar(
+        &mut self,
+        area: Area,
+        color: u32,
+        background: &tiny_skia::Paint<'_>,
+        proportion: f32,
+    ) {
         let side = area.w.min(area.h);
         let x = area.x + area.w * 0.5;
         let y = area.y + area.h * 0.5;
@@ -27,7 +60,7 @@ impl Canvas<'_> {
         let ink = self.ink(color);
         self.pixels.fill_path(
             &circle,
-            &crate::paint_alpha(self.ink(background), opacity),
+            background,
             tiny_skia::FillRule::Winding,
             transform,
             None,
@@ -40,7 +73,7 @@ impl Canvas<'_> {
             None,
         );
 
-        // Keep the 256-unit silhouette at the same proportion at every size.
+        // Center the 256-unit silhouette within the circle.
         let mut path = PathBuilder::new();
         path.push_circle(128., 57.25, 57.25);
         path.move_to(27., 229.);
@@ -51,7 +84,7 @@ impl Canvas<'_> {
         path.cubic_to(39.1, 256., 27., 243.9, 27., 229.);
         path.close();
 
-        let glyph = side * 0.58;
+        let glyph = side * proportion;
         let scale = self.scale * glyph / 256.;
         self.pixels.fill_path(
             &path.finish().unwrap(),
