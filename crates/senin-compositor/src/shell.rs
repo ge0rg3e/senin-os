@@ -1619,11 +1619,14 @@ impl Shell {
             }
             return (true, action);
         }
-        if self.hud.is_some() && self.hud_hit(size, point).is_some() {
+        if self.hud.is_some()
+            && Shell::hud_panel(&self.hud, size)
+                .is_some_and(|panel| panel.bounds.to_f64().contains(point))
+        {
+            let hit = self.hud_hit(size, point);
             if !pressed {
-                let id = self.hud_hit(size, point);
                 self.hud = None;
-                return (true, id.map(Action::Window));
+                return (true, hit.map(Action::Window));
             }
             return (true, None);
         }
@@ -2503,7 +2506,10 @@ impl Shell {
                         );
                     }
                 } else if item.active
-                    && matches!(item.action, Action::DockApp(_) | Action::ToggleWindow(_))
+                    && matches!(
+                        item.action,
+                        Action::DockApp(_) | Action::ToggleWindow(_) | Action::External(_)
+                    )
                 {
                     rounded(
                         &mut pixels,

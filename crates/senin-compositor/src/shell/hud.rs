@@ -16,6 +16,7 @@ pub(super) struct Hud {
     tasks: Vec<TaskId>,
     bottom: bool,
     pub(super) group: bool,
+    preview_requested: bool,
 }
 
 const CARD_W: i32 = 264;
@@ -191,6 +192,31 @@ impl Shell {
         self.render_task_grid(tasks, None, output, &[], 0, Some(Duration::from_secs(8)));
     }
 
+    pub(crate) fn take_group_preview_refresh(&mut self) -> bool {
+        let Some(hud) = self.hud.as_mut().filter(|hud| hud.group) else {
+            return false;
+        };
+        if hud.preview_requested {
+            return false;
+        }
+        hud.preview_requested = true;
+        true
+    }
+
+    pub(crate) fn refresh_group_preview(&mut self, output: Size) {
+        let Some(hud) = self.hud.as_ref().filter(|hud| hud.group) else {
+            return;
+        };
+        let ids = hud.tasks.clone();
+        let tasks: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| self.tasks.iter().find(|task| task.window == id).cloned())
+            .collect();
+        if tasks.iter().any(|task| task.preview.is_some()) {
+            self.show_group_preview(&tasks, output);
+        }
+    }
+
     fn render_task_grid(
         &mut self,
         tasks: &[Task],
@@ -307,6 +333,7 @@ impl Shell {
             tasks: tasks.iter().map(|task| task.window).collect(),
             bottom: until.is_some(),
             group: until.is_some(),
+            preview_requested: false,
         });
     }
 
@@ -367,6 +394,7 @@ impl Shell {
             tasks: Vec::new(),
             bottom: true,
             group: false,
+            preview_requested: false,
         });
     }
 
@@ -397,6 +425,7 @@ impl Shell {
             tasks: Vec::new(),
             bottom: false,
             group: false,
+            preview_requested: false,
         });
     }
 }

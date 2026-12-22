@@ -32,6 +32,7 @@ pub(crate) enum ExternalCommand {
     Focus(u32),
     Minimize(u32),
     Close(u32),
+    RefreshPreviews,
     DropFiles(Point, Vec<Vec<u8>>),
 }
 
@@ -967,6 +968,7 @@ impl Desktop {
                 &self.windows,
                 self.output,
             );
+            shell.refresh_group_preview(self.output);
         }
     }
 
@@ -2020,6 +2022,10 @@ impl Desktop {
         let covered = self.shell_visible()
             && self.shell.as_mut().is_some_and(|shell| {
                 self.redraw |= shell.motion(output, point.to_f64());
+                if shell.take_group_preview_refresh() {
+                    self.external_commands
+                        .push(ExternalCommand::RefreshPreviews);
+                }
                 shell.pointer_over(output, point.to_f64())
             });
         let hit = (!covered).then(|| self.hit(point)).flatten();

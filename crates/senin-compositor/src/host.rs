@@ -1066,6 +1066,11 @@ impl Host {
                     compat::minimize(&self.connection, self.root, id)
                 }
                 ExternalCommand::Close(id) => compat::close(&self.connection, self.root, id),
+                ExternalCommand::RefreshPreviews => {
+                    self.window_requests.as_ref().map_or(Ok(()), |socket| {
+                        socket.send(&[]).map(|_| ()).map_err(Into::into)
+                    })
+                }
                 ExternalCommand::DropFiles(point, paths) => {
                     match xdnd::start(&self.connection, self.root, self.window, point, &paths) {
                         Ok(source) => self.xdnd = source,
