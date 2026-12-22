@@ -1648,6 +1648,9 @@ impl Shell {
         self.quick.field.release();
         self.desktop_files.release_name();
         self.dock_drag = None;
+        self.hud = None;
+        self.last_hover = None;
+        self.hover_slide = Slide::default();
         self.hover = None;
         self.pressed = None;
         self.captures_button = false;
