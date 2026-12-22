@@ -68,6 +68,7 @@ struct Request {
 }
 
 enum Message {
+    FolderSize(std::sync::Weak<()>, String),
     Volumes(volumes::Storage),
     Password(u64, volumes::Prompt, Sender<volumes::Password>),
     Mounted(u64, io::Result<PathBuf>),
@@ -767,7 +768,7 @@ impl Files {
     }
 
     fn show_properties(&mut self, path: PathBuf) {
-        match Properties::read(path) {
+        match Properties::read(path, self.updates.clone()) {
             Ok(properties) => {
                 self.properties = Some(properties);
             }
@@ -1634,6 +1635,14 @@ impl Files {
             }
         }
         match message {
+            Message::FolderSize(scan, size) => {
+                if scan.strong_count() == 0 {
+                    return Ok(false);
+                }
+                if let Some(properties) = &mut self.properties {
+                    properties.size = size;
+                }
+            }
             Message::Password(request, prompt, reply) => {
                 if request == self.request_id
                     && self
@@ -1955,7 +1964,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .filter(|_| !picking)
         .filter(|path| match prompt {
-            Some(FileCommand::Rename) => true,
+            Some(FileCommand::Rename | FileCommand::Properties) => true,
             None => !path.is_dir(),
             _ => false,
         });

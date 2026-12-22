@@ -1,4 +1,4 @@
-use super::{Action, View};
+use super::{Action, Message, View};
 use senin_display::{Key, Modifiers, NamedKey, Setting, Settings};
 use senin_files::icons::{FileIcon, IconSize};
 use senin_ui::{Area, BG, HEADER_HEIGHT, LINE, MUTED, TEXT};
@@ -6,20 +6,23 @@ use std::{
     fs, io,
     os::unix::{fs::MetadataExt, net::UnixStream},
     path::PathBuf,
+    sync::{mpsc::Sender, Arc, Weak},
 };
 
 pub(super) struct Properties {
     path: PathBuf,
     title: &'static str,
     icon: FileIcon,
-    size: Option<String>,
+    pub(super) size: String,
+    // Dropping the dialog cancels the walk and invalidates queued results.
+    _scan: Arc<()>,
     modified: i64,
     permissions: String,
     copy_label: &'static str,
 }
 
 impl Properties {
-    pub fn read(path: PathBuf) -> io::Result<Self> {
+    pub fn read(path: PathBuf, updates: Sender<Message>) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(&path)?;
         let title = if metadata.is_dir() {
             "Folder properties"
@@ -28,11 +31,32 @@ impl Properties {
         } else {
             "File properties"
         };
+        let scan = Arc::new(());
+        let size = if metadata.is_dir() {
+            let token = Arc::downgrade(&scan);
+            let root = path.clone();
+            if std::thread::Builder::new()
+                .name("folder-size".into())
+                .spawn(move || {
+                    if let Some(size) = folder_size(root, &token) {
+                        let _ = updates.send(Message::FolderSize(token, size));
+                    }
+                })
+                .is_ok()
+            {
+                "Calculating…".into()
+            } else {
+                "Unavailable".into()
+            }
+        } else {
+            format_size(metadata.len())
+        };
         Ok(Self {
             title,
             icon: FileIcon::for_path(&path, metadata.is_dir()),
             path,
-            size: (!metadata.is_dir()).then(|| format_size(metadata.len())),
+            size,
+            _scan: scan,
             modified: metadata.mtime(),
             permissions: format!("{:04o}", metadata.mode() & 0o7777),
             copy_label: "Copy Full Path",
@@ -56,13 +80,10 @@ impl Properties {
 
     pub fn spoken_focus(&self, settings: Settings) -> String {
         format!(
-            "{}. {}. {} Modified {}. Permissions {}.",
+            "{}. {}. Size {}. Modified {}. Permissions {}.",
             self.title,
             self.path.display(),
-            self.size
-                .as_ref()
-                .map(|s| format!("Size {s}."))
-                .unwrap_or_default(),
+            self.size,
             modified_date(self.modified, settings),
             self.permissions
         )
@@ -76,7 +97,7 @@ impl Properties {
         let x = ((width - w) / 2.).round();
         let value_w = w - 144.;
         let path = self.path.to_string_lossy();
-        let rows = if self.size.is_some() { 4. } else { 3. };
+        let rows = 4.;
         // Window controls are painted above the dialog, even at minimum size.
         let available = height - HEADER_HEIGHT - 8.;
         let pad = if available < 280. { 8. } else { 16. };
@@ -147,9 +168,7 @@ impl Properties {
                 if i + 1 == lines.len() { row_h } else { 18. },
             );
         }
-        if let Some(size) = &self.size {
-            row("Size", size, row_h);
-        }
+        row("Size", &self.size, row_h);
         row("Modified", &modified_date(self.modified, settings), row_h);
         row("Permissions", &self.permissions, row_h);
         view.button(
@@ -167,6 +186,54 @@ impl Properties {
             true,
         );
     }
+}
+
+fn folder_size(root: PathBuf, token: &Weak<()>) -> Option<String> {
+    let mut pending = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    let mut bytes = 0u64;
+    let mut partial = false;
+    while let Some(path) = pending.pop() {
+        if token.strong_count() == 0 {
+            return None;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            partial = true;
+            continue;
+        };
+        if !meta.is_dir() || !seen.insert((meta.dev(), meta.ino())) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&path) else {
+            if seen.len() == 1 {
+                return Some("Unavailable".into());
+            }
+            partial = true;
+            continue;
+        };
+        for entry in entries {
+            if token.strong_count() == 0 {
+                return None;
+            }
+            // DirEntry::metadata does not follow symbolic links.
+            let Ok((entry, meta)) = entry.and_then(|e| e.metadata().map(|m| (e, m))) else {
+                partial = true;
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else if meta.is_file() && (meta.nlink() == 1 || seen.insert((meta.dev(), meta.ino())))
+            {
+                bytes = bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    let size = format_size(bytes);
+    Some(if partial {
+        format!("Partial · {size}")
+    } else {
+        size
+    })
 }
 
 fn modified_date(timestamp: libc::time_t, settings: Settings) -> String {
@@ -203,7 +270,7 @@ fn modified_date(timestamp: libc::time_t, settings: Settings) -> String {
 }
 
 fn format_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
     let mut unit = 0;
     while value >= 1024.0 && unit < UNITS.len() - 1 {
@@ -269,16 +336,40 @@ mod tests {
     }
 
     #[test]
+    fn recursive_size_handles_hidden_files_links_and_cancellation() {
+        let root = std::env::temp_dir().join(format!("senin-folder-size-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let token = Arc::new(());
+        let scan = Arc::downgrade(&token);
+        assert_eq!(folder_size(root.clone(), &scan).unwrap(), "0 B");
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join(".hidden"), b"abc").unwrap();
+        fs::write(root.join("sub/file"), b"1234").unwrap();
+        fs::hard_link(root.join("sub/file"), root.join("duplicate")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("sub/loop")).unwrap();
+        assert_eq!(folder_size(root.clone(), &scan).unwrap(), "7 B");
+        drop(token);
+        assert_eq!(folder_size(root.clone(), &scan), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn file_and_folder_properties() {
         let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let folder = Properties::read(file.parent().unwrap().into()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let folder = Properties::read(file.parent().unwrap().into(), tx.clone()).unwrap();
         assert_eq!(folder.icon, FileIcon::Folder);
-        assert_eq!(folder.size, None);
-        let info = Properties::read(file.clone()).unwrap();
-        assert_eq!(
-            info.size.unwrap(),
-            format_size(fs::metadata(file).unwrap().len())
-        );
+        assert_eq!(folder.size, "Calculating…");
+        let Ok(Message::FolderSize(token, result)) =
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+        else {
+            panic!("missing size")
+        };
+        assert!(result.contains("bytes"));
+        drop(folder);
+        assert_eq!(token.strong_count(), 0);
+        let info = Properties::read(file.clone(), tx).unwrap();
+        assert_eq!(info.size, format_size(fs::metadata(file).unwrap().len()));
         assert_eq!(format_size(113134), "110.5 KiB (113134 bytes)");
     }
 }
