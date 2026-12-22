@@ -157,3 +157,41 @@ mod tests {
         assert_eq!(plan.refresh, [false, true, true]);
     }
 }
+
+// A recycled back buffer may be several swaps older than the front buffer.
+// Keep logical changes, not cumulative repairs, to avoid growing the union forever.
+#[derive(Default)]
+pub(super) struct DamageHistory([Option<Rectangle>; 3]);
+
+impl DamageHistory {
+    pub fn repair(&mut self, age: usize, damage: Rectangle, full: Rectangle) -> Rectangle {
+        let mut repair = damage;
+        if age == 0 || age > self.0.len() + 1 {
+            repair = full;
+        } else {
+            for old in &self.0[..age - 1] {
+                repair = old.map_or(full, |area| repair.union(area));
+            }
+        }
+        if damage == full {
+            self.0.fill(None);
+        }
+        self.0.rotate_right(1);
+        self.0[0] = Some(damage);
+        repair
+    }
+}
+
+#[test]
+fn recycled_buffers_include_intervening_changes_only() {
+    let full = Rectangle::from_size((100, 100).into());
+    let a = Rectangle::from_size((10, 10).into());
+    let b = Rectangle::new((30, 30).into(), (10, 10).into());
+    let mut history = DamageHistory::default();
+    assert_eq!(history.repair(0, a, full), full);
+    assert_eq!(history.repair(2, b, full), a.union(b));
+    assert_eq!(history.repair(2, b, full), b);
+    assert_eq!(history.repair(1, a, full), a);
+    assert_eq!(history.repair(3, a, full), a.union(b));
+    assert_eq!(history.repair(7, b, full), full);
+}

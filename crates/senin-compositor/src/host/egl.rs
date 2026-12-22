@@ -5,7 +5,10 @@ use std::{
 
 use libloading::Library;
 
-use crate::{geometry::Size, Error};
+use crate::{
+    geometry::{Rectangle, Size},
+    Error,
+};
 
 type Handle = *mut c_void;
 type Boolean = u32;
@@ -51,6 +54,7 @@ api!(Egl {
     eglCreateWindowSurface(Handle, Handle, c_ulong, *const c_int) -> Handle,
     eglDestroySurface(Handle, Handle) -> Boolean,
     eglMakeCurrent(Handle, Handle, Handle, Handle) -> Boolean,
+    eglQueryString(Handle, c_int) -> *const c_char,
     eglQuerySurface(Handle, Handle, c_int, *mut c_int) -> Boolean,
     eglSwapInterval(Handle, c_int) -> Boolean,
     eglSwapBuffers(Handle, Handle) -> Boolean,
@@ -73,7 +77,11 @@ const CONTEXT_CLIENT_VERSION: c_int = 0x3098;
 const WIDTH: c_int = 0x3057;
 const HEIGHT: c_int = 0x3056;
 
+type SwapDamage = unsafe extern "C" fn(Handle, Handle, *const c_int, c_int) -> Boolean;
+
 pub(super) struct WindowContext {
+    buffer_age: bool,
+    swap_damage: Option<SwapDamage>,
     xlib: Xlib,
     api: Egl,
     xdisplay: Handle,
@@ -100,6 +108,8 @@ impl WindowContext {
             context: ptr::null_mut(),
             surface: ptr::null_mut(),
             initialized: false,
+            buffer_age: false,
+            swap_damage: None,
         };
         egl.initialize(window, visual)?;
         Ok(egl)
@@ -116,6 +126,19 @@ impl WindowContext {
                 "eglInitialize",
             )?;
             self.initialized = true;
+            let extensions = (api.eglQueryString)(self.display, 0x3055); // EGL_EXTENSIONS
+            if !extensions.is_null() {
+                let extensions = CStr::from_ptr(extensions).to_string_lossy();
+                let has = |name| extensions.split_ascii_whitespace().any(|e| e == name);
+                self.buffer_age = has("EGL_EXT_buffer_age") || has("EGL_KHR_partial_update");
+                if has("EGL_KHR_swap_buffers_with_damage") {
+                    let ptr = (api.eglGetProcAddress)(c"eglSwapBuffersWithDamageKHR".as_ptr());
+                    if !ptr.is_null() {
+                        self.swap_damage =
+                            Some(std::mem::transmute::<*const c_void, SwapDamage>(ptr));
+                    }
+                }
+            }
             self.check((api.eglBindAPI)(OPENGL_ES_API) != 0, "eglBindAPI")?;
             let config = self.config(visual)?;
             let attributes = [CONTEXT_CLIENT_VERSION, 2, NONE];
@@ -208,7 +231,27 @@ impl WindowContext {
         Ok((width, height).into())
     }
 
-    pub fn swap(&self) -> Result<(), Error> {
+    pub fn buffer_age(&self) -> usize {
+        let mut age = 0;
+        if self.buffer_age
+            && unsafe {
+                (self.api.eglQuerySurface)(self.display, self.surface, 0x313D, &mut age)
+                // EGL_BUFFER_AGE_EXT
+            } != 0
+        {
+            age.max(0) as usize
+        } else {
+            0
+        }
+    }
+
+    pub fn swap(&self, damage: Option<Rectangle>) -> Result<(), Error> {
+        if let (Some(swap), Some(area)) = (self.swap_damage, damage) {
+            let rect = [area.loc.x, area.loc.y, area.size.w, area.size.h];
+            if unsafe { swap(self.display, self.surface, rect.as_ptr(), 1) } != 0 {
+                return Ok(());
+            }
+        }
         self.check(
             unsafe { (self.api.eglSwapBuffers)(self.display, self.surface) != 0 },
             "eglSwapBuffers",

@@ -99,6 +99,7 @@ pub(super) struct Renderer {
     commands: Vec<Command>,
     updates: HashMap<NativeTexture, Option<Rectangle>>,
     plan: Plan,
+    history: plan::DamageHistory,
     glass: NativeUniformLocation,
     side_color: NativeUniformLocation,
     glass_rect: NativeUniformLocation,
@@ -223,6 +224,7 @@ impl Renderer {
                 commands: Vec::new(),
                 updates: HashMap::new(),
                 plan: Plan::default(),
+                history: plan::DamageHistory::default(),
                 glass,
                 side_color,
                 glass_rect,
@@ -254,20 +256,43 @@ impl Renderer {
         if surface.w == 0 || surface.h == 0 {
             return Ok(());
         }
-        unsafe {
-            self.gl.viewport(0, 0, surface.w, surface.h);
-            self.gl
-                .clear_color(23.0 / 255.0, 28.0 / 255.0, 37.0 / 255.0, 1.0);
-            self.gl.clear(glow::COLOR_BUFFER_BIT);
-        }
+        let age = self.egl.buffer_age();
+        let full = Rectangle::from_size(surface);
+        let force = reset || self.output != surface || desktop.redraw;
         if let Some(image) = desktop.wallpaper() {
             self.wallpaper(image);
         }
         desktop.render_layers(self, omit);
         let mut commands = std::mem::take(&mut self.commands);
-        self.plan
+        let damage = self
+            .plan
             .prepare(&commands, &self.updates, self.output, reset);
+        let damage = if force { full } else { damage.unwrap_or(full) };
+        let repair = self.history.repair(age, damage, full);
+        let scissor = (repair != full).then(|| {
+            Rectangle::new(
+                (repair.loc.x, surface.h - repair.loc.y - repair.size.h).into(),
+                repair.size,
+            )
+        });
+        tracing::trace!(age, ?scissor, "EGL repair");
+        unsafe {
+            self.gl.viewport(0, 0, surface.w, surface.h);
+            if let Some(area) = scissor {
+                self.gl.enable(glow::SCISSOR_TEST);
+                self.gl
+                    .scissor(area.loc.x, area.loc.y, area.size.w, area.size.h);
+            }
+            self.gl
+                .clear_color(23.0 / 255.0, 28.0 / 255.0, 37.0 / 255.0, 1.0);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
         self.execute(&commands)?;
+        if scissor.is_some() {
+            unsafe {
+                self.gl.disable(glow::SCISSOR_TEST);
+            }
+        }
         std::mem::swap(&mut self.plan.previous, &mut commands);
         commands.clear();
         self.commands = commands;
@@ -282,7 +307,7 @@ impl Renderer {
         if self.allocation_failed || error != glow::NO_ERROR {
             return Err(format!("OpenGL ES composition failed (GL error 0x{error:04x})").into());
         }
-        self.egl.swap()?;
+        self.egl.swap(scissor)?;
         self.presented += 1;
         tracing::trace!(
             frame = self.presented,
