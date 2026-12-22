@@ -1,4 +1,6 @@
-use super::{assets, rounded, Action, Image, Panel, Rectangle, Shell, Size, TaskId, PANEL};
+use super::{
+    assets, rounded, Action, Image, Panel, Point, Rectangle, Shell, Size, Task, TaskId, PANEL,
+};
 use crate::{
     render::Canvas,
     windows::{window_regions, Window},
@@ -10,7 +12,10 @@ pub(super) struct Hud {
     image: Image,
     until: Option<Instant>,
     selection: Option<TaskId>,
+    // Card order is retained for taskbar hover clicks.
+    tasks: Vec<TaskId>,
     bottom: bool,
+    pub(super) group: bool,
 }
 
 const CARD_W: i32 = 264;
@@ -172,21 +177,35 @@ impl Shell {
     }
 
     pub(super) fn show_switcher(&mut self, next: TaskId, output: Size, windows: &[Window]) {
-        let Some(index) = self.tasks.iter().position(|t| t.window == next) else {
+        let tasks = self.tasks.clone();
+        let Some(index) = tasks.iter().position(|t| t.window == next) else {
             return;
         };
-        let grid = Grid::new(output, self.tasks.len(), index);
+        self.render_task_grid(&tasks, Some(next), output, windows, index, None);
+    }
+
+    pub(super) fn show_group_preview(&mut self, tasks: &[Task], output: Size) {
+        if tasks.is_empty() || self.selection().is_some() {
+            return;
+        }
+        self.render_task_grid(tasks, None, output, &[], 0, Some(Duration::from_secs(8)));
+    }
+
+    fn render_task_grid(
+        &mut self,
+        tasks: &[Task],
+        selected: Option<TaskId>,
+        output: Size,
+        windows: &[Window],
+        index: usize,
+        until: Option<Duration>,
+    ) {
+        let grid = Grid::new(output, tasks.len(), index);
         let w = grid.size.w;
         let mut pixels = self.glass(grid.size);
-        for (i, task) in self
-            .tasks
-            .iter()
-            .skip(grid.first)
-            .take(grid.count)
-            .enumerate()
-        {
+        for (i, task) in tasks.iter().skip(grid.first).take(grid.count).enumerate() {
             let card = grid.card(i);
-            let selected = task.window == next;
+            let selected = selected == Some(task.window);
             let (x, y) = (card.loc.x, card.loc.y);
             let outline = if selected {
                 self.accent()
@@ -283,10 +302,25 @@ impl Shell {
         }
         self.hud = Some(Hud {
             image: Image::new(grid.size, pixels),
-            until: None,
-            selection: Some(next),
-            bottom: false,
+            until: until.map(|duration| Instant::now() + duration),
+            selection: selected,
+            tasks: tasks.iter().map(|task| task.window).collect(),
+            bottom: until.is_some(),
+            group: until.is_some(),
         });
+    }
+
+    pub(crate) fn hud_hit(&self, size: Size, point: Point<f64>) -> Option<TaskId> {
+        let hud = self.hud.as_ref()?;
+        let panel = Self::hud_panel(&self.hud, size)?;
+        if !panel.bounds.to_f64().contains(point) {
+            return None;
+        }
+        let grid = Grid::new(size, hud.tasks.len(), 0);
+        let local = point - panel.bounds.loc.to_f64();
+        (0..grid.count)
+            .find(|index| grid.card(*index).to_f64().contains(local))
+            .and_then(|index| hud.tasks.get(grid.first + index).copied())
     }
 
     pub(super) fn show_volume(&mut self, mic: bool, volume: u16, muted: bool) {
@@ -330,7 +364,9 @@ impl Shell {
             image: Image::new(size, pixels),
             until: Some(Instant::now() + Duration::from_millis(1100)),
             selection: None,
+            tasks: Vec::new(),
             bottom: true,
+            group: false,
         });
     }
 
@@ -358,7 +394,9 @@ impl Shell {
             image: Image::new(size, pixels),
             until: Some(Instant::now() + Duration::from_millis(850)),
             selection: None,
+            tasks: Vec::new(),
             bottom: false,
+            group: false,
         });
     }
 }

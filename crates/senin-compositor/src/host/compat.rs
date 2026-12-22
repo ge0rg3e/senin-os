@@ -555,11 +555,22 @@ fn window_icon(
 }
 
 fn is_browser(connection: &RustConnection, atoms: &Atoms, window: Window) -> bool {
-    property(connection, window, atoms.pid, AtomEnum::CARDINAL)
+    let process = property(connection, window, atoms.pid, AtomEnum::CARDINAL)
         .ok()
         .and_then(|values| values.first().copied())
         .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
-        .is_some_and(|path| path == Path::new(crate::shell::BROWSER.process))
+        .is_some_and(|path| path == Path::new(crate::shell::BROWSER.process));
+    if !process {
+        return false;
+    }
+    // Chromium PWAs use the browser executable but advertise their own
+    // StartupWMClass. Keep those windows attached to their desktop entry.
+    window_class(connection, window).is_none_or(|class| {
+        matches!(
+            class.to_ascii_lowercase().as_str(),
+            "brave-browser" | "brave-origin" | "firefox" | "firefox-esr"
+        )
+    })
 }
 
 pub(super) fn focus(

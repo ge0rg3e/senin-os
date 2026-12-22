@@ -572,6 +572,53 @@ impl Shell {
             })
     }
 
+    fn external_item_exists(&self, items: &[DockButton], app: &desktop_actions::Installed) -> bool {
+        items.iter().any(|item| match &item.action {
+            Action::External(path) => self
+                .installed
+                .iter()
+                .find(|candidate| &candidate.path == path)
+                .is_some_and(|candidate| {
+                    candidate.path == app.path
+                        || candidate
+                            .class
+                            .as_ref()
+                            .zip(app.class.as_ref())
+                            .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
+                }),
+            _ => false,
+        })
+    }
+
+    pub(crate) fn external_window(&self, path: &Path) -> Option<TaskId> {
+        self.tasks.iter().rev().find_map(|task| {
+            self.installed_for(task)
+                .filter(|app| app.path == path)
+                .map(|_| task.window)
+        })
+    }
+
+    fn grouped_tasks(&self, action: &Action) -> Vec<Task> {
+        match action {
+            Action::DockApp(app) | Action::App(app) => self
+                .tasks
+                .iter()
+                .filter(|task| task.app == Some(*app))
+                .cloned()
+                .collect(),
+            Action::External(path) => self
+                .tasks
+                .iter()
+                .filter(|task| {
+                    self.installed_for(task)
+                        .is_some_and(|app| &app.path == path)
+                })
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn dock_buttons(&self, size: Size) -> &[DockButton] {
         let available = size.w - self.tray.width(size) - TRAY_WIDTH - START_WIDTH - 4 * INSET;
         let capacity = ((available + GAP) / (APP_SLOT + GAP)).max(0) as usize;
@@ -595,16 +642,22 @@ impl Shell {
             }
         }
         for task in self.tasks.iter().filter(|task| task.app.is_none()) {
-            let key = self
-                .installed_for(task)
-                .map(|app| DockKey::External(app.id.clone()))
-                .filter(|key| !items.iter().any(|item| item.key == *key))
-                .unwrap_or(DockKey::Window(task.window));
-            items.push(DockButton {
-                key,
-                action: Action::ToggleWindow(task.window),
-                label: task.title.clone(),
-            });
+            let (key, action, label) = if let Some(app) = self.installed_for(task) {
+                let key = DockKey::External(app.id.clone());
+                // One taskbar button represents all windows from this desktop
+                // entry. The popup below exposes each individual window.
+                if self.external_item_exists(&items, app) {
+                    continue;
+                }
+                (key, Action::External(app.path.clone()), app.name.clone())
+            } else {
+                (
+                    DockKey::Window(task.window),
+                    Action::ToggleWindow(task.window),
+                    task.title.clone(),
+                )
+            };
+            items.push(DockButton { key, action, label });
         }
         let pinned = &self.preferences.current.external_pins;
         for app in &self.installed {
@@ -615,7 +668,7 @@ impl Shell {
                     .any(|(a, _)| matches!(a, Action::External(p) if *p == app.path))
             {
                 let key = DockKey::External(app.id.clone());
-                if !items.iter().any(|item| item.key == key) {
+                if !self.external_item_exists(&items, app) {
                     items.push(DockButton {
                         key,
                         action: Action::External(app.path.clone()),
@@ -1339,6 +1392,15 @@ impl Shell {
             self.quick_image = None;
         }
         let notice_changed = self.center.hover(size, point);
+        if Shell::hud_panel(&self.hud, size)
+            .is_some_and(|panel| panel.bounds.to_f64().contains(point))
+        {
+            return notice_changed;
+        }
+        if self.hud.as_ref().is_some_and(|hud| hud.group) {
+            self.hud = None;
+            self.invalidate();
+        }
         let hover = self.action_at(size, point);
         if self.launcher.navigating && hover.is_some() {
             self.launcher.navigating = false;
@@ -1374,7 +1436,18 @@ impl Shell {
             self.hover_slide
                 .set_visible(true, Instant::now(), self.reduce_motion());
         }
-        self.hover = hover;
+        self.hover = hover.clone();
+        if let Some(action) = hover.as_ref() {
+            let group = self.grouped_tasks(action);
+            if group.len() > 1
+                && matches!(
+                    action,
+                    Action::DockApp(_) | Action::App(_) | Action::External(_)
+                )
+            {
+                self.show_group_preview(&group, self.size);
+            }
+        }
         self.invalidate();
         true
     }
@@ -1539,6 +1612,14 @@ impl Shell {
                 self.close_panels();
             }
             return (true, action);
+        }
+        if self.hud.is_some() && self.hud_hit(size, point).is_some() {
+            if !pressed {
+                let id = self.hud_hit(size, point);
+                self.hud = None;
+                return (true, id.map(Action::Window));
+            }
+            return (true, None);
         }
         let action = self.action_at(size, point);
         if pressed {

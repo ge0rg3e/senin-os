@@ -1204,6 +1204,14 @@ impl Desktop {
             Action::OpenPath(app, path) => app.launch(self.socket.as_os_str(), Some(&path)),
             Action::AllApps | Action::PowerMenu => {}
             Action::External(path) => {
+                if let Some(id) = self
+                    .shell
+                    .as_ref()
+                    .and_then(|shell| shell.external_window(&path))
+                {
+                    self.apply(Action::ToggleWindow(id));
+                    return;
+                }
                 let mut command = std::process::Command::new("/usr/bin/gio");
                 command.arg("launch").arg(&path);
                 if native_entry {
