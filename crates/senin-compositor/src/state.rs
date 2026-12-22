@@ -1271,7 +1271,11 @@ impl Desktop {
                     self.close(id);
                 }
             }
-            Action::Power(crate::shell::Power::Logout) => self.running = false,
+            Action::Power(crate::shell::Power::Logout) => {
+                if let Some(shell) = &mut self.shell {
+                    shell.lock();
+                }
+            }
             Action::Power(action) => {
                 if let Some(shell) = &mut self.shell {
                     shell.request_power(action);

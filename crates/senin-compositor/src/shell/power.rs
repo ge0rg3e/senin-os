@@ -14,7 +14,7 @@ pub(crate) enum Power {
 impl Power {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Logout => "Log out",
+            Self::Logout => "Lock",
             Self::Suspend => "Suspend",
             Self::Restart => "Restart",
             Self::Shutdown => "Shut down",
@@ -92,12 +92,8 @@ impl PowerMenu {
             return false;
         }
         self.focus = Some(action);
-        if self.confirmation == Some(action) {
-            self.reset();
-            return true;
-        }
-        self.confirmation = Some(action);
-        false
+        self.confirmation = None;
+        true
     }
 
     pub fn step(&mut self, forward: bool) {
@@ -151,7 +147,6 @@ mod tests {
         let mut menu = PowerMenu::new(false);
         assert_eq!(menu.options, [Power::Logout]);
         assert!(!menu.select(Power::Shutdown));
-        assert!(!menu.select(Power::Logout));
         assert!(menu.select(Power::Logout));
     }
 
@@ -163,14 +158,12 @@ mod tests {
             menu.options,
             [Power::Logout, Power::Restart, Power::Shutdown]
         );
-        assert!(!menu.select(Power::Logout));
+        assert!(menu.select(Power::Logout));
         menu.step(false);
         assert_eq!(menu.focus, Some(Power::Shutdown));
         assert_eq!(menu.confirmation, None);
-        assert!(!menu.select(Power::Shutdown));
+        assert!(menu.select(Power::Shutdown));
         menu.reset();
-        assert!(!menu.select(Power::Shutdown));
-        assert!(!menu.select(Power::Restart));
         assert!(menu.select(Power::Restart));
     }
 }

@@ -83,6 +83,13 @@ impl Locker {
         matches!(self.watcher.try_wait(), Ok(None))
     }
 
+    pub fn lock_now(&self) -> Result<(), crate::Error> {
+        self.connection
+            .force_screen_saver(ScreenSaver::ACTIVE)?
+            .check()?;
+        Ok(())
+    }
+
     pub fn poll(&mut self, lock: u8, sleep: u8) -> Result<(bool, bool), crate::Error> {
         let mut requested = false;
         while let Some(event) = self.connection.poll_for_event()? {

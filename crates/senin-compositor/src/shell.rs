@@ -1047,6 +1047,14 @@ impl Shell {
         }
     }
 
+    pub fn lock(&mut self) {
+        if let Some(locker) = &self.locker {
+            if let Err(error) = locker.lock_now() {
+                tracing::warn!(%error, "could not lock the screen");
+            }
+        }
+    }
+
     fn poll_lock(&mut self) -> bool {
         let Some(locker) = &mut self.locker else {
             return false;
