@@ -19,7 +19,9 @@ use std::{
 
 use disk::Entry;
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, DISPLAY_ENV};
-use senin_files::{icons::IconSize, thumbnails::Previews, Command as FileCommand, Operation};
+use senin_files::{
+    icons::IconSize, thumbnails::Previews, Command as FileCommand, Operation, TrashDeletion,
+};
 use senin_ui::{
     Area, Canvas, ContextMenu, Fonts, MenuInput, WindowControls, BAR, BG, HEADER_HEIGHT, HOVER,
     LINE, MUTED, SELECT, SIDE, TEAL, TEXT, WELL, WINDOW_GUTTER,
@@ -108,6 +110,9 @@ enum Action {
     CloseProperties,
     CopyPropertyPath,
     OpenTrash,
+    EmptyTrash,
+    ConfirmDeletion,
+    CancelDeletion,
 }
 
 #[derive(Clone)]
@@ -164,6 +169,7 @@ struct Files {
     config: Option<Configure>,
     frame: Option<Pixmap>,
     properties: Option<Properties>,
+    deletion: Option<TrashDeletion>,
     chrome: WindowControls,
     menu_started: Option<Instant>,
     menu: Option<(ContextMenu<FileCommand>, Option<PathBuf>)>,
@@ -178,6 +184,12 @@ impl Files {
     fn spoken_focus(&self) -> String {
         if self.mount_dialog.is_some() {
             return "Mount drive. Authentication required.".into();
+        }
+        if let Some(deletion) = &self.deletion {
+            return format!(
+                "{} This cannot be undone. Escape to cancel.",
+                deletion_title(deletion)
+            );
         }
         if let Some(properties) = &self.properties {
             return properties.spoken_focus(self.settings);
@@ -261,6 +273,7 @@ impl Files {
             config: None,
             frame: None,
             properties: None,
+            deletion: None,
             chrome: WindowControls::default(),
             menu: None,
             menu_started: None,
@@ -472,12 +485,12 @@ impl Files {
                 self.input = Some(Input::Path(self.directory().to_string_lossy().into()))
             }
 
-            Action::OpenTrash => {
-                if let Some(root) = senin_files::trash_root() {
-                    match senin_files::trash_directory(&root) {
-                        Ok(files) => self.show(files),
-                        Err(error) => self.status = Some(error.to_string()),
-                    }
+            Action::OpenTrash => self.open_trash(),
+            Action::EmptyTrash => self.file_command(FileCommand::EmptyTrash, None),
+            Action::CancelDeletion => self.deletion = None,
+            Action::ConfirmDeletion => {
+                if let Some(deletion) = self.deletion.take() {
+                    self.perform(Operation::Delete(deletion), self.showing_trash(), None);
                 }
             }
             Action::SubmitInput => self.submit_input(),
@@ -702,7 +715,34 @@ impl Files {
         });
     }
 
+    fn open_trash(&mut self) {
+        if let Some(root) = senin_files::trash_root() {
+            match senin_files::trash_directory(&root) {
+                Ok(files) => self.show(files),
+                Err(error) => self.status = Some(error.to_string()),
+            }
+        }
+    }
+
     fn file_command(&mut self, command: FileCommand, target: Option<PathBuf>) {
+        if command == FileCommand::OpenTrash {
+            self.open_trash();
+            return;
+        }
+        if command == FileCommand::EmptyTrash {
+            if !self.busy && !self.picker.active() {
+                self.deletion = Some(TrashDeletion::All);
+            }
+            return;
+        }
+        if self.showing_trash()
+            && matches!(command, FileCommand::Trash | FileCommand::DeletePermanently)
+        {
+            if !self.busy && !self.picker.active() {
+                self.deletion = target.map(TrashDeletion::Item);
+            }
+            return;
+        }
         if self.showing_trash()
             && !matches!(
                 command,
@@ -851,7 +891,9 @@ impl Files {
         if self.input.is_some() || point.1 < HEADER_HEIGHT {
             return;
         }
-        let target = match self.target_at(point) {
+        let hit = self.target_at(point);
+        let trash_sidebar = matches!(hit, Some(Action::OpenTrash));
+        let target = match hit {
             Some(Action::Entry(index)) => {
                 self.selected = Some(index);
                 self.entries.get(index).map(|entry| entry.path.clone())
@@ -867,14 +909,18 @@ impl Files {
         self.menu_started =
             (self.settings.get(senin_display::Setting::ReducedMotion) == 0).then(Instant::now);
         self.menu = Some((
-            senin_files::context_menu(
-                point,
-                target.as_deref(),
-                self.directory(),
-                &self.socket,
-                false,
-                self.showing_trash(),
-            ),
+            if trash_sidebar && !self.showing_trash() {
+                senin_files::trash_sidebar_menu(point)
+            } else {
+                senin_files::context_menu(
+                    point,
+                    target.as_deref(),
+                    self.directory(),
+                    &self.socket,
+                    false,
+                    self.showing_trash(),
+                )
+            },
             target,
         ));
     }
@@ -1142,6 +1188,8 @@ impl Files {
             dialog.paint(&mut view, width, height, &device.title);
         } else if let Some(properties) = &self.properties {
             properties.paint(&mut view, width, height, self.settings);
+        } else if let Some(deletion) = &self.deletion {
+            view.paint_deletion(width, height, deletion);
         }
         self.targets = view.targets;
         self.chrome.paint(
@@ -1352,13 +1400,27 @@ impl Files {
             }
         }
         c.text(
-            Area::new(side + 12., h - 32., w - side - 24., 32.),
+            Area::new(
+                side + 12.,
+                h - 32.,
+                w - side - 24. - if self.showing_trash() { 116. } else { 0. },
+                32.,
+            ),
             &status,
             12.,
             MUTED,
             false,
             false,
         );
+        if self.showing_trash() {
+            view.button(
+                Area::new(w - 123., h - 31., 111., 28.),
+                "Empty Trash",
+                Action::EmptyTrash,
+                false,
+                !self.busy,
+            );
+        }
     }
 
     fn paint_sidebar(&self, view: &mut View<'_, '_>, side: f32, h: f32) -> usize {
@@ -1525,7 +1587,7 @@ impl Files {
                 if dialog.pointer(event) {
                     return Ok(true);
                 }
-            } else if self.properties.is_none() && self.menu.is_none() {
+            } else if self.deletion.is_none() && self.properties.is_none() && self.menu.is_none() {
                 let target = match event {
                     Event::Button {
                         x,
@@ -1582,6 +1644,34 @@ impl Files {
             );
             if let Some(redraw) = self.chrome.input(stream, event, title, width)? {
                 return Ok(redraw);
+            }
+            if self.deletion.is_some() && self.mount_dialog.is_none() {
+                match event {
+                    Event::Key {
+                        key: Key::Named(NamedKey::Escape),
+                        ..
+                    } => {
+                        self.deletion = None;
+                        return Ok(true);
+                    }
+                    Event::Button { x, y, pressed } => {
+                        self.pointer = (*x as f32, *y as f32);
+                        if *pressed {
+                            if let Some(
+                                action @ (Action::CancelDeletion | Action::ConfirmDeletion),
+                            ) = self.target_at(self.pointer)
+                            {
+                                self.step(action, stream);
+                            }
+                        }
+                        return Ok(true);
+                    }
+                    Event::Key { .. }
+                    | Event::FileDrop { .. }
+                    | Event::Scroll { .. }
+                    | Event::ContextMenu { .. } => return Ok(false),
+                    _ => {}
+                }
             }
             if self.mount_dialog.is_some() || self.properties.is_some() {
                 match event {
@@ -2097,7 +2187,85 @@ struct View<'a, 'b> {
     pointer: (f32, f32),
 }
 
+fn deletion_title(deletion: &TrashDeletion) -> String {
+    match deletion {
+        TrashDeletion::All => "Empty Trash?".into(),
+        TrashDeletion::Item(path) => format!(
+            "Delete “{}” permanently?",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ),
+    }
+}
+
 impl View<'_, '_> {
+    fn paint_deletion(&mut self, width: f32, height: f32, deletion: &TrashDeletion) {
+        self.targets.clear();
+        let all = matches!(deletion, TrashDeletion::All);
+        let w = 412_f32.min(width - 24.);
+        let x = ((width - w) / 2.).round();
+        let y = ((height - 162.) / 2.).round().max(HEADER_HEIGHT);
+        let panel = Area::new(x, y, w, 162.);
+        let c = &mut self.canvas;
+        c.dim(115);
+        c.fill(panel, 16., LINE);
+        c.fill(panel.inset(1.), 15., BG);
+        c.icon(x + 30., y + 31., 20., "trash", TEXT);
+        c.text(
+            Area::new(x + 50., y + 14., w - 66., 32.),
+            &deletion_title(deletion),
+            16.,
+            TEXT,
+            true,
+            false,
+        );
+        c.text(
+            Area::new(x + 20., y + 51., w - 40., 22.),
+            if all {
+                "All items in Trash will be permanently deleted."
+            } else {
+                "This item will be permanently deleted."
+            },
+            13.,
+            TEXT,
+            false,
+            false,
+        );
+        c.text(
+            Area::new(x + 20., y + 73., w - 40., 21.),
+            "This cannot be undone.",
+            13.,
+            MUTED,
+            false,
+            false,
+        );
+        self.button(
+            Area::new(x + w - 244., y + 110., 94., 34.),
+            "Cancel",
+            Action::CancelDeletion,
+            false,
+            true,
+        );
+        let confirm = Area::new(x + w - 142., y + 110., 122., 34.);
+        self.canvas.fill(
+            confirm,
+            9.,
+            if confirm.contains(self.pointer) {
+                0xb42b35
+            } else {
+                0xc53440
+            },
+        );
+        self.canvas.text(
+            confirm,
+            if all { "Empty Trash" } else { "Delete" },
+            13.,
+            0xffffff,
+            true,
+            true,
+        );
+        self.targets.push((confirm, Action::ConfirmDeletion));
+    }
+
     fn button(&mut self, area: Area, label: &str, action: Action, active: bool, enabled: bool) {
         let hover = enabled && area.contains(self.pointer);
         self.canvas.fill(

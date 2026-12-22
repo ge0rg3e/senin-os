@@ -42,6 +42,9 @@ pub enum Command {
     Paste,
     Trash,
     Restore,
+    DeletePermanently,
+    EmptyTrash,
+    OpenTrash,
     NewFile,
     NewFolder,
     Refresh,
@@ -62,9 +65,9 @@ pub fn context_menu(
     let target = path.is_some();
     let items = if trash {
         if target {
-            &[Command::Open, Command::Restore][..]
+            &[Command::Open, Command::Restore, Command::DeletePermanently][..]
         } else {
-            &[Command::Refresh][..]
+            &[Command::Refresh, Command::EmptyTrash][..]
         }
     } else {
         commands(target)
@@ -104,6 +107,10 @@ pub fn context_menu(
     file_menu(anchor, &items)
 }
 
+pub fn trash_sidebar_menu(anchor: (f32, f32)) -> senin_ui::ContextMenu<Command> {
+    file_menu(anchor, &[Command::OpenTrash, Command::EmptyTrash])
+}
+
 pub fn selection_menu(anchor: (f32, f32)) -> senin_ui::ContextMenu<Command> {
     file_menu(anchor, &[Command::Cut, Command::Copy, Command::Trash])
 }
@@ -125,7 +132,8 @@ fn file_menu(anchor: (f32, f32), items: &[Command]) -> senin_ui::ContextMenu<Com
                     Command::Cut => "cut",
                     Command::Copy => "copy",
                     Command::Paste => "paste",
-                    Command::Trash => "trash",
+                    Command::Trash | Command::DeletePermanently | Command::EmptyTrash => "trash",
+                    Command::OpenTrash => "open",
                     Command::Restore | Command::Refresh => "restart",
                     Command::NewFile => "doc",
                     Command::NewFolder => "folder",
@@ -138,7 +146,12 @@ fn file_menu(anchor: (f32, f32), items: &[Command]) -> senin_ui::ContextMenu<Com
                 enabled: true,
                 starts_group: index != 0
                     && match action {
-                        Command::Cut | Command::Rename | Command::Trash | Command::Refresh => true,
+                        Command::Cut
+                        | Command::Rename
+                        | Command::Trash
+                        | Command::Refresh
+                        | Command::DeletePermanently
+                        | Command::EmptyTrash => true,
                         Command::Properties => items[index - 1] == Command::Refresh,
                         _ => false,
                     },
@@ -194,6 +207,9 @@ impl Command {
             Self::Paste => "Paste",
             Self::Trash => "Move to Trash",
             Self::Restore => "Restore",
+            Self::DeletePermanently => "Delete permanently…",
+            Self::EmptyTrash => "Empty Trash…",
+            Self::OpenTrash => "Open Trash",
             Self::NewFile => "New File…",
             Self::NewFolder => "New Folder…",
             Self::Refresh => "Refresh",
@@ -211,11 +227,16 @@ impl Command {
             Self::Cut => "Ctrl+X",
             Self::Copy => "Ctrl+C",
             Self::Paste => "Ctrl+V",
-            Self::Trash => "Delete",
+            Self::Trash | Self::DeletePermanently => "Delete",
             Self::Refresh => "F5",
             _ => "",
         }
     }
+}
+
+pub enum TrashDeletion {
+    Item(PathBuf),
+    All,
 }
 
 pub enum Operation {
@@ -242,6 +263,7 @@ pub enum Operation {
     Paste(PathBuf),
     Trash(Vec<PathBuf>),
     Restore(PathBuf),
+    Delete(TrashDeletion),
 }
 
 impl Operation {
@@ -321,6 +343,9 @@ impl Operation {
             }),
             Self::Trash(mut paths) => {
                 apply_paths(&mut paths, |path| trash(path).map(|()| "Moved to Trash"))
+            }
+            Self::Delete(deletion) => {
+                delete_from_trash(&trash_root().ok_or_else(invalid_path)?, deletion)
             }
             Self::Restore(source) => {
                 restore(&source)?;
@@ -681,6 +706,48 @@ fn trash(source: &Path) -> io::Result<()> {
     ))
 }
 
+fn delete_from_trash(root: &Path, deletion: TrashDeletion) -> io::Result<&'static str> {
+    let files = root.join("files");
+    let info = root.join("info");
+    // Never follow a redirected Trash directory or use a path from .trashinfo.
+    for dir in [root, files.as_path(), info.as_path()] {
+        match fs::symlink_metadata(dir) {
+            Ok(m) if m.is_dir() => (),
+            Ok(_) => return Err(invalid_path()),
+            Err(e) if e.kind() == ErrorKind::NotFound && dir == info => (),
+            Err(e) if e.kind() == ErrorKind::NotFound && matches!(deletion, TrashDeletion::All) => {
+                return Ok("Trash is empty")
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let mut paths = match deletion {
+        TrashDeletion::Item(path) => vec![path],
+        TrashDeletion::All => fs::read_dir(&files)?
+            .map(|e| e.map(|e| e.path()))
+            .collect::<io::Result<Vec<_>>>()?,
+    };
+    apply_paths(&mut paths, |path| {
+        let name = path.file_name().ok_or_else(invalid_path)?;
+        if path != files.join(name) {
+            return Err(invalid_path());
+        }
+        if fs::symlink_metadata(path)?.is_dir() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+        let mut record = name.to_os_string();
+        record.push(".trashinfo");
+        if let Err(e) = fs::remove_file(info.join(record)) {
+            if e.kind() != ErrorKind::NotFound {
+                return Err(e);
+            }
+        }
+        Ok("Deleted permanently")
+    })
+}
+
 fn restore(source: &Path) -> io::Result<()> {
     let root = trash_root().ok_or_else(invalid_path)?;
     let files = fs::canonicalize(root.join("files"))?;
@@ -764,6 +831,33 @@ fn invalid_path() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permanent_deletion_is_scoped_to_trash_and_cleans_records() -> io::Result<()> {
+        let temp = Temporary::create(&env::temp_dir())?;
+        let root = temp.0.join("Trash");
+        let files = trash_directory(&root)?;
+        let outside = temp.0.join("keep");
+        fs::write(&outside, b"keep")?;
+        let item = files.join("one");
+        let record = root.join("info/one.trashinfo");
+        fs::write(&item, b"one")?;
+        fs::write(&record, b"record")?;
+        fs::create_dir(files.join(".hidden"))?;
+        fs::write(files.join(".hidden/two"), b"two")?;
+        symlink(&outside, files.join("link"))?;
+        assert!(delete_from_trash(&root, TrashDeletion::Item(outside.clone())).is_err());
+        delete_from_trash(&root, TrashDeletion::Item(item.clone()))?;
+        assert!(!item.exists() && !record.exists() && files.join(".hidden/two").exists());
+        delete_from_trash(&root, TrashDeletion::All)?;
+        assert_eq!(fs::read_dir(&files)?.count(), 0);
+        assert!(outside.exists());
+        fs::remove_dir(&files)?;
+        symlink(&temp.0, &files)?;
+        assert!(delete_from_trash(&root, TrashDeletion::All).is_err());
+        assert!(outside.exists());
+        Ok(())
+    }
 
     #[test]
     fn names_stay_inside_the_destination() {
