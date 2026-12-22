@@ -60,6 +60,7 @@ bluez
 wpasupplicant
 x11-xkb-utils
 libxkbcommon-x11-0
+qt6-svg-plugins
 xauth
 xdg-user-dirs
 xdg-utils
