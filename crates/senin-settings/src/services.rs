@@ -40,6 +40,10 @@ pub(super) struct Row {
 }
 
 impl Row {
+    pub fn is_account(&self) -> bool {
+        matches!(self.action, Action::Password(..))
+    }
+
     pub fn handler(&self) -> Option<(usize, &str)> {
         match &self.action {
             Action::Handler(kind, id) => Some((*kind, id.trim_end_matches(".desktop"))),

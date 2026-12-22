@@ -105,7 +105,7 @@ impl Layout {
         let field_y = y + name_h + gap;
 
         // Leave the username and password centered as a pair.
-        let side = (y - pad - 14).clamp(0, 64);
+        let side = (y - pad - 14).clamp(0, if output.h < 540 { 72 } else { 96 });
         let avatar = rect((output.w - side) / 2, y - 14 - side, side, side);
 
         // Keep the text itself centered even when the account picker is available.
@@ -644,7 +644,9 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
         let hot = view.multiple
             && (layout.account.contains(view.pointer) || view.focus == Some(Target::Account));
         let color = if hot { AMBER } else { WHITE };
-        paint(scene, layout.avatar, |c, area| c.avatar(area, color));
+        paint(scene, layout.avatar, |c, area| {
+            c.avatar_on(area, color, senin_ui::BG, 152);
+        });
         if let Some(editor) = view.editor {
             selection::highlight(
                 scene,

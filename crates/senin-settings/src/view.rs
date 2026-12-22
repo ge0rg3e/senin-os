@@ -1188,16 +1188,7 @@ fn pane(
         }
         Page::Account => {
             let avatar = Area::new(card.x + 15., card.y + 16., 44., 44.);
-            canvas.fill_alpha(avatar, 22., palette.blue, 38);
-            let initial = app
-                .account
-                .name
-                .chars()
-                .next()
-                .unwrap_or('?')
-                .to_uppercase()
-                .collect::<String>();
-            canvas.text(avatar, &initial, 18., palette.blue, true, true);
+            canvas.avatar(avatar, palette.blue);
             canvas.text(
                 Area::new(card.x + 73., card.y + 14., card.w - 90., 25.),
                 &app.account.name,

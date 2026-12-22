@@ -144,6 +144,13 @@ impl Panel {
             if i > 0 {
                 divider(canvas, p, row);
             }
+            if let Some(Target::Service(Some(index))) = item.action {
+                if card.w >= 320. && app.services.rows[index].is_account() {
+                    canvas.avatar(Area::new(row.x + 15., row.y + 13., 34., 34.), p.blue);
+                    row.x += 44.;
+                    row.w -= 44.;
+                }
+            }
             if let Some(kind) = item.category {
                 if card.w >= 320. {
                     symbols::category(canvas, kind, row.x + 16., row.y + 18.);

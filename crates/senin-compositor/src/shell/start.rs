@@ -364,8 +364,7 @@ impl Shell {
                 ch.make_ascii_uppercase();
             }
             let avatar = Area::new(21., 393., 29., 29.);
-            c.fill(avatar, 15., 0x463b2d);
-            c.avatar(avatar.inset(6.), TEAL);
+            c.avatar(avatar, TEAL);
             c.text(
                 Area::new(60., 390., 240., 34.),
                 &name,

@@ -11,8 +11,36 @@ impl Canvas<'_> {
             color,
         );
     }
-    /// Filled account silhouette, drawn in a square with the original 256-unit height.
+
     pub fn avatar(&mut self, area: Area, color: u32) {
+        self.avatar_on(area, color, color, 38);
+    }
+
+    pub fn avatar_on(&mut self, area: Area, color: u32, background: u32, opacity: u8) {
+        let side = area.w.min(area.h);
+        let x = area.x + area.w * 0.5;
+        let y = area.y + area.h * 0.5;
+        let Some(circle) = PathBuilder::from_circle(x, y, (side - 1.) * 0.5) else {
+            return;
+        };
+        let transform = Transform::from_scale(self.scale, self.scale);
+        let ink = self.ink(color);
+        self.pixels.fill_path(
+            &circle,
+            &crate::paint_alpha(self.ink(background), opacity),
+            tiny_skia::FillRule::Winding,
+            transform,
+            None,
+        );
+        self.pixels.stroke_path(
+            &circle,
+            &crate::paint_alpha(ink, 45),
+            &Stroke::default(),
+            transform,
+            None,
+        );
+
+        // Keep the 256-unit silhouette at the same proportion at every size.
         let mut path = PathBuilder::new();
         path.push_circle(128., 57.25, 57.25);
         path.move_to(27., 229.);
@@ -23,16 +51,14 @@ impl Canvas<'_> {
         path.cubic_to(39.1, 256., 27., 243.9, 27., 229.);
         path.close();
 
-        let side = area.w.min(area.h);
-        let scale = self.scale * side / 256.;
+        let glyph = side * 0.58;
+        let scale = self.scale * glyph / 256.;
         self.pixels.fill_path(
             &path.finish().unwrap(),
-            &crate::paint(self.ink(color)),
+            &crate::paint(ink),
             tiny_skia::FillRule::Winding,
-            Transform::from_scale(scale, scale).post_translate(
-                self.scale * (area.x + (area.w - side) / 2.),
-                self.scale * (area.y + (area.h - side) / 2.),
-            ),
+            Transform::from_scale(scale, scale)
+                .post_translate(self.scale * (x - glyph / 2.), self.scale * (y - glyph / 2.)),
             None,
         );
     }
@@ -844,5 +870,27 @@ impl Canvas<'_> {
             false,
         );
         self.icon(area.x + area.w - 16., cy, 13., "close", MUTED);
+    }
+}
+
+#[test]
+fn avatar_keeps_a_circular_translucent_background_at_each_size() {
+    let fonts = crate::Fonts::load().unwrap();
+    for size in [29, 34, 44, 96] {
+        let mut canvas = Canvas::new(crate::Pixmap::new(size, size).unwrap(), 1., &fonts);
+        let side = size as f32;
+        canvas.avatar(Area::new(0., 0., side, side), TEAL);
+        let alpha = |x, y| canvas.pixels.pixel(x, y).unwrap().alpha();
+        assert_eq!(alpha(size / 2, size / 3), 255);
+        assert!(matches!(alpha(size / 8, size / 2), 1..=254));
+        // Pixels outside the circle must remain clear even along the diagonals.
+        for y in 0..size {
+            for x in 0..size {
+                let d = |v: u32| ((v as f32 + 0.5 - side / 2.).abs() - 0.5).max(0.);
+                if d(x).hypot(d(y)) > side / 2. + 0.25 {
+                    assert_eq!(alpha(x, y), 0);
+                }
+            }
+        }
     }
 }
