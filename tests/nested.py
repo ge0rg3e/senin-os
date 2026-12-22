@@ -1139,7 +1139,16 @@ def test_terminal_pairs(runtime):
             command("exit")
             time.sleep(.25)
             assert measure("restored") == (original, first)
-            command("exit")
+            # Middle click targets the tab under the mouse, not the focused shell.
+            run("xdotool", "key", "ctrl+shift+d")
+            time.sleep(.2)
+            split_size, survivor = measure("survivor")
+            assert survivor != first and split_size == right_size
+            mouse(window, x + 170, y + 100, "click", "2")
+            assert measure("body") == (right_size, survivor)
+            mouse(window, x + 170, y + 22, "click", "2")
+            assert measure("unpaired") == (original, survivor)
+            mouse(window, x + 170, y + 22, "click", "2")
             assert app.wait(timeout=5) == 0
         finally:
             if app.poll() is None:
@@ -1147,7 +1156,7 @@ def test_terminal_pairs(runtime):
                 app.wait()
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
-    print("PASS Terminal tab pairing, resizing, focus, split direction and shell exit")
+    print("PASS Terminal tab pairing, resizing, focus, split direction, shell exit and middle click")
 
 
 def test_terminal(runtime):

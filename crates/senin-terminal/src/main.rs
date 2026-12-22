@@ -265,6 +265,18 @@ impl Terminal {
     fn update(&mut self, message: Message, stream: &mut UnixStream) -> Result<Update, Error> {
         let previous = self.pointer;
         if let Message::Display(Ok(event)) = &message {
+            if let Event::MiddleClick { x, y } = *event {
+                if self.search.is_none() && !self.resizing && self.tab_drag.is_none() {
+                    for (area, tool) in self.tools() {
+                        if let Tool::Tab(i) = tool {
+                            if area.contains((x as f32, y as f32)) {
+                                return self.tool(Tool::Close(i), stream);
+                            }
+                        }
+                    }
+                }
+                return Ok(Update::Keep);
+            }
             if self.search.is_some() && self.find.pointer_inside(event) {
                 return Ok(Update::Repaint);
             }
@@ -641,12 +653,26 @@ impl vt100::Callbacks for Replies {
 fn main() -> Result<(), Error> {
     let address =
         env::var_os(DISPLAY_ENV).ok_or("start Senin Terminal from a Senin desktop session")?;
-    let mut stream = UnixStream::connect(address)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    senin_display::hello_appearance(&mut stream)?;
-    senin_display::title(&mut stream, "Senin Terminal")?;
-    let config = match Event::read_from(&mut stream)? {
+    let connect = |middle_click: bool| -> io::Result<_> {
+        let mut stream = UnixStream::connect(&address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        if middle_click {
+            senin_display::hello_middle_click(&mut stream)?;
+        } else {
+            senin_display::hello_appearance(&mut stream)?;
+        }
+        senin_display::title(&mut stream, "Senin Terminal")?;
+        let initial = Event::read_from(&mut stream)?;
+        Ok((stream, initial))
+    };
+    // A previous compositor closes the socket on unknown protocol versions.
+    // Retry before launching a shell so updating Terminal never starts it twice.
+    let (mut stream, initial) = match connect(true) {
+        Err(err) if disconnected(&err) => connect(false)?,
+        result => result?,
+    };
+    let config = match initial {
         Event::Configure(config) => config,
         Event::Close => return Ok(()),
         _ => return Err("expected the initial terminal window configuration".into()),
