@@ -82,6 +82,7 @@ enum Target {
 }
 
 struct Layout {
+    avatar: Rectangle,
     name_size: f32,
     name: Rectangle,
     account: Rectangle,
@@ -103,6 +104,10 @@ impl Layout {
         let y = (output.h - name_h - gap - field_h) / 2;
         let field_y = y + name_h + gap;
 
+        // Leave the username and password centered as a pair.
+        let side = (y - pad - 14).clamp(0, 64);
+        let avatar = rect((output.w - side) / 2, y - 14 - side, side, side);
+
         // Keep the text itself centered even when the account picker is available.
         let name = account.map_or("", |a| a.username.as_str());
         let available = (output.w - 2 * (pad + 24)).max(1);
@@ -117,9 +122,10 @@ impl Layout {
             output,
             pad,
             footer_y: output.h - pad - 30,
+            avatar,
             name_size,
             name: rect(name_x, y, name_width, name_h),
-            account: rect(name_x - 24, y, name_width + 48, name_h),
+            account: rect(name_x - 24, y, name_width + 48, name_h).union(avatar),
             field: rect(x, field_y, width, field_h),
             reveal: rect(x + width - 66, field_y + 4, 30, 31),
             submit: rect(x + width - 34, field_y + 4, 30, 31),
@@ -635,6 +641,10 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     let layout = Layout::new(output, font, view.account);
     art::footer(scene, &layout, view.clock);
     if let Some(account) = view.account {
+        let hot = view.multiple
+            && (layout.account.contains(view.pointer) || view.focus == Some(Target::Account));
+        let color = if hot { AMBER } else { WHITE };
+        paint(scene, layout.avatar, |c, area| c.avatar(area, color));
         if let Some(editor) = view.editor {
             selection::highlight(
                 scene,
@@ -645,13 +655,11 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
                 editor.name_selection,
             );
         }
-        let hot = view.multiple
-            && (layout.account.contains(view.pointer) || view.focus == Some(Target::Account));
         scene.label(
             font,
             layout.name,
             &account.username,
-            if hot { AMBER } else { WHITE },
+            color,
             layout.name_size,
         );
         if view.multiple {
@@ -659,7 +667,7 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
             paint(
                 scene,
                 rect(end + 4, layout.name.loc.y + 9, 20, 20),
-                |c, _| c.icon(10., 10., 17., "chevdown", if hot { AMBER } else { WHITE }),
+                |c, _| c.icon(10., 10., 17., "chevdown", color),
             );
         }
     }
@@ -807,11 +815,17 @@ mod tests {
             };
             for (w, h) in [(320, 320), (640, 480), (1365, 767), (1920, 1080)] {
                 let layout = Layout::new((w, h).into(), &font, Some(&account));
-                for bounds in [layout.name, layout.field, layout.message] {
+                for bounds in [layout.avatar, layout.name, layout.field, layout.message] {
                     assert!((w - 2 * bounds.loc.x - bounds.size.w).abs() <= 1);
                 }
                 assert!(
                     (h - layout.name.loc.y - layout.field.loc.y - layout.field.size.h).abs() <= 1
+                );
+                assert!(layout.avatar.loc.y >= layout.pad);
+                assert!(layout.avatar.loc.y + layout.avatar.size.h < layout.name.loc.y);
+                assert_eq!(
+                    layout.account.intersection(layout.avatar),
+                    Some(layout.avatar)
                 );
                 assert!(layout.account.loc.x >= layout.pad);
                 assert!(layout.account.intersection(layout.field).is_none());

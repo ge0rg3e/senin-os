@@ -11,6 +11,32 @@ impl Canvas<'_> {
             color,
         );
     }
+    /// Filled account silhouette, drawn in a square with the original 256-unit height.
+    pub fn avatar(&mut self, area: Area, color: u32) {
+        let mut path = PathBuilder::new();
+        path.push_circle(128., 57.25, 57.25);
+        path.move_to(27., 229.);
+        path.cubic_to(27., 173.2, 72.2, 128., 128., 128.);
+        path.cubic_to(183.8, 128., 229., 173.2, 229., 229.);
+        path.cubic_to(229., 243.9, 216.9, 256., 202., 256.);
+        path.line_to(54., 256.);
+        path.cubic_to(39.1, 256., 27., 243.9, 27., 229.);
+        path.close();
+
+        let side = area.w.min(area.h);
+        let scale = self.scale * side / 256.;
+        self.pixels.fill_path(
+            &path.finish().unwrap(),
+            &crate::paint(self.ink(color)),
+            tiny_skia::FillRule::Winding,
+            Transform::from_scale(scale, scale).post_translate(
+                self.scale * (area.x + (area.w - side) / 2.),
+                self.scale * (area.y + (area.h - side) / 2.),
+            ),
+            None,
+        );
+    }
+
     pub fn audio_icon(&mut self, x: f32, y: f32, size: f32, mic: bool, muted: bool, color: u32) {
         let name = match (mic, muted) {
             (true, true) => "mic-off",

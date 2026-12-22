@@ -385,14 +385,7 @@ impl Shell {
             }
             let avatar = Area::new(21., 393., 29., 29.);
             c.fill(avatar, 15., 0x463b2d);
-            c.text(
-                avatar,
-                &name.chars().take(1).collect::<String>(),
-                12.,
-                TEAL,
-                true,
-                true,
-            );
+            c.avatar(avatar.inset(6.), TEAL);
             c.text(
                 Area::new(60., 390., 240., 34.),
                 &name,
