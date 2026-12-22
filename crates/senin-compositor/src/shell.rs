@@ -2324,6 +2324,10 @@ impl Shell {
                     Action::ToggleWindow(id) => {
                         self.tasks.iter().any(|t| t.window == id && t.active)
                     }
+                    Action::External(ref path) => self.tasks.iter().any(|task| {
+                        self.installed_for(task)
+                            .is_some_and(|app| app.path == *path && task.active)
+                    }),
                     Action::ToggleApps => self.launcher.open,
                     _ => false,
                 };
