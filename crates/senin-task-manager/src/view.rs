@@ -48,8 +48,27 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
         .into_iter()
         .enumerate()
     {
-        let a = A::new(left + 134. * i as f32, 8., 131., 28.);
+        let tab_width = ((w - left - 168.) / 2.).min(134.);
+        let extra = if tab_width < 134. { 8. } else { 0. };
+        let a = A::new(
+            left + (tab_width + extra) * i as f32,
+            8.,
+            tab_width - 3. + if p { -extra } else { extra },
+            28.,
+        );
         button(&mut c, app, Hit::Page(p), a, "", app.processes == p);
+        if tab_width < 134. {
+            let selected = app.processes == p;
+            c.text(
+                a,
+                s,
+                if w < 400. { 11.5 } else { 12.5 },
+                if selected { TEXT } else { MUTED },
+                selected,
+                true,
+            );
+            continue;
+        }
         let color = if app.processes == p { TEAL } else { MUTED };
         if p {
             c.icon(a.x + 21., 22., 15., "list", color)
@@ -89,16 +108,7 @@ pub fn draw(app: &mut App, cfg: Configure, fonts: &Fonts) -> io::Result<Pixmap> 
         }
     }
     c.fill(A::new(w - 123., 14., 1., 16.), 0., LINE);
-    if w < 500. || h < 380. {
-        label(
-            &mut c,
-            A::new(12., 60., w - 24., 32.),
-            "Enlarge the window to view usage",
-            13.,
-            MUTED,
-            false,
-        )
-    } else if app.processes {
+    if app.processes {
         processes(&mut c, app, w, h)
     } else if !app.snapshots.is_empty() {
         performance(&mut c, app, w, h)
@@ -278,13 +288,26 @@ fn chart(c: &mut Canvas, a: A, values: impl Iterator<Item = Value>, tone: u32, g
         c.fill(A::new(x - 1., y - 1., 3., 3.), 1.5, tone)
     }
 }
-pub(super) fn sidebar_width(w: f32) -> f32 {
-    (w * 0.215).clamp(165., 220.)
+pub(super) fn sidebar_width(w: f32, h: f32) -> f32 {
+    if w < 500. || h < 380. {
+        w
+    } else {
+        (w * 0.215).clamp(165., 220.)
+    }
 }
+#[test]
+fn overview_fills_narrow_or_short_windows() {
+    assert_eq!(sidebar_width(400., 674.), 400.);
+    assert_eq!(sidebar_width(900., 285.), 900.);
+    assert!(sidebar_width(500., 380.) < 500.);
+    assert_eq!(sidebar_width(1024., 674.), 220.);
+}
+
 fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     let snap = app.snapshots.back().unwrap();
     // Keep the overview dense enough to show the important data at once.
-    let side = sidebar_width(w);
+    let side = sidebar_width(w, h);
+    let overview = side == w;
     let light = app.settings.get(Setting::LightTheme) != 0;
     let colors = if light {
         [0xaa6100, 0x13816f, 0x7652b3, 0x2669ac, 0x087a9a]
@@ -309,10 +332,10 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         })
     };
     let devices = app.devices();
-    let available = h - 88.;
+    let available = (h - 88.).max(46.);
     app.device_rows = ((available / 46.) as usize).min(devices.len());
     app.device_scroll = app.device_scroll.min(devices.len() - app.device_rows);
-    let step = (available / app.device_rows as f32).min(58.);
+    let step = (available / app.device_rows as f32).min(if overview { 68. } else { 58. });
     c.fill(A::new(0., 44., side, h - 80.), 0., SIDE);
     if app.device_rows < devices.len() {
         let unit = available / devices.len() as f32;
@@ -344,10 +367,14 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         } else if app.hover == Some(target) {
             c.fill_alpha(a, 10., TEXT, 12)
         }
-        let chart_w = (side * 0.15).floor();
-        let x = a.x + chart_w + 16.;
+        let chart_w = if overview {
+            (side * 0.23).min(122.).floor()
+        } else {
+            (side * 0.15).floor()
+        };
+        let x = a.x + chart_w + if overview { 24. } else { 16. };
         let yy = a.y + a.h / 2.;
-        let width = side - x - 11.;
+        let width = side - x - if overview { 78. } else { 11. };
         chart(
             c,
             A::new(a.x + 8., yy - 15., chart_w, 30.),
@@ -359,12 +386,26 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
             c,
             A::new(x, yy - 18., width, 20.),
             if disk { &r.name } else { names[i.index()] },
-            if disk { 11. } else { 13.5 },
+            if disk && !overview { 11. } else { 13.5 },
             TEXT,
             true,
         );
         let mut value = show(r.usage, "%");
-        if disk {
+        if overview {
+            c.text(
+                A::new(side - 78., yy - 15., 62., 30.),
+                &value,
+                15.,
+                colors[i.index()],
+                true,
+                true,
+            );
+            value = if disk || r.short.is_empty() {
+                r.model.clone()
+            } else {
+                r.short.clone()
+            };
+        } else if disk {
             value = format!("{} · {value}", r.short);
         } else if !r.short.is_empty() && (width > 98. || r.usage.is_none()) {
             value = if r.usage.is_some() {
@@ -381,6 +422,9 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
             MUTED,
             false,
         );
+    }
+    if overview {
+        return;
     }
     let k = app.device;
     let r = snap.resource(k).unwrap();
@@ -610,7 +654,7 @@ fn performance(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
     }
 }
 fn processes(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
-    let input = A::new(12., 50., (w - 285.).min(320.), 32.);
+    let input = A::new(12., 50., (w - 166.).min(320.), 32.);
     c.fill(input, 9., SIDE);
     c.outline_alpha(
         input,

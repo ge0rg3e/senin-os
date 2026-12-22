@@ -437,9 +437,9 @@ impl App {
                         .scroll
                         .saturating_add_signed(-(lines as isize) * 3)
                         .min(self.order.len().saturating_sub(self.rows))
-                } else if self.pointer.0
-                    < view::sidebar_width(self.config.map_or(0., |c| c.width as f32))
-                {
+                } else if self.config.is_some_and(|cfg| {
+                    self.pointer.0 < view::sidebar_width(cfg.width as f32, cfg.height as f32)
+                }) {
                     self.device_scroll = self
                         .device_scroll
                         .saturating_add_signed(-(lines as isize))
