@@ -431,7 +431,7 @@ impl Shell {
             clock: Clock::now(),
             clock_check: Instant::now(),
             network: network::link(),
-            network_updates: network::watch(),
+            network_updates: network::watch(session),
             menu: None,
             size: (0, 0).into(),
             tasks: Vec::new(),
@@ -1153,7 +1153,7 @@ impl Shell {
     }
 
     pub(crate) fn poll_network(&mut self) -> Network {
-        if let Ok(network) = self.network_updates.try_recv() {
+        while let Ok(network) = self.network_updates.try_recv() {
             self.network = network;
         }
         self.network
