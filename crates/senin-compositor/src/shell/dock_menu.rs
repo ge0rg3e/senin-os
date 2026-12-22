@@ -115,8 +115,6 @@ impl Shell {
                         .and_then(assets::tile_pixmap)
                         .map(Arc::new),
                 );
-                let (label, command) = external_pin(app);
-                row!(label.into(), command, true);
                 for (index, action) in desktop_actions::actions_for_path(&path)
                     .into_iter()
                     .enumerate()
@@ -127,6 +125,8 @@ impl Shell {
                         index == 0,
                     );
                 }
+                let (label, command) = external_pin(app);
+                row!(label.into(), command, true);
                 let windows: Vec<_> = self
                     .tasks
                     .iter()

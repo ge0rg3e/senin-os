@@ -140,10 +140,13 @@ fn file_menu(anchor: (f32, f32), items: &[Command], paste: bool) -> senin_ui::Co
                 shortcut: action.shortcut(),
                 enabled: action != Command::Paste || paste,
                 starts_group: index != 0
-                    && matches!(
-                        action,
-                        Command::Cut | Command::Properties | Command::Trash | Command::Refresh
-                    ),
+                    && match action {
+                        Command::Cut | Command::CopyPath | Command::Trash | Command::Refresh => {
+                            true
+                        }
+                        Command::Properties => items[index - 1] == Command::Refresh,
+                        _ => false,
+                    },
             }),
     )
 }
@@ -169,7 +172,7 @@ pub fn commands(item: bool) -> &'static [Command] {
     use Command::*;
     if item {
         &[
-            Open, Terminal, Cut, Copy, Paste, Properties, Rename, CopyPath, Trash,
+            Open, Terminal, Cut, Copy, Paste, CopyPath, Rename, Properties, Trash,
         ]
     } else {
         &[NewFile, NewFolder, Terminal, Paste, Refresh, Properties]
@@ -181,9 +184,9 @@ mod command_tests {
     use super::{commands, Command};
 
     #[test]
-    fn item_context_menu_can_copy_full_path() {
-        let items = commands(true);
-        assert!(items.contains(&Command::CopyPath));
+    fn item_menu_keeps_properties_next_to_trash() {
+        use Command::*;
+        assert!(commands(true).ends_with(&[CopyPath, Rename, Properties, Trash]));
     }
 }
 
