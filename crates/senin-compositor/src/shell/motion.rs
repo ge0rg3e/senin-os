@@ -44,7 +44,9 @@ impl Slide {
         let dt = now.saturating_duration_since(previous).as_secs_f64();
         // Critically damped spring with a closed-form step. Retargeting keeps
         // both the presented position and velocity.
-        let rate = 28.0;
+        // A critically damped Apple-style response. The lower rate gives
+        // panels enough time to settle without feeling slow or springy.
+        let rate = 20.0;
         let distance = self.progress - self.target;
         let coefficient = self.velocity + rate * distance;
         let decay = (-rate * dt).exp();
