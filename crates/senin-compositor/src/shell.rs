@@ -1,4 +1,9 @@
-use std::{ffi::OsStr, path::Path, process::Command, time::Instant};
+use std::{
+    ffi::OsStr,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 use fontdue::{Font, FontSettings};
 use senin_display::{Key, Modifiers, NamedKey};
@@ -6,7 +11,7 @@ use senin_display::{Key, Modifiers, NamedKey};
 use crate::{
     geometry::{Point, Rectangle, Size},
     render::Image,
-    windows::WindowId,
+    windows::{Window, WindowId},
 };
 
 mod assets;
@@ -58,6 +63,7 @@ const CLOCK_WIDTH: i32 = 72;
 const NETWORK_WIDTH: i32 = 52;
 const QUICK_WIDTH: i32 = NETWORK_WIDTH + CLOCK_WIDTH;
 const SHOW_DESKTOP_WIDTH: i32 = 10;
+const GROUP_PREVIEW_DELAY: Duration = Duration::from_secs(3);
 const STATUS_WIDTH: i32 = QUICK_WIDTH + SHOW_DESKTOP_WIDTH;
 const TRAY_WIDTH: i32 = GAP + QUICK_WIDTH;
 const MENU_HEADER: i32 = 68;
@@ -335,6 +341,7 @@ pub struct Shell {
     context_motion: motion::Popup,
     power_image: Option<Image>,
     hover_slide: Slide,
+    group_hover_since: Option<(Action, Instant)>,
     last_hover: Option<Action>,
     hover: Option<Action>,
     pressed: Option<Action>,
@@ -451,6 +458,7 @@ impl Shell {
             context_motion: Default::default(),
             power_image: None,
             hover_slide: Default::default(),
+            group_hover_since: None,
             last_hover: None,
             hover: None,
             pressed: None,
@@ -1002,7 +1010,27 @@ impl Shell {
             || self.launcher_slide.active()
             || self.popups_moving()
             || self.hover_slide.active()
+            || self.group_hover_since.is_some()
             || self.history.moving()
+    }
+
+    pub fn advance_group_preview(&mut self, now: Instant, windows: &[Window]) -> bool {
+        let Some((action, since)) = self.group_hover_since.as_ref() else {
+            return false;
+        };
+        if self.hud.as_ref().is_some_and(|hud| hud.group)
+            || now.saturating_duration_since(*since) < GROUP_PREVIEW_DELAY
+        {
+            return false;
+        }
+        let group = self.grouped_tasks(action);
+        if group.is_empty() {
+            self.group_hover_since = None;
+            return false;
+        }
+        self.group_hover_since = None;
+        self.show_group_preview(&group, self.size, windows);
+        true
     }
 
     pub fn advance_panel(&mut self, now: Instant, immediate: bool) -> Option<Rectangle> {
@@ -1400,12 +1428,7 @@ impl Shell {
             .map(|item| item.action)
     }
 
-    pub fn motion(
-        &mut self,
-        size: Size<i32>,
-        point: Point<f64>,
-        windows: &[crate::windows::Window],
-    ) -> bool {
+    pub fn motion(&mut self, size: Size<i32>, point: Point<f64>) -> bool {
         if let Some((field, x, _)) = self.panel_input(size, point) {
             if field.drag(x) {
                 self.invalidate();
@@ -1464,7 +1487,7 @@ impl Shell {
             matches!(
                 action,
                 Action::DockApp(_) | Action::App(_) | Action::External(_)
-            ) && self.grouped_tasks(action).len() > 1
+            ) && !self.grouped_tasks(action).is_empty()
         });
         let bridge = Shell::hud_panel(&self.hud, size)
             .zip(self.dock_bounds(size))
@@ -1514,14 +1537,22 @@ impl Shell {
         self.hover = hover.clone();
         if let Some(action) = hover.as_ref() {
             let group = self.grouped_tasks(action);
-            if group.len() > 1
+            if !group.is_empty()
                 && matches!(
                     action,
                     Action::DockApp(_) | Action::App(_) | Action::External(_)
                 )
             {
-                self.show_group_preview(&group, self.size, windows);
+                if self
+                    .group_hover_since
+                    .as_ref()
+                    .is_none_or(|(current, _)| current != action)
+                {
+                    self.group_hover_since = Some((action.clone(), Instant::now()));
+                }
             }
+        } else {
+            self.group_hover_since = None;
         }
         self.invalidate();
         true
@@ -1649,6 +1680,7 @@ impl Shell {
         self.desktop_files.release_name();
         self.dock_drag = None;
         self.hud = None;
+        self.group_hover_since = None;
         self.last_hover = None;
         self.hover_slide = Slide::default();
         self.hover = None;

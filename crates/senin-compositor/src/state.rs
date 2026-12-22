@@ -330,7 +330,13 @@ impl Desktop {
             .shell
             .as_mut()
             .filter(|shell| shell.motion_active())
-            .and_then(|shell| shell.advance_panel(now, immediate));
+            .map(|shell| {
+                let preview = shell.advance_group_preview(now, &self.windows);
+                let damage = shell.advance_panel(now, immediate);
+                self.redraw |= preview;
+                damage
+            })
+            .flatten();
         self.redraw |= immediate && shell_damage.is_some();
         match (client_damage, shell_damage) {
             (Some(client), Some(shell)) => Some(client.union(shell)),
@@ -2064,7 +2070,7 @@ impl Desktop {
         }
         let covered = self.shell_visible()
             && self.shell.as_mut().is_some_and(|shell| {
-                self.redraw |= shell.motion(output, point.to_f64(), &self.windows);
+                self.redraw |= shell.motion(output, point.to_f64());
                 if shell.take_group_preview_refresh() {
                     self.external_commands
                         .push(ExternalCommand::RefreshPreviews);
