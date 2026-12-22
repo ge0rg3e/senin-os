@@ -1,7 +1,9 @@
 use std::{collections::HashMap, ffi::CStr};
 
+mod plan;
 use fontdue::Font;
 use glow::{HasContext, NativeTexture, NativeUniformLocation};
+use plan::{Command, Plan};
 
 use super::egl::WindowContext;
 use crate::{
@@ -71,7 +73,7 @@ const FRAGMENT: &str = "
 enum Key {
     Image(u64),
     Window(u64),
-    Label,
+    Label(usize),
 }
 
 struct Texture {
@@ -93,6 +95,10 @@ pub(super) struct Renderer {
     screen_copy: NativeUniformLocation,
     lens: NativeTexture,
     backdrop: NativeTexture,
+    snapshots: Vec<NativeTexture>,
+    commands: Vec<Command>,
+    updates: HashMap<NativeTexture, Option<Rectangle>>,
+    plan: Plan,
     glass: NativeUniformLocation,
     side_color: NativeUniformLocation,
     glass_rect: NativeUniformLocation,
@@ -213,6 +219,10 @@ impl Renderer {
                 screen_copy,
                 lens,
                 backdrop,
+                snapshots: Vec::new(),
+                commands: Vec::new(),
+                updates: HashMap::new(),
+                plan: Plan::default(),
                 glass,
                 side_color,
                 glass_rect,
@@ -234,9 +244,12 @@ impl Renderer {
         desktop: &mut Desktop,
         omit: Option<crate::windows::WindowId>,
     ) -> Result<(), Error> {
+        let reset = self.output != desktop.output;
         self.output = desktop.output;
+        self.updates.clear();
         self.frame += 1;
         let surface = self.egl.size()?;
+        let reset = reset || self.viewport != surface;
         self.viewport = surface;
         if surface.w == 0 || surface.h == 0 {
             return Ok(());
@@ -251,6 +264,13 @@ impl Renderer {
             self.wallpaper(image);
         }
         desktop.render_layers(self, omit);
+        let mut commands = std::mem::take(&mut self.commands);
+        self.plan
+            .prepare(&commands, &self.updates, self.output, reset);
+        self.execute(&commands)?;
+        std::mem::swap(&mut self.plan.previous, &mut commands);
+        commands.clear();
+        self.commands = commands;
         self.textures.retain(|_, texture| {
             let keep = texture.touched == self.frame;
             if !keep {
@@ -298,17 +318,25 @@ impl Renderer {
         revision: u64,
         bytes: &[u8],
         linear: bool,
-        patch: Option<Rectangle>,
+        patch: Option<(Rectangle, Rectangle)>,
     ) -> Option<NativeTexture> {
         let entry = self.textures.get_mut(&key);
         if let Some(texture) = entry {
             texture.touched = self.frame;
             if texture.revision != revision || texture.size != size {
+                let mut changed = None;
                 unsafe {
                     self.gl.bind_texture(glow::TEXTURE_2D, Some(texture.name));
-                    if let Some(area) = patch.filter(|_| {
+                    if let Some((area, destination)) = patch.filter(|_| {
                         texture.size == size && texture.revision.wrapping_add(1) == revision
                     }) {
+                        if destination.size == size && self.output == self.viewport {
+                            // Include a texel on either side for linear sampling.
+                            changed = Some(Rectangle::new(
+                                destination.loc + area.loc - (1, 1).into(),
+                                (area.size.w + 2, area.size.h + 2).into(),
+                            ));
+                        }
                         // GLES 2 has no unpack row length. Upload contiguous rows
                         // including the unchanged columns to avoid a staging copy.
                         let stride = size.w as usize * 4;
@@ -329,6 +357,7 @@ impl Renderer {
                         upload(&self.gl, size, bytes, texture.size == size);
                     }
                 }
+                self.updates.insert(texture.name, changed);
                 texture.revision = revision;
                 texture.size = size;
                 self.uploaded += 1;
@@ -354,6 +383,75 @@ impl Renderer {
     }
 
     fn quad(
+        &mut self,
+        texture: NativeTexture,
+        bounds: Rectangle,
+        uv: [f32; 4],
+        color: [f32; 4],
+        opaque: bool,
+    ) {
+        self.commands.push(Command::Draw {
+            texture,
+            bounds,
+            uv,
+            color,
+            opaque,
+        });
+    }
+
+    fn execute(&mut self, commands: &[Command]) -> Result<(), Error> {
+        unsafe {
+            let gl = &self.gl;
+            for name in self
+                .snapshots
+                .drain(self.plan.cached.min(self.snapshots.len())..)
+            {
+                gl.delete_texture(name);
+            }
+            while self.snapshots.len() < self.plan.cached {
+                let name = create_texture(gl, true)?;
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::LINEAR_MIPMAP_LINEAR as i32,
+                );
+                self.snapshots.push(name);
+            }
+        }
+        let mut slot = 0;
+        for &command in commands {
+            match command {
+                Command::Draw {
+                    texture,
+                    bounds,
+                    uv,
+                    color,
+                    opaque,
+                } => self.draw(texture, bounds, uv, color, opaque),
+                Command::Begin(bounds, style) => {
+                    if bounds
+                        .intersection(Rectangle::from_size(self.output))
+                        .is_some()
+                    {
+                        self.bind_glass(bounds, style, slot);
+                        slot += 1;
+                    }
+                }
+                Command::End => unsafe {
+                    self.gl.uniform_3_f32(Some(&self.glass), 0., 0., 0.);
+                },
+                Command::Lens(source, target) => self.draw_lens(source, target),
+            }
+        }
+        tracing::trace!(
+            captures = self.plan.refresh.iter().filter(|v| **v).count(),
+            layers = slot,
+            "backdrop captures"
+        );
+        Ok(())
+    }
+
+    fn draw(
         &self,
         texture: NativeTexture,
         bounds: Rectangle,
@@ -382,10 +480,7 @@ impl Renderer {
             self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }
     }
-}
-
-impl Scene for Renderer {
-    fn begin_glass(&mut self, bounds: Rectangle, style: crate::render::Glass) {
+    fn bind_glass(&self, bounds: Rectangle, style: crate::render::Glass, slot: usize) {
         // Copy only the visible area. The source is in physical framebuffer
         // coordinates (bottom left), while Senin clips in logical coordinates.
         let Some(area) = bounds
@@ -401,9 +496,12 @@ impl Scene for Renderer {
         unsafe {
             let gl = &self.gl;
             gl.active_texture(glow::TEXTURE1);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.backdrop));
-            gl.copy_tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB, x, y, w, h, 0);
-            gl.generate_mipmap(glow::TEXTURE_2D);
+            let name = self.snapshots.get(slot).copied().unwrap_or(self.backdrop);
+            gl.bind_texture(glow::TEXTURE_2D, Some(name));
+            if self.plan.refresh[slot] {
+                gl.copy_tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB, x, y, w, h, 0);
+                gl.generate_mipmap(glow::TEXTURE_2D);
+            }
             gl.active_texture(glow::TEXTURE0);
             gl.uniform_4_f32(
                 Some(&self.glass_rect),
@@ -429,13 +527,7 @@ impl Scene for Renderer {
         }
     }
 
-    fn end_glass(&mut self) {
-        unsafe {
-            self.gl.uniform_3_f32(Some(&self.glass), 0., 0., 0.);
-        }
-    }
-
-    fn magnify(&mut self, source: Rectangle, target: Rectangle) {
+    fn draw_lens(&self, source: Rectangle, target: Rectangle) {
         // EGL uses physical pixels and a bottom-left origin. The copied
         // framebuffer already has RGB channel order, unlike client buffers.
         let x = |n: i32| n * self.viewport.w / self.output.w;
@@ -452,11 +544,22 @@ impl Scene for Renderer {
             self.gl
                 .copy_tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB, left, bottom, w, h, 0);
             self.gl.uniform_1_i32(Some(&self.screen_copy), 1);
-            self.quad(self.lens, target, [0., 1., 1., -1.], [1.; 4], true);
+            self.draw(self.lens, target, [0., 1., 1., -1.], [1.; 4], true);
             self.gl.uniform_1_i32(Some(&self.screen_copy), 0);
         }
     }
+}
 
+impl Scene for Renderer {
+    fn begin_glass(&mut self, bounds: Rectangle, style: crate::render::Glass) {
+        self.commands.push(Command::Begin(bounds, style));
+    }
+    fn end_glass(&mut self) {
+        self.commands.push(Command::End);
+    }
+    fn magnify(&mut self, source: Rectangle, target: Rectangle) {
+        self.commands.push(Command::Lens(source, target));
+    }
     fn fill(&mut self, bounds: Rectangle, color: u32) {
         let [_, r, g, b] = color.to_be_bytes();
         self.quad(
@@ -521,7 +624,7 @@ impl Scene for Renderer {
             surface.revision,
             bytemuck::cast_slice(&surface.pixels),
             true,
-            surface.patch,
+            surface.patch.map(|area| (area, bounds)),
         ) {
             self.quad(
                 texture,
@@ -557,7 +660,7 @@ impl Scene for Renderer {
             surface.revision,
             bytemuck::cast_slice(&surface.pixels),
             true,
-            surface.patch,
+            surface.patch.map(|area| (area, native)),
         ) {
             self.quad(
                 texture,
@@ -600,7 +703,7 @@ impl Scene for Renderer {
             },
         );
         if let Some(texture) = self.texture(
-            Key::Label,
+            Key::Label(self.commands.len()),
             clip.size,
             self.uploaded.wrapping_add(1),
             &mask,

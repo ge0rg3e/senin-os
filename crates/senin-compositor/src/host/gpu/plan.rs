@@ -1,0 +1,159 @@
+use super::{NativeTexture, Rectangle, Size};
+use crate::render::Glass;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Command {
+    Draw {
+        texture: NativeTexture,
+        bounds: Rectangle,
+        uv: [f32; 4],
+        color: [f32; 4],
+        opaque: bool,
+    },
+    Begin(Rectangle, Glass),
+    End,
+    Lens(Rectangle, Rectangle),
+}
+
+#[derive(Default)]
+pub(super) struct Plan {
+    pub previous: Vec<Command>,
+    pub refresh: Vec<bool>,
+    pub cached: usize,
+}
+
+// Keep at most eight snapshots and two screens of mipmapped backdrops.
+// Further layers share the scratch texture and always capture their source.
+impl Plan {
+    pub fn prepare(
+        &mut self,
+        commands: &[Command],
+        updates: &std::collections::HashMap<NativeTexture, Option<Rectangle>>,
+        output: Size,
+        reset: bool,
+    ) -> Option<Rectangle> {
+        let full = Rectangle::from_size(output);
+        let mut budget = 2 * i64::from(output.w) * i64::from(output.h);
+        let mut dirty = reset.then_some(full);
+        let mut slots = 0;
+        self.refresh.clear();
+        for (i, &command) in commands.iter().enumerate() {
+            let old = self.previous.get(i).copied();
+            let changed = old != Some(command);
+            let area = match command {
+                Command::Begin(bounds, _) => {
+                    let Some(area) = bounds.intersection(full) else {
+                        continue;
+                    };
+                    budget -= i64::from(area.size.w) * i64::from(area.size.h);
+                    if budget >= 0 && slots < 8 {
+                        slots += 1;
+                    }
+                    // Capture before accounting for this layer's own content.
+                    let refresh = self.refresh.len() >= slots
+                        || changed
+                        || dirty.is_some_and(|d| d.intersection(area).is_some());
+                    self.refresh.push(refresh);
+                    refresh.then_some(area)
+                }
+                Command::Draw {
+                    texture, bounds, ..
+                } if !changed => updates
+                    .get(&texture)
+                    .and_then(|patch| patch.unwrap_or(bounds).intersection(bounds)),
+                Command::Draw { bounds, .. } => match old {
+                    Some(Command::Draw { bounds: prev, .. }) => Some(bounds.union(prev)),
+                    _ => Some(full),
+                },
+                Command::End if !changed => None,
+                _ => Some(full),
+            };
+            // A structural change may remove a layer of arbitrary size.
+            if changed
+                && !matches!(
+                    (command, old),
+                    (Command::Draw { .. }, Some(Command::Draw { .. }))
+                )
+            {
+                dirty = Some(full);
+            }
+            if let Some(area) = area.and_then(|r| r.intersection(full)) {
+                dirty = Some(dirty.map_or(area, |d| d.union(area)));
+            }
+        }
+        self.cached = slots;
+        if commands.len() != self.previous.len() {
+            return Some(full);
+        }
+        dirty
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    const GLASS: Glass = Glass {
+        light: false,
+        amount: 255,
+    };
+
+    fn draw(id: u32, bounds: Rectangle) -> Command {
+        Command::Draw {
+            texture: NativeTexture(id.try_into().unwrap()),
+            bounds,
+            uv: [0., 0., 1., 1.],
+            color: [1.; 4],
+            opaque: true,
+        }
+    }
+
+    #[test]
+    fn only_overlapping_upper_layers_need_new_backdrops() {
+        let size = (100, 100).into();
+        let lower = Rectangle::from_size(size);
+        let upper = Rectangle::new((30, 30).into(), (50, 50).into());
+        let commands = [
+            Command::Begin(lower, GLASS),
+            draw(1, lower),
+            Command::End,
+            Command::Begin(upper, GLASS),
+            draw(2, upper),
+            Command::End,
+        ];
+        let mut plan = Plan::default();
+        plan.prepare(&commands, &HashMap::new(), size, true);
+        assert_eq!(plan.refresh, [true, true]);
+        plan.previous = commands.to_vec();
+        let mut updates = HashMap::new();
+        let texture = NativeTexture(1.try_into().unwrap());
+        let small = Rectangle::from_size((4, 4).into());
+        updates.insert(texture, Some(small));
+        assert_eq!(plan.prepare(&commands, &updates, size, false), Some(small));
+        assert_eq!(plan.refresh, [false, false]);
+        updates.insert(
+            texture,
+            Some(Rectangle::new((50, 50).into(), (2, 2).into())),
+        );
+        assert_eq!(plan.prepare(&commands, &updates, size, false), Some(upper));
+        assert_eq!(plan.refresh, [false, true]);
+        plan.prepare(&commands, &HashMap::new(), size, true);
+        assert_eq!(plan.refresh, [true, true]);
+    }
+
+    #[test]
+    fn moving_layers_and_scratch_storage_require_recapture() {
+        let size = (100, 100).into();
+        let mut commands = [Command::Begin(Rectangle::from_size(size), GLASS); 3];
+        let mut plan = Plan {
+            previous: commands.to_vec(),
+            ..Default::default()
+        };
+        plan.prepare(&commands, &HashMap::new(), size, false);
+        assert_eq!(plan.cached, 2);
+        assert_eq!(plan.refresh, [false, false, true]);
+        commands[1] = Command::Begin(Rectangle::new((20, 0).into(), size), GLASS);
+        plan.prepare(&commands, &HashMap::new(), size, false);
+        assert_eq!(plan.refresh, [false, true, true]);
+    }
+}
