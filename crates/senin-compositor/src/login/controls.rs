@@ -70,12 +70,13 @@ impl Controls {
 
 impl Layout {
     fn footer(&self) -> [(Menu, Rectangle); 4] {
-        let y = self.output.h - self.pad - 33;
+        let x = self.output.w - self.pad - 30;
+        let y = self.footer_y;
         [
-            (Menu::Layout, rect(self.pad - 8, y, 46, 40)),
-            (Menu::Network, rect(self.pad + 42, y, 40, 40)),
-            (Menu::Sound, rect(self.pad + 86, y, 40, 40)),
-            (Menu::Power, rect(self.output.w - self.pad - 78, y, 88, 40)),
+            (Menu::Layout, rect(x - 148, y, 46, 40)),
+            (Menu::Network, rect(x - 100, y, 40, 40)),
+            (Menu::Sound, rect(x - 58, y, 40, 40)),
+            (Menu::Power, rect(x, y, 40, 40)),
         ]
     }
 }
@@ -121,22 +122,11 @@ impl Greeter {
         .min(layout.output.w - 24);
         let height = self.rows(menu).min(PAGE) as i32 * ROW + 12;
         let (x, y) = if menu == Menu::Accounts {
-            (layout.account.loc.x, layout.account.loc.y - 8)
+            ((layout.output.w - width) / 2, layout.account.loc.y - 8)
         } else {
-            let anchor = layout
-                .footer()
-                .into_iter()
-                .find(|(m, _)| *m == menu)
-                .unwrap_or(layout.footer()[3])
-                .1;
-            (anchor.loc.x, anchor.loc.y - 9)
+            (layout.output.w - layout.pad - width, layout.footer_y - 9)
         };
-        rect(
-            x.min(layout.output.w - width - 12),
-            (y - height).max(10),
-            width,
-            height,
-        )
+        rect(x.max(12), (y - height).max(10), width, height)
     }
     fn first(&self) -> usize {
         self.controls.cursor.saturating_sub(PAGE - 1)
@@ -314,6 +304,8 @@ impl Greeter {
             return;
         }
         let hover = self.tool_at(layout, pointer);
+        let power = layout.footer()[3].1;
+        scene.fill_translucent(rect(power.loc.x - 9, power.loc.y + 12, 1, 16), WHITE, 75);
         for (menu, bounds) in layout.footer() {
             paint(scene, bounds, |c, a| {
                 if hover == Some(Tool::Open(menu)) || self.controls.menu == Some(menu) {
@@ -328,17 +320,7 @@ impl Greeter {
                     }
                     Menu::Network => c.icon(20., 20., 19., "desk", WHITE),
                     Menu::Sound => c.icon(20., 20., 19., "vol", WHITE),
-                    Menu::Power => {
-                        c.icon(20., 20., 19., "power", WHITE);
-                        c.text(
-                            Area::new(36., 0., 52., 40.),
-                            "Power",
-                            13.,
-                            WHITE,
-                            false,
-                            false,
-                        );
-                    }
+                    Menu::Power => c.icon(20., 20., 19., "power", WHITE),
                     _ => unreachable!(),
                 }
             });

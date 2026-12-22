@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use crate::{
     geometry::{Point, Rectangle, Size},
     render::{Canvas, Image, Scene},
-    shell::{login_logo, Clock},
+    shell::Clock,
     Error,
 };
 
@@ -61,12 +61,11 @@ fn accounts(only_uid: Option<u32>) -> Vec<Account> {
             let full_name = gecos.split(',').next().unwrap_or_default().trim();
             Some(Account {
                 username: (*username).to_owned(),
-                label: if full_name.is_empty() {
-                    *username
+                label: if full_name.is_empty() || full_name == *username {
+                    (*username).to_owned()
                 } else {
-                    full_name
-                }
-                .to_owned(),
+                    format!("{username} · {full_name}")
+                },
             })
         })
         .collect()
@@ -83,10 +82,11 @@ enum Target {
 }
 
 struct Layout {
-    avatar: Rectangle,
+    name_size: f32,
     name: Rectangle,
     account: Rectangle,
     output: Size,
+    footer_y: i32,
     pad: i32,
     field: Rectangle,
     answer: Rectangle,
@@ -96,27 +96,36 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(output: Size) -> Self {
-        let pad = (output.w * 3 / 100).clamp(20, 48);
-        let x = if output.w < 850 {
-            24
-        } else {
-            (output.w * 8 / 100).clamp(54, 164)
-        };
-        let width = (output.w - 2 * x).clamp(100, 350);
-        let field_y = output.h * (if output.h <= 650 { 74 } else { 68 }) / 100 - 50;
-        let y = field_y - 74;
+    fn new(output: Size, font: &Font, account: Option<&Account>) -> Self {
+        let pad = (output.w / 40).clamp(16, 36);
+        let width = (output.w - 2 * pad).clamp(100, 308);
+        let x = (output.w - width) / 2;
+        let (name_h, gap, field_h) = (38, 14, 44);
+        let y = (output.h - name_h - gap - field_h) / 2;
+        let field_y = y + name_h + gap;
+
+        // Keep the text itself centered even when the account picker is available.
+        let name = account.map_or("", |a| a.username.as_str());
+        let available = (output.w - 2 * (pad + 24)).max(1);
+        let mut name_size = 27.;
+        let mut name_width = text_width(font, name, name_size);
+        if name_width > available {
+            name_size = (name_size * available as f32 / name_width as f32).max(16.);
+            name_width = text_width(font, name, name_size).min(available);
+        }
+        let name_x = (output.w - name_width) / 2;
         Self {
             output,
             pad,
-            avatar: rect(x, y, 54, 54),
-            name: rect(x + 71, y + 7, width - 102, 40),
-            account: rect(x, y, width, 54),
-            field: rect(x, field_y, width, 50),
-            answer: rect(x, field_y, width - 80, 50),
-            reveal: rect(x + width - 80, field_y + 6, 36, 38),
-            submit: rect(x + width - 42, field_y + 8, 34, 34),
-            message: rect(x, field_y + 58, (output.w - x - 10).clamp(1, 490), 40),
+            footer_y: output.h - pad - 30,
+            name_size,
+            name: rect(name_x, y, name_width, name_h),
+            account: rect(name_x - 24, y, name_width + 48, name_h),
+            field: rect(x, field_y, width, field_h),
+            answer: rect(x, field_y, width - 72, field_h),
+            reveal: rect(x + width - 72, field_y + 5, 34, 34),
+            submit: rect(x + width - 36, field_y + 7, 30, 30),
+            message: rect(pad, field_y + field_h + 8, output.w - 2 * pad, 24),
         }
     }
 }
@@ -281,7 +290,7 @@ impl Greeter {
                 if let Some(account) = self.accounts.get(self.selected) {
                     self.name_selection = Selection {
                         anchor: 0,
-                        cursor: account.label.chars().count(),
+                        cursor: account.username.chars().count(),
                     };
                 }
             }
@@ -323,7 +332,12 @@ impl Greeter {
             Some(Target::Name) => {
                 if let Some(account) = self.accounts.get(self.selected) {
                     self.name_selection.place(
-                        hit(font, &account.label, 21., point.x - layout.name.loc.x),
+                        hit(
+                            font,
+                            &account.username,
+                            layout.name_size,
+                            point.x - layout.name.loc.x,
+                        ),
                         extend,
                     );
                 }
@@ -333,7 +347,7 @@ impl Greeter {
     }
 
     pub fn button(&mut self, font: &Font, size: Size, point: Point, pressed: bool) {
-        let layout = Layout::new(size);
+        let layout = Layout::new(size, font, self.accounts.get(self.selected));
         if pressed {
             self.name_selection = Selection::default();
             if let Some(tool) = self.tool_at(&layout, point) {
@@ -404,7 +418,7 @@ impl Greeter {
     }
 
     pub fn hover_changed(&mut self, font: &Font, size: Size, previous: Point, next: Point) -> bool {
-        let layout = Layout::new(size);
+        let layout = Layout::new(size, font, self.accounts.get(self.selected));
         if let Some(Target::Tool(Tool::Level(_))) = self.pressed {
             if let Some(Tool::Level(level)) = self.tool_at(&layout, next) {
                 self.activate_tool(Tool::Level(level));
@@ -484,7 +498,7 @@ impl Greeter {
             }
             Some(Status::Prompt { text, .. }) => text.trim().trim_end_matches(':'),
             Some(Status::Ready) => "Continue to desktop",
-            Some(Status::Unavailable) => "Sign-in unavailable. Retry with Enter.",
+            Some(Status::Unavailable) => "Unavailable. Enter to retry.",
             _ if self.accounts.is_empty() => "No local accounts available",
             _ => "Signing in…",
         };
@@ -627,55 +641,21 @@ struct View<'a> {
 }
 
 pub(crate) fn dim(scene: &mut impl Scene, output: Size) {
-    // Layer a left-to-right scrim and a short fade under the footer.
-    let (w, h) = (output.w, output.h);
-    for i in 0..192 {
-        let x = w * i / 290;
-        let alpha = if i < 84 {
-            217 - i * 89 / 84
-        } else {
-            128 - (i - 84) * 128 / 108
-        };
-        scene.fill_translucent(rect(x, 0, w * (i + 1) / 290 - x, h), 0x090b20, alpha as u8);
-    }
-    for i in 0..96 {
-        let y = h * i / 320;
-        scene.fill_translucent(
-            rect(0, h - h * (i + 1) / 320, w, h * (i + 1) / 320 - y),
-            0x080919,
-            (128 - i * 128 / 96) as u8,
-        );
-    }
+    scene.fill_translucent(Rectangle::from_size(output), 0x080b1b, 138);
 }
 
 fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     use art::{paint, AMBER, WHITE};
-    let layout = Layout::new(output);
-    let pad = layout.pad;
-    scene.overlay(rect(pad, pad + 2, 20, 20), login_logo(), 255);
-    paint(scene, rect(pad + 32, pad - 2, 115, 28), |c, a| {
-        c.text(a, "Senin", 17., WHITE, true, false);
-        c.text(
-            senin_ui::Area::new(49., 0., 60., 28.),
-            "OS",
-            17.,
-            WHITE,
-            false,
-            false,
-        );
-    });
-    if let Some(clock) = view.clock {
-        art::clock(scene, &layout, clock);
-    }
+    let layout = Layout::new(output, font, view.account);
+    art::footer(scene, &layout, view.clock);
     if let Some(account) = view.account {
-        scene.overlay(layout.avatar, art::avatar(), 255);
         if let Some(editor) = view.editor {
             selection::highlight(
                 scene,
                 font,
-                &account.label,
+                &account.username,
                 layout.name,
-                21.,
+                layout.name_size,
                 editor.name_selection,
             );
         }
@@ -684,37 +664,36 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
         scene.label(
             font,
             layout.name,
-            &account.label,
+            &account.username,
             if hot { AMBER } else { WHITE },
-            21.,
+            layout.name_size,
         );
         if view.multiple {
-            let end =
-                layout.name.loc.x + text_width(font, &account.label, 21.).min(layout.name.size.w);
+            let end = layout.name.loc.x + layout.name.size.w;
             paint(
                 scene,
-                rect(end + 9, layout.name.loc.y + 10, 20, 20),
+                rect(end + 4, layout.name.loc.y + 9, 20, 20),
                 |c, _| c.icon(10., 10., 17., "chevdown", if hot { AMBER } else { WHITE }),
             );
         }
     }
 
     paint(scene, layout.field, |c, a| {
-        c.fill_alpha(a, 13., 0x262b4b, 154);
+        c.fill_alpha(a, 11., 0x191a20, 200);
         let (color, alpha) = if view.error {
             (0xff9a8b, 255)
         } else if view.editing && view.focus == Some(Target::Answer) {
-            (AMBER, 255)
+            (AMBER, 192)
         } else {
             (WHITE, 90)
         };
-        c.outline_alpha(a, 13., color, alpha);
+        c.outline_alpha(a, 11., color, alpha);
     });
     let area = layout.answer;
     let input_bounds = rect(
-        area.loc.x + 17,
+        area.loc.x + 14,
         area.loc.y,
-        (area.size.w - 21).max(1),
+        (area.size.w - 18).max(1),
         area.size.h,
     );
     let input = view.editor.map(|e| e.input_layout(font, input_bounds));
@@ -742,7 +721,7 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     }
     if view.editing {
         if let Some(r) = input.and_then(|f| f.caret) {
-            scene.fill(rect(r.x.round() as i32, area.loc.y + 15, 1, 17), AMBER);
+            scene.fill(rect(r.x.round() as i32, area.loc.y + 13, 1, 18), AMBER);
         }
     }
 
@@ -754,8 +733,8 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
                 c.fill_alpha(a, 10., WHITE, 25);
             }
             c.icon(
-                18.,
-                19.,
+                17.,
+                17.,
                 18.,
                 if active { "eye-off" } else { "eye" },
                 if active { AMBER } else { 0xd7dbe8 },
@@ -767,39 +746,46 @@ fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
             } else {
                 "Click to show password  ·  Hold F2"
             };
-            scene.label(font, layout.message, hint, WHITE, 14.);
+            paint(scene, layout.message, |c, a| {
+                c.text(a, hint, 13., WHITE, false, true)
+            });
         }
     }
+    let input_present = view.editor.is_some_and(|e| !e.answer.is_empty());
     paint(scene, layout.submit, |c, a| {
         let hover = view.focus == Some(Target::Submit) || layout.submit.contains(view.pointer);
-        c.fill_alpha(
-            a,
-            10.,
-            WHITE,
-            if view.pressed {
-                88
-            } else if hover && view.enabled {
-                62
-            } else {
-                28
-            },
-        );
+        let active = view.enabled && (hover || input_present);
+        let background = if view.pressed {
+            0xe7a652
+        } else if hover {
+            0xffd69a
+        } else {
+            AMBER
+        };
+        if active {
+            c.fill(a, 7., background);
+        } else {
+            c.fill_alpha(a, 7., WHITE, 28);
+        }
         c.icon(
-            17.,
-            17.,
-            19.,
+            15.,
+            15.,
+            18.,
             "arrow-right",
-            if view.enabled { WHITE } else { 0x9ea5b8 },
+            if active { 0x1a1b1e } else { WHITE },
         );
     });
     if view.error {
-        scene.label(
-            font,
-            layout.message,
-            "Sign-in failed. Check your password.",
-            0xffb7ac,
-            14.,
-        );
+        paint(scene, layout.message, |c, a| {
+            c.text(
+                a,
+                "Sign-in failed. Check your password.",
+                13.,
+                0xffc2b9,
+                false,
+                true,
+            );
+        });
     }
     if let Some(editor) = view.editor {
         editor.draw_controls(scene, &layout, view.pointer);
@@ -846,6 +832,34 @@ mod tests {
     }
 
     #[test]
+    fn login_group_stays_centered_with_room_for_feedback() {
+        let font =
+            Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
+        for username in ["test", "long-account-name-for-testing"] {
+            let account = Account {
+                username: username.into(),
+                label: "Full Name".into(),
+            };
+            for (w, h) in [(320, 320), (640, 480), (1365, 767), (1920, 1080)] {
+                let layout = Layout::new((w, h).into(), &font, Some(&account));
+                for bounds in [layout.name, layout.field, layout.message] {
+                    assert!((w - 2 * bounds.loc.x - bounds.size.w).abs() <= 1);
+                }
+                assert!(
+                    (h - layout.name.loc.y - layout.field.loc.y - layout.field.size.h).abs() <= 1
+                );
+                assert!(layout.account.loc.x >= layout.pad);
+                assert!(layout.account.intersection(layout.field).is_none());
+                assert!(layout.message.loc.y + layout.message.size.h <= layout.footer_y);
+                for button in [layout.reveal, layout.submit] {
+                    assert_eq!(layout.field.intersection(button), Some(button));
+                    assert!(layout.answer.intersection(button).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reveal_waits_for_first_presentation() {
         let mut reveal = Reveal::new();
         assert!(reveal.advance(Instant::now() + Duration::from_secs(3), false));
@@ -866,7 +880,7 @@ mod tests {
             Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
         for size in [(640, 480), (1600, 900), (1920, 1080)] {
             let size = size.into();
-            let eye = Layout::new(size).reveal;
+            let eye = Layout::new(size, &font, g.accounts.first()).reveal;
             let p = (eye.loc.x + 18, eye.loc.y + 19).into();
             let outside = (0, 0).into();
             g.button(&font, size, p, true);
