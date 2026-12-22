@@ -225,7 +225,7 @@ impl Shell {
         let (w, h) = if self.power.confirmation.is_some() {
             (246, 80)
         } else {
-            (175, 148)
+            (175, 12 + self.power.options.len() as i32 * 34)
         };
         Some(Rectangle::new(
             (panel.loc.x + 534 - w, panel.loc.y + 382 - h).into(),
@@ -234,7 +234,8 @@ impl Shell {
     }
     fn power_rows(&self) -> Vec<(Action, String, &'static str, bool)> {
         let icon = |power| match power {
-            Power::Logout => "signout",
+            Power::Logout => "lock",
+            Power::SignOut => "signout",
             Power::Suspend => "moon",
             Power::Restart => "restart",
             Power::Shutdown => "power",
@@ -256,6 +257,7 @@ impl Shell {
         }
         [
             Power::Logout,
+            Power::SignOut,
             Power::Suspend,
             Power::Restart,
             Power::Shutdown,

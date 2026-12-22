@@ -6,6 +6,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Power {
     Logout,
+    SignOut,
     Suspend,
     Restart,
     Shutdown,
@@ -15,6 +16,7 @@ impl Power {
     pub fn label(self) -> &'static str {
         match self {
             Self::Logout => "Lock",
+            Self::SignOut => "Sign out",
             Self::Suspend => "Suspend",
             Self::Restart => "Restart",
             Self::Shutdown => "Shut down",
@@ -24,6 +26,7 @@ impl Power {
     fn method(self) -> &'static str {
         match self {
             Self::Logout => unreachable!("logout is local"),
+            Self::SignOut => unreachable!("sign out is a session action"),
             Self::Suspend => "Suspend",
             Self::Restart => "Reboot",
             Self::Shutdown => "PowerOff",
@@ -46,7 +49,7 @@ fn login_manager() -> Command {
 }
 
 fn available(mut allowed: impl FnMut(&str) -> bool) -> Vec<Power> {
-    let mut options = vec![Power::Logout];
+    let mut options = vec![Power::Logout, Power::SignOut];
     for action in [Power::Suspend, Power::Restart, Power::Shutdown] {
         if allowed(&format!("Can{}", action.method())) {
             options.push(action);
@@ -66,7 +69,11 @@ pub(crate) struct PowerMenu {
 impl PowerMenu {
     pub fn new(session: bool) -> Self {
         Self {
-            options: vec![Power::Logout],
+            options: if session {
+                vec![Power::Logout, Power::SignOut]
+            } else {
+                vec![Power::Logout]
+            },
             focus: None,
             confirmation: None,
             probe: session.then(|| {
@@ -109,6 +116,18 @@ impl PowerMenu {
 
     pub fn run(&mut self, action: Power) {
         self.request = Some(thread::spawn(move || {
+            if action == Power::SignOut {
+                let session = std::env::var("XDG_SESSION_ID").ok();
+                let result = session.map(|session| {
+                    Command::new("loginctl")
+                        .args(["terminate-session", session.as_str()])
+                        .status()
+                });
+                return match result {
+                    Some(Ok(status)) if status.success() => None,
+                    _ => Some(format!("{} request failed", action.label())),
+                };
+            }
             // Let logind enforce permissions and inhibitors. Never prompt for privileges.
             let result = login_manager()
                 .args([action.method(), "b", "false"])
@@ -156,7 +175,12 @@ mod tests {
         menu.options = available(|name| matches!(name, "CanReboot" | "CanPowerOff"));
         assert_eq!(
             menu.options,
-            [Power::Logout, Power::Restart, Power::Shutdown]
+            [
+                Power::Logout,
+                Power::SignOut,
+                Power::Restart,
+                Power::Shutdown
+            ]
         );
         assert!(menu.select(Power::Logout));
         menu.step(false);

@@ -64,7 +64,7 @@ impl Controls {
             .options
             .iter()
             .copied()
-            .filter(|a| *a != Power::Logout)
+            .filter(|a| !matches!(a, Power::Logout | Power::SignOut))
     }
 }
 
