@@ -28,6 +28,7 @@ build-essential
 linux-headers-amd64
 pciutils
 nvidia-detect
+libnvidia-encode1
 libegl1
 libegl-mesa0
 libgl1-mesa-dri
