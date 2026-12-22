@@ -8,6 +8,7 @@ publish = false
 drm-backend = ["dep:drm", "dep:input", "dep:libseat", "dep:signal-hook", "dep:xkbcommon"]
 
 [dependencies]
+senin-audio = { path = "../senin-audio" }
 senin-gio = { path = "../senin-gio" }
 senin-update = { path = "../senin-update" }
 senin-display = { path = "../senin-display" }
@@ -26,7 +27,6 @@ fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
 jpeg-decoder = { version = "=0.3.2", default-features = false }
 libc = "0.2"
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd", "png-format"] }
-serde_json = "=1.0.157"
 greetd_ipc = { version = "=0.10.3", features = ["sync-codec"] }
 zeroize = "1"
 drm = { version = "=0.15.0", optional = true }

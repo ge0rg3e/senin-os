@@ -14,6 +14,7 @@ use std::{
 };
 
 use frame::Frames;
+use senin_audio::{Id, Setting as Audio};
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, Setting, Settings};
 use senin_ui::{Fonts, WindowControls};
 use updates::{Action as Update, Updates};
@@ -68,6 +69,7 @@ struct App {
     wallpaper: wallpaper::Gallery,
     menu: Option<select::Menu>,
     services: services::Services,
+    mixer: senin_audio::Mixer,
     updates: Updates,
     account: Account,
     page: Page,
@@ -180,8 +182,27 @@ impl App {
                 };
                 format!("{name}. {state}")
             }
+            Some(Target::Mute(id) | Target::Volume(id)) => self
+                .mixer
+                .channel(id)
+                .map(|d| {
+                    let action = if matches!(self.focus, Some(Target::Volume(_))) {
+                        "Volume"
+                    } else if d.muted {
+                        "Unmute"
+                    } else {
+                        "Mute"
+                    };
+                    format!(
+                        "{action} {}, {} percent{}",
+                        d.name,
+                        d.volume,
+                        if d.muted { ", muted" } else { "" }
+                    )
+                })
+                .unwrap_or_default(),
             Some(Target::Select(choice)) => {
-                format!("Choose {}", choice.label(choice.current(self)))
+                format!("Choose {}", choice.label(self, choice.current(self)))
             }
             Some(Target::Display(mode)) => {
                 use senin_display::DisplayAction::*;
@@ -208,6 +229,7 @@ impl App {
             services: Default::default(),
             menu: None,
             account: Account::current(),
+            mixer: senin_audio::Mixer::with_devices(),
             updates: Updates::default(),
             page: Page::Appearance,
             query: String::new(),
@@ -276,6 +298,12 @@ impl App {
         pointer: bool,
     ) -> io::Result<()> {
         match target {
+            Target::Mute(id) | Target::Volume(id) => {
+                if let Some(d) = self.mixer.channel(id) {
+                    self.audio(id, Audio::Muted(!d.muted));
+                    self.focus = Some(target);
+                }
+            }
             Target::Update(action) => {
                 self.updates.activate(action);
                 self.focus = if self.updates.confirm.is_some() {
@@ -354,6 +382,61 @@ impl App {
         Ok(())
     }
 
+    fn poll_audio(&mut self) -> bool {
+        let open = self.page == Page::Sound;
+        let menu = match self.focus {
+            Some(Target::Select(choice @ select::Choice::Device(_))) if self.menu.is_some() => {
+                Some((choice, choice.values(self), choice.current(self)))
+            }
+            _ => None,
+        };
+        if !self.mixer.poll(open) || !open {
+            return false;
+        }
+        // Never reinterpret a click on an old menu after a hotplug.
+        if let Some((choice, options, current)) = menu {
+            if options != choice.values(self) || current != choice.current(self) {
+                self.menu = None;
+                self.focus = None;
+            }
+        }
+        if let Some(Target::Volume(id) | Target::Mute(id)) = self.focus {
+            if !self
+                .mixer
+                .channel(id)
+                .is_some_and(|c| c.direction.is_none() || c.default)
+            {
+                self.focus = None;
+                self.pressed = None;
+            }
+        }
+        true
+    }
+
+    fn audio(&mut self, id: Id, setting: Audio) {
+        if self.page == Page::Sound
+            && self.settings.available
+            && env::var_os("SENIN_SESSION").is_some()
+        {
+            self.mixer.set(id, setting);
+        }
+    }
+
+    fn drag_volume(&mut self, layout: &Layout, id: Id) {
+        if let Some((_, area)) = layout
+            .controls
+            .iter()
+            .find(|(t, _)| *t == Target::Volume(id))
+        {
+            let percent = ((self.pointer.0 - area.x) / area.w * 100.)
+                .clamp(0., 100.)
+                .round() as u16;
+            if self.mixer.channel(id).is_some_and(|c| c.volume != percent) {
+                self.audio(id, Audio::Volume(percent));
+            }
+        }
+    }
+
     fn keyboard(
         &mut self,
         stream: &mut UnixStream,
@@ -361,6 +444,26 @@ impl App {
         key: Key,
         modifiers: Modifiers,
     ) -> io::Result<bool> {
+        if let Some(Target::Volume(id)) = self
+            .focus
+            .filter(|_| !modifiers.ctrl && !modifiers.alt && !modifiers.logo)
+        {
+            if let Some(d) = self.mixer.channel(id) {
+                let level = match key {
+                    Key::Named(NamedKey::Left | NamedKey::Down) => Some(d.volume.saturating_sub(5)),
+                    Key::Named(NamedKey::Right | NamedKey::Up) => {
+                        Some(d.volume.saturating_add(5).min(100))
+                    }
+                    Key::Named(NamedKey::Home) => Some(0),
+                    Key::Named(NamedKey::End) => Some(100),
+                    _ => None,
+                };
+                if let Some(level) = level {
+                    self.audio(id, Audio::Volume(level));
+                    return Ok(true);
+                }
+            }
+        }
         if self.page == Page::Updates || layout.pane_max > 0 {
             match key {
                 Key::Named(NamedKey::Home | NamedKey::End)
@@ -579,7 +682,8 @@ impl App {
                                     senin_display::change_setting(stream, key, n)?
                                 }
                                 select::Value::Display(mode) => mode.send(stream)?,
-                                select::Value::Volume(i, n) => self.services.set_volume(i, n as u8),
+                                select::Value::Device(Some(id)) => self.audio(id, Audio::Default),
+                                select::Value::Device(None) => (),
                             }
                         }
                     }
@@ -588,6 +692,18 @@ impl App {
             return Ok(true);
         }
         let hover_changed = old_hover != layout.hover(self, self.pointer);
+        if let Some(Target::Volume(id)) = self.pressed {
+            if matches!(
+                event,
+                Event::Motion { .. } | Event::Button { pressed: false, .. }
+            ) {
+                self.drag_volume(&layout, id);
+                if matches!(event, Event::Button { .. }) {
+                    self.pressed = None;
+                }
+                return Ok(true);
+            }
+        }
         if self
             .query_input
             .pointer(&event, layout.hit(self.pointer) == Some(Target::Search))
@@ -621,6 +737,10 @@ impl App {
                     self.focus = None;
                     self.query_input.reset();
                     self.pressed = target;
+                    if let Some(Target::Volume(id)) = target {
+                        self.focus = target;
+                        self.drag_volume(&layout, id);
+                    }
                 } else if let Some(target) =
                     self.pressed.take().filter(|item| Some(*item) == target)
                 {
@@ -672,7 +792,9 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
-    if args == ["--updates"] || args == ["--drivers"] {
+    if args == ["--sound"] {
+        app.show(Page::Sound);
+    } else if args == ["--updates"] || args == ["--drivers"] {
         app.show(Page::Updates);
         if args == ["--drivers"] {
             app.updates.jump_to_drivers = true;
@@ -697,6 +819,8 @@ fn main() -> Result<(), Error> {
     let mut next_frame = Instant::now();
     'display: loop {
         let first = if frames.animating()
+            || app.page == Page::Sound
+            || app.mixer.busy()
             || app.services.busy()
             || app.wallpaper.busy()
             || app.updates.busy()
@@ -734,6 +858,7 @@ fn main() -> Result<(), Error> {
             }
             dirty = true;
         }
+        dirty |= app.poll_audio();
         dirty |= app.wallpaper.poll() && app.page == Page::Appearance;
         for event in first.into_iter().chain(events.try_iter()).take(32) {
             match event {

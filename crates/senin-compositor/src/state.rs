@@ -1173,7 +1173,7 @@ impl Desktop {
             if self.shell.as_ref().is_some_and(|shell| shell.is_native_entry(path)));
         if (self.external_dock_blocked() || self.external_active())
             && match &action {
-                Action::DesktopUpdates => true,
+                Action::DesktopUpdates | Action::SoundSettings => true,
                 Action::App(app) | Action::DockApp(app) | Action::OpenPath(app, _) => {
                     *app != App::Browser
                 }
@@ -1198,6 +1198,9 @@ impl Desktop {
                 } else {
                     app.launch(self.socket.as_os_str(), None);
                 }
+            }
+            Action::SoundSettings => {
+                App::Settings.launch_with(self.socket.as_os_str(), ["--sound"])
             }
             Action::DesktopUpdates => {
                 App::Settings.launch_with(self.socket.as_os_str(), ["--updates"])

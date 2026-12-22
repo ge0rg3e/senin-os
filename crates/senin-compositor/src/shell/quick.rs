@@ -1,9 +1,9 @@
 mod devices;
 mod keys;
-pub(super) use keys::MediaKeys;
-mod mixer;
 use super::{Action, Control, Image, Point, Rectangle, Shell, Size, INSET};
 pub(crate) use devices::Change;
+pub(super) use keys::MediaKeys;
+use senin_audio as mixer;
 mod model;
 pub(crate) use model::Quick;
 const ROW: i32 = 44;
@@ -207,7 +207,18 @@ impl Shell {
             .collect()
     }
 
+    fn sound_link(&self, width: i32) -> Option<Rectangle> {
+        (self.quick.session && self.quick.prompt.is_none() && width >= 320)
+            .then(|| Rectangle::new((width - 143, 10).into(), (129, 30).into()))
+    }
+
     pub(super) fn quick_at(&self, bounds: Rectangle, point: Point<f64>) -> Option<Action> {
+        if self
+            .sound_link(bounds.size.w)
+            .is_some_and(|link| link.to_f64().contains(point - bounds.loc.to_f64()))
+        {
+            return Some(Action::SoundSettings);
+        }
         self.quick_controls(bounds.size)
             .into_iter()
             .find(|c| c.bounds.to_f64().contains(point - bounds.loc.to_f64()))
@@ -232,8 +243,34 @@ impl Shell {
         let area = Area::new(0., 0., w, size.h as f32);
         c.fill(area, 18., BG);
         c.outline_alpha(area, 18., TEXT, 36);
+        let link = self.sound_link(size.w);
+        if let Some(b) = link {
+            let a = Area::new(
+                b.loc.x as f32,
+                b.loc.y as f32,
+                b.size.w as f32,
+                b.size.h as f32,
+            );
+            let active = self.hover == Some(Action::SoundSettings)
+                || self.pressed == Some(Action::SoundSettings);
+            c.fill_alpha(a, 9., TEXT, if active { 28 } else { 12 });
+            c.icon(a.x + 16., 25., 15., "sliders", TEAL);
+            c.text(
+                Area::new(a.x + 29., a.y, a.w - 32., a.h),
+                "Sound settings",
+                12.,
+                TEXT,
+                false,
+                false,
+            );
+        }
         c.text(
-            Area::new(21., 10., w - 42., 29.),
+            Area::new(
+                21.,
+                10.,
+                w - 42. - link.map_or(0., |b| b.size.w as f32),
+                29.,
+            ),
             self.quick.title(),
             16.,
             TEXT,
@@ -400,7 +437,9 @@ impl Shell {
                 }
                 Change::AppMute(ref name) => {
                     let app = self.quick.mixer.find(name)?;
-                    if let Some(icon) = self.playback_icon(name) {
+                    if let Some(icon) = &app.icon {
+                        c.photo(Area::new(21., cy - 12., 24., 24.), icon);
+                    } else if let Some(icon) = self.playback_icon(name) {
                         c.photo(Area::new(21., cy - 12., 24., 24.), &icon);
                     } else {
                         c.fill_alpha(Area::new(22., cy - 11., 22., 22.), 7., TEAL, 38);
@@ -439,7 +478,6 @@ impl Shell {
                     }
                     continue;
                 }
-                Change::Output(_) => "vol",
                 Change::Brightness(_) => "sun",
                 Change::Radio(_) | Change::Connect(_) => "wifi",
                 Change::Refresh | Change::Load => "restart",

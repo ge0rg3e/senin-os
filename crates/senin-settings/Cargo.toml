@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+senin-audio = { path = "../senin-audio" }
 senin-files = { path = "../senin-files" }
 senin-software = { path = "../senin-software" }
 senin-update = { path = "../senin-update" }

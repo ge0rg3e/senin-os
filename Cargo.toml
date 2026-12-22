@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/senin-audio",
     "crates/senin-display",
     "crates/senin-gio",
     "crates/senin-ui",

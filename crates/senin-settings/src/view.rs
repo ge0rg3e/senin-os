@@ -1,4 +1,5 @@
 mod panel;
+mod sound;
 mod symbols;
 mod updates;
 mod wallpaper;
@@ -65,12 +66,7 @@ impl Page {
     pub fn service(self) -> bool {
         matches!(
             self,
-            Self::Sound
-                | Self::Bluetooth
-                | Self::Printers
-                | Self::Defaults
-                | Self::Storage
-                | Self::Users
+            Self::Bluetooth | Self::Printers | Self::Defaults | Self::Storage | Self::Users
         )
     }
 
@@ -99,7 +95,7 @@ impl Page {
             Self::Account => "profile user username local account home",
             Self::General => "desktop icons taskbar clock time 24 hour accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
             Self::Appearance => "theme dark light transparency reduce motion reduced motion animations accent color spacing layout text size wallpaper background pictures photos images downloads fundal",
-            Self::Sound=>"sound speaker volume audio microphone mute output",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
+            Self::Sound=>"sound speaker volume audio microphone mute output input headphones speakers mixer playback recording",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",
             Self::Defaults=>"default browser email applications pdf",
             Self::Storage=>"storage usb mount unmount eject removable drives",
@@ -122,6 +118,8 @@ pub(super) enum Target {
     Value(Setting, Option<u8>),
     Display(Mode),
     Select(Choice),
+    Volume(senin_audio::Id),
+    Mute(senin_audio::Id),
     Service(Option<usize>),
     Choose(usize),
     Next(bool),
@@ -202,12 +200,10 @@ impl Layout {
         let row_height = ((height - 115.) / rows_in_card as f32).clamp(38., 56.);
         let panel = panel::Panel::new(app, w, height);
         let h = match app.page {
-            Page::Sound
-            | Page::Bluetooth
-            | Page::Printers
-            | Page::Defaults
-            | Page::Storage
-            | Page::Users => panel.height(),
+            Page::Sound => sound::height(app, w),
+            Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
+                panel.height()
+            }
             Page::Region => 6. * row_height,
             Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
@@ -225,7 +221,7 @@ impl Layout {
         let updates = updates::Panel::new(app, Area::new(x, 50., w, height - 60.), &mut controls);
         let pane_max = match app.page {
             Page::General => (82. + h + 7. - height).max(0.) as usize,
-            Page::Appearance => (51. + h + 12. - height).ceil().max(0.) as usize,
+            Page::Appearance | Page::Sound => (51. + h + 12. - height).ceil().max(0.) as usize,
             _ => updates.max_scroll,
         };
         let pane_scroll = if app.page == Page::Updates {
@@ -235,7 +231,7 @@ impl Layout {
         };
         let card = Area::new(
             x,
-            if app.page == Page::Appearance {
+            if matches!(app.page, Page::Appearance | Page::Sound) {
                 51. - pane_scroll as f32
             } else {
                 82. - pane_scroll as f32
@@ -260,12 +256,8 @@ impl Layout {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
             };
             match app.page {
-                Page::Sound
-                | Page::Bluetooth
-                | Page::Printers
-                | Page::Defaults
-                | Page::Storage
-                | Page::Users => {
+                Page::Sound => sound::controls(app, card, &mut controls),
+                Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
                     panel.controls(app, card, &mut controls);
                 }
                 Page::Region => {
@@ -487,6 +479,8 @@ impl Layout {
                     | Target::Choose(_)
                     | Target::Next(_)
                     | Target::Display(_)
+                    | Target::Mute(_)
+                    | Target::Volume(_)
                     | Target::Select(_)
             ) || Some(*target) == app.pressed
                 || Some(*target) == app.focus
@@ -918,6 +912,10 @@ fn pane(
         layout.updates.paint(canvas, app, layout, palette, hover);
         return;
     }
+    if app.page == Page::Sound {
+        sound::paint(canvas, app, layout, palette, hover);
+        return;
+    }
     if !matches!(app.page, Page::Appearance | Page::General) {
         let heading = match app.page {
             Page::General => unreachable!(),
@@ -927,7 +925,7 @@ fn pane(
             Page::Shortcuts => "System shortcuts",
             Page::Account => "Local profile",
             Page::Region => "Date and time",
-            Page::Sound => "Audio devices",
+            Page::Sound => unreachable!(),
             Page::Bluetooth => "Wireless devices",
             Page::Printers => "Print queues",
             Page::Storage => "Connected drives",
@@ -1041,13 +1039,8 @@ fn pane(
                 }
             }
         }
-        Page::Updates => unreachable!(),
-        Page::Sound
-        | Page::Bluetooth
-        | Page::Printers
-        | Page::Defaults
-        | Page::Storage
-        | Page::Users => {
+        Page::Updates | Page::Sound => unreachable!(),
+        Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
             layout.panel.paint(canvas, app, card, palette);
         }
         Page::Region => {
@@ -1253,7 +1246,7 @@ fn pane(
                 );
                 canvas.text(
                     Area::new(bounds.x + 11., bounds.y, bounds.w - 38., bounds.h),
-                    &choice.label(choice.current(app)),
+                    &choice.label(app, choice.current(app)),
                     12.,
                     palette.text,
                     false,

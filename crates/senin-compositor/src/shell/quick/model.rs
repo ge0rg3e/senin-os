@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 pub(crate) struct Quick {
     pub open: bool,
     pub keyboard: bool,
-    session: bool,
+    pub(super) session: bool,
     pub(super) devices: Devices,
     pub(super) mixer: Mixer,
     job: Option<JoinHandle<(Devices, bool)>>,
@@ -286,14 +286,6 @@ impl Quick {
                 format!("{}%", app.volume),
             ));
         }
-        if d.outputs.len() > 1 {
-            for (id, name, active) in &d.outputs {
-                rows.push((
-                    Change::Output(*id),
-                    format!("{}  {name}", if *active { "✓" } else { "Output" }),
-                ));
-            }
-        }
         if let Some(on) = d.wifi {
             rows.push((
                 Change::Radio(!on),
@@ -364,11 +356,6 @@ impl Quick {
         let d = &self.devices;
         2 * usize::from(d.brightness.is_some())
             + self.audio_rows()
-            + if d.outputs.len() > 1 {
-                d.outputs.len()
-            } else {
-                0
-            }
             + usize::from(d.wifi.is_some())
             + d.networks.iter().filter(|n| !n.active).count()
     }
@@ -529,8 +516,13 @@ mod tests {
     #[test]
     fn scrolling_and_keyboard_stay_in_bounds() {
         let mut panel = Quick::new(true);
-        panel.devices.outputs = (0..12)
-            .map(|id| (id, format!("Device {id}"), false))
+        panel.devices.networks = (0..12)
+            .map(|id| Network {
+                name: format!("Network {id}"),
+                bssid: id.to_string(),
+                active: false,
+                security: String::new(),
+            })
             .collect();
         panel.scroll(true, 8);
         assert_eq!(panel.selected, 8);

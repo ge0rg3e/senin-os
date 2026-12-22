@@ -1,4 +1,5 @@
 use crate::{App, Layout, Target};
+use senin_audio::{Direction, Id};
 use senin_display::{DisplayAction as Mode, Setting};
 use senin_ui::{Area, ContextMenu, MenuItem};
 
@@ -8,13 +9,13 @@ pub(super) enum Choice {
     Resolution,
     Rate,
     Scale,
-    Volume(usize),
+    Device(Direction),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Value {
     Input(Setting, u8),
     Display(Mode),
-    Volume(usize, u16),
+    Device(Option<Id>),
 }
 pub(super) struct Menu {
     pub view: ContextMenu<Value>,
@@ -26,7 +27,7 @@ impl Choice {
         let s = app.settings;
         match self {
             Self::Input(k) => Value::Input(k, s.get(k)),
-            Self::Volume(i) => Value::Volume(i, app.services.volume(i).unwrap_or_default()),
+            Self::Device(dir) => Value::Device(app.mixer.current(dir).map(|d| d.id)),
             _ => Value::Display(Mode::Select {
                 width: s.width,
                 height: s.height,
@@ -36,9 +37,12 @@ impl Choice {
         }
     }
 
-    pub fn label(self, value: Value) -> String {
+    pub fn label(self, app: &App, value: Value) -> String {
         match value {
-            Value::Volume(_, level) => format!("{level}%"),
+            Value::Device(id) => id
+                .and_then(|id| app.mixer.channel(id))
+                .map(|d| d.name.clone())
+                .unwrap_or_else(|| "Select device".into()),
             Value::Input(Setting::LockMinutes | Setting::SleepMinutes, n) => match n {
                 0 => "Never".into(),
                 1 => "1 minute".into(),
@@ -82,7 +86,7 @@ impl Choice {
         }
     }
 
-    fn values(self, app: &App) -> Vec<Value> {
+    pub(super) fn values(self, app: &App) -> Vec<Value> {
         let s = app.settings;
         match self {
             Self::Input(k) if k.idle_index().is_some() => Setting::IDLE_MINUTES
@@ -97,14 +101,13 @@ impl Choice {
                 };
                 (0..count).map(|n| Value::Input(k, n)).collect()
             }
-            Self::Volume(i) => {
-                let mut values: Vec<_> = (0..=100).step_by(5).collect();
-                if let Some(level) = app.services.volume(i).filter(|n| *n <= 100 && n % 5 != 0) {
-                    values.push(level);
-                    values.sort_unstable();
-                }
-                values.into_iter().map(|n| Value::Volume(i, n)).collect()
-            }
+            Self::Device(dir) => app
+                .mixer
+                .devices
+                .iter()
+                .filter(|d| d.direction == Some(dir))
+                .map(|d| Value::Device(Some(d.id)))
+                .collect(),
             Self::Scale => [100, 125, 150, 175, 200]
                 .into_iter()
                 .filter(|&scale| senin_display::scale_fits((s.width, s.height), scale))
@@ -167,6 +170,9 @@ impl Choice {
             .find(|(t, _)| *t == Target::Select(self))?
             .1;
         let values = self.values(app);
+        if values.is_empty() {
+            return None;
+        }
         let current = self.current(app);
         let selected = values
             .iter()
@@ -189,7 +195,7 @@ impl Choice {
         let mut view = ContextMenu::new(
             (viewport.x, 58.),
             values.into_iter().map(|v| MenuItem {
-                label: self.label(v).into(),
+                label: self.label(app, v).into(),
                 action: v,
                 shortcut: "",
                 icon: if v == current { "tick" } else { "blank" },
@@ -198,6 +204,10 @@ impl Choice {
             }),
         );
         let mut bounds = view.bounds(viewport);
+        if matches!(self, Self::Device(_)) {
+            bounds.x = a.x;
+            bounds.w = a.w;
+        }
         bounds.h = 12. + ((bounds.h - 12.) / 34.).floor() * 34.;
         bounds.y = if bounds.h <= below {
             a.y + a.h + 5.

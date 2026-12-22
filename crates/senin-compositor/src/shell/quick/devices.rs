@@ -39,7 +39,6 @@ pub(crate) enum Change {
     Mute(bool), // true for the microphone
     AppVolume(String),
     AppMute(String),
-    Output(u32),
     Radio(bool),
     Connect(String),
 }
@@ -66,7 +65,6 @@ pub struct Devices {
     pub brightness: Option<Backlight>,
     pub speaker: Option<Level>,
     pub microphone: Option<Level>,
-    pub outputs: Vec<(u32, String, bool)>,
     pub wifi: Option<bool>,
     pub networks: Vec<Network>,
 }
@@ -163,23 +161,6 @@ fn alsa(text: &str) -> Option<Level> {
         muted: text.contains("[off]"),
         alsa: true,
     })
-}
-
-fn outputs(status: &str) -> Vec<(u32, String, bool)> {
-    let Some((_, sinks)) = status.split_once("Sinks:") else {
-        return vec![];
-    };
-    sinks
-        .lines()
-        .skip(1)
-        .take_while(|line| !line.trim_end().ends_with(':'))
-        .filter_map(|line| {
-            let (prefix, name) = line.split_once(". ")?;
-            let id = prefix.split_whitespace().next_back()?.parse().ok()?;
-            let name = name.split("[vol:").next()?.trim();
-            Some((id, name.to_owned(), prefix.contains('*')))
-        })
-        .collect()
 }
 
 fn networks(text: &str) -> Vec<Network> {
@@ -309,11 +290,6 @@ impl Devices {
     fn read(rescan: bool) -> Self {
         let speaker = level(false);
         let microphone = level(true);
-        let outputs = if speaker.as_ref().is_some_and(|s| !s.alsa) {
-            outputs(&run(WP, &["status"]).unwrap_or_default())
-        } else {
-            vec![]
-        };
         let wifi = run(NM, &["-t", "-f", "TYPE", "device", "status"])
             .filter(|s| s.lines().any(|l| l == "wifi"))
             .and_then(|_| match run(NM, &["radio", "wifi"])?.as_str() {
@@ -360,7 +336,6 @@ impl Devices {
             brightness: brightness(),
             speaker,
             microphone,
-            outputs,
             wifi,
             networks,
         }
@@ -439,7 +414,6 @@ impl Devices {
                 Some(_) => run(WP, &["set-mute", target(*mic), "toggle"]),
                 None => None,
             },
-            Change::Output(id) => run(WP, &["set-default", &id.to_string()]),
             Change::Radio(on) => run(NM, &["radio", "wifi", if *on { "on" } else { "off" }]),
             Change::Connect(bssid) => return connect(bssid, secret).is_some(),
         }
@@ -461,10 +435,6 @@ mod tests {
             78
         );
         assert!(alsa("no device").is_none());
-        assert_eq!(
-            outputs("Audio\n Sinks:\n * 41. USB Audio [vol: 0.53]\n Sources:\n 42. Mic"),
-            vec![(41, "USB Audio".into(), true)]
-        );
     }
     #[test]
     fn scan_preserves_names_and_prefers_active_access_point() {

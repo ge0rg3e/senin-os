@@ -4,7 +4,6 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
-mod audio;
 mod bluetooth;
 mod defaults;
 mod printers;
@@ -21,8 +20,6 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Action {
-    Audio(audio::Device, &'static str, u16),
-    Level(audio::Device, u8),
     AddUser,
     Password(u32, String),
     Handler(usize, String),
@@ -81,7 +78,6 @@ fn run(program: &str, args: &[&str]) -> Result<String> {
 
 fn list(page: Page) -> Result<Vec<Row>> {
     match page {
-        Page::Sound => Ok(audio::list()),
         Page::Bluetooth => bluetooth::list(),
         Page::Printers => printers::list(),
         Page::Defaults => defaults::list(),
@@ -91,50 +87,14 @@ fn list(page: Page) -> Result<Vec<Row>> {
     }
 }
 
-// Volume is chosen after enumeration. Recheck that the same device still exists,
-// without requiring a dynamically chosen level to equal the mute command.
-fn matches_device_or_action(current: &Action, requested: &Action) -> bool {
-    match (current, requested) {
-        (Action::Audio(device, ..), Action::Level(target, percent)) => {
-            device == target && *percent <= 100
-        }
-        (Action::Audio(device, op, _), Action::Audio(target, task, _)) => {
-            device == target && op == task
-        }
-        _ => current == requested,
-    }
-}
-#[test]
-fn volume_requires_a_matching_device() {
-    use audio::Device::Alsa;
-    let playback = Action::Audio(Alsa("Master"), "toggle", 65);
-    assert!(matches_device_or_action(
-        &playback,
-        &Action::Level(Alsa("Master"), 35)
-    ));
-    assert!(!matches_device_or_action(
-        &playback,
-        &Action::Level(Alsa("Capture"), 35)
-    ));
-    assert!(!matches_device_or_action(
-        &playback,
-        &Action::Level(Alsa("Master"), 105)
-    ));
-}
-
 fn perform(page: Page, action: Action) -> Result<String> {
     if std::env::var_os("SENIN_SESSION").is_none() {
         return Err("This action requires a desktop session".into());
     }
-    if !list(page)?
-        .iter()
-        .any(|row| matches_device_or_action(&row.action, &action))
-    {
+    if !list(page)?.iter().any(|row| row.action == action) {
         return Err("The list changed. Refresh and try again.".into());
     }
     match action {
-        Action::Level(target, value) => audio::apply(target, &format!("{value}%")),
-        Action::Audio(target, op, _) => audio::apply(target, op),
         Action::AddUser | Action::Password(..) => users::open(action),
         Action::Handler(kind, id) => defaults::apply(kind, &id),
         Action::DefaultPrinter(name) => {
@@ -184,7 +144,7 @@ impl Services {
         if self.busy() {
             return;
         }
-        if page != Page::Sound && index.is_some() && self.confirm != index {
+        if index.is_some() && self.confirm != index {
             self.confirm = index;
             return;
         }
@@ -192,20 +152,6 @@ impl Services {
             .and_then(|i| self.rows.get(i))
             .map(|row| row.action.clone());
         self.start(page, action);
-    }
-
-    pub fn volume(&self, index: usize) -> Option<u16> {
-        if let Action::Audio(_, _, level) = self.rows.get(index)?.action {
-            Some(level)
-        } else {
-            None
-        }
-    }
-
-    pub fn set_volume(&mut self, index: usize, level: u8) {
-        if let Some(Action::Audio(device, ..)) = self.rows.get(index).map(|r| &r.action) {
-            self.start(Page::Sound, Some(Action::Level(*device, level.min(100))));
-        }
     }
 
     fn start(&mut self, page: Page, action: Option<Action>) {

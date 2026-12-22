@@ -10,7 +10,6 @@ struct Item {
     detail: String,
     action: Option<Target>,
     eject: Option<usize>,
-    volume: bool,
     selected: bool,
     category: Option<usize>,
 }
@@ -30,21 +29,6 @@ impl Panel {
         let services = &app.services;
         let items = if app.page == Page::Defaults && !services.unavailable {
             applications(services)
-        } else if app.page == Page::Sound {
-            services
-                .rows
-                .iter()
-                .enumerate()
-                .map(|(i, entry)| Item {
-                    title: entry.title.clone(),
-                    detail: entry.detail.clone(),
-                    action: Some(Target::Service(Some(i))),
-                    volume: true,
-                    eject: None,
-                    selected: false,
-                    category: None,
-                })
-                .collect()
         } else {
             devices(services, width)
         };
@@ -80,20 +64,6 @@ impl Panel {
         ));
         for (i, item) in self.visible().enumerate() {
             let y = card.y + LIST + i as f32 * ROW + 16.;
-            if item.volume {
-                if let Some(Target::Service(Some(base))) = item.action {
-                    let w = (card.w * 0.26).clamp(64., 90.);
-                    controls.push((
-                        Target::Service(Some(base)),
-                        Area::new(right - w - 78., y, 70., 30.),
-                    ));
-                    controls.push((
-                        Target::Select(crate::select::Choice::Volume(base)),
-                        Area::new(right - w, y, w, 30.),
-                    ));
-                }
-                continue;
-            }
             if let Some(target) = item.action {
                 controls.push((
                     target,
@@ -132,7 +102,6 @@ impl Panel {
                 Page::Users => "user",
                 Page::Printers => "print",
                 Page::Defaults => "apps",
-                Page::Sound => "vol",
                 Page::Bluetooth => "blue",
                 _ => "disk",
             };
@@ -187,9 +156,7 @@ impl Panel {
                 canvas.fill_alpha(area, 12., p.blue, 35);
                 canvas.text(area, "Default", 12., p.text, true, true);
             }
-            let reserve = if item.volume {
-                (card.w * 0.26).clamp(64., 90.) + 78.
-            } else if item.eject.is_some() {
+            let reserve = if item.eject.is_some() {
                 button_width(card) + 84.
             } else if item.action.is_some() || item.selected {
                 button_width(card)
@@ -225,7 +192,6 @@ fn devices(services: &Services, width: f32) -> Vec<Item> {
             action: (!selected).then_some(Target::Service(Some(i))),
             selected,
             eject: None,
-            volume: false,
             category: None,
         });
     }
@@ -257,7 +223,6 @@ fn applications(services: &Services) -> Vec<Item> {
                 .then_some(Target::Choose(kind)),
             selected: false,
             eject: None,
-            volume: false,
             category: Some(kind),
         });
         if services.expanded == Some(kind) {
@@ -269,7 +234,6 @@ fn applications(services: &Services) -> Vec<Item> {
                     action: (!selected).then_some(Target::Service(Some(i))),
                     selected,
                     eject: None,
-                    volume: false,
                     category: None,
                 });
             }
@@ -281,7 +245,6 @@ fn applications(services: &Services) -> Vec<Item> {
 fn summary(app: &App, empty: bool) -> (&'static str, &'static str, &'static str) {
     if app.services.busy() {
         let title = match app.page {
-            Page::Sound => "Checking audio devices…",
             Page::Bluetooth => "Checking Bluetooth…",
             Page::Printers => "Checking print queues…",
             Page::Defaults => "Checking applications…",
@@ -294,12 +257,6 @@ fn summary(app: &App, empty: bool) -> (&'static str, &'static str, &'static str)
         return ("Could not load settings", "Refresh to try again.", "");
     }
     match (app.page, empty) {
-        (Page::Sound, true) => ("No audio devices", "Connect a device and refresh.", ""),
-        (Page::Sound, false) => (
-            "Default devices",
-            "Adjust playback and microphone levels.",
-            "Volume",
-        ),
         (Page::Users, _) => (
             "Local accounts",
             "Add a user or change a password in Terminal.",

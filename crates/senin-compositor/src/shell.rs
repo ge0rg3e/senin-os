@@ -222,6 +222,7 @@ pub(crate) enum Action {
     Quick(quick::Change),
     App(App),
     DesktopUpdates,
+    SoundSettings,
     External(std::path::PathBuf),
     DockApp(App),
     Window(TaskId),

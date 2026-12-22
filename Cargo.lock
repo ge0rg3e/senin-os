@@ -572,6 +572,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "senin-audio"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tiny-skia",
+]
+
+[[package]]
 name = "senin-compositor"
 version = "0.1.0"
 dependencies = [
@@ -587,12 +595,12 @@ dependencies = [
  "libm",
  "libseat",
  "rustix",
+ "senin-audio",
  "senin-display",
  "senin-files",
  "senin-gio",
  "senin-ui",
  "senin-update",
- "serde_json",
  "signal-hook",
  "tiny-skia",
  "tracing",
@@ -654,6 +662,7 @@ name = "senin-settings"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "senin-audio",
  "senin-display",
  "senin-files",
  "senin-software",
