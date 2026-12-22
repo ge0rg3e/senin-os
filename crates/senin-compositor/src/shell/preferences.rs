@@ -22,6 +22,8 @@ pub(super) struct Preferences {
     pub quiet: bool,
     pub screen_reader: bool,
     pub reduce_motion: bool,
+    /// Enables the translucent liquid-glass treatment for shell surfaces.
+    pub liquid_glass: bool,
     pub opaque_panels: bool,
     pub high_contrast: bool,
     pub light_theme: bool,
@@ -46,6 +48,7 @@ impl Default for Preferences {
             quiet: false,
             screen_reader: false,
             reduce_motion: false,
+            liquid_glass: false,
             opaque_panels: false,
             high_contrast: false,
             light_theme: false,
@@ -89,7 +92,7 @@ impl Preferences {
         Some(match setting {
             SessionSetting::LightTheme => &mut self.light_theme,
             SessionSetting::ReducedMotion => &mut self.reduce_motion,
-            SessionSetting::OpaquePanels => &mut self.opaque_panels,
+            SessionSetting::OpaquePanels => &mut self.liquid_glass,
             SessionSetting::HighContrast => &mut self.high_contrast,
             SessionSetting::HideDesktopItems => &mut self.hide_desktop_items,
             SessionSetting::Clock24Hour => &mut self.clock_24_hour,
@@ -217,6 +220,7 @@ impl Preferences {
                 "quiet" => settings.quiet = enabled,
                 "screen_reader" => settings.screen_reader = enabled,
                 "reduce_motion" => settings.reduce_motion = enabled,
+                "liquid_glass" => settings.liquid_glass = enabled,
                 "opaque_panels" => settings.opaque_panels = enabled,
                 "high_contrast" => settings.high_contrast = enabled,
                 "light_theme" => settings.light_theme = enabled,
@@ -286,8 +290,9 @@ impl Preferences {
         )?;
         writeln!(
             file,
-            "reduce_motion={}\nopaque_panels={}\nhigh_contrast={}\nlight_theme={}\nhide_desktop_items={}\nclock_24_hour={}\nunpinned_apps={}\ndock_order={}",
+            "reduce_motion={}\nliquid_glass={}\nopaque_panels={}\nhigh_contrast={}\nlight_theme={}\nhide_desktop_items={}\nclock_24_hour={}\nunpinned_apps={}\ndock_order={}",
             self.reduce_motion,
+            self.liquid_glass,
             self.opaque_panels,
             self.high_contrast,
             self.light_theme,
@@ -363,7 +368,7 @@ impl Store {
         for (setting, enabled) in [
             (SessionSetting::LightTheme, current.light_theme),
             (SessionSetting::ReducedMotion, current.reduce_motion),
-            (SessionSetting::OpaquePanels, current.opaque_panels),
+            (SessionSetting::OpaquePanels, current.liquid_glass),
             (SessionSetting::HighContrast, current.high_contrast),
             (SessionSetting::HideDesktopItems, current.hide_desktop_items),
             (SessionSetting::Clock24Hour, current.clock_24_hour),
@@ -512,6 +517,14 @@ fn load(path: &Path) -> io::Result<Preferences> {
     let mut text = String::new();
     File::open(path)?.take(32768).read_to_string(&mut text)?;
     Ok(Preferences::parse(&text))
+}
+
+#[cfg(test)]
+#[test]
+fn liquid_glass_is_a_persisted_preference() {
+    let enabled = Preferences::parse("liquid_glass=true\n");
+    assert!(enabled.liquid_glass);
+    assert!(!Preferences::parse("").liquid_glass);
 }
 
 #[cfg(test)]

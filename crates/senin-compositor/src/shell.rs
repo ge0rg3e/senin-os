@@ -2111,8 +2111,13 @@ impl Shell {
     }
 
     fn material(&self, mut color: [u8; 4]) -> [u8; 4] {
-        if self.preferences.current.high_contrast || self.preferences.current.opaque_panels {
+        let preferences = &self.preferences.current;
+        if preferences.high_contrast || (preferences.opaque_panels && !preferences.liquid_glass) {
             color[3] = 255;
+        } else if preferences.liquid_glass {
+            // Keep the shell readable while letting the wallpaper and windows show through.
+            // This is the common material path for every shell surface and control background.
+            color[3] = ((u16::from(color[3]) * 218) / 255) as u8;
         }
         color
     }
@@ -2135,10 +2140,15 @@ impl Shell {
             return None;
         }
         let delta = (18 * level / 255) as u8;
-        Some(if self.preferences.current.light_theme {
-            [245 - delta, 244 - delta, 243 - delta, 255]
+        let alpha = if self.preferences.current.liquid_glass {
+            218
         } else {
-            [21 + delta, 22 + delta, 24 + delta, 255]
+            255
+        };
+        Some(if self.preferences.current.light_theme {
+            [245 - delta, 244 - delta, 243 - delta, alpha]
+        } else {
+            [21 + delta, 22 + delta, 24 + delta, alpha]
         })
     }
 
@@ -2154,6 +2164,8 @@ impl Shell {
     fn panel_border(&self) -> [u8; 4] {
         if self.preferences.current.high_contrast {
             [190, 202, 217, 255]
+        } else if self.preferences.current.liquid_glass {
+            [150, 174, 202, 150]
         } else {
             [108, 116, 128, 115]
         }
@@ -2361,7 +2373,13 @@ impl Shell {
                     _ => false,
                 };
             if menu && item.active {
-                rounded(&mut pixels, width, bounds, 10, [118, 148, 193, 225]);
+                rounded(
+                    &mut pixels,
+                    width,
+                    bounds,
+                    10,
+                    self.dock_material([118, 148, 193, 225]),
+                );
                 rounded(
                     &mut pixels,
                     width,
@@ -2419,7 +2437,7 @@ impl Shell {
                         width,
                         Rectangle::new(badge.into(), (44, 44).into()),
                         12,
-                        palette::FALLBACK_TILE,
+                        self.dock_material(palette::FALLBACK_TILE),
                     );
                     icon(
                         &mut pixels,
@@ -2472,7 +2490,7 @@ impl Shell {
                                     (d, d).into(),
                                 ),
                                 7,
-                                palette::FALLBACK_TILE,
+                                self.dock_material(palette::FALLBACK_TILE),
                             );
                             self.draw_label(&mut pixels, width, bounds, &letter.to_string(), true);
                         }
@@ -2506,7 +2524,13 @@ impl Shell {
                     );
                 } else {
                     let badge = Rectangle::new((x + 4, y + 2).into(), (w - 8, h - 4).into());
-                    rounded(&mut pixels, width, badge, 10, palette::FALLBACK_TILE);
+                    rounded(
+                        &mut pixels,
+                        width,
+                        badge,
+                        10,
+                        self.dock_material(palette::FALLBACK_TILE),
+                    );
                     icon(
                         &mut pixels,
                         width,
