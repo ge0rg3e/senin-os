@@ -41,6 +41,7 @@ struct Gio {
     startup_class: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     filename: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     new_info: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+    new_info_from_filename: unsafe extern "C" fn(*const c_char) -> *mut c_void,
     list: unsafe extern "C" fn(*mut c_void) -> *const *const c_char,
     name: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
     activate: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void),
@@ -71,6 +72,9 @@ impl Gio {
                         .ok()?,
                     filename: *library.get(b"g_desktop_app_info_get_filename").ok()?,
                     new_info: *library.get(b"g_desktop_app_info_new").ok()?,
+                    new_info_from_filename: *library
+                        .get(b"g_desktop_app_info_new_from_filename")
+                        .ok()?,
                     list: *library.get(b"g_desktop_app_info_list_actions").ok()?,
                     name: *library.get(b"g_desktop_app_info_get_action_name").ok()?,
                     activate: *library.get(b"g_desktop_app_info_launch_action").ok()?,
@@ -88,6 +92,12 @@ impl Gio {
 
     fn info(&self, app: App) -> Option<AppInfo<'_>> {
         let value = unsafe { (self.new_info)(app.desktop_id().as_ptr()) };
+        (!value.is_null()).then(|| AppInfo { value, gio: self })
+    }
+
+    fn info_from_filename(&self, path: &std::path::Path) -> Option<AppInfo<'_>> {
+        let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let value = unsafe { (self.new_info_from_filename)(path.as_ptr()) };
         (!value.is_null()).then(|| AppInfo { value, gio: self })
     }
 }
@@ -185,6 +195,17 @@ pub(super) fn actions(app: App) -> Vec<DesktopAction> {
     let Some(info) = Gio::get().and_then(|gio| gio.info(app)) else {
         return Vec::new();
     };
+    action_list(&info)
+}
+
+pub(super) fn actions_for_path(path: &std::path::Path) -> Vec<DesktopAction> {
+    let Some(info) = Gio::get().and_then(|gio| gio.info_from_filename(path)) else {
+        return Vec::new();
+    };
+    action_list(&info)
+}
+
+fn action_list(info: &AppInfo<'_>) -> Vec<DesktopAction> {
     info.ids()
         .filter_map(|id| {
             let name = unsafe { (info.gio.name)(info.value, id.as_ptr()) };
@@ -208,6 +229,17 @@ pub(crate) fn launch(app: App, id: &CStr, socket: &OsStr) {
     let Some(info) = Gio::get().and_then(|gio| gio.info(app)) else {
         return;
     };
+    launch_info(info, id, socket, app == App::Browser);
+}
+
+pub(crate) fn launch_external(path: &std::path::Path, id: &CStr) {
+    let Some(info) = Gio::get().and_then(|gio| gio.info_from_filename(path)) else {
+        return;
+    };
+    launch_info(info, id, OsStr::new(""), false);
+}
+
+fn launch_info(info: AppInfo<'_>, id: &CStr, socket: &OsStr, browser: bool) {
     if !info.ids().any(|entry| entry == id) {
         return;
     }
@@ -221,11 +253,15 @@ pub(crate) fn launch(app: App, id: &CStr, socket: &OsStr) {
         for variable in [c"WAYLAND_DISPLAY", c"WAYLAND_SOCKET"] {
             (gio.unset_var)(context, variable.as_ptr());
         }
-        if app == App::Browser {
+        if browser {
             (gio.unset_var)(context, c"SENIN_DISPLAY".as_ptr());
         } else {
             (gio.unset_var)(context, c"DISPLAY".as_ptr());
-            (gio.set_var)(context, c"SENIN_DISPLAY".as_ptr(), socket.as_ptr());
+            if !socket.as_bytes().is_empty() {
+                (gio.set_var)(context, c"SENIN_DISPLAY".as_ptr(), socket.as_ptr());
+            } else {
+                (gio.unset_var)(context, c"SENIN_DISPLAY".as_ptr());
+            }
         }
         (gio.activate)(info.value, id.as_ptr(), context);
         (gio.unref)(context);

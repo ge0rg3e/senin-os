@@ -19,6 +19,7 @@ pub(crate) enum DockCommand {
     Pin(App, bool),
     PinExternal(String, bool),
     Custom(App, CString),
+    CustomExternal(std::path::PathBuf, CString),
 }
 
 pub(super) struct DockMenu {
@@ -96,6 +97,16 @@ impl Shell {
                 );
                 let (label, command) = external_pin(app);
                 row(label.into(), command, true);
+                for (index, action) in desktop_actions::actions_for_path(&path)
+                    .into_iter()
+                    .enumerate()
+                {
+                    row(
+                        action.name.into(),
+                        DockCommand::CustomExternal(path.clone(), action.id),
+                        index == 0,
+                    );
+                }
                 let windows: Vec<_> = self
                     .tasks
                     .iter()

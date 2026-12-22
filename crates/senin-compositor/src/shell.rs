@@ -38,7 +38,9 @@ pub(crate) use quick::{Change as AudioChange, Quick};
 pub(crate) use start::image as ui_image;
 
 pub(crate) use desktop::Clock;
-pub(crate) use desktop_actions::launch as launch_desktop_action;
+pub(crate) use desktop_actions::{
+    launch as launch_desktop_action, launch_external as launch_external_desktop_action,
+};
 use desktop_files::DesktopFiles;
 pub(crate) use dock_menu::DockCommand;
 use launcher::Launcher;

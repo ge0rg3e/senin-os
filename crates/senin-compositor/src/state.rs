@@ -19,7 +19,10 @@ use crate::{
     login::{self, Greeter, Reveal},
     peer::{Action as PeerAction, Peer},
     render::{Canvas, Image, Scene},
-    shell::{launch_desktop_action, Action, App, DockCommand, Panel, Shell, Task, TaskId, FONT},
+    shell::{
+        launch_desktop_action, launch_external_desktop_action, Action, App, DockCommand, Panel,
+        Shell, Task, TaskId, FONT,
+    },
     windows::{Control, Edges, Hit, Mode, MoveDrag, ResizeCursor, Row, Window, WindowId},
 };
 
@@ -1081,6 +1084,7 @@ impl Desktop {
             DockCommand::Custom(app, id) => {
                 launch_desktop_action(app, &id, self.socket.as_os_str())
             }
+            DockCommand::CustomExternal(path, id) => launch_external_desktop_action(&path, &id),
         }
         self.redraw = true;
     }
