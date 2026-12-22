@@ -223,6 +223,7 @@ pub(crate) enum Action {
     App(App),
     DesktopUpdates,
     SoundSettings,
+    NetworkSettings,
     External(std::path::PathBuf),
     DockApp(App),
     Window(TaskId),

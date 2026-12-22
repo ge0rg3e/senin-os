@@ -1,3 +1,4 @@
+mod network;
 mod panel;
 mod sound;
 mod symbols;
@@ -20,6 +21,7 @@ pub(super) enum Page {
     Input,
     Shortcuts,
     Sound,
+    Network,
     Bluetooth,
     Printers,
     Defaults,
@@ -46,11 +48,12 @@ impl Page {
         }
     }
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::General,
         Self::Appearance,
         Self::Displays,
         Self::Input,
+        Self::Network,
         Self::Bluetooth,
         Self::Sound,
         Self::Region,
@@ -66,7 +69,12 @@ impl Page {
     pub fn service(self) -> bool {
         matches!(
             self,
-            Self::Bluetooth | Self::Printers | Self::Defaults | Self::Storage | Self::Users
+            Self::Network
+                | Self::Bluetooth
+                | Self::Printers
+                | Self::Defaults
+                | Self::Storage
+                | Self::Users
         )
     }
 
@@ -80,6 +88,7 @@ impl Page {
             Self::Input => "Keyboard & Mouse",
             Self::Shortcuts => "Keyboard Shortcuts",
             Self::Sound => "Sound",
+            Self::Network => "Network",
             Self::Bluetooth => "Bluetooth",
             Self::Printers => "Printers",
             Self::Defaults => "Default Apps",
@@ -95,6 +104,7 @@ impl Page {
             Self::Account => "profile user username local account home",
             Self::General => "desktop icons taskbar clock time 24 hour accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
             Self::Appearance => "theme dark light transparency reduce motion reduced motion animations accent color spacing layout text size wallpaper background pictures photos images downloads fundal",
+            Self::Network => "network settings internet wi-fi wifi ethernet lan wired wireless connection adapter ip address dns gateway",
             Self::Sound=>"sound speaker volume audio microphone mute output input headphones speakers mixer playback recording",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",
             Self::Defaults=>"default browser email applications pdf",
@@ -200,6 +210,7 @@ impl Layout {
         let row_height = ((height - 115.) / rows_in_card as f32).clamp(38., 56.);
         let panel = panel::Panel::new(app, w, height);
         let h = match app.page {
+            Page::Network => network::height(app),
             Page::Sound => sound::height(app),
             Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
                 panel.height()
@@ -221,7 +232,15 @@ impl Layout {
         let updates = updates::Panel::new(app, Area::new(x, 50., w, height - 60.), &mut controls);
         let pane_max = match app.page {
             Page::General => (82. + h + 7. - height).max(0.) as usize,
-            Page::Appearance | Page::Sound => (51. + h + 12. - height).ceil().max(0.) as usize,
+            Page::Appearance | Page::Sound | Page::Network => {
+                let status_height = if app.page == Page::Network && !app.services.status.is_empty()
+                {
+                    27.
+                } else {
+                    0.
+                };
+                (51. + h + status_height + 12. - height).ceil().max(0.) as usize
+            }
             _ => updates.max_scroll,
         };
         let pane_scroll = if app.page == Page::Updates {
@@ -231,7 +250,7 @@ impl Layout {
         };
         let card = Area::new(
             x,
-            if matches!(app.page, Page::Appearance | Page::Sound) {
+            if matches!(app.page, Page::Appearance | Page::Sound | Page::Network) {
                 51. - pane_scroll as f32
             } else {
                 82. - pane_scroll as f32
@@ -256,6 +275,7 @@ impl Layout {
                 controls.push((Target::Value(setting, None), Area::new(x, top, w, height)));
             };
             match app.page {
+                Page::Network => network::controls(app, card, &mut controls),
                 Page::Sound => sound::controls(app, card, &mut controls),
                 Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
                     panel.controls(app, card, &mut controls);
@@ -851,6 +871,7 @@ fn sidebar(
             Page::Appearance => "look",
             Page::Displays => "desk",
             Page::Input | Page::Shortcuts => "keys",
+            Page::Network => "globe",
             Page::Sound => "vol",
             Page::Bluetooth => "blue",
             Page::Region => "time",
@@ -912,7 +933,10 @@ fn pane(
         layout.updates.paint(canvas, app, layout, palette, hover);
         return;
     }
-    if !matches!(app.page, Page::Appearance | Page::General | Page::Sound) {
+    if !matches!(
+        app.page,
+        Page::Appearance | Page::General | Page::Sound | Page::Network
+    ) {
         let heading = match app.page {
             Page::General => unreachable!(),
             Page::Updates => unreachable!(),
@@ -921,7 +945,7 @@ fn pane(
             Page::Shortcuts => "System shortcuts",
             Page::Account => "Local profile",
             Page::Region => "Date and time",
-            Page::Sound => unreachable!(),
+            Page::Sound | Page::Network => unreachable!(),
             Page::Bluetooth => "Wireless devices",
             Page::Printers => "Print queues",
             Page::Storage => "Connected drives",
@@ -1036,6 +1060,7 @@ fn pane(
             }
         }
         Page::Updates => unreachable!(),
+        Page::Network => network::paint(canvas, app, card, palette),
         Page::Sound => sound::paint(canvas, app, layout, palette, hover),
         Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
             layout.panel.paint(canvas, app, card, palette);

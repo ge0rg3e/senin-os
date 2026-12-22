@@ -53,6 +53,7 @@ fn add_row(
         label: label.into(),
         icon: match &command {
             DockCommand::Activate(Action::SoundSettings) => "vol",
+            DockCommand::Activate(Action::NetworkSettings) => "globe",
             DockCommand::Pin(..) | DockCommand::PinExternal(..) => "pin",
             DockCommand::CloseWindow(..) | DockCommand::CloseApp(..) => "close",
             _ => "open",
@@ -97,6 +98,11 @@ impl Shell {
                 row(
                     "Sound settings".into(),
                     DockCommand::Activate(Action::SoundSettings),
+                    false,
+                );
+                row(
+                    "Network settings".into(),
+                    DockCommand::Activate(Action::NetworkSettings),
                     false,
                 );
             }

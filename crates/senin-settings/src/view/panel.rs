@@ -23,7 +23,7 @@ pub(super) struct Panel {
 
 impl Panel {
     pub fn new(app: &App, width: f32, height: f32) -> Self {
-        if !app.page.service() || app.services.busy() {
+        if !app.page.service() || app.page == Page::Network || app.services.busy() {
             return Self::default();
         }
         let services = &app.services;

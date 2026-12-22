@@ -792,7 +792,9 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
-    if args == ["--sound"] {
+    if args == ["--network"] {
+        app.show(Page::Network);
+    } else if args == ["--sound"] {
         app.show(Page::Sound);
     } else if args == ["--updates"] || args == ["--drivers"] {
         app.show(Page::Updates);

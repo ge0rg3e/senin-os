@@ -6,6 +6,7 @@ use std::{
 };
 mod bluetooth;
 mod defaults;
+mod network;
 mod printers;
 mod storage;
 mod users;
@@ -24,6 +25,7 @@ enum Action {
     Password(u32, String),
     Handler(usize, String),
     DefaultPrinter(String),
+    Network(network::Adapter),
     Bluetooth(&'static str, String),
     Storage {
         operation: &'static str,
@@ -40,6 +42,13 @@ pub(super) struct Row {
 }
 
 impl Row {
+    pub fn network(&self) -> Option<&network::Adapter> {
+        match &self.action {
+            Action::Network(adapter) => Some(adapter),
+            _ => None,
+        }
+    }
+
     pub fn handler(&self) -> Option<(usize, &str)> {
         match &self.action {
             Action::Handler(kind, id) => Some((*kind, id.trim_end_matches(".desktop"))),
@@ -78,6 +87,7 @@ fn run(program: &str, args: &[&str]) -> Result<String> {
 
 fn list(page: Page) -> Result<Vec<Row>> {
     match page {
+        Page::Network => network::list(),
         Page::Bluetooth => bluetooth::list(),
         Page::Printers => printers::list(),
         Page::Defaults => defaults::list(),
@@ -101,6 +111,7 @@ fn perform(page: Page, action: Action) -> Result<String> {
             run("/usr/bin/lpoptions", &["-d", &name])?;
             Ok("Default printer saved".into())
         }
+        Action::Network(adapter) => adapter.apply(),
         Action::Bluetooth(operation, id) => bluetooth::apply(operation, &id),
         Action::Storage {
             operation, device, ..
