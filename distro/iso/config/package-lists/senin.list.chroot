@@ -12,6 +12,7 @@ libsecret-1-0
 espeak-ng
 fastfetch
 ffmpeg
+gstreamer1.0-libav
 firefox-esr
 fontconfig
 fonts-dejavu-core
