@@ -63,13 +63,7 @@ const CLOCK_WIDTH: i32 = 72;
 const NETWORK_WIDTH: i32 = 52;
 const QUICK_WIDTH: i32 = NETWORK_WIDTH + CLOCK_WIDTH;
 const SHOW_DESKTOP_WIDTH: i32 = 10;
-fn preview_delay(count: usize) -> Duration {
-    if count > 1 {
-        Duration::from_millis(380)
-    } else {
-        Duration::from_secs(3)
-    }
-}
+const PREVIEW_DELAY: Duration = Duration::from_millis(380);
 const STATUS_WIDTH: i32 = QUICK_WIDTH + SHOW_DESKTOP_WIDTH;
 const TRAY_WIDTH: i32 = GAP + QUICK_WIDTH;
 const MENU_HEADER: i32 = 68;
@@ -1552,8 +1546,8 @@ impl Shell {
         self.group_hover_since = hover
             .filter(|action| self.dock_buttons(size).iter().any(|b| b.action == *action))
             .and_then(|action| {
-                let count = self.grouped_tasks(&action).len();
-                (count > 0).then(|| (action, Instant::now() + preview_delay(count)))
+                (!self.grouped_tasks(&action).is_empty())
+                    .then(|| (action, Instant::now() + PREVIEW_DELAY))
             });
         self.invalidate();
         true

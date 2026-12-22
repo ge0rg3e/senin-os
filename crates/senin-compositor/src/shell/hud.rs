@@ -655,8 +655,9 @@ fn grouped_hover_switch_and_close_target() {
         Some(Action::CloseWindow(TaskId::X11(2)))
     ));
     shell.motion(size, files);
-    assert!(!shell.advance_group_preview(Instant::now() + Duration::from_secs(2), &[]));
-    assert!(shell.advance_group_preview(Instant::now() + Duration::from_secs(3), &[]));
+    let now = Instant::now();
+    assert!(!shell.advance_group_preview(now + Duration::from_millis(300), &[]));
+    assert!(shell.advance_group_preview(now + Duration::from_millis(450), &[]));
     shell.motion(size, terminal);
     assert!(!shell.group_open());
     assert!(shell.advance_group_preview(Instant::now() + Duration::from_secs(1), &[]));
