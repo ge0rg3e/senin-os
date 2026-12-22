@@ -1404,7 +1404,11 @@ impl Shell {
                 Action::DockApp(_) | Action::App(_) | Action::External(_)
             ) && self.grouped_tasks(action).len() > 1
         });
-        if self.hud.as_ref().is_some_and(|hud| hud.group) && !grouped_hover {
+        let bridge = Shell::hud_panel(&self.hud, size)
+            .zip(self.dock_bounds(size))
+            .is_some_and(|(panel, dock)| panel.bounds.union(dock).to_f64().contains(point));
+        let same_group_bridge = bridge && (hover.is_none() || self.hover == hover);
+        if self.hud.as_ref().is_some_and(|hud| hud.group) && !grouped_hover && !same_group_bridge {
             self.hud = None;
             self.invalidate();
         }
