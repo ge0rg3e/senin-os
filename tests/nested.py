@@ -86,6 +86,7 @@ def server(runtime, *args, home=None, x11_apps=False, desktop=False):
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime))
     if home:
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+                   XDG_CACHE_HOME=str(home / ".cache"),
                    XDG_STATE_HOME=str(home / ".local" / "state"),
                    XDG_DATA_HOME=str(home / ".local" / "share"))
     if x11_apps:
@@ -268,6 +269,9 @@ def test_desktop_thumbnails(runtime):
         "-c:v", "mpeg4", str(desktop / "Clip.mp4"))
     photo("lime")
     (desktop / "Broken.png").write_bytes(b"invalid")
+    recent = home / ".local/state/senin/recent"
+    recent.mkdir(parents=True)
+    (recent / "0123456789abcdef").write_bytes(os.fsencode(desktop / "Clip.mp4"))
     with server(runtime, home=home, desktop=True) as (process, _, window):
         width, height, pixels = capture(window)
         until(lambda: capture(window)[2][170 * width + 74] >> 16 > 240, "video thumbnail")
@@ -275,9 +279,28 @@ def test_desktop_thumbnails(runtime):
         photo("blue")
         until(lambda: capture(window)[2][258 * width + 74] & 255 > 240, "image replaced")
         pixels = capture(window)[2]
-        assert pixels[(height-24)*width + 4] == pixels[(height-24)*width + width-4] == 0x111824
+        assert pixels[(height-24)*width + 4] == pixels[(height-24)*width + width-4] == 0x151618
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0
+
+    # Restart with empty RAM caches. Both desktop and Start should use the
+    # stored frames without rewriting them when the menu opens again.
+    cache = home / ".cache/senin/thumbnails/v1"
+    def stamps():
+        return {p: p.stat().st_mtime_ns for p in cache.glob("*/*.rgba")}
+    before = stamps()
+    assert len(before) == 2
+    restart = runtime / "warm"
+    restart.mkdir(mode=0o700)
+    with server(restart, home=home, desktop=True) as (_, _, window):
+        until(lambda: capture(window)[2][170 * width + 74] >> 16 > 240, "cached desktop video")
+        for _ in range(2):
+            run("xdotool", "key", "Super_L")
+            x, y = (width-548)//2 + 39, height-44-447+252
+            until(lambda: capture(window)[2][y*width+x] >> 16 > 240, "cached Start video")
+            run("xdotool", "key", "Escape")
+            until(lambda: capture(window)[2][y*width+x] >> 16 < 240, "closed Start menu")
+        assert stamps() == before
 
 
 def wait_for_editor(window):

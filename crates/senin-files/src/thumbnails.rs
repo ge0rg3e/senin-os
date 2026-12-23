@@ -1,4 +1,5 @@
 //! Decode at most one visible file at a time and reuse the result at all icon sizes.
+mod cache;
 use crate::{
     icons::{resize, FileIcon, IconSize, Raster},
     media_kind, MediaKind,
@@ -18,7 +19,9 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Source {
     kind: MediaKind,
+    device: u64,
     inode: u64,
+    changed: (i64, i64),
     modified: (i64, i64),
     bytes: u64,
 }
@@ -33,7 +36,9 @@ impl Source {
         let kind = media_kind(path)?;
         (info.is_file() && info.len() > 0).then_some(Self {
             kind,
+            device: info.dev(),
             inode: info.ino(),
+            changed: (info.ctime(), info.ctime_nsec()),
             modified: (info.mtime(), info.mtime_nsec()),
             bytes: info.len(),
         })
@@ -42,13 +47,46 @@ impl Source {
 
 type ResultItem = (PathBuf, Source, Option<Preview>);
 
+// Read a bounded first page alongside directory enumeration so a warm
+// folder paints with real thumbnails from the first frame.
+pub struct Warm(Vec<ResultItem>);
+impl Warm {
+    pub fn load<'a>(entries: impl Iterator<Item = (&'a Path, Option<Source>)>) -> Self {
+        Self(
+            entries
+                .filter_map(|(path, media)| Some((path, media?)))
+                .take(128)
+                .filter_map(|(path, source)| {
+                    let frame = source.cached()?;
+                    Some((
+                        path.to_owned(),
+                        source,
+                        Some(Preview::new(&frame, source.kind)),
+                    ))
+                })
+                .collect(),
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct Previews {
     cache: BTreeMap<PathBuf, (Source, Option<Preview>)>,
-    pending: Option<Receiver<ResultItem>>,
+    pending: Option<Receiver<Warm>>,
 }
 
 impl Previews {
+    pub fn warm(&mut self, warm: Warm) {
+        if self.cache.len() + warm.0.len() > 256 {
+            self.cache.clear();
+        }
+        for (path, source, image) in warm.0 {
+            if !self.resolved(&path, source) {
+                self.cache.insert(path, (source, image));
+            }
+        }
+    }
+
     pub fn artwork(
         &self,
         path: &Path,
@@ -83,12 +121,16 @@ impl Previews {
         if self.pending.is_some() {
             return;
         }
-        let Some((path, source)) = visible.clone().find_map(|(path, media)| {
+        let mut missing = visible.clone().filter_map(|(path, media)| {
             let source = media?;
             (!self.resolved(path, source)).then(|| (path.to_owned(), source))
-        }) else {
+        });
+        let Some((path, source)) = missing.next() else {
             return;
         };
+        // A scroll can reveal a whole page of disk hits. Read those in one
+        // pass instead of spending a UI poll interval per cached file.
+        let rest: Vec<_> = missing.take(127).collect();
         // Keep the visible page when scrolling a large directory. Store failures
         // until the file changes so corrupt videos don't loop through FFmpeg.
         if self.cache.len() >= visible.clone().count().max(128) {
@@ -98,8 +140,16 @@ impl Previews {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         thread::spawn(move || {
-            let image = Preview::decode(&path, source.kind);
-            let _ = tx.send((path, source, image));
+            let frame = source.cached();
+            let mut batch = Vec::new();
+            if frame.is_some() {
+                batch = Warm::load(rest.iter().map(|(p, s)| (p.as_path(), Some(*s)))).0;
+            }
+            let image = frame
+                .or_else(|| source.frame(&path))
+                .map(|f| Preview::new(&f, source.kind));
+            batch.push((path, source, image));
+            let _ = tx.send(Warm(batch));
         });
     }
 
@@ -108,8 +158,10 @@ impl Previews {
             return false;
         };
         match rx.try_recv() {
-            Ok((path, source, image)) => {
-                self.cache.insert(path, (source, image));
+            Ok(batch) => {
+                for (path, source, image) in batch.0 {
+                    self.cache.insert(path, (source, image));
+                }
             }
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => {}
@@ -130,14 +182,12 @@ struct Preview {
 }
 
 impl Preview {
-    fn decode(path: &Path, kind: MediaKind) -> Option<Self> {
-        let (w, h) = dimensions(IconSize::ExtraLarge);
-        let frame = senin_ui::thumbnail(path, w - 2, h - 2)?;
-        let image = senin_ui::frame_thumbnail(&frame, kind == MediaKind::Video);
-        Some(Self {
+    fn new(frame: &tiny_skia::Pixmap, kind: MediaKind) -> Self {
+        let image = senin_ui::frame_thumbnail(frame, kind == MediaKind::Video);
+        Self {
             original: Raster::new(image),
             scaled: Default::default(),
-        })
+        }
     }
 
     fn image(&self, size: IconSize) -> &Raster {

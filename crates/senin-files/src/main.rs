@@ -20,7 +20,9 @@ use std::{
 use disk::Entry;
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, DISPLAY_ENV};
 use senin_files::{
-    icons::IconSize, thumbnails::Previews, Command as FileCommand, Operation, TrashDeletion,
+    icons::IconSize,
+    thumbnails::{Previews, Warm},
+    Command as FileCommand, Operation, TrashDeletion,
 };
 use senin_ui::{
     Area, Canvas, ContextMenu, Fonts, MenuInput, WindowControls, BAR, BG, HEADER_HEIGHT, HOVER,
@@ -74,7 +76,11 @@ enum Message {
     Volumes(volumes::Storage),
     Password(u64, volumes::Prompt, Sender<volumes::Password>),
     Mounted(u64, io::Result<PathBuf>),
-    Directory(Request, disk::DirectoryWatch, io::Result<Vec<Entry>>),
+    Directory(
+        Request,
+        disk::DirectoryWatch,
+        io::Result<(Vec<Entry>, Warm)>,
+    ),
     OpenFailed(u64, io::Error),
     Display(io::Result<Event>),
     Operation {
@@ -230,7 +236,10 @@ impl Files {
                     request = newest;
                 }
                 let watch = disk::DirectoryWatch::open(&request.path);
-                let result = disk::list(&request.path, request.hidden);
+                let result = disk::list(&request.path, request.hidden).map(|entries| {
+                    let warm = Warm::load(entries.iter().map(|e| (e.path.as_path(), e.media)));
+                    (entries, warm)
+                });
                 if directory_updates
                     .send(Message::Directory(request, watch, result))
                     .is_err()
@@ -1771,7 +1780,8 @@ impl Files {
             Message::Directory(request, watch, result) if request.id == self.request_id => {
                 self.picker.loading = false;
                 match result {
-                    Ok(mut entries) => {
+                    Ok((mut entries, warm)) => {
+                        self.thumbnails.warm(warm);
                         if self.picker.active() {
                             entries.retain(|e| e.folder || self.picker.accepts(&e.path));
                             self.picker.marked.clear();

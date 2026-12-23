@@ -7,6 +7,7 @@ use std::{
     time::SystemTime,
 };
 
+#[derive(Clone)]
 struct Document {
     path: PathBuf,
     opened: SystemTime,
@@ -63,25 +64,21 @@ impl Recent {
                 })
                 .collect();
             files.sort_by_key(|e| std::cmp::Reverse(e.opened));
-            if tx
-                .send(
-                    files
-                        .iter()
-                        .map(|d| Document {
-                            path: d.path.clone(),
-                            opened: d.opened,
-                            thumbnail: None,
-                        })
-                        .collect(),
-                )
-                .is_err()
-            {
-                return;
-            }
-            for d in files.iter_mut().take(3) {
-                if senin_files::media_kind(&d.path).is_some() {
-                    d.thumbnail = senin_ui::thumbnail(&d.path, 76, 48);
+            let mut missing = Vec::new();
+            for (i, d) in files.iter_mut().take(3).enumerate() {
+                if let Some(source) = senin_files::thumbnails::Source::new(&d.path) {
+                    d.thumbnail = source.cached();
+                    if d.thumbnail.is_none() {
+                        missing.push((i, source));
+                    }
                 }
+            }
+            // Publish all hits together before a slow video can delay them.
+            for (i, source) in missing {
+                if tx.send(files.clone()).is_err() {
+                    return;
+                }
+                files[i].thumbnail = source.frame(&files[i].path);
             }
             let _ = tx.send(files);
         });

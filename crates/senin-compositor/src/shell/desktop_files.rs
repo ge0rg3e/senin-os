@@ -170,7 +170,7 @@ impl Landing {
 
 pub(crate) struct DesktopFiles {
     previews: thumbnails::Previews,
-    updates: Receiver<Vec<Entry>>,
+    updates: Receiver<(Vec<Entry>, thumbnails::Warm)>,
     monitor: Sender<Option<Instant>>,
     outgoing: BTreeMap<PathBuf, Instant>,
     incoming: Option<(PathBuf, GridCell)>,
@@ -210,7 +210,10 @@ impl DesktopFiles {
                 loop {
                     let entries = read_entries(&directory);
                     if previous != entries {
-                        if sender.send(entries.clone()).is_err() {
+                        let warm = thumbnails::Warm::load(
+                            entries.iter().map(|e| (e.path.as_path(), e.media)),
+                        );
+                        if sender.send((entries.clone(), warm)).is_err() {
                             break;
                         }
                         previous = entries;
@@ -332,7 +335,7 @@ impl DesktopFiles {
             self.notice = None;
             changed = true;
         }
-        let Some(entries) = self.updates.try_iter().last() else {
+        let Some((entries, warm)) = self.updates.try_iter().last() else {
             return changed;
         };
         self.selected
@@ -352,6 +355,7 @@ impl DesktopFiles {
                 self.positions.entry(entry.path.clone()).or_insert(*cell);
             }
         }
+        self.previews.warm(warm);
         self.entries = entries;
         self.positions_dirty = true;
         if self
