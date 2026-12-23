@@ -16,9 +16,13 @@ pub(super) struct Hud {
     // Card order is retained for taskbar hover clicks.
     tasks: Vec<TaskId>,
     anchor: Option<i32>,
-    bottom: bool,
+    pub(super) volume: bool,
     pub(super) group: bool,
 }
+
+const VOLUME_GAP: i32 = 12;
+const VOLUME_HEIGHT: i32 = 50;
+pub(super) const VOLUME_TRAVEL: i32 = VOLUME_HEIGHT + VOLUME_GAP;
 
 pub(super) const PREVIEW_TRAVEL: i32 = 8;
 const PREVIEW_CARD: [u8; 4] = [32, 34, 37, 255];
@@ -202,8 +206,8 @@ impl Shell {
         let x = (h.anchor.unwrap_or(size.w / 2) - image.size.w / 2).clamp(0, size.w - image.size.w);
         let y = if h.group {
             (size.h - super::HEIGHT - image.size.h - 8).max(0)
-        } else if h.bottom {
-            (size.h - super::HEIGHT - image.size.h - 18).max(0)
+        } else if h.volume {
+            (size.h - super::HEIGHT - image.size.h - VOLUME_GAP).max(0)
         } else {
             (size.h - image.size.h) / 2
         };
@@ -455,7 +459,7 @@ impl Shell {
             anchor,
             selection: selected,
             tasks: tasks.iter().map(|task| task.window).collect(),
-            bottom: group,
+            volume: false,
             group,
         });
     }
@@ -555,46 +559,49 @@ impl Shell {
         if self.selection().is_some() {
             return;
         }
-        let size = (224, 68).into();
-        let mut pixels = self.glass(size);
-        let label = if mic { "Microphone" } else { "Volume" };
+        use senin_ui::{Area, BG, TEAL, TEXT};
+        let size: Size = (258, VOLUME_HEIGHT).into();
+        if self.menu_fonts.is_none() {
+            self.menu_fonts = senin_ui::Fonts::load().ok();
+        }
+        let Some(fonts) = self.menu_fonts.as_ref() else {
+            return;
+        };
+        let Some(pixmap) = tiny_skia::Pixmap::new(size.w as u32, size.h as u32) else {
+            return;
+        };
+        let mut c = senin_ui::Canvas::new(pixmap, 1., fonts);
+        c.appearance(self.settings());
+        let card = Area::new(0., 0., size.w as f32, size.h as f32);
+        c.fill(card, 18., BG);
+        c.outline_alpha(card, 18., TEXT, 34);
+        c.audio_icon(26., 25., 21., mic, muted, TEXT);
+        c.fill_alpha(Area::new(50., 22., 142., 6.), 3., TEXT, 45);
+        if !muted && volume > 0 {
+            let width = (1.42 * f32::from(volume.min(100))).max(3.);
+            c.fill(Area::new(50., 22., width, 6.), 3., TEAL);
+        }
         let value = if muted {
             "Muted".into()
         } else {
             format!("{volume}%")
         };
-        self.draw_label(
-            &mut pixels,
-            224,
-            Rectangle::new((0, 8).into(), (224, 26).into()),
-            &format!("{label}  {value}"),
+        c.text(
+            Area::new(197., 0., 55., 50.),
+            &value,
+            12.5,
+            TEXT,
+            true,
             true,
         );
-        let track = |w| Rectangle::new((20, 42).into(), (w, 6).into());
-        rounded(
-            &mut pixels,
-            224,
-            track(184),
-            3,
-            self.dock_ink([132, 145, 162, 165]),
-        );
-        if !muted && volume > 0 {
-            rounded(
-                &mut pixels,
-                224,
-                track(i32::from(volume.min(100)) * 184 / 100),
-                3,
-                self.accent(),
-            );
-        }
         self.hud = Some(Hud {
             highlight: None,
-            image: Image::new(size, pixels),
+            image: super::start::image(size, c),
             until: Some(Instant::now() + Duration::from_millis(1100)),
             selection: None,
             tasks: Vec::new(),
             anchor: None,
-            bottom: true,
+            volume: true,
             group: false,
         });
     }
@@ -626,7 +633,7 @@ impl Shell {
             selection: None,
             tasks: Vec::new(),
             anchor: None,
-            bottom: false,
+            volume: false,
             group: false,
         });
     }
@@ -774,4 +781,29 @@ fn grouped_hover_switch_and_close_target() {
     assert!(shell.advance_group_preview(Instant::now() + Duration::from_secs(1), &[]));
     shell.motion(size, (0., 200.).into());
     assert!(!shell.group_open());
+}
+
+#[test]
+#[ignore = "requires installed desktop fonts and wallpaper"]
+fn volume_repeats_and_reverses_behind_taskbar() {
+    let mut shell = Shell::new(std::path::Path::new("../../wallpaper.png"), false).unwrap();
+    let size: Size = (1280, 720).into();
+    shell.size = size;
+    shell.show_volume(false, 85, false);
+    let start = Instant::now();
+    shell.advance_panel(start, false);
+    let mid = start + Duration::from_millis(65);
+    shell.advance_panel(mid, false);
+    let y = shell.panels(size)[0].bounds.loc.y;
+    assert!((size.h - super::HEIGHT - VOLUME_TRAVEL + 1..size.h - super::HEIGHT).contains(&y));
+    shell.show_volume(true, 90, true);
+    shell.advance_panel(mid, false);
+    assert_eq!(shell.panels(size)[0].bounds.loc.y, y);
+    shell.hud = None;
+    shell.advance_panel(mid, false);
+    assert_eq!(shell.panels(size)[0].bounds.loc.y, y);
+    for step in 1..=30 {
+        shell.advance_panel(mid + Duration::from_millis(step * 16), false);
+    }
+    assert_eq!(shell.panels(size)[0].bounds.loc.y, size.h - super::HEIGHT);
 }

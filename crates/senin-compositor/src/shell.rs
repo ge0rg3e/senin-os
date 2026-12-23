@@ -351,6 +351,7 @@ pub struct Shell {
     quick_motion: motion::Popup,
     calendar_motion: motion::Popup,
     banner_motion: motion::Popup,
+    volume_motion: motion::Popup,
     session_motion: motion::Popup,
     context_motion: motion::Popup,
     power_image: Option<Image>,
@@ -470,6 +471,7 @@ impl Shell {
             quick_motion: Default::default(),
             calendar_motion: Default::default(),
             banner_motion: Default::default(),
+            volume_motion: Default::default(),
             session_motion: Default::default(),
             context_motion: Default::default(),
             power_image: None,
@@ -1027,6 +1029,9 @@ impl Shell {
             || self
                 .banner_motion
                 .active(!self.center.open && self.center.bounds(self.size).is_some())
+            || self
+                .volume_motion
+                .active(self.hud.as_ref().is_some_and(|h| h.volume))
             || self.session_motion.active(self.power_popup_open())
             || self
                 .context_motion
@@ -1079,6 +1084,11 @@ impl Shell {
             .advance(visible && self.center.open, now, instant);
         self.banner_motion
             .advance_banner(visible && !self.center.open, now, instant);
+        self.volume_motion.advance_banner(
+            self.hud.as_ref().is_some_and(|h| h.volume),
+            now,
+            instant,
+        );
         self.session_motion
             .advance(self.power_popup_open(), now, instant);
         self.context_motion.advance(
@@ -2231,11 +2241,22 @@ impl Shell {
             self.center.panel(size).filter(|_| !self.center.open),
             notifications::BANNER_TRAVEL,
         ));
+        let volume = self.hud.as_ref().is_some_and(|h| h.volume);
         let hud = Self::hud_panel(&self.hud, size);
-        if self.hud.as_ref().is_some_and(|h| !h.group) {
+        // Paint behind the taskbar so it masks the lower edge during travel.
+        if let Some(panel) = self.volume_motion.present_edge(
+            Self::hud_panel(&self.hud, size).filter(|_| volume),
+            hud::VOLUME_TRAVEL,
+        ) {
+            panels.insert(0, panel);
+        }
+        if self.hud.as_ref().is_some_and(|h| !h.group && !h.volume) {
             panels.extend(hud);
         } else {
-            panels.extend(self.preview_motion.present(hud, hud::PREVIEW_TRAVEL));
+            panels.extend(
+                self.preview_motion
+                    .present(hud.filter(|_| !volume), hud::PREVIEW_TRAVEL),
+            );
         }
         panels.extend(self.history.panel(size));
         panels
