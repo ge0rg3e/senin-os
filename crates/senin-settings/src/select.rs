@@ -5,6 +5,7 @@ use senin_ui::{Area, ContextMenu, MenuItem};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Choice {
+    Region,
     Input(Setting),
     Resolution,
     Rate,
@@ -14,6 +15,7 @@ pub(super) enum Choice {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Value {
+    Region(crate::regions::Region),
     Input(Setting, u8),
     Display(Mode),
     Profile(usize),
@@ -22,12 +24,18 @@ pub(super) enum Value {
 pub(super) struct Menu {
     pub view: ContextMenu<Value>,
     pub bounds: Area,
+    pub query: String,
+    max_height: f32,
 }
 
 impl Choice {
     pub fn current(self, app: &App) -> Value {
         let s = app.settings;
         match self {
+            Self::Region => Value::Region(crate::regions::current(
+                app.region,
+                s.get(Setting::DateFormat),
+            )),
             Self::Input(k) => Value::Input(k, s.get(k)),
             Self::Profile => Value::Profile(app.network.profile),
             Self::Device(dir) => Value::Device(app.mixer.current(dir).map(|d| d.id)),
@@ -42,6 +50,7 @@ impl Choice {
 
     pub fn label(self, app: &App, value: Value) -> String {
         match value {
+            Value::Region(r) => r.name.into(),
             Value::Profile(i) => app
                 .network
                 .profiles()
@@ -109,6 +118,11 @@ impl Choice {
                 };
                 (0..count).map(|n| Value::Input(k, n)).collect()
             }
+            Self::Region => crate::regions::REGIONS
+                .iter()
+                .copied()
+                .map(Value::Region)
+                .collect(),
             Self::Profile => (0..app.network.profiles().len())
                 .map(Value::Profile)
                 .collect(),
@@ -216,9 +230,11 @@ impl Choice {
             }),
         );
         let mut bounds = view.bounds(viewport);
-        if matches!(self, Self::Device(_) | Self::Profile) {
+        if matches!(self, Self::Device(_) | Self::Profile | Self::Region) {
             // Keep long device names readable in narrow windows.
-            bounds.w = a.w.max(250.).min(layout.width - layout.side - 24.);
+            bounds.w =
+                a.w.max(if self == Self::Region { 305. } else { 250. })
+                    .min(layout.width - layout.side - 24.);
             bounds.x = a.x + a.w - bounds.w;
         }
         bounds.h = 12. + ((bounds.h - 12.) / 34.).floor() * 34.;
@@ -229,7 +245,80 @@ impl Choice {
         };
         view.select_index(selected);
         view.reveal_selected(bounds);
-        Some(Menu { view, bounds })
+        Some(Menu {
+            view,
+            bounds,
+            query: String::new(),
+            max_height: bounds.h,
+        })
+    }
+}
+
+impl Menu {
+    pub fn filter_regions(
+        &mut self,
+        key: senin_display::Key,
+        current: crate::regions::Region,
+    ) -> bool {
+        use senin_display::{Key, NamedKey};
+        match key {
+            Key::Text(c) if !c.is_control() && self.query.len() < 64 => self.query.push(c),
+            Key::Named(NamedKey::Backspace) => {
+                self.query.pop();
+            }
+            _ => return false,
+        }
+        let query = self.query.trim().to_lowercase();
+        let mut matches: Vec<_> = crate::regions::REGIONS
+            .iter()
+            .copied()
+            .filter(|r| {
+                r.name.to_lowercase().contains(&query) || r.code.eq_ignore_ascii_case(&query)
+            })
+            .collect();
+        matches.sort_by_key(|r| {
+            (
+                !r.code.eq_ignore_ascii_case(&query),
+                !r.name.to_lowercase().starts_with(&query),
+            )
+        });
+        let selected = if query.is_empty() {
+            matches
+                .iter()
+                .position(|r| *r == current)
+                .unwrap_or_default()
+        } else {
+            0
+        };
+        let count = matches.len();
+        self.view = ContextMenu::new(
+            (self.bounds.x, self.bounds.y),
+            matches.into_iter().map(|r| MenuItem {
+                label: r.name.into(),
+                action: Value::Region(r),
+                shortcut: "",
+                icon: if r == current { "tick" } else { "blank" },
+                image: None,
+                enabled: true,
+                starts_group: false,
+            }),
+        );
+        if count == 0 {
+            self.view.push(MenuItem {
+                label: "No regions found".into(),
+                action: Value::Region(current),
+                shortcut: "",
+                icon: "",
+                image: None,
+                enabled: false,
+                starts_group: false,
+            });
+        } else {
+            self.view.select_index(selected);
+        }
+        self.bounds.h = self.max_height.min(12. + 34. * count.max(1) as f32);
+        self.view.reveal_selected(self.bounds);
+        true
     }
 }
 

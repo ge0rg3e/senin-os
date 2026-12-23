@@ -1,5 +1,6 @@
 mod frame;
 mod network;
+mod regions;
 mod select;
 mod services;
 mod updates;
@@ -70,6 +71,8 @@ impl Account {
 struct App {
     wallpaper: wallpaper::Gallery,
     menu: Option<select::Menu>,
+    region: Option<regions::Region>,
+    region_error: bool,
     services: services::Services,
     network: network::Network,
     mixer: senin_audio::Mixer,
@@ -153,13 +156,7 @@ impl App {
                     Setting::NaturalScroll => "Natural scrolling",
                     Setting::KeyRepeat => "Key repeat",
                     Setting::TapToClick => "Tap to click",
-                    Setting::DateFormat => [
-                        "United States",
-                        "Romania",
-                        "United Kingdom",
-                        "ISO date",
-                        "Short date",
-                    ][value.unwrap_or(0) as usize],
+                    Setting::DateFormat => "Region",
                     Setting::Accent => ["Amber", "Mint", "Blue", "Purple", "Rose", "Silver"]
                         [value.unwrap_or(0) as usize],
                     Setting::LightTheme => {
@@ -232,6 +229,8 @@ impl App {
             wallpaper: Default::default(),
             services: Default::default(),
             menu: None,
+            region: regions::load(),
+            region_error: false,
             account: Account::current(),
             network: Default::default(),
             mixer: senin_audio::Mixer::with_devices(),
@@ -716,6 +715,20 @@ impl App {
         }
         if let Some(menu) = &mut self.menu {
             use senin_ui::MenuInput;
+            if self.focus == Some(Target::Select(select::Choice::Region)) {
+                if let Event::Key { key, modifiers } = event {
+                    if !modifiers.ctrl
+                        && !modifiers.alt
+                        && !modifiers.logo
+                        && menu.filter_regions(
+                            key,
+                            regions::current(self.region, self.settings.get(Setting::DateFormat)),
+                        )
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
             let bounds = menu.bounds;
             let result = match event {
                 Event::Motion { .. } => {
@@ -746,6 +759,19 @@ impl App {
                     if let Some(Target::Select(choice)) = self.focus {
                         if choice.current(self) != value {
                             match value {
+                                select::Value::Region(r) => {
+                                    self.region_error = r.save().is_err();
+                                    if !self.region_error {
+                                        self.region = Some(r);
+                                        if self.settings.get(Setting::DateFormat) != r.format {
+                                            senin_display::change_setting(
+                                                stream,
+                                                Setting::DateFormat,
+                                                r.format,
+                                            )?;
+                                        }
+                                    }
+                                }
                                 select::Value::Input(key, n) => {
                                     senin_display::change_setting(stream, key, n)?
                                 }
@@ -885,7 +911,9 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
-    if args == ["--network"] {
+    if args == ["--region"] {
+        app.show(Page::Region);
+    } else if args == ["--network"] {
         app.show(Page::Network);
     } else if args == ["--sound"] {
         app.show(Page::Sound);

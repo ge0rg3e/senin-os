@@ -204,7 +204,7 @@ impl Layout {
         } else {
             4
         };
-        let rows_in_card = if app.page == Page::Region { 6 } else { count };
+        let rows_in_card = if app.page == Page::Region { 2 } else { count };
         let row_height = ((height - 115.) / rows_in_card as f32).clamp(38., 56.);
         let panel = panel::Panel::new(app, w, height);
         let h = match app.page {
@@ -213,7 +213,7 @@ impl Layout {
             Page::Bluetooth | Page::Printers | Page::Defaults | Page::Storage | Page::Users => {
                 panel.height()
             }
-            Page::Region => 6. * row_height,
+            Page::Region => 2. * row_height,
             Page::Shortcuts => 4. * row_height,
             Page::Input => count as f32 * row_height,
             Page::Appearance => {
@@ -274,12 +274,7 @@ impl Layout {
                 }
                 Page::Region => {
                     toggle(Setting::Clock24Hour, card.y, row_height);
-                    for i in 0..5 {
-                        controls.push((
-                            Target::Value(Setting::DateFormat, Some(i)),
-                            Area::new(x, card.y + f32::from(i + 1) * row_height, w, row_height),
-                        ));
-                    }
+                    controls.push(select(Choice::Region, row_height, row_height));
                 }
                 Page::Shortcuts => {
                     for (i, (key, _, _)) in Setting::SHORTCUTS.into_iter().enumerate() {
@@ -1052,7 +1047,7 @@ fn pane(
             layout.panel.paint(canvas, app, card, palette);
         }
         Page::Region => {
-            let h = card.h / 6.;
+            let h = card.h / 2.;
             label(
                 canvas,
                 palette,
@@ -1061,20 +1056,16 @@ fn pane(
                 "24-hour clock",
                 "Choose how time appears on the taskbar.",
             );
-            for (i, (title, example)) in [
-                ("United States", "12/9/2026"),
-                ("Romania", "09.12.2026"),
-                ("United Kingdom", "09/12/2026"),
-                ("ISO 8601", "2026-12-09"),
-                ("Short date", "9 Dec"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let area = row((i + 1) as f32 * h, h);
-                divider(canvas, palette, area);
-                label(canvas, palette, area, 42., title, example);
-            }
+            divider(canvas, palette, row(h, 0.));
+            let region = crate::regions::current(app.region, app.settings.get(Setting::DateFormat));
+            label(
+                canvas,
+                palette,
+                row(h, h),
+                (card.w * 0.49).min(188.),
+                "Region",
+                region.example(),
+            );
         }
         Page::Shortcuts => {
             let h = card.h / 4.;
@@ -1245,7 +1236,16 @@ fn pane(
                 );
                 canvas.text(
                     Area::new(bounds.x + 11., bounds.y, bounds.w - 38., bounds.h),
-                    &choice.label(app, choice.current(app)),
+                    &if open && choice == Choice::Region {
+                        let query = &app.menu.as_ref().unwrap().query;
+                        if query.is_empty() {
+                            "Type to search…".to_owned()
+                        } else {
+                            format!("{query}│")
+                        }
+                    } else {
+                        choice.label(app, choice.current(app))
+                    },
                     12.,
                     palette.text,
                     false,
@@ -1305,20 +1305,6 @@ fn pane(
         let focused = app.focus == Some(target) && hover != Some(target);
         let pressed = app.pressed == Some(target) && hover == Some(target);
         match (setting, value) {
-            (Setting::DateFormat, Some(value)) => {
-                let x = bounds.x + bounds.w - 34.;
-                let y = bounds.y + (bounds.h - 18.) * 0.5;
-                let radio = Area::new(x, y, 18., 18.);
-                if current == value {
-                    canvas.fill(radio, 9., palette.blue);
-                    canvas.fill(radio.inset(5.), 4., palette.main);
-                } else {
-                    canvas.outline_alpha(radio, 9., palette.muted, 200);
-                }
-                if focused || pressed || hover == Some(target) {
-                    canvas.outline_alpha(bounds.inset(3.), 8., palette.blue, 180);
-                }
-            }
             (Setting::Accent, Some(value)) => {
                 let d = (bounds.w - 6.).min(18.);
                 let circle = Area::new(
@@ -1433,6 +1419,8 @@ fn pane(
     }
     let status = if !app.settings.available {
         Some("Session settings are unavailable.")
+    } else if app.page == Page::Region && app.region_error {
+        Some("Could not save the selected region.")
     } else if app.page == Page::Displays && app.settings.display.failed {
         Some("Could not change the display mode.")
     } else if app.page == Page::Input && app.settings.input.is_some_and(|input| input.failed) {
