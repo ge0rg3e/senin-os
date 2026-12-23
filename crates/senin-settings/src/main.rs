@@ -1,5 +1,7 @@
 mod frame;
 mod network;
+mod peripherals;
+use peripherals::Action as Peripheral;
 mod regions;
 mod select;
 mod services;
@@ -74,6 +76,7 @@ struct App {
     region: Option<regions::Region>,
     region_error: bool,
     services: services::Services,
+    peripherals: peripherals::Peripherals,
     network: network::Network,
     mixer: senin_audio::Mixer,
     updates: Updates,
@@ -107,6 +110,7 @@ impl App {
         match self.focus {
             Some(Target::Wallpaper(action)) => self.wallpaper.label(action),
             Some(Target::Network(action)) => self.network.label(action),
+            Some(Target::Peripheral(action)) => view::peripheral_label(self, action),
             Some(Target::Update(action)) => self.updates.description(action),
             Some(Target::Search) => format!("Search. {} results", self.pages().len()),
             Some(Target::Clear) => "Clear search".into(),
@@ -233,6 +237,7 @@ impl App {
             region: regions::load(),
             region_error: false,
             account: Account::current(),
+            peripherals: Default::default(),
             network: Default::default(),
             mixer: senin_audio::Mixer::with_devices(),
             updates: Updates::default(),
@@ -279,6 +284,7 @@ impl App {
                 self.updates.load();
             }
             self.network.confirm = None;
+
             if page == Page::Network {
                 self.network.refresh();
             }
@@ -286,6 +292,10 @@ impl App {
             if page.service() {
                 self.services.activate(page, None);
             }
+        }
+        if page == Page::Input {
+            self.pane_scroll = 0;
+            self.peripherals.activate(Peripheral::Refresh);
         }
         self.page = page;
         if !self.query.is_empty() {
@@ -310,6 +320,21 @@ impl App {
             Target::Mute(id) | Target::Volume(id) => {
                 if let Some(d) = self.mixer.channel(id) {
                     self.audio(id, Audio::Muted(!d.muted));
+                    self.focus = Some(target);
+                }
+            }
+            Target::Peripheral(action) => {
+                if self.page == Page::Input && self.settings.available && !self.peripherals.busy() {
+                    if matches!(
+                        action,
+                        Peripheral::Select(_)
+                            | Peripheral::Refresh
+                            | Peripheral::Back
+                            | Peripheral::Lighting(_)
+                    ) {
+                        self.pane_scroll = 0;
+                    }
+                    self.peripherals.activate(action);
                     self.focus = Some(target);
                 }
             }
@@ -455,6 +480,22 @@ impl App {
         }
     }
 
+    fn drag_peripheral(&mut self, layout: &Layout, id: peripherals::Slider) {
+        if let Some((_, area)) = layout
+            .controls
+            .iter()
+            .find(|(t, _)| *t == Target::Peripheral(Peripheral::Slider(id)))
+        {
+            let ratio = ((self.pointer.0 - area.x - 6.) / (area.w - 12.).max(1.)).clamp(0., 1.);
+            let p = &mut self.peripherals.panel;
+            let (_, lo, hi) = p.slider(id);
+            p.adjust(
+                id,
+                i32::from(lo) + (ratio * f32::from(hi - lo)).round() as i32,
+            );
+        }
+    }
+
     fn drag_volume(&mut self, layout: &Layout, id: Id) {
         if let Some((_, area)) = layout
             .controls
@@ -477,6 +518,14 @@ impl App {
         key: Key,
         modifiers: Modifiers,
     ) -> io::Result<bool> {
+        if self.page == Page::Input
+            && self.peripherals.panel.detail
+            && self.focus != Some(Target::Search)
+            && key == Key::Named(NamedKey::Escape)
+        {
+            self.activate(stream, Target::Peripheral(Peripheral::Back), false)?;
+            return Ok(true);
+        }
         if self.page == Page::Network && self.focus != Some(Target::Search) {
             if key == Key::Named(NamedKey::Escape) && self.network.confirm.is_some() {
                 self.network.confirm = None;
@@ -509,6 +558,32 @@ impl App {
             }
             if key == Key::Named(NamedKey::Escape) && self.network.editor.is_some() {
                 self.activate(stream, Target::Network(Net::Back), false)?;
+                return Ok(true);
+            }
+        }
+        if let Some(Target::Peripheral(Peripheral::Slider(id))) = self.focus.filter(|_| {
+            !self.peripherals.busy() && !modifiers.ctrl && !modifiers.alt && !modifiers.logo
+        }) {
+            let p = &mut self.peripherals.panel;
+            let (v, lo, hi) = p.slider(id);
+            let step = if id == peripherals::Slider::Dpi {
+                if v >= 30000 {
+                    100
+                } else {
+                    50
+                }
+            } else {
+                1
+            };
+            let value = match key {
+                Key::Named(NamedKey::Left | NamedKey::Down) => Some(i32::from(v) - step),
+                Key::Named(NamedKey::Right | NamedKey::Up) => Some(i32::from(v) + step),
+                Key::Named(NamedKey::Home) => Some(lo.into()),
+                Key::Named(NamedKey::End) => Some(hi.into()),
+                _ => None,
+            };
+            if let Some(value) = value {
+                p.adjust(id, value);
                 return Ok(true);
             }
         }
@@ -784,6 +859,9 @@ impl App {
                                 select::Value::Display(mode) => mode.send(stream)?,
                                 select::Value::Device(Some(id)) => self.audio(id, Audio::Default),
                                 select::Value::Device(None) => (),
+                                select::Value::Effect(fx) => {
+                                    self.peripherals.activate(Peripheral::Effect(fx))
+                                }
                                 select::Value::Profile(i) => {
                                     self.network.profile = i;
                                     self.network.changed();
@@ -813,6 +891,18 @@ impl App {
                 let net = &mut self.network;
                 if net.inputs[i].paste(&mut net.editor.as_mut().unwrap().draft.values[i], text) {
                     net.changed();
+                }
+                return Ok(true);
+            }
+        }
+        if let Some(Target::Peripheral(Peripheral::Slider(id))) = self.pressed {
+            if matches!(
+                event,
+                Event::Motion { .. } | Event::Button { pressed: false, .. }
+            ) {
+                self.drag_peripheral(&layout, id);
+                if matches!(event, Event::Button { .. }) {
+                    self.pressed = None;
                 }
                 return Ok(true);
             }
@@ -862,6 +952,10 @@ impl App {
                     self.focus = None;
                     self.query_input.reset();
                     self.pressed = target;
+                    if let Some(Target::Peripheral(Peripheral::Slider(id))) = target {
+                        self.focus = target;
+                        self.drag_peripheral(&layout, id);
+                    }
                     if let Some(Target::Volume(id)) = target {
                         self.focus = target;
                         self.drag_volume(&layout, id);
@@ -907,6 +1001,11 @@ fn main() -> Result<(), Error> {
         return services::account_task();
     }
     let args: Vec<_> = env::args().skip(1).collect();
+    if let [flag, id, keys @ ..] = args.as_slice() {
+        if flag == "--save-keyd" {
+            return peripherals::keyfilter::install(id, keys).map_err(Into::into);
+        }
+    }
     if matches!(
         args.first().map(String::as_str),
         Some("--apt" | "--desktop")
@@ -917,7 +1016,9 @@ fn main() -> Result<(), Error> {
     let mut stream = UnixStream::connect(path)?;
     let fonts = Fonts::load()?;
     let mut app = App::new();
-    if args == ["--region"] {
+    if args == ["--peripherals"] || args == ["--input"] {
+        app.show(Page::Input);
+    } else if args == ["--region"] {
         app.show(Page::Region);
     } else if args == ["--network"] {
         app.show(Page::Network);
@@ -936,10 +1037,14 @@ fn main() -> Result<(), Error> {
     senin_display::title(&mut stream, "Settings")?;
     let mut reader = stream.try_clone()?;
     let (sender, events) = mpsc::sync_channel(64);
+    let usb = sender.clone();
+    if let Err(e) = peripherals::watch(move || usb.send(None).is_ok()) {
+        eprintln!("USB notifications unavailable: {e}");
+    }
     thread::spawn(move || loop {
         let event = Event::read_from(&mut reader);
         let done = event.is_err() || matches!(event, Ok(Event::Close));
-        if sender.send(event).is_err() || done {
+        if sender.send(Some(event)).is_err() || done {
             break;
         }
     });
@@ -951,6 +1056,7 @@ fn main() -> Result<(), Error> {
             || app.page == Page::Sound
             || (app.page == Page::Network && app.network.editor.is_none())
             || app.mixer.busy()
+            || app.peripherals.busy()
             || app.network.busy()
             || app.services.busy()
             || app.wallpaper.busy()
@@ -989,6 +1095,18 @@ fn main() -> Result<(), Error> {
             }
             dirty = true;
         }
+        if app.peripherals.poll() && app.page == Page::Input {
+            if matches!(app.pressed, Some(Target::Peripheral(_))) {
+                app.pressed = None;
+            }
+            if !app.peripherals.panel.detail
+                && app.focus == Some(Target::Select(select::Choice::Effect))
+            {
+                app.menu = None;
+                app.focus = None;
+            }
+            dirty = true;
+        }
         let scan_network = app.page == Page::Network && app.menu.is_none() && app.pressed.is_none();
         if app.network.poll(scan_network) && app.page == Page::Network {
             app.pressed = None;
@@ -1004,6 +1122,12 @@ fn main() -> Result<(), Error> {
         dirty |= app.poll_audio();
         dirty |= app.wallpaper.poll() && app.page == Page::Appearance;
         for event in first.into_iter().chain(events.try_iter()).take(32) {
+            let Some(event) = event else {
+                if app.page == Page::Input {
+                    app.peripherals.activate(Peripheral::Hotplug);
+                }
+                continue;
+            };
             match event {
                 Ok(Event::Close) => break 'display,
                 Ok(event) => {

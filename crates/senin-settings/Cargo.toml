@@ -11,5 +11,12 @@ senin-software = { path = "../senin-software" }
 senin-update = { path = "../senin-update" }
 senin-display = { path = "../senin-display" }
 senin-ui = { path = "../senin-ui" }
-tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }
-rustix = { version = "1", features = ["process"] }
+tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd", "png-format"] }
+rustix = { version = "1", features = ["process", "fs"] }
+anyhow = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "=1.0.157"
+
+[dev-dependencies]
+tempfile = "3"

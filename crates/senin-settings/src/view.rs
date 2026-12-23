@@ -1,4 +1,6 @@
 mod network;
+mod peripherals;
+pub(super) use peripherals::peripheral_label;
 mod panel;
 mod sound;
 mod symbols;
@@ -107,7 +109,7 @@ impl Page {
             Self::Region => "regional formats date clock time 24 hour calendar romania iso",
             Self::Users => "users password add reset change local accounts",
             Self::Shortcuts=>"hotkey shortcuts keyboard center notification zoom magnifier quick",
-            Self::Input=>"input layout language typing key repeat mouse speed pointer natural scrolling touchpad tap click",
+            Self::Input=>"peripherals devices keyboard mouse rgb lighting dpi brightness game mode polling rate sensor corsair razer logitech pulsar input layout language typing mouse speed pointer natural scrolling touchpad tap click",
             Self::Displays => "resolution refresh rate scale scaling zoom monitor screen",
         }
     }
@@ -116,6 +118,7 @@ impl Page {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
     Wallpaper(crate::wallpaper::Action),
+    Peripheral(crate::peripherals::Action),
     Network(crate::network::Action),
     Update(crate::updates::Action),
     Search,
@@ -151,6 +154,30 @@ pub(super) struct Layout {
 
 fn theme_chip_width(card_width: f32) -> f32 {
     ((card_width - 20.) / 2.).clamp(31., 128.)
+}
+
+fn input_rows(
+    input: senin_display::InputSettings,
+) -> &'static [(Setting, &'static str, &'static str)] {
+    const ROWS: &[(Setting, &str, &str)] = &[
+        (Setting::Layout, "Keyboard layout", ""),
+        (Setting::PointerSpeed, "Pointer speed", ""),
+        (
+            Setting::NaturalScroll,
+            "Natural scrolling",
+            "Move content with the scroll gesture.",
+        ),
+        (
+            Setting::TapToClick,
+            "Tap to click",
+            "Tap the touchpad to click.",
+        ),
+    ];
+    if input.supports(Setting::TapToClick) {
+        ROWS
+    } else {
+        &ROWS[..3]
+    }
 }
 
 impl Layout {
@@ -215,7 +242,14 @@ impl Layout {
             }
             Page::Region => 2. * row_height,
             Page::Shortcuts => 4. * row_height,
-            Page::Input => count as f32 * row_height,
+            Page::Input => {
+                peripherals::height(app, w)
+                    + if app.peripherals.panel.detail {
+                        0.
+                    } else {
+                        input_rows(input).len() as f32 * 48.
+                    }
+            }
             Page::Appearance => {
                 wallpaper::Panel::new(x, Page::WALLPAPER_OFFSET as f32, w).bottom + 269.
             }
@@ -230,7 +264,7 @@ impl Layout {
         let updates = updates::Panel::new(app, Area::new(x, 50., w, height - 60.), &mut controls);
         let pane_max = match app.page {
             Page::General => (82. + h + 7. - height).max(0.) as usize,
-            Page::Appearance | Page::Sound | Page::Network => {
+            Page::Appearance | Page::Sound | Page::Network | Page::Input => {
                 (51. + h + 12. - height).ceil().max(0.) as usize
             }
             _ => updates.max_scroll,
@@ -242,7 +276,10 @@ impl Layout {
         };
         let card = Area::new(
             x,
-            if matches!(app.page, Page::Appearance | Page::Sound | Page::Network) {
+            if matches!(
+                app.page,
+                Page::Appearance | Page::Sound | Page::Network | Page::Input
+            ) {
                 51. - pane_scroll as f32
             } else {
                 82. - pane_scroll as f32
@@ -286,20 +323,27 @@ impl Layout {
                     }
                 }
                 Page::Input => {
-                    for (i, key) in Setting::INPUT.into_iter().enumerate() {
-                        if !input.supports(key) {
-                            continue;
-                        }
-                        let y = card.y + i as f32 * row_height;
-                        if matches!(key, Setting::Layout | Setting::PointerSpeed) {
-                            controls.push(select(
-                                Choice::Input(key),
-                                i as f32 * row_height,
-                                row_height,
-                            ));
-                        } else {
-                            controls
-                                .push((Target::Value(key, None), Area::new(x, y, w, row_height)));
+                    peripherals::controls(app, card, &mut controls);
+                    if !app.peripherals.panel.detail {
+                        let offset = peripherals::height(app, w);
+                        let row_height = 48.;
+                        for (i, &(key, ..)) in input_rows(input).iter().enumerate() {
+                            if !input.supports(key) {
+                                continue;
+                            }
+                            let y = card.y + offset + i as f32 * row_height;
+                            if matches!(key, Setting::Layout | Setting::PointerSpeed) {
+                                controls.push(select(
+                                    Choice::Input(key),
+                                    offset + i as f32 * row_height,
+                                    row_height,
+                                ));
+                            } else {
+                                controls.push((
+                                    Target::Value(key, None),
+                                    Area::new(x, y, w, row_height),
+                                ));
+                            }
                         }
                     }
                 }
@@ -486,6 +530,7 @@ impl Layout {
                     | Target::Choose(_)
                     | Target::Next(_)
                     | Target::Display(_)
+                    | Target::Peripheral(_)
                     | Target::Network(_)
                     | Target::Mute(_)
                     | Target::Volume(_)
@@ -786,6 +831,25 @@ pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -
         true,
         false,
     );
+    if app.page == Page::Input {
+        let state = &app.peripherals;
+        let text = if state.panel.message == "Applied" || layout.pane_scroll > 0 {
+            &state.panel.message
+        } else {
+            ""
+        };
+        let room = layout.card.w - 306.;
+        if room > 64. {
+            canvas.text(
+                Area::new(layout.card.x + 192., 9., room, 27.),
+                text,
+                11.,
+                palette.muted,
+                false,
+                false,
+            );
+        }
+    }
     app.chrome.paint(
         canvas.pixels.data_mut(),
         width,
@@ -916,17 +980,16 @@ fn pane(
     }
     if !matches!(
         app.page,
-        Page::Appearance | Page::General | Page::Sound | Page::Network
+        Page::Appearance | Page::General | Page::Sound | Page::Network | Page::Input
     ) {
         let heading = match app.page {
             Page::General => unreachable!(),
             Page::Updates => unreachable!(),
             Page::Displays => "Screen",
-            Page::Input => "Input devices",
             Page::Shortcuts => "System shortcuts",
             Page::Account => "Local profile",
             Page::Region => "Date and time",
-            Page::Sound | Page::Network => unreachable!(),
+            Page::Sound | Page::Network | Page::Input => unreachable!(),
             Page::Bluetooth => "Wireless devices",
             Page::Printers => "Print queues",
             Page::Storage => "Connected drives",
@@ -1085,41 +1148,37 @@ fn pane(
             }
         }
         Page::Input => {
-            let input = app.settings.input.unwrap_or_default();
-            let count = if input.supports(Setting::TapToClick) {
-                5
-            } else {
-                4
-            };
-            let h = card.h / count as f32;
-            let rows = [
-                ("Keyboard layout", ""),
-                ("Key repeat", "Repeat a key while held down."),
-                ("Pointer speed", ""),
-                ("Natural scrolling", "Move content with the scroll gesture."),
-                ("Tap to click", "Tap the touchpad to click."),
-            ];
-            for (i, (title, detail)) in rows.into_iter().take(count).enumerate() {
-                let key = Setting::INPUT[i];
-                let top = i as f32 * h;
-                if i > 0 {
-                    divider(canvas, palette, row(top, 0.0));
-                }
-                let reserve = if matches!(key, Setting::Layout | Setting::PointerSpeed) {
-                    (card.w * 0.49).min(188.)
-                } else {
-                    54.0
-                };
-                let detail = if input.supports(key) {
-                    if matches!(key, Setting::Layout | Setting::PointerSpeed) {
-                        ""
-                    } else {
-                        detail
+            peripherals::paint(canvas, app, card, palette, hover);
+            if !app.peripherals.panel.detail {
+                let offset = peripherals::height(app, card.w);
+                let area = row(offset, card.h - offset);
+                canvas.fill(area, 12., palette.card);
+                canvas.outline_alpha(area, 12., palette.text, 24);
+                let row = |top, h| Area::new(area.x, area.y + top, area.w, h);
+                let input = app.settings.input.unwrap_or_default();
+                let rows = input_rows(input);
+                let h = area.h / rows.len() as f32;
+                for (i, &(key, title, detail)) in rows.iter().enumerate() {
+                    let top = i as f32 * h;
+                    if i > 0 {
+                        divider(canvas, palette, row(top, 0.0));
                     }
-                } else {
-                    "Unavailable on this device"
-                };
-                label(canvas, palette, row(top, h), reserve, title, detail);
+                    let reserve = if matches!(key, Setting::Layout | Setting::PointerSpeed) {
+                        (card.w * 0.49).min(188.)
+                    } else {
+                        54.0
+                    };
+                    let detail = if input.supports(key) {
+                        if matches!(key, Setting::Layout | Setting::PointerSpeed) {
+                            ""
+                        } else {
+                            detail
+                        }
+                    } else {
+                        "Unavailable on this device"
+                    };
+                    label(canvas, palette, row(top, h), reserve, title, detail);
+                }
             }
         }
         Page::Displays => {

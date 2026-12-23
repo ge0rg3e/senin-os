@@ -7,6 +7,7 @@ use senin_ui::{Area, ContextMenu, MenuItem};
 pub(super) enum Choice {
     Updates,
     Region,
+    Effect,
     Input(Setting),
     Resolution,
     Rate,
@@ -18,6 +19,7 @@ pub(super) enum Choice {
 pub(super) enum Value {
     Update(Option<crate::updates::Action>),
     Region(crate::regions::Region),
+    Effect(crate::peripherals::Fx),
     Input(Setting, u8),
     Display(Mode),
     Profile(usize),
@@ -39,6 +41,7 @@ impl Choice {
                 app.region,
                 s.get(Setting::DateFormat),
             )),
+            Self::Effect => Value::Effect(app.peripherals.panel.light.fx),
             Self::Input(k) => Value::Input(k, s.get(k)),
             Self::Profile => Value::Profile(app.network.profile),
             Self::Device(dir) => Value::Device(app.mixer.current(dir).map(|d| d.id)),
@@ -57,6 +60,7 @@ impl Choice {
             Value::Update(Some(crate::updates::Action::Rescan)) => "Rescan drivers".into(),
             Value::Update(Some(a)) => a.label().into(),
             Value::Region(r) => r.name.into(),
+            Value::Effect(fx) => format!("{fx:?}"),
             Value::Profile(i) => app
                 .network
                 .profiles()
@@ -135,6 +139,14 @@ impl Choice {
                 .copied()
                 .map(Value::Region)
                 .collect(),
+            Self::Effect => app.peripherals.panel.device().map_or_else(Vec::new, |d| {
+                d.kind
+                    .effects()
+                    .iter()
+                    .copied()
+                    .map(Value::Effect)
+                    .collect()
+            }),
             Self::Profile => (0..app.network.profiles().len())
                 .map(Value::Profile)
                 .collect(),
