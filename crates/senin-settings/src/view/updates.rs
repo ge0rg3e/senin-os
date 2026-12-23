@@ -1,5 +1,5 @@
 use super::{divider, section_heading, App, Area, Canvas, Layout, Page, Palette, Target};
-use crate::updates::Action;
+use crate::{select::Choice, updates::Action};
 use senin_software::{apt::Task, catalog::bytes, desktop::Status, drivers::Driver};
 
 #[derive(Default)]
@@ -13,13 +13,13 @@ pub(super) struct Panel {
 struct Section {
     name: &'static str,
     heading: Area,
-    checking: Option<(Action, Area)>,
     card: Area,
     rows: Vec<(Item, Area)>,
 }
 
 enum Item {
     Installed,
+    Skeleton,
     Previous,
     Summary,
     Package(usize),
@@ -30,35 +30,22 @@ enum Item {
 }
 
 impl Section {
-    fn new(
-        name: &'static str,
-        a: Area,
-        action: Action,
-        enabled: bool,
-        controls: &mut Vec<(Target, Area)>,
-    ) -> Self {
-        let mut heading = Area::new(a.x, a.y, a.w, 28.);
-        let button = if action == Action::Refresh && a.w < 330. {
-            Area::new(a.x, a.y + 32., a.w, 30.)
-        } else {
-            let w = match action {
-                Action::Refresh => 166.,
-                _ if a.w < 280. => 70.,
-                _ => 82.,
-            };
-            heading.w -= w + 10.;
-            Area::new(a.x + a.w - w, a.y, w, 28.)
-        };
-        if enabled {
-            controls.push((Target::Update(action), button));
-        }
+    fn new(name: &'static str, a: Area) -> Self {
         Self {
             name,
-            heading,
-            checking: (!enabled).then_some((action, button)),
-            card: Area::new(a.x, button.y + button.h + 8., a.w, 0.),
+            heading: Area::new(a.x, a.y, a.w, 28.),
+            card: Area::new(a.x, a.y + 36., a.w, 0.),
             rows: vec![],
         }
+    }
+
+    fn options(&self) -> Area {
+        Area::new(
+            self.heading.x + self.heading.w + 8.,
+            self.heading.y,
+            32.,
+            self.heading.h,
+        )
     }
 
     fn next(&self) -> Area {
@@ -111,7 +98,11 @@ impl Panel {
         }
         let u = &app.updates;
         let idle = u.running().is_none();
-        let mut system = Section::new("System updates", a, Action::Refresh, !u.busy(), controls);
+        let mut system = Section::new("System updates", a);
+        system.heading.w -= 40.;
+        if !u.busy() {
+            controls.push((Target::Select(Choice::Updates), system.options()));
+        }
         system.row(
             Item::Installed,
             if a.w < 360. { 96. } else { 78. },
@@ -135,17 +126,12 @@ impl Panel {
         } else if u.error.is_some() {
             system.row(Item::Error, 68., None, controls);
         }
-        if matches!(u.running(), Some(Task::Refresh)) {
-            system.row(
-                Item::Message("Refreshing package lists…"),
-                50.,
-                None,
-                controls,
-            );
-        } else if u.loading() || u.system.is_empty() {
-            let message = if u.loading() {
-                "Reading package lists…"
-            } else if u.package_error {
+        let loading_packages = u.loading() || matches!(u.running(), Some(Task::Refresh));
+        let package_actions = idle && !loading_packages;
+        if loading_packages && u.system.is_empty() {
+            system.row(Item::Skeleton, 58., None, controls);
+        } else if u.system.is_empty() {
+            let message = if u.package_error {
                 "Could not read package lists"
             } else {
                 "No pending package updates"
@@ -156,7 +142,7 @@ impl Panel {
                 system.row(
                     Item::Summary,
                     52.,
-                    idle.then_some(Action::UpgradeAll),
+                    package_actions.then_some(Action::UpgradeAll),
                     controls,
                 );
             }
@@ -164,23 +150,17 @@ impl Panel {
                 system.row(
                     Item::Package(i),
                     58.,
-                    idle.then_some(Action::Upgrade(i)),
+                    package_actions.then_some(Action::Upgrade(i)),
                     controls,
                 );
             }
         }
 
-        let mut drivers = Section::new(
-            "Drivers",
-            system.next(),
-            Action::Rescan,
-            idle && !u.scanning(),
-            controls,
-        );
-        if u.scanning() || u.cards.is_empty() {
-            let message = if u.scanning() {
-                "Scanning graphics hardware…"
-            } else if u.scan_error {
+        let mut drivers = Section::new("Drivers", system.next());
+        if u.scanning() && u.cards.is_empty() {
+            drivers.row(Item::Skeleton, 79., None, controls);
+        } else if u.cards.is_empty() {
+            let message = if u.scan_error {
                 "Could not scan graphics hardware"
             } else {
                 "No graphics adapters detected"
@@ -188,7 +168,8 @@ impl Panel {
             drivers.row(Item::Message(message), 50., None, controls);
         } else {
             for (i, card) in u.cards.iter().enumerate() {
-                let action = (idle && card.install.is_some()).then_some(Action::Driver(i));
+                let action =
+                    (idle && !u.scanning() && card.install.is_some()).then_some(Action::Driver(i));
                 let width = a.w
                     - 28.
                     - if action.is_some() && a.w >= 360. {
@@ -202,15 +183,13 @@ impl Panel {
                 drivers.row(Item::Driver(i), 62. + 17. * lines, action, controls);
             }
         }
-        if !u.loading() {
-            for i in 0..u.driver_packages.len() {
-                drivers.row(
-                    Item::DriverPackage(i),
-                    96.,
-                    idle.then_some(Action::UpgradeDriver(i)),
-                    controls,
-                );
-            }
+        for i in 0..u.driver_packages.len() {
+            drivers.row(
+                Item::DriverPackage(i),
+                96.,
+                package_actions.then_some(Action::UpgradeDriver(i)),
+                controls,
+            );
         }
 
         let max_scroll = (drivers.card.y + drivers.card.h - a.y - a.h).ceil().max(0.) as usize;
@@ -224,9 +203,6 @@ impl Panel {
         for section in &mut sections {
             section.heading.y -= start as f32;
             section.card.y -= start as f32;
-            if let Some((_, area)) = &mut section.checking {
-                area.y -= start as f32;
-            }
             for (_, area) in &mut section.rows {
                 area.y -= start as f32;
             }
@@ -277,18 +253,6 @@ impl Panel {
             if visible(section.heading) {
                 section_heading(c, p, section.heading, section.name);
             }
-            if let Some((action, area)) = section.checking {
-                let status = match action {
-                    Action::Refresh if matches!(u.running(), None | Some(Task::Refresh)) => {
-                        "Checking…"
-                    }
-                    Action::Rescan if u.scanning() => "Scanning…",
-                    _ => "",
-                };
-                if visible(area) {
-                    c.text(area, status, 12., p.muted, false, true);
-                }
-            }
             if !visible(section.card) {
                 continue;
             }
@@ -309,6 +273,24 @@ impl Panel {
                     );
                 }
                 item.paint(c, app, p, *area);
+            }
+        }
+        // The menu keeps its place while scanning, but has no hit target.
+        if let Some(system) = self.sections.first().filter(|s| visible(s.heading)) {
+            let b = system.options();
+            let target = Target::Select(Choice::Updates);
+            let active = !u.busy()
+                && self.dialog.is_none()
+                && (hover == Some(target) || app.focus == Some(target));
+            if active {
+                c.fill(b, 8., p.hover);
+            }
+            for dx in [-6., 0., 6.] {
+                c.fill(
+                    Area::new(b.x + b.w / 2. + dx - 1.5, b.y + b.h / 2. - 1.5, 3., 3.),
+                    1.5,
+                    if active { p.text } else { p.muted },
+                );
             }
         }
         if let (Some(task), Some(area)) = (&u.confirm, self.dialog) {
@@ -375,11 +357,48 @@ impl Panel {
     }
 }
 
+fn skeleton(c: &mut Canvas, p: &Palette, area: Area, opacity: u8) {
+    c.fill_alpha(area, area.h / 2., p.text, opacity);
+}
+
 impl Item {
     fn paint(&self, c: &mut Canvas, app: &App, p: &Palette, a: Area) {
         let u = &app.updates;
         let line = |dy, h| Area::new(a.x, a.y + dy, a.w, h);
         let (title, detail, notes) = match *self {
+            Self::Skeleton => {
+                let width = a.w.min(420.);
+                for (y, ratio, h, opacity) in [
+                    (13., 0.43, 11., 32),
+                    (34., 0.72, 9., 20),
+                    (55., 0.54, 9., 20),
+                ] {
+                    if y + h <= a.h - 8. {
+                        skeleton(c, p, Area::new(a.x, a.y + y, width * ratio, h), opacity);
+                    }
+                }
+                return;
+            }
+            Self::Installed if matches!(u.desktop.status, Status::Checking | Status::Idle) => {
+                c.text(line(8., 20.), "Senin Desktop", 12.5, p.text, false, false);
+                if let Some(version) = &u.desktop.version {
+                    c.text(line(28., 19.), version, 12., p.muted, false, false);
+                } else {
+                    skeleton(
+                        c,
+                        p,
+                        Area::new(a.x, a.y + 33., (a.w * 0.52).min(215.), 9.),
+                        24,
+                    );
+                }
+                skeleton(
+                    c,
+                    p,
+                    Area::new(a.x, a.y + 54., (a.w * 0.36).min(156.), 9.),
+                    20,
+                );
+                return;
+            }
             Self::Installed => (
                 "Senin Desktop",
                 u.desktop.version.as_deref().unwrap_or("Unavailable"),
@@ -474,6 +493,51 @@ mod tests {
     use super::*;
     use senin_display::Configure;
 
+    #[test]
+    fn loading_placeholders_are_inert_and_rescans_keep_known_devices() {
+        let mut app = sample();
+        app.settings.available = true;
+        let config = Configure {
+            width: 707,
+            height: 527,
+            serial: 1,
+        };
+        let idle = Layout::new(&app, config);
+        let button = idle
+            .controls
+            .iter()
+            .find(|(t, _)| *t == Target::Select(Choice::Updates))
+            .unwrap()
+            .1;
+        app.updates.simulate_loading();
+        let layout = Layout::new(&app, config);
+        let dots = layout.updates.sections[0].options();
+        assert_eq!(
+            (button.x, button.y, button.w, button.h),
+            (dots.x, dots.y, dots.w, dots.h)
+        );
+        assert!(!layout
+            .controls
+            .iter()
+            .any(|(t, _)| *t == Target::Select(Choice::Updates)));
+        assert!(matches!(
+            layout.updates.sections[1].rows[0].0,
+            Item::Driver(0)
+        ));
+        assert!(!layout.controls.iter().any(|(t, _)| matches!(
+            t,
+            Target::Update(Action::Driver(_) | Action::Rescan | Action::Refresh)
+        )));
+        app.updates.cards.clear();
+        let layout = Layout::new(&app, config);
+        for section in &layout.updates.sections {
+            assert!(section
+                .rows
+                .iter()
+                .any(|(item, _)| matches!(item, Item::Skeleton)));
+        }
+        assert!(layout.controls.is_empty());
+    }
     fn sample() -> App {
         let mut app = App::new();
         app.page = Page::Updates;
@@ -516,17 +580,14 @@ mod tests {
                 layout
                     .controls
                     .iter()
-                    .filter(|(t, _)| *t == Target::Update(Action::Refresh))
+                    .filter(|(t, _)| *t == Target::Select(Choice::Updates))
                     .count(),
                 1
             );
-            for action in [
-                Action::Refresh,
-                Action::InstallDesktop,
-                Action::Rollback,
-                Action::Rescan,
-                Action::Driver(0),
-            ] {
+            let menu = Choice::Updates.open(&app, &layout).unwrap();
+            assert_eq!(menu.view.selected_label(), Some("Check for updates"));
+            assert!(menu.bounds.x >= 0. && menu.bounds.y + menu.bounds.h <= height as f32);
+            for action in [Action::InstallDesktop, Action::Rollback, Action::Driver(0)] {
                 let target = Target::Update(action);
                 app.focus = Some(target);
                 app.reveal_focused(&Layout::new(&app, config));
@@ -554,11 +615,11 @@ mod tests {
             height: 285,
             serial: 1,
         };
-        app.pane_scroll = 52;
+        app.pane_scroll = 18;
         let layout = Layout::new(&app, config);
         let b = layout.controls[0].1;
         assert!(layout.hit((b.x + 10., 38.)).is_none());
-        assert!(layout.hit((b.x + 10., 48.)) == Some(Target::Update(Action::Refresh)));
+        assert!(layout.hit((b.x + 10., 48.)) == Some(Target::Select(Choice::Updates)));
         app.updates.jump_to_drivers = true;
         let layout = Layout::new(&app, config);
         assert!(layout.pane_scroll > 0);

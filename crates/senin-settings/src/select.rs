@@ -5,6 +5,7 @@ use senin_ui::{Area, ContextMenu, MenuItem};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Choice {
+    Updates,
     Region,
     Input(Setting),
     Resolution,
@@ -15,6 +16,7 @@ pub(super) enum Choice {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Value {
+    Update(Option<crate::updates::Action>),
     Region(crate::regions::Region),
     Input(Setting, u8),
     Display(Mode),
@@ -32,6 +34,7 @@ impl Choice {
     pub fn current(self, app: &App) -> Value {
         let s = app.settings;
         match self {
+            Self::Updates => Value::Update(None),
             Self::Region => Value::Region(crate::regions::current(
                 app.region,
                 s.get(Setting::DateFormat),
@@ -50,6 +53,9 @@ impl Choice {
 
     pub fn label(self, app: &App, value: Value) -> String {
         match value {
+            Value::Update(None) => "Update options".into(),
+            Value::Update(Some(crate::updates::Action::Rescan)) => "Rescan drivers".into(),
+            Value::Update(Some(a)) => a.label().into(),
             Value::Region(r) => r.name.into(),
             Value::Profile(i) => app
                 .network
@@ -118,6 +124,12 @@ impl Choice {
                 };
                 (0..count).map(|n| Value::Input(k, n)).collect()
             }
+            Self::Updates => [
+                crate::updates::Action::Refresh,
+                crate::updates::Action::Rescan,
+            ]
+            .map(|a| Value::Update(Some(a)))
+            .to_vec(),
             Self::Region => crate::regions::REGIONS
                 .iter()
                 .copied()
@@ -203,7 +215,9 @@ impl Choice {
             .iter()
             .position(|v| *v == current)
             .unwrap_or_default();
-        let width = (a.w + 14.).max(if self == Self::Input(Setting::Layout) {
+        let width = (a.w + 14.).max(if self == Self::Updates {
+            208.
+        } else if self == Self::Input(Setting::Layout) {
             235.
         } else {
             145.
@@ -223,7 +237,17 @@ impl Choice {
                 label: self.label(app, v).into(),
                 action: v,
                 shortcut: "",
-                icon: if v == current { "tick" } else { "blank" },
+                icon: if self == Self::Updates {
+                    if matches!(v, Value::Update(Some(crate::updates::Action::Refresh))) {
+                        "updates"
+                    } else {
+                        "desk"
+                    }
+                } else if v == current {
+                    "tick"
+                } else {
+                    "blank"
+                },
                 image: None,
                 enabled: true,
                 starts_group: false,

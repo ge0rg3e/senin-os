@@ -64,6 +64,13 @@ fn finished<T>(job: &mut Option<JoinHandle<T>>) -> Option<thread::Result<T>> {
 }
 
 impl Updates {
+    #[cfg(test)]
+    pub(crate) fn simulate_loading(&mut self) {
+        self.desktop.status = Status::Checking;
+        self.packages = Some(thread::spawn(|| Ok(Vec::new())));
+        self.scan = Some(thread::spawn(|| Ok(Vec::new())));
+    }
+
     pub fn load(&mut self) {
         if self.busy() {
             return;

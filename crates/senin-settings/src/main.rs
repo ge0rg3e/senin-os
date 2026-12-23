@@ -202,6 +202,7 @@ impl App {
                     )
                 })
                 .unwrap_or_default(),
+            Some(Target::Select(select::Choice::Updates)) => "Update options".into(),
             Some(Target::Select(choice)) => {
                 format!("Choose {}", choice.label(self, choice.current(self)))
             }
@@ -759,6 +760,11 @@ impl App {
                     if let Some(Target::Select(choice)) = self.focus {
                         if choice.current(self) != value {
                             match value {
+                                select::Value::Update(Some(action)) => {
+                                    self.updates.activate(action);
+                                    self.focus = None;
+                                }
+                                select::Value::Update(None) => (),
                                 select::Value::Region(r) => {
                                     self.region_error = r.save().is_err();
                                     if !self.region_error {
