@@ -9,6 +9,7 @@ pub(super) struct Slide {
 }
 
 impl Slide {
+    const SETTLE: f64 = 0.005;
     pub fn set_visible(&mut self, visible: bool, now: Instant, immediate: bool) {
         self.advance(now, immediate);
         self.target = if visible { 1.0 } else { 0.0 };
@@ -23,7 +24,7 @@ impl Slide {
         self.since.is_some()
     }
 
-    pub fn advance_fade(&mut self, now: Instant, immediate: bool) {
+    fn limit_step(&mut self, now: Instant) {
         // A cold GPU can spend several frames preparing its first backdrop.
         // Keep enough intermediate frames to see the fade after a stall.
         if let Some(previous) = &mut self.since {
@@ -32,6 +33,10 @@ impl Slide {
                 *previous = now - max_step;
             }
         }
+    }
+
+    pub fn advance_fade(&mut self, now: Instant, immediate: bool) {
+        self.limit_step(now);
         self.advance(now, immediate);
     }
 
@@ -53,7 +58,7 @@ impl Slide {
         let decay = (-rate * dt).exp();
         self.progress = self.target + (distance + coefficient * dt) * decay;
         self.velocity = (self.velocity - rate * coefficient * dt) * decay;
-        if (self.progress - self.target).abs() < 0.005 && self.velocity.abs() < 0.12 {
+        if (self.progress - self.target).abs() < Self::SETTLE && self.velocity.abs() < 0.12 {
             self.finish();
         } else {
             self.since = Some(now);
@@ -62,6 +67,13 @@ impl Slide {
 
     pub fn offset(&self, distance: i32) -> i32 {
         ((1.0 - self.progress.clamp(0.0, 1.0)) * f64::from(distance)).round() as i32
+    }
+
+    // Reach the physical edge before the spring settles. Its remaining
+    // tolerance can otherwise leave several pixels of a tall menu on screen.
+    pub fn edge_offset(&self, distance: i32) -> i32 {
+        let p = (self.progress - Self::SETTLE) / (1.0 - 2.0 * Self::SETTLE);
+        ((1.0 - p.clamp(0.0, 1.0)) * f64::from(distance)).round() as i32
     }
 
     pub fn opacity(&self) -> u8 {
@@ -132,6 +144,7 @@ impl Popup {
         Some(super::Panel {
             bounds,
             image,
+            slide_y: 0,
             opacity: self.slide.opacity(),
         })
     }

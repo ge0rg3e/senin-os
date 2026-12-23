@@ -430,6 +430,7 @@ impl History {
             Some(Panel {
                 bounds,
                 image: self.image.as_ref()?,
+                slide_y: 0,
                 opacity: 255,
             })
         });

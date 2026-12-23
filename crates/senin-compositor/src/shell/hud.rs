@@ -210,6 +210,7 @@ impl Shell {
         Some(Panel {
             bounds: Rectangle::new((x, y).into(), image.size),
             image,
+            slide_y: 0,
             opacity: 255,
         })
     }

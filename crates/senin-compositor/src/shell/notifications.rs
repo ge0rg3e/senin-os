@@ -244,6 +244,7 @@ impl Center {
         Some(Panel {
             bounds: self.bounds(size)?,
             image: self.image.as_ref()?,
+            slide_y: 0,
             opacity: 255,
         })
     }

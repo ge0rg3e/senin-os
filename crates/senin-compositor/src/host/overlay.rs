@@ -36,6 +36,7 @@ pub(super) struct Overlay {
     bounds: Option<Rectangle>,
     appearance: u64,
     glass: Option<Glass>,
+    sample: Option<Rectangle>,
 }
 
 impl Host {
@@ -369,6 +370,7 @@ impl Host {
             bounds: None,
             appearance: 0,
             glass: None,
+            sample: None,
         })
     }
 
@@ -399,21 +401,29 @@ impl Host {
             overlay.backing = Some(pixmap);
         }
         if overlay.bounds != Some(bounds) {
-            self.connection.configure_window(
-                overlay.window,
-                &ConfigureWindowAux::new()
-                    .x(bounds.loc.x)
-                    .y(bounds.loc.y)
-                    .width(size.w as u32)
-                    .height(size.h as u32)
-                    .stack_mode(StackMode::ABOVE),
-            )?;
+            // Overlays are mapped in paint order. Raising a moving window every
+            // frame would lift it above a stationary taskbar or another popup.
+            let mut geometry = ConfigureWindowAux::new()
+                .x(bounds.loc.x)
+                .y(bounds.loc.y)
+                .width(size.w as u32)
+                .height(size.h as u32);
+            if overlay.bounds.is_none() {
+                geometry = geometry.stack_mode(StackMode::ABOVE);
+            }
+            self.connection
+                .configure_window(overlay.window, &geometry)?;
         }
-        let backdrop_changed =
-            overlay.glass != glass || (glass.is_some() && overlay.bounds != Some(bounds));
+        // A slide only moves the X window. Keep its blurred pixmap anchored
+        // to the final position instead of reading back every client per frame.
+        let sample = glass.map(|_| {
+            let resting = panel.resting_bounds().map_output(self.logical, self.size);
+            Rectangle::new(resting.loc, size)
+        });
+        let backdrop_changed = overlay.glass != glass || overlay.sample != sample;
         if resize || overlay.appearance != appearance || backdrop_changed {
-            let mut canvas = if let Some(style) = glass {
-                self.overlay_backdrop(bounds, style)
+            let mut canvas = if let (Some(style), Some(area)) = (glass, sample) {
+                self.overlay_backdrop(area, style)
             } else {
                 Canvas::new(panel.bounds.size)
             };
@@ -443,6 +453,7 @@ impl Host {
         }
         overlay.bounds = Some(bounds);
         overlay.glass = glass;
+        overlay.sample = sample;
         overlay.appearance = appearance;
         Ok(())
     }
@@ -550,6 +561,7 @@ fn scaled_menu_corners_leave_external_pixels_visible() {
     let menu = Panel {
         bounds: Rectangle::from_size(size),
         image: &image,
+        slide_y: 0,
         opacity: 255,
     };
     let strips = panel_shape(&menu, (10, 8).into());

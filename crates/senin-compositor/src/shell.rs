@@ -54,6 +54,7 @@ pub(crate) use palette::{icon, Icon};
 use preferences::Store;
 
 const HEIGHT: i32 = 44;
+const LAUNCHER_GAP: i32 = 12;
 const INSET: i32 = 10;
 const BUTTON_HEIGHT: i32 = 38;
 const APP_SLOT: i32 = 38;
@@ -299,7 +300,17 @@ struct DockDrag {
 pub(crate) struct Panel<'a> {
     pub bounds: Rectangle,
     pub image: &'a Image,
+    // Vertical distance from the resting position used to sample the glass backdrop.
+    pub slide_y: i32,
     pub opacity: u8,
+}
+
+impl Panel<'_> {
+    pub fn resting_bounds(&self) -> Rectangle {
+        let mut resting = self.bounds;
+        resting.loc.y -= self.slide_y;
+        resting
+    }
 }
 
 pub struct Shell {
@@ -974,7 +985,7 @@ impl Shell {
         }
         if self.start_panel(size) {
             return Some(Rectangle::new(
-                ((size.w - 548) / 2, taskbar.loc.y - 447).into(),
+                ((size.w - 548) / 2, taskbar.loc.y - 435 - LAUNCHER_GAP).into(),
                 (548, 435).into(),
             ));
         }
@@ -983,15 +994,16 @@ impl Shell {
             + MENU_FOOTER;
         let width = (size.w - 2 * INSET).min(570);
         Some(Rectangle::new(
-            ((size.w - width) / 2, taskbar.loc.y - height - 12).into(),
+            ((size.w - width) / 2, taskbar.loc.y - height - LAUNCHER_GAP).into(),
             (width, height).into(),
         ))
     }
 
     fn panel_bounds(&self, size: Size) -> Option<Rectangle> {
         let bounds = self.menu_bounds(size)?;
+        let travel = bounds.size.h + LAUNCHER_GAP;
         Some(Rectangle::new(
-            bounds.loc + (0, self.launcher_slide.offset(16)).into(),
+            bounds.loc + (0, self.launcher_slide.edge_offset(travel)).into(),
             bounds.size,
         ))
     }
@@ -1075,7 +1087,7 @@ impl Shell {
             }
         }
         let old = self.visible_launcher(self.size);
-        self.launcher_slide.advance(now, instant);
+        self.launcher_slide.advance_fade(now, instant);
         let new = self.visible_launcher(self.size);
         if other {
             return Some(Rectangle::from_size(self.size));
@@ -1412,7 +1424,9 @@ impl Shell {
             .open
             .then(|| self.panel_bounds(size))
             .flatten()
-            .filter(|bounds| bounds.to_f64().contains(point))
+            .filter(|bounds| {
+                bounds.to_f64().contains(point) && Self::work_area(size).to_f64().contains(point)
+            })
         {
             if let Some(popup) = self.power_popup_bounds() {
                 return if popup.to_f64().contains(point) {
@@ -1817,6 +1831,7 @@ impl Shell {
             return true;
         }
         if !self.launcher.open
+            || !Self::work_area(size).to_f64().contains(point)
             || !self
                 .panel_bounds(size)
                 .is_some_and(|bounds| bounds.to_f64().contains(point))
@@ -2082,6 +2097,7 @@ impl Shell {
         Some(Panel {
             bounds: self.dock_bounds(size)?,
             image: self.dock.as_ref()?,
+            slide_y: 0,
             opacity: 255,
         })
     }
@@ -2116,6 +2132,7 @@ impl Shell {
             panels.push(Panel {
                 bounds: dock,
                 image: self.dock.as_ref().unwrap(),
+                slide_y: 0,
                 opacity: 255,
             });
         }
@@ -2124,11 +2141,18 @@ impl Shell {
                 self.menu =
                     Some(self.paint(bounds.size, self.menu_controls(size, bounds.size), true));
             }
-            panels.push(Panel {
-                bounds,
-                image: self.menu.as_ref().unwrap(),
-                opacity: self.launcher_slide.opacity(),
-            });
+            // Draw the launcher below the taskbar throughout its slide.
+            panels.insert(
+                0,
+                Panel {
+                    bounds,
+                    image: self.menu.as_ref().unwrap(),
+                    slide_y: self
+                        .launcher_slide
+                        .edge_offset(bounds.size.h + LAUNCHER_GAP),
+                    opacity: 255,
+                },
+            );
         }
         let power = if let Some(bounds) = popup {
             if self.power_image.is_none() {
@@ -2137,6 +2161,7 @@ impl Shell {
             self.power_image.as_ref().map(|image| Panel {
                 bounds,
                 image,
+                slide_y: 0,
                 opacity: 255,
             })
         } else {
@@ -2149,6 +2174,7 @@ impl Shell {
             self.quick_image.as_ref().map(|image| Panel {
                 bounds,
                 image,
+                slide_y: 0,
                 opacity: 255,
             })
         } else {
@@ -2183,6 +2209,7 @@ impl Shell {
                         image.size,
                     ),
                     image,
+                    slide_y: 0,
                     opacity: 234,
                 });
             }
@@ -2854,6 +2881,34 @@ fn corner_coverage(radius: i32, dx: i32, dy: i32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires installed desktop fonts and wallpaper"]
+    fn launcher_closes_below_the_taskbar() {
+        let mut shell = Shell::new(Path::new("../../wallpaper.png"), false).unwrap();
+        let size = (1280, 720).into();
+        shell.size = size;
+        let bar = shell.dock_bounds(size).unwrap();
+        let resting = shell.menu_bounds(size).unwrap();
+        shell.toggle_start();
+        shell.advance_panel(Instant::now(), true);
+        shell.toggle_start();
+        let start = Instant::now();
+        let mut y = resting.loc.y;
+        for frame in 1..=40 {
+            shell.advance_panel(start + Duration::from_millis(frame * 16), false);
+            let panels = shell.panels(size);
+            if panels[0].bounds == bar {
+                break;
+            }
+            assert_eq!(panels[1].bounds, bar);
+            assert_eq!(panels[0].resting_bounds(), resting);
+            assert!(panels[0].bounds.loc.y >= y);
+            y = panels[0].bounds.loc.y;
+        }
+        assert_eq!(y, bar.loc.y);
+        assert!(shell.visible_launcher(size).is_none());
+    }
 
     #[test]
     fn rounded_fill_blends_edges_and_preserves_a_translucent_interior() {

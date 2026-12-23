@@ -12,7 +12,10 @@ impl Shell {
         let (field, bounds) = if self.password_prompt() {
             let bounds = self.quick_bounds(size)?;
             (&mut self.quick.field, bounds)
-        } else if self.launcher.open && !self.power_popup_open() {
+        } else if self.launcher.open
+            && !self.power_popup_open()
+            && Self::work_area(size).to_f64().contains(point)
+        {
             let bounds = self.panel_bounds(size)?;
             (&mut self.launcher.field, bounds)
         } else {

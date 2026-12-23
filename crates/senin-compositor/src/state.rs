@@ -344,6 +344,11 @@ impl Desktop {
             })
             .flatten();
         self.redraw |= immediate && shell_damage.is_some();
+        // X11 presents these panels in separate windows. Preserve actual
+        // client damage, but don't repaint the underlying desktop for a slide.
+        if self.has_external_frames && !immediate {
+            return client_damage;
+        }
         match (client_damage, shell_damage) {
             (Some(client), Some(shell)) => Some(client.union(shell)),
             _ => client_damage.or(shell_damage),
@@ -390,6 +395,7 @@ impl Desktop {
             Some(Grab::Files(_, _, Some((anchor, image)))) => Some(Panel {
                 bounds: Rectangle::new(self.pointer - *anchor, image.size),
                 image,
+                slide_y: 0,
                 opacity: 230,
             }),
             Some(Grab::DesktopEntry(_, start)) => self
@@ -2602,6 +2608,7 @@ impl Desktop {
         // The X11 host owns the shell overlays while external frames exist.
         // Drawing a second copy here would expose it as the overlay moves.
         if !self.has_external_frames {
+            let output_height = self.output.h;
             for panel in self.panels(None) {
                 if shadows && panel.bounds.size.h >= 300 && panel.bounds.size.w < 600 {
                     let area = crate::windows::panel_shadow_area(panel.bounds);
@@ -2613,7 +2620,16 @@ impl Desktop {
                     shadow = Some(image);
                 }
                 if let Some(style) = glass {
-                    scene.begin_glass(panel.bounds, style);
+                    // Keep the sampled area stable as edge panels slide across
+                    // native windows, so the GPU can reuse an unchanged backdrop.
+                    let mut area = panel.resting_bounds();
+                    if panel.slide_y < 0 {
+                        area.size.h += area.loc.y;
+                        area.loc.y = 0;
+                    } else if panel.slide_y > 0 {
+                        area.size.h = output_height - area.loc.y;
+                    }
+                    scene.begin_glass(area, style);
                 }
                 scene.overlay(panel.bounds, panel.image, panel.opacity);
                 if glass.is_some() {

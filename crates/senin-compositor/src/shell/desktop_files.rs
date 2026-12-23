@@ -163,6 +163,7 @@ impl Landing {
         Panel {
             bounds: Rectangle::new(loc.into(), size.into()),
             image: &self.image,
+            slide_y: 0,
             opacity: (230. * ((1. - self.progress) * 4.).min(1.)) as u8,
         }
     }
@@ -816,6 +817,7 @@ impl DesktopFiles {
         Some(Panel {
             bounds,
             image: cached.as_ref()?,
+            slide_y: 0,
             opacity: 255,
         })
     }
@@ -991,6 +993,7 @@ impl DesktopFiles {
         Some(Panel {
             bounds: Rectangle::new(bounds.loc + (pointer - start), bounds.size),
             image,
+            slide_y: 0,
             opacity: 230,
         })
     }
@@ -1153,6 +1156,7 @@ pub(super) fn context_panel<'a, A: Copy>(
     Some(Panel {
         bounds,
         image: &cached.as_ref()?.1,
+        slide_y: 0,
         opacity: 255,
     })
 }
@@ -1361,6 +1365,7 @@ impl Shell {
         Some(Panel {
             bounds,
             image: &self.desktop_files.image.as_ref()?.1,
+            slide_y: 0,
             opacity: 255,
         })
     }

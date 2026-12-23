@@ -70,6 +70,14 @@ impl Host {
             self.connection.flush()?;
             return Ok(());
         }
+        if desktop.has_external_frames
+            && !desktop.redraw
+            && !desktop.drag_moved
+            && motion_damage.is_none()
+            && omit.is_none()
+        {
+            return self.present_overlays(desktop, None);
+        }
         if let Some(renderer) = &mut self.gpu {
             match renderer.present(desktop, omit) {
                 Ok(()) => return self.present_overlays(desktop, omit),
