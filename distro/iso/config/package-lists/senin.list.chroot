@@ -52,6 +52,7 @@ wireplumber
 plymouth
 plymouth-themes
 polkitd
+keyd
 sudo
 udisks2
 libglib2.0-bin
