@@ -350,6 +350,7 @@ pub struct Shell {
     preview_motion: motion::Popup,
     quick_motion: motion::Popup,
     calendar_motion: motion::Popup,
+    banner_motion: motion::Popup,
     session_motion: motion::Popup,
     context_motion: motion::Popup,
     power_image: Option<Image>,
@@ -468,6 +469,7 @@ impl Shell {
             preview_motion: Default::default(),
             quick_motion: Default::default(),
             calendar_motion: Default::default(),
+            banner_motion: Default::default(),
             session_motion: Default::default(),
             context_motion: Default::default(),
             power_image: None,
@@ -1021,7 +1023,10 @@ impl Shell {
             || self.quick_motion.active(self.quick.open)
             || self
                 .calendar_motion
-                .active(self.center.bounds(self.size).is_some())
+                .active(self.center.open && self.center.bounds(self.size).is_some())
+            || self
+                .banner_motion
+                .active(!self.center.open && self.center.bounds(self.size).is_some())
             || self.session_motion.active(self.power_popup_open())
             || self
                 .context_motion
@@ -1069,8 +1074,11 @@ impl Shell {
         self.preview_motion
             .advance_preview(self.group_open(), now, instant);
         self.quick_motion.advance(self.quick.open, now, instant);
+        let visible = self.center.bounds(self.size).is_some();
         self.calendar_motion
-            .advance(self.center.bounds(self.size).is_some(), now, instant);
+            .advance(visible && self.center.open, now, instant);
+        self.banner_motion
+            .advance_banner(visible && !self.center.open, now, instant);
         self.session_motion
             .advance(self.power_popup_open(), now, instant);
         self.context_motion.advance(
@@ -2215,7 +2223,14 @@ impl Shell {
             }
         }
         panels.extend(self.keyboard.panel(size));
-        panels.extend(self.calendar_motion.present(self.center.panel(size), 14));
+        panels.extend(
+            self.calendar_motion
+                .present(self.center.panel(size).filter(|_| self.center.open), 14),
+        );
+        panels.extend(self.banner_motion.present_edge(
+            self.center.panel(size).filter(|_| !self.center.open),
+            notifications::BANNER_TRAVEL,
+        ));
         let hud = Self::hud_panel(&self.hud, size);
         if self.hud.as_ref().is_some_and(|h| !h.group) {
             panels.extend(hud);

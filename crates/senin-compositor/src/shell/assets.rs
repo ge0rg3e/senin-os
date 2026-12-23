@@ -40,7 +40,7 @@ pub(super) fn tile<'a>(action: &Action, browser: Option<&'a [u8]>) -> Option<&'a
     })
 }
 
-pub(super) fn desktop_icon(id: &str) -> Option<Vec<u8>> {
+fn icon_roots() -> Vec<PathBuf> {
     let data_home = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -48,10 +48,14 @@ pub(super) fn desktop_icon(id: &str) -> Option<Vec<u8>> {
     let data_dirs = env::var_os("XDG_DATA_DIRS")
         .filter(|dirs| !dirs.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    let roots: Vec<_> = data_home
+    data_home
         .into_iter()
         .chain(env::split_paths(&data_dirs).filter(|path| path.is_absolute()))
-        .collect();
+        .collect()
+}
+
+pub(super) fn desktop_icon(id: &str) -> Option<Vec<u8>> {
+    let roots = icon_roots();
     let desktop = roots.iter().find_map(|root| {
         fs::read_to_string(root.join("applications").join(format!("{id}.desktop"))).ok()
     })?;
@@ -66,7 +70,17 @@ pub(super) fn desktop_icon(id: &str) -> Option<Vec<u8>> {
     if path.is_absolute() {
         return load_icon(path);
     }
-    if path.file_name()?.to_str()? != icon {
+    named_icon(icon, roots)
+}
+
+// Notification clients can supply arbitrary paths. Only search known icon directories.
+pub(super) fn notification_icon(icon: &str) -> Option<Vec<u8>> {
+    let name = Path::new(icon).file_name()?.to_str()?;
+    named_icon(name, icon_roots())
+}
+
+fn named_icon(icon: &str, roots: Vec<PathBuf>) -> Option<Vec<u8>> {
+    if Path::new(icon).file_name()?.to_str()? != icon {
         return None;
     }
     let name = if icon.ends_with(".png") {

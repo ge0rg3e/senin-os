@@ -1,22 +1,67 @@
 mod bus;
-use super::{rounded, Image, Key, LabelStyle, NamedKey, Panel, Point, Rectangle, Shell, Size};
+use super::{assets, Action, App, Image, Key, NamedKey, Panel, Point, Rectangle, Shell, Size};
 use std::{
     collections::VecDeque,
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
 
+const BANNER_TOP: i32 = 16;
+const BANNER_HEIGHT: i32 = 74;
+pub(super) const BANNER_TRAVEL: i32 = -(BANNER_TOP + BANNER_HEIGHT);
+
 enum Message {
-    New(u32, String, String, String),
+    New(u32, Source, String, String),
     Close(u32),
+}
+
+#[derive(Default)]
+struct Source {
+    app: String,
+    desktop: String,
+    icon: Option<Vec<u8>>,
+    reply: Option<bus::Reply>,
+}
+
+impl From<&str> for Source {
+    fn from(app: &str) -> Self {
+        Self {
+            app: app.into(),
+            ..Default::default()
+        }
+    }
+}
+
+impl Source {
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        let desktop = self
+            .desktop
+            .strip_suffix(".desktop")
+            .unwrap_or(&self.desktop);
+        [
+            desktop,
+            self.app.as_str(),
+            desktop.rsplit('.').next().unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+    }
 }
 
 struct Notice {
     id: u32,
     title: String,
     body: String,
-    app: String,
+    source: Source,
     when: Instant,
+}
+
+impl Notice {
+    fn close(&self, reason: u32) {
+        if let Some(reply) = &self.source.reply {
+            reply.close(self.id, reason);
+        }
+    }
 }
 
 pub(super) struct Center {
@@ -162,10 +207,10 @@ impl Center {
         for message in self.inbox.try_iter().take(32) {
             changed = true;
             match message {
-                Message::New(id, app, summary, body) => {
+                Message::New(id, source, summary, body) => {
                     self.history.retain(|n| n.id != id);
                     let title = if summary.is_empty() {
-                        app.clone()
+                        source.app.clone()
                     } else {
                         summary
                     };
@@ -173,10 +218,14 @@ impl Center {
                         id,
                         title,
                         body,
-                        app,
+                        source,
                         when: Instant::now(),
                     });
-                    self.history.truncate(50);
+                    if self.history.len() > 50 {
+                        if let Some(old) = self.history.pop_back() {
+                            old.close(1);
+                        }
+                    }
                     self.offset = 0;
                     self.banner =
                         (!quiet && !self.open).then(|| Instant::now() + Duration::from_secs(5));
@@ -185,7 +234,9 @@ impl Center {
                     if self.history.front().is_some_and(|n| n.id == id) {
                         self.banner = None;
                     }
-                    self.history.retain(|n| n.id != id);
+                    if let Some(i) = self.history.iter().position(|n| n.id == id) {
+                        self.history.remove(i).unwrap().close(3);
+                    }
                     self.offset = self.offset.min(self.history.len().saturating_sub(1));
                 }
             }
@@ -200,16 +251,20 @@ impl Center {
         if (!self.open && self.banner.is_none()) || size.w < 320 || size.h < 240 {
             return None;
         }
-        let width = (size.w - 24).min(390);
+        let width = (size.w - 24).min(if self.open { 390 } else { 356 });
         let height = if self.open {
             HEADER + self.visible(size) * ROW + Self::calendar_height(size)
         } else {
-            80
+            BANNER_HEIGHT
         };
         Some(Rectangle::new(
             (
                 size.w - 12 - width,
-                if self.open { size.h - 60 - height } else { 16 },
+                if self.open {
+                    size.h - 60 - height
+                } else {
+                    BANNER_TOP
+                },
             )
                 .into(),
             (width, height).into(),
@@ -285,7 +340,9 @@ impl Shell {
     }
 
     fn clear_history(&mut self) {
-        self.center.history.clear();
+        for n in self.center.history.drain(..) {
+            n.close(2);
+        }
         self.center.offset = 0;
         self.center.image = None;
     }
@@ -312,17 +369,7 @@ impl Shell {
         };
         let local = point - bounds.loc.to_f64();
         if !self.center.open {
-            if self
-                .center
-                .history
-                .front()
-                .is_some_and(|n| n.id == DESKTOP_UPDATE)
-            {
-                self.center.banner = None;
-                self.center.activated = Some(super::Action::DesktopUpdates);
-            } else {
-                self.toggle_center();
-            }
+            self.activate_notice(0);
         } else {
             let w = f64::from(bounds.size.w);
             let y = local.y - f64::from(bounds.size.h - CAL);
@@ -334,24 +381,13 @@ impl Shell {
                 }
             } else if let Some(i) = self.center.row(size, point) {
                 if local.x > w - 45. {
-                    self.center.history.remove(i);
+                    self.center.history.remove(i).unwrap().close(2);
                     self.center.offset = self
                         .center
                         .offset
                         .min(self.center.history.len().saturating_sub(1));
                 } else {
-                    let notice = &self.center.history[i];
-                    self.center.activated = if notice.id == DESKTOP_UPDATE {
-                        Some(super::Action::DesktopUpdates)
-                    } else {
-                        super::App::ALL
-                            .into_iter()
-                            .find(|a| {
-                                notice.app.eq_ignore_ascii_case(a.name())
-                                    || notice.app.eq_ignore_ascii_case(a.executable())
-                            })
-                            .map(super::Action::App)
-                    };
+                    self.activate_notice(i);
                 }
                 self.center.image = None;
             } else if Center::calendar_height(size) > 0 && y >= 0. {
@@ -407,40 +443,147 @@ impl Shell {
             self.center.image = self.agenda(output, size);
             return;
         }
-        let w = size.w;
-        let mut pixels = self.glass(size);
-        let label = |pixels: &mut [u8], x, y, width, text: &str, pt, color| {
-            self.draw_text(
-                pixels,
-                w,
-                Rectangle::new((x, y).into(), (width, 23).into()),
-                text,
-                LabelStyle {
-                    size: pt,
-                    color: self.dock_ink(color),
-                    centered: false,
-                },
-            );
-        };
-        let main = [246, 248, 255, 255];
-        let sub = [190, 201, 218, 255];
-        let mut y = 10;
-        for item in self.center.history.iter().skip(self.center.offset) {
-            if y + 60 > size.h {
-                break;
+        self.center.image = self.banner_image(size);
+    }
+
+    fn notice_target(&self, source: &Source) -> Option<Action> {
+        source.keys().find_map(|key| {
+            let matches = |s: &str| s.eq_ignore_ascii_case(key);
+            if let Some(app) = App::ALL.into_iter().find(|app| {
+                matches(app.name())
+                    || matches(app.executable())
+                    || (*app == App::Browser
+                        && super::BROWSER
+                            .name
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(matches))
+            }) {
+                return Some(Action::App(app));
             }
-            rounded(
-                &mut pixels,
-                w,
-                Rectangle::new((10, y).into(), (w - 20, 59).into()),
-                13,
-                self.dock_material([50, 55, 66, 235]),
-            );
-            label(&mut pixels, 22, y + 6, w - 40, &item.title, 14., main);
-            label(&mut pixels, 22, y + 29, w - 40, &item.body, 13., sub);
-            y += ROW;
+            if let Some(entry) = self.installed.iter().find(|app| {
+                matches(&app.id) || matches(&app.name) || app.class.as_deref().is_some_and(matches)
+            }) {
+                return Some(Action::External(entry.path.clone()));
+            }
+            self.tasks
+                .iter()
+                .rev()
+                .find(|task| task.class.as_deref().is_some_and(matches))
+                .map(|task| Action::Window(task.window))
+        })
+    }
+
+    fn activate_notice(&mut self, i: usize) {
+        let Some(n) = self.center.history.get(i) else {
+            return;
+        };
+        let default = n.source.reply.as_ref().is_some_and(|r| r.default);
+        let action = if n.id == DESKTOP_UPDATE {
+            Some(Action::DesktopUpdates)
+        } else {
+            self.notice_target(&n.source).and_then(|target| {
+                // Focus an existing window without toggling it or launching a second copy.
+                if let Some(task) = self.grouped_tasks(&target).last() {
+                    Some(Action::Window(task.window))
+                } else if default && !matches!(target, Action::Window(_)) {
+                    None
+                } else {
+                    Some(target)
+                }
+            })
+        };
+        if !default && action.is_none() {
+            if !self.center.open {
+                self.toggle_center();
+            }
+            return;
         }
-        self.center.image = Some(Image::new(size, pixels));
+        n.close(if default { 0 } else { 2 });
+        self.center.history.remove(i);
+        self.center.banner = None;
+        self.center.close();
+        self.dock = None;
+        self.center.activated = action;
+    }
+
+    fn notice_icon(&self, c: &mut senin_ui::Canvas<'_>, n: &Notice, area: senin_ui::Area) {
+        use senin_ui::TEAL;
+        let tile = match self.notice_target(&n.source) {
+            Some(action @ Action::App(_)) => assets::tile(&action, self.browser_icon.as_deref()),
+            Some(Action::External(path)) => self
+                .installed
+                .iter()
+                .find(|a| a.path == path)
+                .and_then(|a| a.icon.as_deref()),
+            Some(Action::Window(id)) => self
+                .tasks
+                .iter()
+                .find(|t| t.window == id)
+                .and_then(|t| t.icon.as_deref()),
+            _ => None,
+        };
+        if let Some(icon) = tile
+            .or(n.source.icon.as_deref())
+            .and_then(assets::tile_pixmap)
+        {
+            c.photo(area, &icon);
+        } else {
+            c.fill_alpha(area, 9., TEAL, 35);
+            let initial = n
+                .source
+                .app
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string();
+            c.text(area, &initial, 15., TEAL, true, true);
+        }
+    }
+
+    fn banner_image(&self, size: Size) -> Option<Image> {
+        use senin_ui::{Area, Canvas, BG, MUTED, TEXT};
+        let (w, h) = (size.w as f32, size.h as f32);
+        let mut c = Canvas::new(
+            tiny_skia::Pixmap::new(size.w as u32, size.h as u32)?,
+            1.,
+            self.menu_fonts.as_ref()?,
+        );
+        c.appearance(self.settings());
+        let n = self.center.history.front()?;
+        let card = Area::new(0., 0., w, h);
+        c.fill(card, 18., BG);
+        c.outline_alpha(card, 18., TEXT, 34);
+        self.notice_icon(&mut c, n, Area::new(16., 18., 38., 38.));
+        let y = if n.body.is_empty() { 26. } else { 15. };
+        c.text(
+            Area::new(67., y, w - 126., 22.),
+            &n.title,
+            13.5,
+            TEXT,
+            true,
+            false,
+        );
+        c.text(
+            Area::new(w - 46., y, 34., 22.),
+            "Now",
+            11.,
+            MUTED,
+            false,
+            false,
+        );
+        if !n.body.is_empty() {
+            c.text(
+                Area::new(67., 36., w - 83., 22.),
+                &n.body,
+                12.5,
+                TEXT,
+                false,
+                false,
+            );
+        }
+        Some(super::start::image(size, c))
     }
 }
 
@@ -492,7 +635,7 @@ impl Month {
 }
 impl Shell {
     fn agenda(&self, output: Size, size: Size) -> Option<Image> {
-        use senin_ui::{Area, Canvas, Mark, BG, HOVER, LINE, MUTED, TEAL, TEXT};
+        use senin_ui::{Area, Canvas, BG, HOVER, LINE, MUTED, TEAL, TEXT};
         let w = size.w as f32;
         let h = size.h as f32;
         let bottom = h - Center::calendar_height(output) as f32;
@@ -560,19 +703,9 @@ impl Shell {
             if i > 0 {
                 c.fill(Area::new(1., y - 5., w - 2., 1.), 0., LINE);
             }
-            let name = n.app.to_lowercase();
-            let mark = if name.contains("editor") {
-                Mark::Editor
-            } else if name.contains("media") {
-                Mark::Media
-            } else if name.contains("files") {
-                Mark::Files
-            } else {
-                Mark::Settings
-            };
-            c.photo(Area::new(21., y + 10., 26., 26.), mark.image());
+            self.notice_icon(&mut c, n, Area::new(19., y + 9., 32., 32.));
             c.text(
-                Area::new(59., y + 5., w - 155., 21.),
+                Area::new(63., y + 5., w - 155., 21.),
                 &n.title,
                 12.5,
                 TEXT,
@@ -580,7 +713,7 @@ impl Shell {
                 false,
             );
             c.text(
-                Area::new(59., y + 25., w - 78., 20.),
+                Area::new(63., y + 25., w - 86., 20.),
                 &n.body,
                 12.,
                 TEXT,
@@ -678,6 +811,51 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closing_banner_keeps_moving_until_it_clears_the_screen() {
+        let now = Instant::now();
+        let size = (1280, 720).into();
+        let mut center = Center::new(false);
+        center.banner = Some(now + Duration::from_secs(5));
+        let resting = center.bounds(size).unwrap();
+        center.image = Some(Image::new(resting.size, vec![]));
+        let mut popup = super::super::motion::Popup::default();
+        popup.advance_banner(true, now, true);
+        popup
+            .present_edge(center.panel(size), BANNER_TRAVEL)
+            .unwrap();
+        popup.advance_banner(false, now, false);
+        let mut y = resting.loc.y;
+        for i in 1..=35 {
+            // A stalled first frame must not skip the whole exit.
+            popup.advance_banner(false, now + Duration::from_millis(150 + i * 16), false);
+            let Some(frame) = popup.present_edge(None, BANNER_TRAVEL) else {
+                break;
+            };
+            assert_eq!(frame.resting_bounds(), resting);
+            assert!(frame.bounds.loc.y <= y);
+            assert_eq!(frame.opacity, 255);
+            y = frame.bounds.loc.y;
+            if i == 1 {
+                assert!(y > -BANNER_HEIGHT);
+            }
+        }
+        assert_eq!(y + BANNER_HEIGHT, 0);
+        assert!(!popup.active(false));
+    }
+
+    #[test]
+    fn prefer_desktop_entry_over_display_name() {
+        let source = Source {
+            desktop: "com.discordapp.Discord.desktop".into(),
+            ..Source::from("Chat")
+        };
+        assert_eq!(
+            source.keys().collect::<Vec<_>>(),
+            ["com.discordapp.Discord", "Chat", "Discord"]
+        );
+    }
+
     #[test]
     fn desktop_notice_replaces_old_version_and_respects_quiet_mode() {
         let mut center = Center::new(false);

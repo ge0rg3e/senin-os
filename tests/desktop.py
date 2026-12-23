@@ -508,15 +508,21 @@ def test_notifications(runtime):
         return any(pixels[row*w+x] == 0xF7BD65
                    for row in range(y-9, y+10) for x in range(w-53, w-34))
 
+    apps = runtime / ".local/share/applications"
+    apps.mkdir(parents=True, exist_ok=True)
+    opened = runtime / "opened"
+    (apps / "notice-test.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName=Notice Test\nExec=/usr/bin/touch {opened}\nX-Senin-Native=true\n")
     with server(runtime, home=runtime, desktop=True) as (_, _, window):
         w, h, _ = capture(window)
         sample = 45*w+w-201
         pixel = lambda: capture(window)[2][sample]
         before = until(pixel, "initial wallpaper")
         assert until(notify, "notification service").startswith(b"u ")
-        assert b"body" in run("busctl", "--user", "call", "org.freedesktop.Notifications",
-                              "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
-                              "GetCapabilities")
+        capabilities = run("busctl", "--user", "call", "org.freedesktop.Notifications",
+                           "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+                           "GetCapabilities")
+        assert b"body" in capabilities and b"actions" in capabilities
         until(lambda: pixel() != before, "banner")
         run("xdotool", "key", "super+n", "key", "d")
         until(lambda: quiet_icon(window, 1), "Do Not Disturb enabled")
@@ -529,6 +535,15 @@ def test_notifications(runtime):
         until(lambda: quiet_icon(window, 2), "two items")
         run("xdotool", "key", "Delete")
         until(lambda: quiet_icon(window, 0), "cleared history")
+        row = lambda: capture(window)[2][(h-365)*w+w-385:(h-365)*w+w-100]
+        empty = row()
+        run("busctl", "--user", "call", "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+            "Notify", "susssasa{sv}i", "Test", "0", "", "Message", "Open me",
+            "0", "1", "desktop-entry", "s", "notice-test", "5000")
+        until(lambda: row() != empty, "new history row")
+        run("xdotool", "mousemove", "--window", window, str(w-200), str(h-365), "click", "1")
+        until(opened.exists, "launch notification sender from history", timeout=5)
         until(lambda: (runtime / ".config/senin/appearance.conf").exists(), "saved setting")
     restart = runtime / "restart"
     restart.mkdir(mode=0o700)

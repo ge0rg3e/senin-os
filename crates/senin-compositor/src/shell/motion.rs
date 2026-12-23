@@ -111,6 +111,11 @@ impl Popup {
         self.advance_at_rate(open, now, immediate, 20.);
     }
 
+    pub fn advance_banner(&mut self, open: bool, now: Instant, immediate: bool) {
+        self.slide.limit_step(now);
+        self.advance_at_rate(open, now, immediate, if open { 26. } else { 34. });
+    }
+
     pub fn advance_preview(&mut self, open: bool, now: Instant, immediate: bool) {
         self.advance_at_rate(open, now, immediate, if open { 36. } else { 54. });
     }
@@ -135,17 +140,39 @@ impl Popup {
         panel: Option<super::Panel<'_>>,
         travel: i32,
     ) -> Option<super::Panel<'_>> {
+        self.animated_panel(panel, travel, false)
+    }
+
+    pub fn present_edge(
+        &mut self,
+        panel: Option<super::Panel<'_>>,
+        travel: i32,
+    ) -> Option<super::Panel<'_>> {
+        self.animated_panel(panel, travel, true)
+    }
+
+    fn animated_panel(
+        &mut self,
+        panel: Option<super::Panel<'_>>,
+        travel: i32,
+        edge: bool,
+    ) -> Option<super::Panel<'_>> {
         if let Some(p) = panel {
             self.last = Some((p.bounds, p.image.clone()));
         }
         let (bounds, image) = self.last.as_ref()?;
         let mut bounds = *bounds;
-        bounds.loc.y += self.slide.offset(travel);
+        let slide_y = if edge {
+            self.slide.edge_offset(travel)
+        } else {
+            self.slide.offset(travel)
+        };
+        bounds.loc.y += slide_y;
         Some(super::Panel {
             bounds,
             image,
-            slide_y: 0,
-            opacity: self.slide.opacity(),
+            slide_y: if edge { slide_y } else { 0 },
+            opacity: if edge { 255 } else { self.slide.opacity() },
         })
     }
 }
@@ -154,6 +181,25 @@ impl Popup {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn banner_reverses_from_above_and_respects_reduced_motion() {
+        let start = Instant::now();
+        let mut popup = Popup::default();
+        popup.advance_banner(true, start, false);
+        let mid = start + Duration::from_millis(65);
+        popup.advance_banner(true, mid, false);
+        let travel = super::super::notifications::BANNER_TRAVEL;
+        let offset = popup.offset(travel);
+        assert!((travel + 1..0).contains(&offset));
+        popup.advance_banner(false, mid, false);
+        assert_eq!(popup.offset(travel), offset);
+        popup.advance_banner(false, mid, true);
+        assert_eq!(popup.opacity(), 0);
+        assert_eq!(popup.offset(travel), travel);
+        popup.advance_banner(true, mid, true);
+        assert_eq!(popup.offset(travel), 0);
+    }
 
     #[test]
     fn preview_reverses_without_jumping_and_settles_quickly() {
