@@ -48,7 +48,7 @@ impl Host {
                     ModMask::default()
                 }
                 0x73 | 0x53 => ModMask::M4 | ModMask::SHIFT,
-                0x76 | 0x56 => ModMask::M4,
+                0x76 | 0x56 | 0xff51..=0xff54 => ModMask::M4,
                 _ => continue,
             };
             for locks in [
@@ -58,6 +58,9 @@ impl Host {
                 ModMask::LOCK | ModMask::M2,
             ] {
                 keys.push((self.min_keycode + i as u8, mods | locks));
+                if matches!(group[0], 0xff52 | 0xff54) {
+                    keys.push((self.min_keycode + i as u8, mods | ModMask::CONTROL | locks));
+                }
             }
         }
         if keys != self.shortcut_keys {
@@ -93,6 +96,19 @@ impl Host {
             return false;
         };
         let key_modifiers = modifiers(event.state);
+        if key_modifiers.logo
+            && !key_modifiers.alt
+            && !key_modifiers.shift
+            && !self.shell_grab
+            && desktop.external_active()
+        {
+            if let Some(code) = super::compat::placement::shortcut(symbol, key_modifiers.ctrl) {
+                if let Some(requests) = &self.window_requests {
+                    let _ = requests.send(&[code]);
+                }
+                return true;
+            }
+        }
         if let Some(key) = crate::media_keys::MediaKey::from_symbol(symbol) {
             // X11 auto-repeat emits a release and press with the same timestamp.
             let repeat = self.last_release.take() == Some((event.detail, event.time));

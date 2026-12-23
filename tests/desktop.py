@@ -355,6 +355,59 @@ def test_external_taskbar_order(home):
     print("PASS running and closed external task drag, minimize, restore and pin persistence")
 
 
+def test_external_placement(runtime):
+    import re
+    import time
+    with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True):
+        app = subprocess.Popen(["xmessage", "-title", "Placement test", "-geometry",
+                                "550x320+90+80", "External window"])
+        try:
+            window = until(lambda: run("xdotool", "search", "--onlyvisible", "--name",
+                                       "^Placement test$").decode().split()[0], "external window")
+            run("xdotool", "windowactivate", "--sync", window)
+            def frame():
+                info = run("xwininfo", "-id", window).decode()
+                x, y, w, h = map(int, re.findall(r"(?:Absolute upper-left [XY]|Width|Height):\s+(-?\d+)", info))
+                borders = run("xprop", "-id", window, "_NET_FRAME_EXTENTS").split(b"=")[1]
+                l, r, t, b = map(int, borders.split(b","))
+                return x-l, y-t, w+l+r, h+t+b
+
+            w, h = map(int, run("xdotool", "getdisplaygeometry").split())
+            h -= 44
+            original = frame()
+            time.sleep(.25)
+            for key, target in [
+                ("super+Left", (0, 0, w//2, h)),
+                ("super+ctrl+Down", (0, h//2, w//2, h-h//2)),
+                ("super+Right", (w//2, 0, w-w//2, h)),
+                ("super+ctrl+Up", (w//2, 0, w-w//2, h//2)),
+                ("super+Down", original),
+                ("super+Up", (0, 0, w, h)),
+                ("super+Left", (0, 0, w//2, h)),
+                ("super+Up", (0, 0, w, h)),
+            ]:
+                run("xdotool", "key", key)
+                until(lambda: frame() == target, f"external {key} {target}", timeout=4)
+            run("xdotool", "mousemove", str(w//2), "10", "mousedown", "1",
+                "mousemove_relative", "9", "2")
+            until(lambda: frame()[2:] == original[2:], "restore on title drag", timeout=4)
+            run("xdotool", "mousemove", str(w//2+100), "180")
+            until(lambda: frame()[1] > 120, "follow pointer after restore", timeout=4)
+            run("xdotool", "mouseup", "1")
+            released = frame()
+            run("xdotool", "mousemove", "44", "200")
+            time.sleep(.12)
+            assert frame() == released
+            run("xdotool", "key", "super+Down")
+            until(lambda: b"_NET_WM_STATE_HIDDEN" in run("xprop", "-id", window, "_NET_WM_STATE"),
+                  "minimize external window", timeout=4)
+        finally:
+            run("xdotool", "mouseup", "1")
+            app.terminate()
+            app.wait()
+    print("PASS external halves, quarters, maximize, restore, drag and minimize")
+
+
 def test_external_preview(runtime):
     with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True):
         root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
@@ -614,6 +667,8 @@ if __name__ == "__main__":
         test_external_taskbar_order(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_external_preview(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_external_placement(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_screenshot(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:

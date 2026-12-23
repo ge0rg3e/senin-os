@@ -63,6 +63,9 @@ struct Atoms {
     fullscreen: Atom,
     max_h: Atom,
     max_v: Atom,
+    moveresize: Atom,
+    workarea: Atom,
+    support: Atom,
     pid: Atom,
     active: Atom,
     title: Atom,
@@ -72,11 +75,13 @@ struct Atoms {
 }
 
 mod animation;
+pub(super) mod placement;
 
 struct Client {
     window: Window,
     frame: Window,
     applied: Option<(u16, u16, i32)>,
+    placement: placement::Placement,
     opening: Option<Instant>,
     task: Task,
     skip: bool,
@@ -187,6 +192,9 @@ fn monitor(
         fullscreen: atom(b"_NET_WM_STATE_FULLSCREEN")?,
         max_h: atom(b"_NET_WM_STATE_MAXIMIZED_HORZ")?,
         max_v: atom(b"_NET_WM_STATE_MAXIMIZED_VERT")?,
+        moveresize: atom(b"_NET_WM_MOVERESIZE")?,
+        workarea: atom(b"_NET_WORKAREA")?,
+        support: atom(b"_NET_SUPPORTING_WM_CHECK")?,
         pid: atom(b"_NET_WM_PID")?,
         active: atom(b"_NET_ACTIVE_WINDOW")?,
         title: atom(b"_NET_WM_NAME")?,
@@ -199,6 +207,17 @@ fn monitor(
         root,
         EventMask::PROPERTY_CHANGE | EventMask::SUBSTRUCTURE_NOTIFY,
     )?;
+    // Openbox and Senin start concurrently. Its grab window can appear
+    // after the initial client scan or be replaced on a WM restart.
+    let watch_manager = || {
+        let id = property(&connection, root, atoms.support, AtomEnum::WINDOW)
+            .ok()?
+            .first()
+            .copied()?;
+        watch(&connection, id, EventMask::FOCUS_CHANGE).ok()?;
+        Some(id)
+    };
+    let mut manager = watch_manager();
     let mut clients = Vec::new();
     sync_clients(&connection, &atoms, root, desktop, &mut clients, false);
     let mut animation = animation::Effects::new(&connection, screen);
@@ -256,6 +275,19 @@ fn monitor(
                     }
                     continue 'monitor;
                 }
+                // One byte addresses the focused X11 window. Four bytes
+                // carry the explicit XID used for taskbar minimization.
+                if len == 1 {
+                    let focused = active_window();
+                    if let Some(client) = clients.iter_mut().find(|cl| Some(cl.window) == focused) {
+                        if let Err(error) =
+                            placement::shortcut_window(&connection, &atoms, root, client, id[0])
+                        {
+                            tracing::debug!(%error,"external placement failed");
+                        }
+                    }
+                    continue 'monitor;
+                }
                 let window = u32::from_ne_bytes(id);
                 if let Some(client) = clients.iter_mut().find(|cl| cl.window == window) {
                     client.capture_preview(&connection);
@@ -277,7 +309,15 @@ fn monitor(
         if let Event::UnmapNotify(unmap) = &event {
             animation.unmapped(&connection, unmap.window, reduced.load(Ordering::Relaxed));
         }
+        if let Err(error) =
+            placement::handle(&connection, &atoms, root, manager, &mut clients, &event)
+        {
+            tracing::debug!(%error,"external move failed");
+        }
         match event {
+            Event::PropertyNotify(event) if event.window == root && event.atom == atoms.support => {
+                manager = watch_manager();
+            }
             Event::PropertyNotify(event) if event.window == root && event.atom == atoms.clients => {
                 sync_clients(
                     &connection,
@@ -474,6 +514,7 @@ fn sync_clients(
             window,
             frame,
             applied: None,
+            placement: Default::default(),
             opening: animate.then(Instant::now),
             skip: false,
             fullscreen: false,
