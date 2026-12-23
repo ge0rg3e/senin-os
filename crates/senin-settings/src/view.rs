@@ -175,8 +175,9 @@ impl Layout {
     pub fn new(app: &App, config: Configure) -> Self {
         let width = config.width as f32;
         let height = config.height as f32;
-        let side = (width * 0.34).clamp(128.0, 194.0).min(width * 0.5);
-        let search = Area::new(12.0, 48.0, side - 24.0, 30.0);
+        let extra = ((width - 900.) / 10.).clamp(0., 30.).floor();
+        let side = (width * 0.34).clamp(128., 194. + extra).min(width * 0.5);
+        let search = Area::new(12., 48., side - 24., 30.);
         let clear = Area::new(side - 33.0, search.y, 23.0, search.h);
         let pages = app.pages();
         let mut nav = Vec::new();
@@ -194,8 +195,9 @@ impl Layout {
             y += pitch;
         }
         let inset = if width >= 600.0 { 18.0 } else { 12.0 };
-        let x = side + inset + 1.;
-        let w = width - x - inset;
+        let available = width - side - 1. - 2. * inset;
+        let w = available.min(680.);
+        let x = side + 1. + inset + ((available - w) * 0.5).floor();
         let input = app.settings.input.unwrap_or_default();
         let count = if input.supports(Setting::TapToClick) {
             5
@@ -734,8 +736,8 @@ pub(super) fn paint(app: &App, fonts: &Fonts, layout: &Layout, pixels: Pixmap) -
         palette.main,
     );
     canvas.fill(
-        Area::new(0.0, 0.0, layout.side, layout.height),
-        0.0,
+        Area::new(0., 0., layout.side, layout.height),
+        0.,
         palette.side,
     );
     canvas.fill(
@@ -850,11 +852,8 @@ fn sidebar(
             canvas.fill_alpha(bounds, 8.0, palette.blue, 26);
         } else if app.page == page {
             canvas.fill(bounds, 8.0, palette.selected);
-        } else if hover == target {
+        } else if hover == target || app.focus == target {
             canvas.fill(bounds, 8.0, palette.hover);
-        }
-        if app.focus == target && hover != target {
-            canvas.outline_alpha(bounds, 8.0, palette.blue, 230);
         }
         let icon = match page {
             Page::General => "sliders",
@@ -872,15 +871,11 @@ fn sidebar(
             Page::Defaults => "apps",
         };
         let on = page == app.page;
-        canvas.icon(
-            24.,
-            bounds.y + bounds.h / 2.,
-            16.,
-            icon,
-            if on { palette.blue } else { palette.muted },
-        );
+        let color = if on { palette.blue } else { palette.muted };
+        let cy = bounds.y + bounds.h / 2.;
+        canvas.icon(bounds.x + 16., cy, 16., icon, color);
         canvas.text(
-            Area::new(41., bounds.y, bounds.w - 35., bounds.h),
+            Area::new(bounds.x + 33., bounds.y, bounds.w - 35., bounds.h),
             page.title(),
             12.5,
             if on { palette.blue } else { palette.text },
@@ -1497,4 +1492,40 @@ fn divider(canvas: &mut Canvas<'_>, palette: &Palette, row: Area) {
         0.0,
         palette.line,
     );
+}
+
+#[test]
+fn settings_pages_share_a_centered_column_on_wide_windows() {
+    let mut app = App::new();
+    app.settings.available = true;
+    for page in Page::ALL {
+        app.page = page;
+        for width in [707, 980, 1581, 1920, 3840] {
+            let layout = Layout::new(
+                &app,
+                Configure {
+                    width,
+                    height: 800,
+                    serial: 1,
+                },
+            );
+            let card = layout.card;
+            let left = card.x - layout.side - 1.;
+            assert_eq!(layout.search.x, 12.);
+            assert_eq!(layout.nav[0].1.x, 8.);
+            if width >= 1200 {
+                assert_eq!(layout.side, 224.);
+            }
+            let right = layout.width - card.x - card.w;
+            assert!((left - right).abs() <= 1.);
+            assert_eq!(card.w, if width == 707 { 476. } else { 680. });
+            for (_, area) in layout.controls {
+                assert!(
+                    area.x >= card.x - 1. && area.x + area.w <= card.x + card.w + 5.,
+                    "{}",
+                    page.title()
+                );
+            }
+        }
+    }
 }
