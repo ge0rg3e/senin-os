@@ -332,6 +332,9 @@ pub struct Shell {
     menu: Option<Image>,
     size: Size<i32>,
     tasks: Vec<Task>,
+    // Most-recently-used order for Alt+Tab. Task button order is intentionally
+    // stable, so it cannot also describe the focus history.
+    switcher_recent: Vec<TaskId>,
     starting: Vec<(Action, Instant)>,
     dock_order: Vec<DockKey>,
     task_buttons: Vec<DockButton>,
@@ -442,6 +445,7 @@ impl Shell {
             menu: None,
             size: (0, 0).into(),
             tasks: Vec::new(),
+            switcher_recent: Vec::new(),
             starting: Vec::new(),
             dock_order: preferences.current.dock_order(),
             task_buttons: Vec::new(),
@@ -533,6 +537,24 @@ impl Shell {
         windows: &[crate::windows::Window],
         output: Size,
     ) {
+        let task_ids: Vec<_> = tasks.iter().map(|task| task.window).collect();
+        self.switcher_recent
+            .retain(|id| task_ids.iter().any(|task_id| task_id == id));
+        for id in &task_ids {
+            if !self.switcher_recent.contains(id) {
+                self.switcher_recent.push(*id);
+            }
+        }
+        if let Some(active) = tasks
+            .iter()
+            .find(|task| task.active)
+            .map(|task| task.window)
+        {
+            if let Some(index) = self.switcher_recent.iter().position(|id| *id == active) {
+                self.switcher_recent.remove(index);
+            }
+            self.switcher_recent.insert(0, active);
+        }
         // Preserve the order of task buttons as windows move through the stacking order.
         let mut tasks = tasks;
         tasks.sort_by_key(|task| {
@@ -569,19 +591,29 @@ impl Shell {
     }
 
     pub fn next_window(&self, focused: Option<TaskId>, backwards: bool) -> Option<TaskId> {
-        let count = self.tasks.len();
+        let order: Vec<_> = self
+            .switcher_recent
+            .iter()
+            .copied()
+            .filter(|id| self.tasks.iter().any(|task| task.window == *id))
+            .collect();
+        let order = if order.is_empty() {
+            self.tasks.iter().map(|task| task.window).collect()
+        } else {
+            order
+        };
+        let count = order.len();
         if count == 0 {
             return None;
         }
-        let current =
-            focused.and_then(|window| self.tasks.iter().position(|task| task.window == window));
+        let current = focused.and_then(|window| order.iter().position(|id| *id == window));
         let next = match (current, backwards) {
             (Some(index), true) => (index + count - 1) % count,
             (Some(index), false) => (index + 1) % count,
             (None, true) => count - 1,
             (None, false) => 0,
         };
-        Some(self.tasks[next].window)
+        Some(order[next])
     }
 
     pub fn work_area(size: Size<i32>) -> Rectangle {
