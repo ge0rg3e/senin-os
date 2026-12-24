@@ -434,6 +434,72 @@ def test_desktop_selection(runtime):
     print("PASS: desktop selection rectangle and moving two selected files into Files")
 
 
+def test_files_hidden(runtime):
+    home = runtime / "hidden-home"
+    folder = home / "Documents"
+    (folder / ".config").mkdir(parents=True)
+    (folder / ".secret.txt").write_text("hidden")
+    with server(runtime, home=home, desktop=True) as (_, address, window):
+        env = dict(os.environ, HOME=str(home), SENIN_DISPLAY=str(address),
+                   XDG_CONFIG_HOME=str(home / ".config"))
+        files = subprocess.Popen([SERVER.with_name("senin-files"), folder], env=env)
+        try:
+            width, height, _ = capture(window)
+            left, top = (width - 849) * 3 // 5, (height - 44 - 557) // 3
+            def tiles():
+                pixels = capture(window)[2]
+                return tuple(pixels[(top + 133) * width + left + x] for x in (253, 380))
+
+            def toggle():
+                x, y = left + 470, top + 294
+                mouse(window, x, y, "click", "3")
+                until(lambda: capture(window)[2][(y + 202) * width + x + 52] == 0x232426,
+                      "hidden files menu row")
+                mouse(window, x + 105, y + 212, "click", "1")
+
+            until(lambda: tiles()[1] == 0x1C1D1F, "empty directory view")
+            toggle()
+            until(lambda: tiles() == (0x44A4EF, 0xE0E0E0), "hidden folder and file")
+            toggle()
+            until(lambda: tiles()[1] == 0x1C1D1F, "hidden entries removed")
+            run("xdotool", "key", "ctrl+h")
+            until(lambda: tiles() == (0x44A4EF, 0xE0E0E0), "Ctrl+H shares menu state")
+            mouse(window, left + 822, top + 56, "click", "1")
+            def list_sizes():
+                pixels = capture(window)[2]
+                # Both the hidden folder and file have text in the Size column.
+                return all(sum(pixels[(top+y)*width+left+x] != 0x1C1D1F
+                               for x in range(514, 565) for y in range(mid-6, mid+7)) > 22
+                           for mid in (143, 189))
+            until(list_sizes, "list sizes for hidden folder and file")
+            def reopen():
+                nonlocal files, left, top
+                files.terminate()
+                files.wait(timeout=8)
+                until(lambda: capture(window)[2][(top+300)*width+left+600] != 0x1C1D1F,
+                      "Files window closed")
+                # Senin cascades each new window within a session.
+                left += 24
+                top += 24
+                files = subprocess.Popen([SERVER.with_name("senin-files"), folder], env=env)
+
+            reopen()
+            until(lambda: capture(window)[2][(top+300)*width+left+600] == 0x1C1D1F and list_sizes(),
+                  "list view and hidden entries restored after reopening Files")
+            mouse(window, left + 790, top + 56, "click", "1")
+            until(lambda: tiles() == (0x44A4EF, 0xE0E0E0), "grid restored")
+            run("xdotool", "key", "ctrl+h")
+            until(lambda: tiles()[1] == 0x1C1D1F, "hidden entries turned off")
+            reopen()
+            until(lambda: tiles()[1] == 0x1C1D1F, "hidden entries stay off after restart")
+            run("xdotool", "key", "ctrl+h")
+            until(lambda: tiles() == (0x44A4EF, 0xE0E0E0), "grid view persisted after restart")
+        finally:
+            files.terminate()
+            files.wait(timeout=8)
+    print("PASS: Files context menu and Ctrl+H toggle hidden files and folders")
+
+
 def test_file_actions(runtime):
     home = runtime / "file-actions-home"
     desktop = home / "Desktop"
@@ -1470,6 +1536,7 @@ if __name__ == "__main__":
         test_desktop_thumbnails(runtime)
         test_files(runtime)
         test_desktop_items(runtime)
+        test_files_hidden(runtime)
         test_file_actions(runtime)
         test_desktop_selection(runtime)
         test_native_resize_cursors(runtime)

@@ -4,6 +4,8 @@ mod mount_dialog;
 use mount_dialog::MountDialog;
 mod picker;
 use picker::{Mode, Picker};
+mod preferences;
+use preferences::Preference;
 mod properties;
 use properties::Properties;
 mod volumes;
@@ -91,6 +93,12 @@ enum Message {
         retry: Option<Input>,
         result: io::Result<&'static str>,
     },
+}
+
+#[derive(Clone, Copy)]
+enum MenuAction {
+    File(FileCommand),
+    ToggleHidden,
 }
 
 #[derive(Clone)]
@@ -181,7 +189,7 @@ struct Files {
     deletion: Option<TrashDeletion>,
     chrome: WindowControls,
     menu_started: Option<Instant>,
-    menu: Option<(ContextMenu<FileCommand>, Option<PathBuf>)>,
+    menu: Option<(ContextMenu<MenuAction>, Option<PathBuf>)>,
     socket: PathBuf,
     busy: bool,
     drag: Option<(PathBuf, (f32, f32))>,
@@ -269,8 +277,8 @@ impl Files {
             selected: None,
             last_click: None,
             sizes: details::FolderSizes::new(updates.clone()),
-            list_view: false,
-            hidden: false,
+            list_view: Preference::ListView.enabled(),
+            hidden: Preference::ShowHidden.enabled(),
             columns: 1,
             scroll: 0,
             visible_rows: 1,
@@ -514,6 +522,9 @@ impl Files {
             }
             Action::ToggleView => {
                 self.list_view = !self.list_view;
+                if let Err(error) = Preference::ListView.save(self.list_view) {
+                    self.status = Some(format!("Could not save view: {error}"));
+                }
                 self.scroll = 0;
             }
             Action::Entry(index) => {
@@ -672,10 +683,7 @@ impl Files {
 
         match key {
             Key::Text('l' | 'L') if mods.ctrl => self.step(Action::Location, stream),
-            Key::Text('h' | 'H') if mods.ctrl => {
-                self.hidden = !self.hidden;
-                self.request(self.directory().clone(), Visit::Refresh);
-            }
+            Key::Text('h' | 'H') if mods.ctrl => self.toggle_hidden(),
             Key::Named(NamedKey::Left) if mods.alt => self.step(Action::Back, stream),
             Key::Named(NamedKey::Right) if mods.alt => self.step(Action::Forward, stream),
             Key::Named(NamedKey::Up) if mods.alt => self.step(Action::Up, stream),
@@ -882,9 +890,18 @@ impl Files {
         )
     }
 
-    fn menu_input(&mut self, input: MenuInput<FileCommand>) {
+    fn toggle_hidden(&mut self) {
+        self.hidden = !self.hidden;
+        self.request(self.directory().clone(), Visit::Refresh);
+        if let Err(error) = Preference::ShowHidden.save(self.hidden) {
+            self.status = Some(format!("Could not save hidden files preference: {error}"));
+        }
+    }
+
+    fn menu_input(&mut self, input: MenuInput<MenuAction>) {
         match input {
-            MenuInput::Activate(action) => {
+            MenuInput::Activate(MenuAction::ToggleHidden) => self.toggle_hidden(),
+            MenuInput::Activate(MenuAction::File(action)) => {
                 let target = self.menu.take().and_then(|(_, path)| path);
                 self.file_command(action, target);
             }
@@ -922,21 +939,37 @@ impl Files {
         self.pointer = point;
         self.menu_started =
             (self.settings.get(senin_display::Setting::ReducedMotion) == 0).then(Instant::now);
-        self.menu = Some((
-            if trash_sidebar && !self.showing_trash() {
-                senin_files::trash_sidebar_menu(point)
-            } else {
-                senin_files::context_menu(
-                    point,
-                    target.as_deref(),
-                    self.directory(),
-                    &self.socket,
-                    false,
-                    self.showing_trash(),
-                )
-            },
-            target,
-        ));
+        let trash = self.showing_trash();
+        let mut menu = if trash_sidebar && !trash {
+            senin_files::trash_sidebar_menu(point)
+        } else {
+            senin_files::context_menu(
+                point,
+                target.as_deref(),
+                self.directory(),
+                &self.socket,
+                false,
+                trash,
+            )
+        }
+        .map_actions(MenuAction::File);
+        if !trash && !trash_sidebar {
+            menu.push(senin_ui::MenuItem {
+                action: MenuAction::ToggleHidden,
+                label: if self.hidden {
+                    "Hide hidden files"
+                } else {
+                    "See all hidden files"
+                }
+                .into(),
+                icon: if self.hidden { "eye-off" } else { "eye" },
+                image: None,
+                shortcut: "Ctrl+H",
+                enabled: true,
+                starts_group: true,
+            });
+        }
+        self.menu = Some((menu, target));
     }
 
     fn start_drag(
