@@ -577,9 +577,11 @@ def test_taskbar(runtime):
         mouse(window, x+565, y+314, "click", "1")
         until(lambda: "compact=1" in path.read_text(), "compact spacing")
         mouse(window, x+671, y+449, "click", "1")
-        until(lambda: "disable_shadows=1" in path.read_text(), "disable shadows")
+        until(lambda: "liquid_glass=true" in path.read_text(), "enable transparency")
+        mouse(window, x+671, y+449, "click", "1")
+        until(lambda: "liquid_glass=false" in path.read_text(), "restore opaque taskbar")
         mouse(window, 20, 20)
-        assert capture(window)[2][(h-15)*w+90] == 0x151618, "fixed taskbar"
+        until(lambda: capture(window)[2][(h-15)*w+90] == 0x151618, "fixed taskbar")
         run("xdotool", "key", "ctrl+f")
         run("xdotool", "type", "regional")
         run("xdotool", "key", "Return")
@@ -622,7 +624,7 @@ def test_wallpaper(runtime):
     with server(runtime, home=runtime, desktop=True) as (_, _, window):
         before = until(lambda: capture(window)[2][0], "initial background")
         mouse(window, 70,80,"click","3")
-        run("xdotool", "key", "Up", "Return")
+        run("xdotool", "key", "Down", "Down", "Down", "Return")
         until(lambda: capture(window)[2][0] >> 16 > 245, "red wallpaper")
         picture.unlink()
         mouse(window, 380,230,"click","3")
