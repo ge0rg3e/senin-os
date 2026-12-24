@@ -711,6 +711,16 @@ def test_x11_window_move(runtime):
                 run("xdotool", "mousemove", str(width // 2), str(height - 130))
                 until(lambda: capture(root)[2][sample] == 0x151618, "taskbar visible above X11")
                 assert mapped_taskbar() == taskbar
+                # The launcher slides behind the existing bar. Reassigning
+                # its XID to the launcher exposes wallpaper during the swap.
+                menu = (height - 110) * width + width // 2
+                original = capture(root)[2][menu]
+                run("xdotool", "key", "Super_L")
+                until(lambda: capture(root)[2][menu] != original, "launcher above X11")
+                assert mapped_taskbar() == taskbar, "launcher replaced the taskbar"
+                run("xdotool", "key", "Escape")
+                until(lambda: capture(root)[2][menu] == original, "launcher dismissed")
+                assert mapped_taskbar() == taskbar
                 # Start, Terminal, Files, Settings and the external task.
                 terminal_x = width // 2 - 44
                 run("xdotool", "mousemove", str(terminal_x), str(height - 24), "click", "1")

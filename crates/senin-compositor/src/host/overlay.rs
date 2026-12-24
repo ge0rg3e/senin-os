@@ -107,29 +107,52 @@ impl Host {
         let glass = desktop.glass();
         let mut overlays = std::mem::take(&mut self.shell_overlays);
         let result = (|| {
-            let mut used = 0;
             // EGL swaps and X11 map/unmap events can land on different refreshes.
             // Keep the opaque taskbar mapped throughout the X11 session, even
             // when the last external window is minimized. Native-only popups
             // still use the desktop renderer for translucent animations.
             // In glass mode the native taskbar already samples its backdrop.
             // A second copy above it would obscure that blur.
-            let panels = if !self.external_frames.is_empty() {
+            let dock = desktop
+                .input_shell()
+                .and_then(|shell| shell.dock_bounds(self.logical));
+            let mut panels = if !self.external_frames.is_empty() {
                 desktop.panels(None)
             } else if self.window_updates.is_some() && desktop.glass().is_none() {
                 desktop.taskbar().into_iter().collect()
             } else {
                 Vec::new()
             };
-            for panel in panels
-                .into_iter()
-                .filter(|panel| panel.opacity > 0 && panel.bounds.intersection(output).is_some())
-            {
-                if used == overlays.len() {
-                    overlays.push(self.new_overlay()?);
+            panels.retain(|p| p.opacity > 0 && p.bounds.intersection(output).is_some());
+            while overlays.len() < panels.len() {
+                overlays.push(self.new_overlay()?);
+            }
+            // The launcher and volume HUD slide *under* the taskbar. Keep
+            // its mapped window intact when either inserts a panel before it.
+            let mut reordered = false;
+            if let Some(dock) = dock {
+                let physical = dock.map_output(self.logical, self.size);
+                let old = overlays.iter().position(|o| o.bounds == Some(physical));
+                let new = panels.iter().position(|p| p.bounds == dock);
+                if let (Some(from), Some(to)) = (old, new) {
+                    reordered = from != to;
+                    overlays.swap(from, to);
                 }
-                self.place_overlay(&mut overlays[used], panel, glass)?;
-                used += 1;
+            }
+            let used = panels.len();
+            // Stack new overlays before mapping them. During a slide, only
+            // their position changes and the existing stacking stays intact.
+            let visible = &overlays[..used];
+            if reordered || visible.iter().any(|o| o.bounds.is_none()) {
+                for overlay in visible {
+                    self.connection.configure_window(
+                        overlay.window,
+                        &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+                    )?;
+                }
+            }
+            for (overlay, panel) in overlays.iter_mut().zip(panels) {
+                self.place_overlay(overlay, panel, glass)?;
             }
             for overlay in &mut overlays[used..] {
                 if overlay.bounds.take().is_some() {
@@ -160,6 +183,12 @@ impl Host {
                     overlay
                 }
             };
+            if overlay.bounds.is_none() {
+                self.connection.configure_window(
+                    overlay.window,
+                    &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+                )?;
+            }
             self.place_overlay(&mut overlay, panel, glass)?;
             self.file_drag_overlay = Some(overlay);
         } else if let Some(overlay) = &mut self.file_drag_overlay {
@@ -414,14 +443,11 @@ impl Host {
         if overlay.bounds != Some(bounds) {
             // Overlays are mapped in paint order. Raising a moving window every
             // frame would lift it above a stationary taskbar or another popup.
-            let mut geometry = ConfigureWindowAux::new()
+            let geometry = ConfigureWindowAux::new()
                 .x(bounds.loc.x)
                 .y(bounds.loc.y)
                 .width(size.w as u32)
                 .height(size.h as u32);
-            if overlay.bounds.is_none() {
-                geometry = geometry.stack_mode(StackMode::ABOVE);
-            }
             self.connection
                 .configure_window(overlay.window, &geometry)?;
         }
