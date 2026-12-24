@@ -2,6 +2,7 @@
 members = [
     "crates/senin-audio",
     "crates/senin-display",
+    "crates/senin-native",
     "crates/senin-gio",
     "crates/senin-ui",
     "crates/senin-compositor",

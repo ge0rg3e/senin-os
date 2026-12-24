@@ -681,6 +681,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "senin-native"
+version = "0.1.0"
+dependencies = [
+ "senin-display",
+]
+
+[[package]]
 name = "senin-settings"
 version = "0.1.0"
 dependencies = [
