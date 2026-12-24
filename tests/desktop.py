@@ -228,6 +228,10 @@ def test_external_native_exposure(runtime):
             desktop.send_signal(signal.SIGSTOP)
             try:
                 assert os.WIFSTOPPED(os.waitpid(desktop.pid, os.WUNTRACED)[1])
+                # A click outside the external frame must wait for Senin
+                # to install its cutouts, even if a frame takes a long time.
+                run("xdotool", "mousemove", "90", "320", "click", "1")
+                assert covered_by(0x229977), "Openbox raised the unprepared desktop"
                 run("xdotool", "windowsize", "--sync", other, "230", "300")
                 pixels = capture(root)[2]
                 assert pixels[samples[1]] == 0xDE6E46, "resize exposed a hole in the native window"

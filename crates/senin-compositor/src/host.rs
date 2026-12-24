@@ -1083,14 +1083,6 @@ impl Host {
             self.connection.ungrab_keyboard(x11rb::CURRENT_TIME)?;
             self.shell_grab = false;
         }
-        if desktop.take_desktop_activation() {
-            // Install the cutouts before Openbox raises the shared native surface.
-            self.frames_below_desktop = self.external_frames.len();
-            self.shape_desktop(desktop, None)?;
-            if let Err(error) = compat::focus(&self.connection, self.root, self.window) {
-                tracing::debug!(%error, "could not focus the native desktop");
-            }
-        }
         for command in desktop.external_commands() {
             let result = match command {
                 ExternalCommand::Focus(id) => compat::focus(&self.connection, self.root, id),

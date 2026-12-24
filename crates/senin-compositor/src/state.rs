@@ -2331,6 +2331,9 @@ impl Desktop {
         if !pressed {
             return;
         }
+        // Openbox leaves client clicks on the shared surface to us. Activate
+        // only after shell controls have had a chance to consume the click.
+        self.activate_desktop |= self.external_active();
         let Some(window) = self.hit(point) else {
             self.focus(None);
             if let Some(shell) = &mut self.shell {

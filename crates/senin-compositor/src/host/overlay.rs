@@ -19,7 +19,7 @@ use crate::{
     Error,
 };
 
-use super::Host;
+use super::{compat, Host};
 
 pub(super) struct DragOverlay {
     pub(super) id: WindowId,
@@ -78,8 +78,19 @@ impl Host {
                 }
             }
         }
-        if omit.is_none() {
-            self.shape_desktop(desktop, None)?;
+        // Raising before painting exposes the previous desktop (often just
+        // wallpaper) for a frame when restoring a minimized native window.
+        let activate = desktop.take_desktop_activation();
+        if activate {
+            self.frames_below_desktop = self.external_frames.len();
+        }
+        if omit.is_none() || activate {
+            self.shape_desktop(desktop, omit)?;
+        }
+        if activate {
+            if let Err(error) = compat::focus(&self.connection, self.root, self.window) {
+                tracing::debug!(%error, "could not focus the native desktop");
+            }
         }
         if let Some(layer) = self.drag_overlay.as_mut().filter(|_| omit.is_none()) {
             // EGL can queue the swap. Leave the final drag pixels covering the
