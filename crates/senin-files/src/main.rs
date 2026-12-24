@@ -1,3 +1,4 @@
+mod details;
 mod disk;
 mod mount_dialog;
 use mount_dialog::MountDialog;
@@ -72,6 +73,7 @@ struct Request {
 }
 
 enum Message {
+    ListSize(std::sync::Weak<()>, usize, String),
     FolderSize(std::sync::Weak<()>, String),
     Volumes(volumes::Storage),
     Password(u64, volumes::Prompt, Sender<volumes::Password>),
@@ -158,6 +160,7 @@ struct Files {
     thumbnails: Previews,
     selected: Option<usize>,
     last_click: Option<(usize, Instant)>,
+    sizes: details::FolderSizes,
     list_view: bool,
     hidden: bool,
     columns: usize,
@@ -265,6 +268,7 @@ impl Files {
             thumbnails: Previews::default(),
             selected: None,
             last_click: None,
+            sizes: details::FolderSizes::new(updates.clone()),
             list_view: false,
             hidden: false,
             columns: 1,
@@ -332,6 +336,7 @@ impl Files {
         if !matches!(visit, Visit::Refresh) {
             self.properties = None;
         }
+        self.sizes.cancel();
         self.request_id += 1;
         self.status = None;
         let request = Request {
@@ -1007,7 +1012,7 @@ impl Files {
         self.paint(&mut view, width, height);
         self.sidebar_scroll = self.paint_sidebar(&mut view, sidebar(width), height);
         let compact = self.settings.get(senin_display::Setting::Compact) != 0;
-        let content_top = HEADER_HEIGHT + 40. + if compact { 2. } else { 8. };
+        let mut content_top = HEADER_HEIGHT + 40. + if compact { 2. } else { 8. };
         let side = sidebar(width);
         let content = width - side - 24.0;
         self.columns = if self.list_view {
@@ -1018,12 +1023,13 @@ impl Files {
                 .max(1.0) as usize
         };
         let tile_width = content / self.columns as f32;
-        let tile_height = if self.list_view {
-            if compact {
-                34.
-            } else {
-                40.
-            }
+        let details = self
+            .list_view
+            .then(|| details::Layout::new(tile_width - 15.));
+        let tile_height = if let Some(layout) = &details {
+            layout.header(view.canvas, side + 12., content_top, tile_width - 15.);
+            content_top += details::HEADER;
+            layout.row_height(compact)
         } else if compact {
             98.
         } else {
@@ -1046,6 +1052,11 @@ impl Files {
             );
         }
         let visible = self.visible_rows * self.columns;
+        if self.list_view && self.directory_watch.is_some() {
+            self.sizes.request(&self.entries, self.scroll, visible);
+        } else {
+            self.sizes.cancel();
+        }
         self.thumbnails.request(
             self.entries
                 .iter()
@@ -1063,7 +1074,8 @@ impl Files {
         {
             let x = side + 12.0 + (cell % self.columns) as f32 * tile_width;
             let y = content_top + (cell / self.columns) as f32 * tile_height;
-            let tile = Area::new(x, y, tile_width - 15.0, tile_height - 10.0);
+            let gap = if self.list_view || compact { 4. } else { 10. };
+            let tile = Area::new(x, y, tile_width - 15.0, tile_height - gap);
             let selected = if self.picker.multiple {
                 self.picker.marked.contains(&entry.path)
             } else {
@@ -1079,29 +1091,35 @@ impl Files {
                 );
             }
             draw_entry_icon(view.canvas, tile, entry, &self.thumbnails, self.list_view);
-            if self.list_view {
-                view.canvas.text(
-                    Area::new(x + 52.0, y, tile.w - 62.0, tile.h),
-                    &entry.name,
-                    14.0,
-                    TEXT,
-                    false,
-                    false,
-                );
+            if let Some(layout) = &details {
+                layout.row(view.canvas, tile, entry, self.settings);
             } else {
+                let label_y = if compact { 62. } else { 65. };
                 view.canvas.text(
-                    Area::new(x + 7.0, y + 65.0, tile.w - 14.0, 22.0),
+                    Area::new(x + 7.0, y + label_y, tile.w - 14.0, 17.0),
                     &entry.name,
                     13.0,
                     TEXT,
                     false,
                     true,
                 );
+                if !entry.folder {
+                    if let Some(size) = &entry.size {
+                        view.canvas.text(
+                            Area::new(x + 3., y + label_y + 17., tile.w - 6., 15.),
+                            size,
+                            11.,
+                            MUTED,
+                            false,
+                            true,
+                        );
+                    }
+                }
             }
             view.targets.push((tile, Action::Entry(index)));
         }
         if rows > self.visible_rows {
-            let length = height - content_top - 45.0;
+            let length = height - content_top - footer - 8.;
             let thumb = (length * self.visible_rows as f32 / rows as f32).max(15.0);
             let position =
                 (length - thumb) * self.scroll as f32 / (rows - self.visible_rows) as f32;
@@ -1399,12 +1417,8 @@ impl Files {
         if self.status.is_none() && self.directory_watch.is_some() {
             if let Some(e) = self.selected.and_then(|i| self.entries.get(i)) {
                 status.push_str(&format!("   │   {}", e.name));
-                if let Some(bytes) = e.bytes {
-                    status.push_str(&if bytes >= 1000000 {
-                        format!(" · {:.1} MB", bytes as f64 / 1000000.)
-                    } else {
-                        format!(" · {} B", bytes)
-                    });
+                if let Some(size) = &e.size {
+                    status.push_str(&format!(" · {size}"));
                 }
             }
         }
@@ -1724,6 +1738,12 @@ impl Files {
             }
         }
         match message {
+            Message::ListSize(scan, index, size) => {
+                if scan.strong_count() == 0 {
+                    return Ok(false);
+                }
+                self.entries[index].size = Some(size);
+            }
             Message::FolderSize(scan, size) => {
                 if scan.strong_count() == 0 {
                     return Ok(false);

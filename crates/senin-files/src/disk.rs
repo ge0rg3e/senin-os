@@ -1,8 +1,10 @@
 use std::{
     fs::{self, File},
     io::{self, Error, ErrorKind, Read},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
+    time::UNIX_EPOCH,
 };
 
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
@@ -45,7 +47,9 @@ pub(crate) struct Entry {
     pub path: PathBuf,
     pub name: String,
     pub folder: bool,
-    pub bytes: Option<u64>,
+    pub size: Option<String>,
+    pub modified: Option<i64>,
+    pub created: Option<i64>,
     pub media: Option<Source>,
 }
 
@@ -118,11 +122,29 @@ pub(crate) fn list(path: &Path, show_hidden: bool) -> Result<Vec<Entry>, Error> 
         let path = dir_entry.path();
         let kind = dir_entry.file_type()?;
         let folder = kind.is_dir() || (kind.is_symlink() && path.is_dir());
-        let info = kind.is_file().then(|| dir_entry.metadata().ok()).flatten();
-        let bytes = info.as_ref().map(fs::Metadata::len);
-        let media = info.as_ref().and_then(|m| Source::from_metadata(&path, m));
+        let info = dir_entry.metadata().ok();
+        let file = info.as_ref().filter(|m| m.is_file());
+        // Only real directories need a walk. Report the link's own size,
+        // as Properties does, without following it into another directory.
+        let size = info
+            .as_ref()
+            .filter(|m| !m.is_dir())
+            .map(|m| super::properties::short_size(m.len()));
+        let media = file.and_then(|m| Source::from_metadata(&path, m));
+        let modified = info.as_ref().map(MetadataExt::mtime);
+        // Unix ctime describes metadata changes, not creation.
+        let created = info.as_ref().and_then(|m| m.created().ok()).map(|t| {
+            match t.duration_since(UNIX_EPOCH) {
+                Ok(d) => d.as_secs() as i64,
+                Err(e) => {
+                    -(e.duration().as_secs() as i64) - i64::from(e.duration().subsec_nanos() != 0)
+                }
+            }
+        });
         entries.push(Entry {
-            bytes,
+            modified,
+            created,
+            size,
             path,
             name,
             folder,
@@ -199,4 +221,29 @@ fn documents_open_in_their_associated_app() -> io::Result<()> {
             .ends_with("senin-media")
     );
     fs::remove_dir_all(dir)
+}
+
+#[test]
+fn list_distinguishes_modified_and_created_times() -> io::Result<()> {
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("senin-details-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let file = File::create(dir.join("notes.txt"))?;
+    file.set_len(1234)?;
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1234567890))?;
+    let created = file
+        .metadata()?
+        .created()
+        .ok()
+        .map(|t| t.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64);
+    fs::create_dir(dir.join("folder"))?;
+    let entries = list(&dir, false)?;
+    fs::remove_dir_all(dir)?;
+    assert!(entries[0].folder);
+    assert!(entries[0].modified.is_some());
+    assert_eq!(entries[0].size, None);
+    assert_eq!(entries[1].size.as_deref(), Some("1.2 KiB"));
+    assert_eq!(entries[1].modified, Some(1234567890));
+    assert_eq!(entries[1].created, created);
+    Ok(())
 }

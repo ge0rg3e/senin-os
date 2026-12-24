@@ -189,6 +189,21 @@ impl Properties {
 }
 
 fn folder_size(root: PathBuf, token: &Weak<()>) -> Option<String> {
+    measure_folder(root, token, false)
+}
+
+pub(super) fn list_size(root: PathBuf, token: &Weak<()>) -> Option<String> {
+    // Don't automatically enumerate kernel objects or device nodes.
+    if ["/proc", "/sys", "/dev"]
+        .iter()
+        .any(|base| root.starts_with(base))
+    {
+        return Some("—".into());
+    }
+    measure_folder(root, token, true)
+}
+
+fn measure_folder(root: PathBuf, token: &Weak<()>, compact: bool) -> Option<String> {
     let mut pending = vec![root];
     let mut seen = std::collections::HashSet::new();
     let mut bytes = 0u64;
@@ -228,6 +243,10 @@ fn folder_size(root: PathBuf, token: &Weak<()>) -> Option<String> {
             }
         }
     }
+    if compact {
+        let size = short_size(bytes);
+        return Some(if partial { format!("≥ {size}") } else { size });
+    }
     let size = format_size(bytes);
     Some(if partial {
         format!("Partial · {size}")
@@ -237,6 +256,13 @@ fn folder_size(root: PathBuf, token: &Weak<()>) -> Option<String> {
 }
 
 fn modified_date(timestamp: libc::time_t, settings: Settings) -> String {
+    date_parts(timestamp, settings).map_or_else(
+        || "Unavailable".into(),
+        |(day, time)| format!("{day}, {time}"),
+    )
+}
+
+pub(super) fn date_parts(timestamp: libc::time_t, settings: Settings) -> Option<(String, String)> {
     let date = match settings.get(Setting::DateFormat) {
         1 => c"%d.%m.%Y",
         2 => c"%d/%m/%Y",
@@ -252,7 +278,7 @@ fn modified_date(timestamp: libc::time_t, settings: Settings) -> String {
     let mut time = std::mem::MaybeUninit::uninit();
     // localtime_r initializes our own tm on success, and strftime writes at most buf.len() bytes.
     if unsafe { libc::localtime_r(&timestamp, time.as_mut_ptr()) }.is_null() {
-        return "Unavailable".into();
+        return None;
     }
     let format = |fmt: &std::ffi::CStr| {
         let mut buf = [0; 32];
@@ -266,10 +292,19 @@ fn modified_date(timestamp: libc::time_t, settings: Settings) -> String {
         };
         String::from_utf8_lossy(&buf[..n]).into_owned()
     };
-    format!("{}, {}", format(date), format(clock))
+    Some((format(date), format(clock)))
 }
 
 fn format_size(bytes: u64) -> String {
+    let short = short_size(bytes);
+    if bytes < 1024 {
+        short
+    } else {
+        format!("{short} ({bytes} bytes)")
+    }
+}
+
+pub(super) fn short_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -280,7 +315,7 @@ fn format_size(bytes: u64) -> String {
     if unit == 0 {
         format!("{bytes} B")
     } else {
-        format!("{value:.1} {} ({bytes} bytes)", UNITS[unit])
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 
@@ -348,7 +383,11 @@ mod tests {
         fs::hard_link(root.join("sub/file"), root.join("duplicate")).unwrap();
         std::os::unix::fs::symlink(&root, root.join("sub/loop")).unwrap();
         assert_eq!(folder_size(root.clone(), &scan).unwrap(), "7 B");
+        assert_eq!(list_size(root.clone(), &scan).unwrap(), "7 B");
+        fs::write(root.join("extra"), [0; 2041]).unwrap();
+        assert_eq!(list_size(root.clone(), &scan).unwrap(), "2.0 KiB");
         drop(token);
+        assert!(list_size(root.clone(), &scan).is_none());
         assert_eq!(folder_size(root.clone(), &scan), None);
         fs::remove_dir_all(root).unwrap();
     }
