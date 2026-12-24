@@ -30,7 +30,6 @@ pub(super) struct Placement {
     tile: Option<(Rectangle, Rectangle)>, // floating and tiled frame bounds
     pending: Option<Pending>,
     drag: Option<Rectangle>,
-    pub(super) resizing: Option<std::time::Instant>,
 }
 enum Pending {
     Tile(Mode),
@@ -43,6 +42,7 @@ struct Manager<'a> {
     a: &'a Atoms,
     root: Window,
     client: &'a mut Client,
+    effects: &'a mut super::animation::Effects,
 }
 impl Manager<'_> {
     fn work(&self) -> Result<Rectangle, Error> {
@@ -72,7 +72,11 @@ impl Manager<'_> {
         })
     }
     fn maximize(&mut self, on: bool) -> Result<(), Error> {
-        self.client.placement.resizing = Some(std::time::Instant::now());
+        if on {
+            if let Ok(work) = self.work() {
+                self.effects.prepare_resize(self.c, self.client.frame, work);
+            }
+        }
         window_request(
             self.c,
             self.root,
@@ -94,7 +98,6 @@ impl Manager<'_> {
         })
     }
     fn place(&mut self, frame: Rectangle) -> Result<(), Error> {
-        self.client.placement.resizing = Some(std::time::Instant::now());
         let [l, r, t, b] = self.extents()?;
         // NorthWest gravity uses frame coordinates but client dimensions.
         window_request(
@@ -118,11 +121,15 @@ impl Manager<'_> {
             Pending::Tile(mode) => {
                 let work = self.work()?;
                 let target = mode.placement(work.size, work);
+                self.effects
+                    .prepare_resize(self.c, self.client.frame, target);
                 self.place(target)?;
                 self.client.placement.tile = Some((original, target));
             }
             Pending::Restore => {
                 if self.client.placement.tile.take().is_some() {
+                    self.effects
+                        .prepare_resize(self.c, self.client.frame, original);
                     self.place(original)?;
                 }
             }
@@ -144,7 +151,6 @@ impl Manager<'_> {
                     )
                         .into();
                 self.place(frame)?;
-                self.client.placement.resizing = None;
                 if self
                     .c
                     .query_pointer(self.root)?
@@ -183,9 +189,16 @@ pub(super) fn shortcut_window(
     a: &Atoms,
     root: Window,
     client: &mut Client,
+    effects: &mut super::animation::Effects,
     key: u8,
 ) -> Result<(), Error> {
-    let mut m = Manager { c, a, root, client };
+    let mut m = Manager {
+        c,
+        a,
+        root,
+        client,
+        effects,
+    };
     let mode = m.state()?;
     if mode == Mode::Fullscreen {
         return Ok(());
@@ -231,6 +244,7 @@ pub(super) fn handle(
     root: Window,
     manager: Option<Window>,
     clients: &mut [Client],
+    effects: &mut super::animation::Effects,
     event: &Event,
 ) -> Result<(), Error> {
     let (window, anchor) = match event {
@@ -245,7 +259,13 @@ pub(super) fn handle(
             if p.mask.contains(KeyButMask::BUTTON1) {
                 return Ok(());
             }
-            let mut m = Manager { c, a, root, client };
+            let mut m = Manager {
+                c,
+                a,
+                root,
+                client,
+                effects,
+            };
             let work = m.work()?;
             let g = c.get_geometry(root)?.reply()?;
             let output = (i32::from(g.width), i32::from(g.height)).into();
@@ -285,7 +305,13 @@ pub(super) fn handle(
             else {
                 return Ok(());
             };
-            let mut m = Manager { c, a, root, client };
+            let mut m = Manager {
+                c,
+                a,
+                root,
+                client,
+                effects,
+            };
             if m.state()? == Mode::Floating {
                 let pending = m.client.placement.pending.take().unwrap();
                 m.finish(pending)?;
@@ -321,7 +347,13 @@ pub(super) fn handle(
     else {
         return Ok(());
     };
-    let mut m = Manager { c, a, root, client };
+    let mut m = Manager {
+        c,
+        a,
+        root,
+        client,
+        effects,
+    };
     let mode = m.state()?;
     if mode == Mode::Fullscreen {
         return Ok(());

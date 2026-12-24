@@ -280,9 +280,14 @@ fn monitor(
                 if len == 1 {
                     let focused = active_window();
                     if let Some(client) = clients.iter_mut().find(|cl| Some(cl.window) == focused) {
-                        if let Err(error) =
-                            placement::shortcut_window(&connection, &atoms, root, client, id[0])
-                        {
+                        if let Err(error) = placement::shortcut_window(
+                            &connection,
+                            &atoms,
+                            root,
+                            client,
+                            &mut animation,
+                            id[0],
+                        ) {
                             tracing::debug!(%error,"external placement failed");
                         }
                     }
@@ -309,9 +314,15 @@ fn monitor(
         if let Event::UnmapNotify(unmap) = &event {
             animation.unmapped(&connection, unmap.window, reduced.load(Ordering::Relaxed));
         }
-        if let Err(error) =
-            placement::handle(&connection, &atoms, root, manager, &mut clients, &event)
-        {
+        if let Err(error) = placement::handle(
+            &connection,
+            &atoms,
+            root,
+            manager,
+            &mut clients,
+            &mut animation,
+            &event,
+        ) {
             tracing::debug!(%error,"external move failed");
         }
         match event {

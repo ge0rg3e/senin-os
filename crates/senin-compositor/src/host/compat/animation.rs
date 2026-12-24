@@ -21,6 +21,8 @@ use super::{set_shape, viewable_bounds, Client, Error, Rectangle, Windows};
 
 const OPEN: Duration = Duration::from_millis(190);
 const CLOSE: Duration = Duration::from_millis(165);
+// Give a newly tiled client time to repaint before exposing its new pixels.
+const RESIZE_HOLD: Duration = Duration::from_millis(50);
 const INTERVAL: Duration = Duration::from_micros(16_667);
 
 // Keep the X11 client's logical geometry and input surface stable while
@@ -170,6 +172,25 @@ impl Layer {
 
     fn paint(&self, c: &RustConnection, amount: f32) -> Result<(), Error> {
         let b = aperture(Rectangle::from_size(self.bounds.size), amount);
+        self.draw(c, b, false)
+    }
+
+    fn cover_resize(&self, c: &RustConnection, target: Rectangle) -> Result<(), Error> {
+        c.configure_window(
+            self.window,
+            &ConfigureWindowAux::new()
+                .sibling(self.frame)
+                .stack_mode(StackMode::ABOVE)
+                .x(target.loc.x)
+                .y(target.loc.y)
+                .width(target.size.w as u32)
+                .height(target.size.h as u32),
+        )?
+        .check()?;
+        self.draw(c, Rectangle::from_size(target.size), true)
+    }
+
+    fn draw(&self, c: &RustConnection, b: Rectangle, map: bool) -> Result<(), Error> {
         let ratio = |a: i32, b: i32| ((i64::from(a) << 16) / i64::from(b.max(1))) as i32;
         c.render_set_picture_transform(
             self.src,
@@ -181,6 +202,9 @@ impl Layer {
             },
         )?;
         set_shape(c, self.window, b, self.radius)?;
+        if map {
+            c.map_window(self.window)?;
+        }
         c.render_composite(
             PictOp::SRC,
             self.src,
@@ -203,6 +227,7 @@ pub(super) struct Effects {
     format: Option<u32>,
     backing: Option<Layer>,
     closing: Option<(Layer, Instant)>,
+    resizing: Option<(Layer, Rectangle, Instant)>,
     last: Option<Instant>,
     desktop: Option<Window>,
 }
@@ -227,6 +252,7 @@ impl Effects {
             format,
             backing: None,
             closing: None,
+            resizing: None,
             last: None,
             desktop: None,
         }
@@ -262,6 +288,13 @@ impl Effects {
                     && !immediate
             })
             .and_then(|cl| Some((cl, *current.above_desktop.last()?)));
+        if self.resizing.as_ref().is_some_and(|(layer, target, _)| {
+            next.is_none_or(|(cl, bounds)| {
+                cl.frame != layer.frame || (bounds != *target && bounds != layer.bounds)
+            })
+        }) {
+            self.finish_resize(c);
+        }
         if let Some(old) = &mut self.backing {
             if let Some((cl, b)) = &next {
                 if old.frame == cl.frame
@@ -314,7 +347,31 @@ impl Effects {
         let _ = c.flush();
     }
 
+    // Map the retained pixels before asking Openbox to resize. Waiting
+    // for ConfigureNotify exposes the client's unpainted background first.
+    pub fn prepare_resize(&mut self, c: &RustConnection, frame: Window, target: Rectangle) {
+        self.finish_resize(c);
+        let Some(layer) = self.backing.as_ref().filter(|layer| {
+            layer.frame == frame && layer.opening.is_none() && layer.bounds.size != target.size
+        }) else {
+            return;
+        };
+        if layer.cover_resize(c, target).is_ok() {
+            self.resizing = self
+                .backing
+                .take()
+                .map(|layer| (layer, target, Instant::now()));
+        }
+    }
+
+    fn finish_resize(&mut self, c: &RustConnection) {
+        if let Some((layer, _, _)) = self.resizing.take() {
+            layer.destroy(c);
+        }
+    }
+
     pub fn prepare_minimize(&mut self, c: &RustConnection, clients: &[Client], window: Window) {
+        self.finish_resize(c);
         let Some(layer) = self.backing.as_ref().filter(|b| b.client == window) else {
             return;
         };
@@ -386,6 +443,13 @@ impl Effects {
             return Ok(());
         }
         self.last = Some(now);
+        if self
+            .resizing
+            .as_ref()
+            .is_some_and(|(_, _, start)| immediate || now.duration_since(*start) >= RESIZE_HOLD)
+        {
+            self.finish_resize(c);
+        }
         if let Some(b) = &mut self.backing {
             if let Some(start) = b.opening {
                 let t = now.saturating_duration_since(start).as_secs_f32() / OPEN.as_secs_f32();
@@ -416,8 +480,9 @@ impl Effects {
         c: &RustConnection,
         requests: &std::os::unix::net::UnixDatagram,
     ) -> Result<Option<Event>, Error> {
-        let animating =
-            self.closing.is_some() || self.backing.as_ref().is_some_and(|b| b.opening.is_some());
+        let animating = self.resizing.is_some()
+            || self.closing.is_some()
+            || self.backing.as_ref().is_some_and(|b| b.opening.is_some());
         if let Some(event) = c.poll_for_event()? {
             return Ok(Some(event));
         }
