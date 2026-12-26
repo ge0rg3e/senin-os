@@ -1,8 +1,7 @@
-
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/logo.svg">
-    <img src=".github/logo-dark.svg" alt="Senin OS" width="320">
+    <img src=".github/logo-dark.svg" alt="SeninOS" width="320">
   </picture>
 </h1>
 
@@ -15,21 +14,21 @@
   </a>
 </p>
 
-**Senin OS** is a Debian 13-based Linux distribution for x86-64 systems, featuring a native desktop environment written in Rust.
+**SeninOS** is a Debian 13-based Linux distribution for x86-64 systems, featuring a native desktop environment written in Rust.
 
 It includes a custom compositor, window manager, desktop shell, native applications, and APT-based package management.
 
-![Senin OS desktop](.github/preview.png)
+![SeninOS desktop](.github/seninos-desktop.png)
 
 ## Getting Started
 
 > [!WARNING]
 > Prebuilt ISO images are not yet available. Official downloads are coming soon. In the meantime, you can build the ISO from source.
 
-Senin OS supports live sessions and installation on UEFI, Secure Boot, and legacy BIOS systems.
+SeninOS supports live sessions and installation on UEFI, Secure Boot, and legacy BIOS systems.
 
 - [Build the ISO](distro/iso/BUILD.md)
-- [Try or install Senin OS](distro/iso/README.md)
+- [Try or install SeninOS](distro/iso/README.md)
 - [Run in a virtual machine](distro/vm/README.md#linux-preview)
 
 ## Documentation
