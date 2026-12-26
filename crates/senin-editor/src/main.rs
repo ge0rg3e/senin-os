@@ -540,7 +540,7 @@ impl Editor {
                     self.point_body(true);
                 }
             }
-            Event::Button { x, y, pressed } => {
+            Event::Button { x, y, pressed, .. } => {
                 self.position = (x as f32, y as f32);
                 self.button(pressed);
             }

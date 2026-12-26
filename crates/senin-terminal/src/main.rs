@@ -331,6 +331,7 @@ impl Terminal {
                 x,
                 y,
                 pressed: true,
+                ..
             } = event
             {
                 if let Some((_, tool)) = self
@@ -373,7 +374,7 @@ impl Terminal {
                 self.focused = focused;
                 self.selecting &= focused;
             }
-            Message::Display(Ok(Event::Button { x, y, pressed })) => {
+            Message::Display(Ok(Event::Button { x, y, pressed, .. })) => {
                 self.selecting = pressed && y >= HEADER_HEIGHT as i32;
                 if self.selecting {
                     if self

@@ -440,7 +440,8 @@ mod tests {
             &Event::Button {
                 x: 49,
                 y: 10,
-                pressed: true
+                pressed: true,
+                modifiers: Modifiers::default(),
             },
             true
         ));

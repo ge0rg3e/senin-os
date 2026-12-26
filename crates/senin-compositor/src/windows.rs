@@ -663,14 +663,24 @@ impl Window {
         Hit::Contents
     }
 
-    pub fn point_event(&mut self, point: Point, pressed: Option<bool>) {
+    pub fn point_event(
+        &mut self,
+        point: Point,
+        pressed: Option<bool>,
+        modifiers: senin_display::Modifiers,
+    ) {
         let content = self.content();
         let local = point - content.loc;
         let size = self.peer.frame.as_ref().map_or(content.size, |f| f.size);
         let x = (local.x * size.w).div_euclid(content.size.w.max(1));
         let y = (local.y * size.h).div_euclid(content.size.h.max(1));
         self.peer.send(match pressed {
-            Some(pressed) => Event::Button { x, y, pressed },
+            Some(pressed) => Event::Button {
+                x,
+                y,
+                pressed,
+                modifiers,
+            },
             None => Event::Motion { x, y },
         });
     }

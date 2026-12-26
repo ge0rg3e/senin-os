@@ -67,6 +67,21 @@ enum Visit {
     Refresh,
 }
 
+struct DragStart {
+    preview: PathBuf,
+    paths: Vec<PathBuf>,
+    start: (f32, f32),
+    modifiers: Modifiers,
+}
+
+struct Marquee {
+    start: (f32, f32),
+    current: (f32, f32),
+    additive: bool,
+    base: Vec<PathBuf>,
+    active: bool,
+}
+
 struct Request {
     id: u64,
     path: PathBuf,
@@ -167,6 +182,9 @@ struct Files {
     entries: Vec<Entry>,
     thumbnails: Previews,
     selected: Option<usize>,
+    selection: Vec<PathBuf>,
+    selection_anchor: Option<usize>,
+    marquee: Option<Marquee>,
     last_click: Option<(usize, Instant)>,
     sizes: details::FolderSizes,
     list_view: bool,
@@ -175,6 +193,7 @@ struct Files {
     scroll: usize,
     visible_rows: usize,
     pointer: (f32, f32),
+    grid_area: Area,
     targets: Vec<(Area, Action)>,
     input: Option<Input>,
     field: senin_ui::TextInput,
@@ -189,10 +208,10 @@ struct Files {
     deletion: Option<TrashDeletion>,
     chrome: WindowControls,
     menu_started: Option<Instant>,
-    menu: Option<(ContextMenu<MenuAction>, Option<PathBuf>)>,
+    menu: Option<(ContextMenu<MenuAction>, Vec<PathBuf>)>,
     socket: PathBuf,
     busy: bool,
-    drag: Option<(PathBuf, (f32, f32))>,
+    drag: Option<DragStart>,
     directory_watch: Option<disk::DirectoryWatch>,
     next_directory_check: Instant,
 }
@@ -213,6 +232,9 @@ impl Files {
         }
         if self.input.is_some() {
             return "Text field".into();
+        }
+        if !self.picker.active() && self.selection.len() > 1 {
+            return format!("{} items selected", self.selection.len());
         }
         if let Some((index, entry)) = self
             .selected
@@ -275,6 +297,9 @@ impl Files {
             entries: Vec::new(),
             thumbnails: Previews::default(),
             selected: None,
+            selection: Vec::new(),
+            selection_anchor: None,
+            marquee: None,
             last_click: None,
             sizes: details::FolderSizes::new(updates.clone()),
             list_view: Preference::ListView.enabled(),
@@ -283,6 +308,7 @@ impl Files {
             scroll: 0,
             visible_rows: 1,
             pointer: (-1.0, -1.0),
+            grid_area: Area::new(0., 0., 0., 0.),
             targets: Vec::new(),
             input: None,
             field: senin_ui::TextInput::bytes(1024),
@@ -333,9 +359,242 @@ impl Files {
         &self.history[self.history_index]
     }
 
+    fn select_single(&mut self, index: usize) {
+        let Some(entry) = self.entries.get(index) else {
+            return;
+        };
+        self.selection.clear();
+        self.selection.push(entry.path.clone());
+        self.selection_anchor = Some(index);
+        self.selected = Some(index);
+    }
+
+    fn select_range(&mut self, anchor: usize, index: usize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let anchor = anchor.min(self.entries.len() - 1);
+        let index = index.min(self.entries.len() - 1);
+        let (start, end) = if anchor <= index {
+            (anchor, index)
+        } else {
+            (index, anchor)
+        };
+        self.selection = self.entries[start..=end]
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        self.selected = Some(index);
+    }
+
+    fn select_all(&mut self) {
+        if self.picker.loading {
+            return;
+        }
+        if self.picker.active() && !self.picker.multiple {
+            return;
+        }
+        let mut paths: Vec<PathBuf> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                !self.picker.active()
+                    || (if self.picker.mode == Mode::Folder {
+                        entry.folder
+                    } else {
+                        !entry.folder
+                    })
+            })
+            .map(|entry| entry.path.clone())
+            .collect();
+        if self.picker.multiple && paths.len() > 256 {
+            paths.truncate(256);
+            self.status = Some("Select up to 256 files".into());
+        }
+        self.selection = paths;
+        if self.selection.is_empty() {
+            self.selected = None;
+            self.selection_anchor = None;
+        } else {
+            let index = self
+                .selected
+                .filter(|index| {
+                    self.entries
+                        .get(*index)
+                        .is_some_and(|entry| self.selection.iter().any(|path| path == &entry.path))
+                })
+                .or_else(|| {
+                    self.selection
+                        .iter()
+                        .find_map(|path| self.entries.iter().position(|entry| &entry.path == path))
+                })
+                .unwrap_or(0);
+            self.selected = Some(index);
+            self.selection_anchor = Some(index);
+        }
+    }
+
+    fn press_entry(&mut self, index: usize, modifiers: Modifiers) {
+        let Some(path) = self.entries.get(index).map(|entry| entry.path.clone()) else {
+            return;
+        };
+        if self.picker.active() {
+            self.selected = Some(index);
+            self.drag = Some(DragStart {
+                preview: path,
+                paths: Vec::new(),
+                start: self.pointer,
+                modifiers,
+            });
+            return;
+        }
+        if modifiers.shift && !modifiers.ctrl {
+            let anchor = self.selection_anchor.or(self.selected).unwrap_or(index);
+            self.select_range(anchor, index);
+            self.selection_anchor = Some(anchor);
+            self.last_click = None;
+            self.drag = Some(DragStart {
+                preview: path,
+                paths: self.selection.clone(),
+                start: self.pointer,
+                modifiers,
+            });
+        } else if modifiers.ctrl {
+            if let Some(position) = self.selection.iter().position(|selected| selected == &path) {
+                self.selection.remove(position);
+                self.selected = self.selection.last().and_then(|selected| {
+                    self.entries
+                        .iter()
+                        .position(|entry| &entry.path == selected)
+                });
+            } else {
+                self.selection.push(path.clone());
+                self.selected = Some(index);
+            }
+            self.selection_anchor = Some(index);
+            self.last_click = None;
+            if self.selection.contains(&path) {
+                self.drag = Some(DragStart {
+                    preview: path,
+                    paths: self.selection.clone(),
+                    start: self.pointer,
+                    modifiers,
+                });
+            }
+        } else {
+            if !self.selection.contains(&path) {
+                self.selection.clear();
+                self.selection.push(path.clone());
+                self.selection_anchor = Some(index);
+            }
+            self.selected = Some(index);
+            self.drag = Some(DragStart {
+                preview: path,
+                paths: self.selection.clone(),
+                start: self.pointer,
+                modifiers,
+            });
+        }
+    }
+
+    fn begin_marquee(&mut self, modifiers: Modifiers) {
+        let additive = modifiers.ctrl;
+        let base = if additive {
+            self.selection.clone()
+        } else {
+            self.selection.clear();
+            self.selection_anchor = None;
+            self.selected = None;
+            self.last_click = None;
+            Vec::new()
+        };
+        self.drag = None;
+        self.marquee = Some(Marquee {
+            start: self.pointer,
+            current: self.pointer,
+            additive,
+            base,
+            active: false,
+        });
+    }
+
+    fn drag_marquee(&mut self) -> bool {
+        let Some(marquee) = self.marquee.as_mut() else {
+            return false;
+        };
+        marquee.current = self.pointer;
+        if !marquee.active {
+            let delta_x = (marquee.current.0 - marquee.start.0).abs();
+            let delta_y = (marquee.current.1 - marquee.start.1).abs();
+            if delta_x.max(delta_y) < 4.0 {
+                return false;
+            }
+            marquee.active = true;
+        }
+        let start = marquee.start;
+        let current = marquee.current;
+        let base = marquee.base.clone();
+        let clip = self.grid_area;
+        let mut rect = box_area(start, current);
+        rect = intersect_area(rect, clip);
+        let mut paths = base;
+        if rect.w > 0.0 && rect.h > 0.0 {
+            for (tile, action) in &self.targets {
+                let Action::Entry(index) = action else {
+                    continue;
+                };
+                if !areas_intersect(*tile, rect) {
+                    continue;
+                }
+                let Some(entry) = self.entries.get(*index) else {
+                    continue;
+                };
+                if self.picker.active()
+                    && (if self.picker.mode == Mode::Folder {
+                        !entry.folder
+                    } else {
+                        entry.folder
+                    })
+                {
+                    continue;
+                }
+                if !paths.contains(&entry.path) {
+                    paths.push(entry.path.clone());
+                }
+            }
+        }
+        if self.picker.multiple && paths.len() > 256 {
+            paths.truncate(256);
+            self.status = Some("Select up to 256 files".into());
+        }
+        self.selection = paths;
+        self.selected = self
+            .selection
+            .first()
+            .and_then(|path| self.entries.iter().position(|entry| &entry.path == path));
+        self.selection_anchor = self.selected;
+        self.last_click = None;
+        true
+    }
+
+    fn finish_marquee(&mut self) {
+        if let Some(marquee) = self.marquee.take() {
+            if !marquee.active && !marquee.additive {
+                self.selection.clear();
+                self.selection_anchor = None;
+                self.selected = None;
+            }
+        }
+    }
+
     fn request(&mut self, path: PathBuf, visit: Visit) {
         self.menu = None;
         self.drag = None;
+        self.marquee = None;
+        if !matches!(visit, Visit::Refresh) {
+            self.selection.clear();
+            self.selection_anchor = None;
+        }
         if self.picker.active() {
             self.picker.loading = true;
             self.picker.overwrite = None;
@@ -386,6 +645,8 @@ impl Files {
                     self.picker.field.select_all();
                     self.picker.overwrite = None;
                     self.selected = None;
+                    self.selection.clear();
+                    self.selection_anchor = None;
                     self.show(parent.to_path_buf());
                 }
             } else if path.is_absolute() && self.picker.accepts(&path) && path.is_file() {
@@ -420,6 +681,8 @@ impl Files {
             Action::Filter => {
                 self.picker.filter = !self.picker.filter;
                 self.selected = None;
+                self.selection.clear();
+                self.selection_anchor = None;
                 self.request(self.directory().clone(), Visit::Refresh);
             }
             Action::CancelPicker => self.finished = true,
@@ -446,6 +709,8 @@ impl Files {
                     self.active = i;
                     self.entries.clear();
                     self.selected = None;
+                    self.selection.clear();
+                    self.selection_anchor = None;
                     self.input = None;
                     self.request(self.directory().clone(), Visit::Refresh);
                 }
@@ -508,7 +773,7 @@ impl Files {
             }
 
             Action::OpenTrash => self.open_trash(),
-            Action::EmptyTrash => self.file_command(FileCommand::EmptyTrash, None),
+            Action::EmptyTrash => self.file_command(FileCommand::EmptyTrash, Vec::new()),
             Action::CancelDeletion => self.deletion = None,
             Action::ConfirmDeletion => {
                 if let Some(deletion) = self.deletion.take() {
@@ -572,7 +837,7 @@ impl Files {
                     .iter()
                     .position(|e| e.name.to_lowercase().contains(&q))
                 {
-                    self.selected = Some(i);
+                    self.select_single(i);
                     self.status = None;
                     self.scroll = i / self.columns.max(1);
                 } else {
@@ -637,6 +902,10 @@ impl Files {
                 Key::Text('t' | 'T') => return self.step(Action::NewTab, stream),
                 Key::Text('w' | 'W') => return self.step(Action::CloseTab(self.active), stream),
                 Key::Text('f' | 'F') => return self.step(Action::Search, stream),
+                Key::Text('a' | 'A') if !self.picker.active() || self.picker.multiple => {
+                    self.select_all();
+                    return;
+                }
                 _ => {}
             }
         }
@@ -667,17 +936,20 @@ impl Files {
             {
                 return;
             }
-            let target = self
-                .selected
-                .and_then(|index| self.entries.get(index))
-                .map(|entry| entry.path.clone());
-            let target = (!matches!(
+            let targets = if matches!(
                 command,
-                FileCommand::Paste | FileCommand::NewFolder | FileCommand::Refresh
-            ))
-            .then_some(target)
-            .flatten();
-            self.file_command(command, target);
+                FileCommand::Paste
+                    | FileCommand::NewFolder
+                    | FileCommand::NewFile
+                    | FileCommand::Refresh
+                    | FileCommand::EmptyTrash
+                    | FileCommand::OpenTrash
+            ) {
+                Vec::new()
+            } else {
+                self.command_targets()
+            };
+            self.file_command(command, targets);
             return;
         }
 
@@ -704,7 +976,11 @@ impl Files {
                         _ => current.saturating_sub(self.columns),
                     })
                     .min(self.entries.len() - 1);
-                self.selected = Some(index);
+                if self.picker.active() {
+                    self.selected = Some(index);
+                } else {
+                    self.select_single(index);
+                }
                 let row = index / self.columns;
                 if row < self.scroll {
                     self.scroll = row;
@@ -746,7 +1022,17 @@ impl Files {
         }
     }
 
-    fn file_command(&mut self, command: FileCommand, target: Option<PathBuf>) {
+    fn command_targets(&self) -> Vec<PathBuf> {
+        if !self.picker.active() {
+            return self.selection.clone();
+        }
+        self.selected
+            .and_then(|index| self.entries.get(index))
+            .map(|entry| vec![entry.path.clone()])
+            .unwrap_or_default()
+    }
+
+    fn file_command(&mut self, command: FileCommand, targets: Vec<PathBuf>) {
         if command == FileCommand::OpenTrash {
             self.open_trash();
             return;
@@ -760,8 +1046,8 @@ impl Files {
         if self.showing_trash()
             && matches!(command, FileCommand::Trash | FileCommand::DeletePermanently)
         {
-            if !self.busy && !self.picker.active() {
-                self.deletion = target.map(TrashDeletion::Item);
+            if !self.busy && !self.picker.active() && !targets.is_empty() {
+                self.deletion = Some(TrashDeletion::Items(targets));
             }
             return;
         }
@@ -774,40 +1060,65 @@ impl Files {
             return;
         }
         let directory = self.directory().clone();
-        match (command, target) {
-            (FileCommand::Properties, None) => self.show_properties(directory),
-            (FileCommand::Properties, Some(path)) => self.show_properties(path),
-            (FileCommand::Print, Some(path)) => self.perform(Operation::Print(path), false, None),
-            (FileCommand::Wallpaper, Some(path)) => {
-                self.perform(Operation::Wallpaper(Some(path)), false, None)
+        let target = if targets.len() > 1 {
+            self.selected
+                .and_then(|index| self.entries.get(index))
+                .map(|entry| entry.path.clone())
+        } else {
+            targets.first().cloned()
+        };
+        match command {
+            FileCommand::Properties => self.show_properties(target.unwrap_or(directory)),
+            FileCommand::Print => {
+                if let Some(path) = target {
+                    self.perform(Operation::Print(path), false, None);
+                }
             }
-            (FileCommand::Open, Some(path)) if path.is_dir() => self.show(path),
-            (FileCommand::Open, Some(path)) => self.open_file(path),
-            (FileCommand::Rename, Some(path)) => self.start_name(directory, Some(path), false),
-            (FileCommand::NewFile | FileCommand::NewFolder, _) => {
+            FileCommand::Wallpaper => {
+                if let Some(path) = target {
+                    self.perform(Operation::Wallpaper(Some(path)), false, None);
+                }
+            }
+            FileCommand::Open => {
+                if let Some(path) = target {
+                    if path.is_dir() {
+                        self.show(path);
+                    } else {
+                        self.open_file(path);
+                    }
+                }
+            }
+            FileCommand::Rename => {
+                if let Some(path) = target {
+                    self.start_name(directory, Some(path), false);
+                }
+            }
+            FileCommand::NewFile | FileCommand::NewFolder => {
                 self.start_name(directory, None, command == FileCommand::NewFolder)
             }
-            (FileCommand::Cut | FileCommand::Copy, Some(path)) => self.perform(
+            FileCommand::Cut | FileCommand::Copy if !targets.is_empty() => self.perform(
                 Operation::Mark {
-                    paths: vec![path],
+                    paths: targets,
                     cut: command == FileCommand::Cut,
                 },
                 false,
                 None,
             ),
-            (FileCommand::Paste, target) => self.perform(
+            FileCommand::Paste => self.perform(
                 Operation::Paste(target.filter(|path| path.is_dir()).unwrap_or(directory)),
                 true,
                 None,
             ),
-            (FileCommand::Trash, Some(path)) => {
-                self.perform(Operation::Trash(vec![path]), true, None)
+            FileCommand::Trash if !targets.is_empty() => {
+                self.perform(Operation::Trash(targets), true, None)
             }
-            (FileCommand::Restore, Some(path)) => {
-                self.perform(Operation::Restore(path), true, None)
+            FileCommand::Restore => {
+                if let Some(path) = target {
+                    self.perform(Operation::Restore(path), true, None);
+                }
             }
-            (FileCommand::Refresh, _) => self.request(directory, Visit::Refresh),
-            (FileCommand::Terminal, target) => {
+            FileCommand::Refresh => self.request(directory, Visit::Refresh),
+            FileCommand::Terminal => {
                 let path = target
                     .as_deref()
                     .filter(|path| path.is_dir())
@@ -872,8 +1183,13 @@ impl Files {
             return;
         };
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.path == *source) {
-            entry.path = path;
+            entry.path = path.clone();
             entry.name = value.trim().to_owned();
+        }
+        for selected in &mut self.selection {
+            if selected == source {
+                *selected = path.clone();
+            }
         }
         self.last_click = None;
     }
@@ -902,8 +1218,8 @@ impl Files {
         match input {
             MenuInput::Activate(MenuAction::ToggleHidden) => self.toggle_hidden(),
             MenuInput::Activate(MenuAction::File(action)) => {
-                let target = self.menu.take().and_then(|(_, path)| path);
-                self.file_command(action, target);
+                let targets = self.menu.take().map_or_else(Vec::new, |(_, paths)| paths);
+                self.file_command(action, targets);
             }
             MenuInput::Dismiss => self.menu = None,
             _ => {}
@@ -926,21 +1242,43 @@ impl Files {
         let trash_sidebar = matches!(hit, Some(Action::OpenTrash));
         let target = match hit {
             Some(Action::Entry(index)) => {
-                self.selected = Some(index);
-                self.entries.get(index).map(|entry| entry.path.clone())
+                let path = self.entries.get(index).map(|entry| entry.path.clone());
+                if let Some(path) = &path {
+                    if !self.selection.contains(path) {
+                        self.select_single(index);
+                    } else {
+                        self.selected = Some(index);
+                    }
+                }
+                path
             }
             _ => {
+                self.selection.clear();
+                self.selection_anchor = None;
                 self.selected = None;
                 None
             }
         };
+        let multi = !self.picker.active() && self.selection.len() > 1;
+        let targets = if multi {
+            self.selection.clone()
+        } else {
+            target.clone().into_iter().collect()
+        };
         self.last_click = None;
         self.drag = None;
+        self.marquee = None;
         self.pointer = point;
         self.menu_started =
             (self.settings.get(senin_display::Setting::ReducedMotion) == 0).then(Instant::now);
         let trash = self.showing_trash();
-        let mut menu = if trash_sidebar && !trash {
+        let mut menu = if multi {
+            if trash {
+                senin_files::trash_selection_menu(point)
+            } else {
+                senin_files::selection_menu(point)
+            }
+        } else if trash_sidebar && !trash {
             senin_files::trash_sidebar_menu(point)
         } else {
             senin_files::context_menu(
@@ -969,13 +1307,14 @@ impl Files {
                 starts_group: true,
             });
         }
-        self.menu = Some((menu, target));
+        self.menu = Some((menu, targets));
     }
 
     fn start_drag(
         &self,
         stream: &mut UnixStream,
         path: &Path,
+        paths: &[PathBuf],
         start: (f32, f32),
     ) -> io::Result<()> {
         use senin_display::{DRAG_HEIGHT, DRAG_WIDTH};
@@ -1020,6 +1359,11 @@ impl Files {
                 (y.round() as u8).min(DRAG_HEIGHT as u8 - 1),
             ]
         };
+        if paths.is_empty() {
+            senin_display::file_drag(stream, &[path.to_path_buf()])?;
+        } else {
+            senin_display::file_drag(stream, paths)?;
+        }
         senin_display::file_drag_preview(stream, path, hotspot, canvas.pixels.data())
     }
 
@@ -1072,6 +1416,12 @@ impl Files {
         self.visible_rows = ((height - content_top - footer) / tile_height)
             .floor()
             .max(1.0) as usize;
+        self.grid_area = Area::new(
+            side + 4.0,
+            content_top - 4.0,
+            (width - side - 8.0).max(0.0),
+            (height - content_top - footer + 4.0).max(0.0),
+        );
         let rows = self.entries.len().div_ceil(self.columns);
         self.scroll = self.scroll.min(rows.saturating_sub(self.visible_rows));
         if self.entries.is_empty() {
@@ -1109,8 +1459,8 @@ impl Files {
             let y = content_top + (cell / self.columns) as f32 * tile_height;
             let gap = if self.list_view || compact { 4. } else { 10. };
             let tile = Area::new(x, y, tile_width - 15.0, tile_height - gap);
-            let selected = if self.picker.multiple {
-                self.picker.marked.contains(&entry.path)
+            let selected = if self.picker.multiple || !self.picker.active() {
+                self.selection.contains(&entry.path)
             } else {
                 self.selected == Some(index)
             };
@@ -1150,6 +1500,15 @@ impl Files {
                 }
             }
             view.targets.push((tile, Action::Entry(index)));
+        }
+        if let Some(marquee) = &self.marquee {
+            if marquee.active {
+                let rect = intersect_area(box_area(marquee.start, marquee.current), self.grid_area);
+                if rect.w > 0.0 && rect.h > 0.0 {
+                    view.canvas.fill_alpha(rect, 0.0, 0x579eff, 50);
+                    view.canvas.outline_alpha(rect, 0.0, 0x8ec5ff, 255);
+                }
+            }
         }
         if rows > self.visible_rows {
             let length = height - content_top - footer - 8.;
@@ -1448,7 +1807,9 @@ impl Files {
             .or_else(|| self.directory_watch.is_none().then(|| "Loading…".into()))
             .unwrap_or_else(|| format!("{count} item{}", if count == 1 { "" } else { "s" }));
         if self.status.is_none() && self.directory_watch.is_some() {
-            if let Some(e) = self.selected.and_then(|i| self.entries.get(i)) {
+            if self.selection.len() > 1 {
+                status.push_str(&format!("   │   {} items selected", self.selection.len()));
+            } else if let Some(e) = self.selected.and_then(|i| self.entries.get(i)) {
                 status.push_str(&format!("   │   {}", e.name));
                 if let Some(size) = &e.size {
                     status.push_str(&format!(" · {size}"));
@@ -1649,6 +2010,7 @@ impl Files {
                         x,
                         y,
                         pressed: true,
+                        ..
                     } => self.target_at((*x as f32, *y as f32)),
                     _ => None,
                 };
@@ -1710,7 +2072,7 @@ impl Files {
                         self.deletion = None;
                         return Ok(true);
                     }
-                    Event::Button { x, y, pressed } => {
+                    Event::Button { x, y, pressed, .. } => {
                         self.pointer = (*x as f32, *y as f32);
                         if *pressed {
                             if let Some(
@@ -1741,7 +2103,7 @@ impl Files {
                         }
                         return Ok(true);
                     }
-                    Event::Button { x, y, pressed } => {
+                    Event::Button { x, y, pressed, .. } => {
                         self.pointer = (*x as f32, *y as f32);
                         if *pressed {
                             let hit = self.target_at(self.pointer);
@@ -1827,6 +2189,8 @@ impl Files {
                     self.input = None;
                     self.entries.clear();
                     self.selected = None;
+                    self.selection.clear();
+                    self.selection_anchor = None;
                     self.request(self.home.clone(), Visit::New);
                 }
             }
@@ -1837,18 +2201,15 @@ impl Files {
                         self.thumbnails.warm(warm);
                         if self.picker.active() {
                             entries.retain(|e| e.folder || self.picker.accepts(&e.path));
-                            self.picker.marked.clear();
                             self.picker.overwrite = None;
                         }
                         let selected_path = if matches!(request.visit, Visit::Refresh) {
                             self.selected
                                 .and_then(|index| self.entries.get(index))
-                                .map(|entry| &entry.path)
+                                .map(|entry| entry.path.clone())
                         } else {
                             None
                         };
-                        self.selected = selected_path
-                            .and_then(|path| entries.iter().position(|entry| &entry.path == path));
                         match request.visit {
                             Visit::New => {
                                 self.history.truncate(self.history_index + 1);
@@ -1864,6 +2225,29 @@ impl Files {
                         }
                         self.directory_watch = Some(watch);
                         self.entries = entries;
+                        self.selected = selected_path.and_then(|path| {
+                            self.entries.iter().position(|entry| entry.path == path)
+                        });
+                        if self.picker.active() || !matches!(request.visit, Visit::Refresh) {
+                            self.selection.clear();
+                            self.selection_anchor = None;
+                        } else {
+                            if !self.selection.is_empty() {
+                                let present: std::collections::HashSet<_> = self
+                                    .entries
+                                    .iter()
+                                    .map(|entry| entry.path.as_path())
+                                    .collect();
+                                self.selection
+                                    .retain(|path| present.contains(path.as_path()));
+                            }
+                            if self.selected.is_none() {
+                                self.selected = self.selection.first().and_then(|path| {
+                                    self.entries.iter().position(|entry| &entry.path == path)
+                                });
+                            }
+                            self.selection_anchor = self.selected;
+                        }
                         self.last_click = None;
                         if !matches!(request.visit, Visit::Refresh) {
                             self.scroll = 0;
@@ -1912,13 +2296,27 @@ impl Files {
             Message::Display(Ok(Event::Configure(config))) => self.config = Some(config),
             Message::Display(Ok(Event::Motion { x, y })) => {
                 self.pointer = (x as f32, y as f32);
-                if let Some((path, start)) = self.drag.as_ref() {
-                    if (start.0 - self.pointer.0).hypot(start.1 - self.pointer.1) >= 8.0
+                if self.marquee.is_some() && self.drag_marquee() {
+                    return Ok(true);
+                }
+                if let Some(drag) = self.drag.as_ref() {
+                    if (drag.start.0 - self.pointer.0).hypot(drag.start.1 - self.pointer.1) >= 8.0
                         && !self.picker.active()
                     {
-                        self.start_drag(stream, path, *start)?;
-                        self.drag = None;
-                        self.pointer = (-1., -1.);
+                        let preview = drag.preview.clone();
+                        let paths = drag.paths.clone();
+                        let start = drag.start;
+                        match self.start_drag(stream, &preview, &paths, start) {
+                            Ok(()) => {
+                                self.drag = None;
+                                self.pointer = (-1., -1.);
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                                self.drag = None;
+                                self.status = Some("Too many selected files to drag".into());
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
                 let viewport = self.menu_viewport();
@@ -1977,7 +2375,12 @@ impl Files {
                 };
                 self.perform(operation, true, None);
             }
-            Message::Display(Ok(Event::Button { x, y, pressed })) => {
+            Message::Display(Ok(Event::Button {
+                x,
+                y,
+                pressed,
+                modifiers,
+            })) => {
                 if !pressed && (x, y) == (-1, -1) {
                     // The compositor finished a drag. Check for the move on the
                     // next frame, before the ordinary idle refresh.
@@ -1999,16 +2402,26 @@ impl Files {
                             menu.click(menu.bounds(self.menu_viewport()), self.pointer),
                         );
                     } else if let Some(Action::Entry(index)) = hit {
-                        self.selected = Some(index);
-                        self.drag = self
-                            .entries
-                            .get(index)
-                            .map(|entry| (entry.path.clone(), self.pointer));
+                        self.marquee = None;
+                        self.press_entry(index, modifiers);
                     } else if let Some(action) = hit {
+                        self.drag = None;
+                        self.marquee = None;
                         self.step(action, stream);
+                    } else if self.input.is_none()
+                        && self.grid_area.contains(self.pointer)
+                        && (!self.picker.active() || self.picker.multiple)
+                    {
+                        self.begin_marquee(modifiers);
+                    } else {
+                        self.drag = None;
+                        self.marquee = None;
                     }
-                } else if let Some((path, start)) = self.drag.take() {
-                    let moved = (start.0 - self.pointer.0).hypot(start.1 - self.pointer.1) >= 8.0;
+                } else if self.marquee.is_some() {
+                    self.finish_marquee();
+                } else if let Some(drag) = self.drag.take() {
+                    let moved =
+                        (drag.start.0 - self.pointer.0).hypot(drag.start.1 - self.pointer.1) >= 8.0;
                     if moved && !self.picker.active() && !self.showing_trash() {
                         let destination = match hit {
                             Some(Action::Entry(index)) => self
@@ -2018,16 +2431,17 @@ impl Files {
                                 .map(|entry| entry.path.clone()),
                             Some(Action::Open(directory)) if directory.is_dir() => Some(directory),
                             Some(Action::OpenTrash) => {
-                                self.perform(Operation::Trash(vec![path]), true, None);
+                                self.perform(Operation::Trash(drag.paths), true, None);
                                 return Ok(true);
                             }
                             _ => None,
                         };
-                        if let Some(directory) = destination.filter(|directory| directory != &path)
+                        if let Some(directory) =
+                            destination.filter(|directory| !drag.paths.contains(directory))
                         {
                             self.perform(
                                 Operation::Transfer {
-                                    sources: vec![path],
+                                    sources: drag.paths,
                                     directory,
                                     cut: true,
                                 },
@@ -2040,8 +2454,14 @@ impl Files {
                             if self
                                 .entries
                                 .get(index)
-                                .is_some_and(|entry| entry.path == path)
+                                .is_some_and(|entry| entry.path == drag.preview)
                             {
+                                if !self.picker.active()
+                                    && !drag.modifiers.ctrl
+                                    && !drag.modifiers.shift
+                                {
+                                    self.select_single(index);
+                                }
                                 self.step(Action::Entry(index), stream);
                             }
                         }
@@ -2065,6 +2485,7 @@ impl Files {
                 self.pointer = (-1.0, -1.0);
                 self.menu = None;
                 self.drag = None;
+                self.marquee = None;
             }
             Message::Display(Ok(Event::Focus(true))) => {}
             Message::Display(Err(error)) => return Err(error),
@@ -2120,7 +2541,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(error) => error,
             });
     let mut stream = UnixStream::connect(&address)?;
-    senin_display::hello_appearance(&mut stream)?;
+    senin_display::hello_pointer_modifiers(&mut stream)?;
     let mut speech = senin_display::FocusLabel::default();
     senin_display::title(&mut stream, "Senin Files")?;
     let mut reader = stream.try_clone()?;
@@ -2244,6 +2665,28 @@ fn sidebar(width: f32) -> f32 {
     }
 }
 
+fn box_area(start: (f32, f32), end: (f32, f32)) -> Area {
+    Area::new(
+        start.0.min(end.0),
+        start.1.min(end.1),
+        (start.0 - end.0).abs().max(1.0),
+        (start.1 - end.1).abs().max(1.0),
+    )
+}
+
+fn intersect_area(a: Area, b: Area) -> Area {
+    let x = a.x.max(b.x);
+    let y = a.y.max(b.y);
+    let right = (a.x + a.w).min(b.x + b.w);
+    let bottom = (a.y + a.h).min(b.y + b.h);
+    Area::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
+}
+
+fn areas_intersect(a: Area, b: Area) -> bool {
+    let intersection = intersect_area(a, b);
+    intersection.w > 0.0 && intersection.h > 0.0
+}
+
 struct View<'a, 'b> {
     canvas: &'a mut Canvas<'b>,
     targets: Vec<(Area, Action)>,
@@ -2253,10 +2696,11 @@ struct View<'a, 'b> {
 fn deletion_title(deletion: &TrashDeletion) -> String {
     match deletion {
         TrashDeletion::All => "Empty Trash?".into(),
-        TrashDeletion::Item(path) => format!(
+        TrashDeletion::Items(paths) if paths.len() == 1 => format!(
             "Delete “{}” permanently?",
-            path.file_name().unwrap_or_default().to_string_lossy()
+            paths[0].file_name().unwrap_or_default().to_string_lossy()
         ),
+        TrashDeletion::Items(paths) => format!("Delete {} items permanently?", paths.len()),
     }
 }
 
@@ -2264,6 +2708,7 @@ impl View<'_, '_> {
     fn paint_deletion(&mut self, width: f32, height: f32, deletion: &TrashDeletion) {
         self.targets.clear();
         let all = matches!(deletion, TrashDeletion::All);
+        let multiple = matches!(deletion, TrashDeletion::Items(paths) if paths.len() > 1);
         let w = 412_f32.min(width - 24.);
         let x = ((width - w) / 2.).round();
         let y = ((height - 162.) / 2.).round().max(HEADER_HEIGHT);
@@ -2285,6 +2730,8 @@ impl View<'_, '_> {
             Area::new(x + 20., y + 51., w - 40., 22.),
             if all {
                 "All items in Trash will be permanently deleted."
+            } else if multiple {
+                "These items will be permanently deleted."
             } else {
                 "This item will be permanently deleted."
             },
@@ -2318,14 +2765,19 @@ impl View<'_, '_> {
                 0xc53440
             },
         );
-        self.canvas.text(
-            confirm,
-            if all { "Empty Trash" } else { "Delete" },
-            13.,
-            0xffffff,
-            true,
-            true,
-        );
+        let confirm_label = if all {
+            "Empty Trash".to_string()
+        } else if let TrashDeletion::Items(paths) = deletion {
+            if paths.len() > 1 {
+                format!("Delete {} items", paths.len())
+            } else {
+                "Delete".into()
+            }
+        } else {
+            "Delete".into()
+        };
+        self.canvas
+            .text(confirm, &confirm_label, 13., 0xffffff, true, true);
         self.targets.push((confirm, Action::ConfirmDeletion));
     }
 

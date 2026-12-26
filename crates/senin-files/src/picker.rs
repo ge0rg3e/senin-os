@@ -18,7 +18,6 @@ pub(super) struct Picker {
     pub mode: Mode,
     pub chosen: Vec<PathBuf>,
     pub multiple: bool,
-    pub marked: Vec<PathBuf>,
     pub loading: bool,
     pub filter: bool,
     pub document: bool,
@@ -164,10 +163,10 @@ impl Files {
                 self.choose();
                 return;
             }
-            if let Some(idx) = self.picker.marked.iter().position(|p| p == &e.path) {
-                self.picker.marked.remove(idx);
-            } else if self.picker.marked.len() < 256 {
-                self.picker.marked.push(e.path.clone());
+            if let Some(idx) = self.selection.iter().position(|p| p == &e.path) {
+                self.selection.remove(idx);
+            } else if self.selection.len() < 256 {
+                self.selection.push(e.path.clone());
             } else {
                 self.status = Some("Select up to 256 files".into());
             }
@@ -191,8 +190,8 @@ impl Files {
         if self.picker.loading {
             return;
         }
-        if self.picker.multiple && !self.picker.marked.is_empty() {
-            let paths = self.picker.marked.clone();
+        if self.picker.multiple && !self.selection.is_empty() {
+            let paths = self.selection.clone();
             if paths.iter().all(|p| {
                 if self.picker.mode == Mode::Folder {
                     p.is_dir()
@@ -257,13 +256,10 @@ impl Files {
         if matches!(key, Key::Named(NamedKey::Enter)) {
             if self.picker.mode == Mode::Folder
                 && self.selected.is_some()
-                && self.picker.marked.is_empty()
+                && self.selection.is_empty()
             {
                 self.open_entry(self.selected.unwrap());
-            } else if self.picker.multiple
-                && self.picker.marked.is_empty()
-                && self.selected.is_none()
-            {
+            } else if self.picker.multiple && self.selection.is_empty() && self.selected.is_none() {
                 return true;
             } else {
                 self.choose();
@@ -316,7 +312,7 @@ impl Files {
             && match p.mode {
                 Mode::Save => !p.name.is_empty() || folder,
                 Mode::Folder => true,
-                _ if p.multiple => !p.marked.is_empty() || folder,
+                _ if p.multiple => !self.selection.is_empty() || folder,
                 _ => selected.is_some(),
             };
         let label = match p.mode {
@@ -372,8 +368,8 @@ impl Files {
         } else {
             let info = if let Some(count) = p.batch {
                 format!("Save {count} files here")
-            } else if p.multiple && !p.marked.is_empty() {
-                format!("{} selected", p.marked.len())
+            } else if p.multiple && !self.selection.is_empty() {
+                format!("{} selected", self.selection.len())
             } else if p.multiple && p.mode == Mode::Open {
                 "Click files to select".into()
             } else if let Some(e) = selected {

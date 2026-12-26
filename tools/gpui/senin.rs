@@ -447,7 +447,12 @@ impl State {
                     }));
                 }
             }
-            Event::Button { x, y, pressed } => self.button(x, y, MouseButton::Left, pressed),
+            Event::Button {
+                x,
+                y,
+                pressed,
+                ..
+            } => self.button(x, y, MouseButton::Left, pressed),
             Event::ContextMenu { x, y } => {
                 self.button(x, y, MouseButton::Right, true);
                 self.button(x, y, MouseButton::Right, false);

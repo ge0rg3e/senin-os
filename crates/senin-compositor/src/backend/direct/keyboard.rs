@@ -109,7 +109,7 @@ impl Keyboard {
         })
     }
 
-    fn modifiers(&self) -> Modifiers {
+    pub(super) fn modifiers(&self) -> Modifiers {
         let active = |name| {
             self.state
                 .mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE)

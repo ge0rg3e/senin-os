@@ -885,6 +885,7 @@ impl Host {
                 }
                 Event::ButtonPress(event) => {
                     self.super_tap.cancel();
+                    desktop.modifiers = screenshot::modifiers(event.state);
                     // ButtonPress is the path used for clicks delivered to
                     // X11 clients. Raw button events are not guaranteed when
                     // an external window owns the pointer, so dismiss shell
@@ -910,6 +911,7 @@ impl Host {
                     }
                 }
                 Event::ButtonRelease(event) if event.detail == 1 => {
+                    desktop.modifiers = screenshot::modifiers(event.state);
                     desktop.motion(self.point(
                         event.event,
                         event.event_x,

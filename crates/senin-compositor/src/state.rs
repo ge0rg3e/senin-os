@@ -97,6 +97,7 @@ pub(crate) struct Desktop {
     next_id: WindowId,
     focused: Option<WindowId>,
     pointer: Point,
+    pub(crate) modifiers: Modifiers,
     hover: Option<WindowId>,
     grab: Option<Grab>,
     last_title_click: Option<(WindowId, Point, Instant)>,
@@ -144,6 +145,7 @@ impl Desktop {
             next_id: 1,
             focused: None,
             pointer: (-1, -1).into(),
+            modifiers: Modifiers::default(),
             hover: None,
             grab: None,
             last_title_click: None,
@@ -704,8 +706,17 @@ impl Desktop {
                 }
                 PeerAction::FileDrag(paths, preview)
                     if self.focused == Some(id)
-                        && matches!(self.grab, Some(Grab::Client(owner, _)) if owner == id) =>
+                        && matches!(
+                            self.grab,
+                            Some(Grab::Client(owner, _) | Grab::Files(owner, ..)) if owner == id
+                        ) =>
                 {
+                    let paths = match (&self.grab, preview.is_some()) {
+                        (Some(Grab::Files(_, existing, _)), true) if !existing.is_empty() => {
+                            existing.clone()
+                        }
+                        _ => paths,
+                    };
                     let preview = preview.or_else(|| self.shell.as_ref()?.legacy_drag_icon(&paths));
                     self.grab = Some(Grab::Files(id, paths, preview));
                     self.redraw = true;
@@ -1454,6 +1465,7 @@ impl Desktop {
     }
 
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.modifiers = modifiers;
         if modifiers.logo
             && !modifiers.ctrl
             && !modifiers.alt
@@ -1876,6 +1888,7 @@ impl Desktop {
                 x: -1,
                 y: -1,
                 pressed: false,
+                modifiers: Modifiers::default(),
             });
         }
     }
@@ -2103,8 +2116,9 @@ impl Desktop {
                 return;
             }
             Some(Grab::Client(id, _)) => {
+                let modifiers = self.modifiers;
                 if let Some(window) = self.window_mut(id) {
-                    window.point_event(point, None);
+                    window.point_event(point, None, modifiers);
                 }
                 return;
             }
@@ -2152,8 +2166,9 @@ impl Desktop {
             }
             self.hover = content;
         }
+        let modifiers = self.modifiers;
         if let Some(window) = content.and_then(|id| self.window_mut(id)) {
-            window.point_event(point, None);
+            window.point_event(point, None, modifiers);
         }
     }
 
@@ -2235,8 +2250,9 @@ impl Desktop {
                     return;
                 }
                 Some(Grab::Client(id, _)) => {
+                    let modifiers = self.modifiers;
                     if let Some(window) = self.window_mut(id) {
-                        window.point_event(point, Some(false));
+                        window.point_event(point, Some(false), modifiers);
                     }
                     return;
                 }
@@ -2377,8 +2393,9 @@ impl Desktop {
                 }
             }
             Hit::Contents => {
+                let modifiers = self.modifiers;
                 if let Some(window) = self.window_mut(id) {
-                    window.point_event(point, Some(true));
+                    window.point_event(point, Some(true), modifiers);
                 }
                 self.grab = Some(Grab::Client(id, point));
             }

@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager
 
 SERVER = pathlib.Path("target/debug/senin-compositor").resolve()
-WALLPAPER = pathlib.Path("wallpaper.png").resolve()
+WALLPAPER = pathlib.Path("distro/common/background.png").resolve()
 
 
 def run(*args):
@@ -61,6 +61,12 @@ def bounds(window, color):
             left, right = min(left, first // 4), max(right, last // 4)
             top, bottom = min(top, y), y
     return (left, top, right, bottom) if right >= 0 else None
+
+
+def icon_pixel(pixels, index):
+    color = pixels[index]
+    red, green, blue = (color >> 16) & 255, (color >> 8) & 255, color & 255
+    return (red > 190 and green > 190 and blue > 190) or (blue > 190 and blue - red > 60)
 
 
 def mouse(window, x, y, *action):
@@ -328,7 +334,8 @@ def test_files(runtime):
               "Files launched through the application menu")
         dock_x = width // 2 + 22
         indicator = (height - 5) * width + dock_x
-        assert capture(window)[2][indicator] != pixels[indicator], "running dot below the same Files icon"
+        until(lambda: capture(window)[2][indicator] != pixels[indicator],
+              "running indicator below the Files icon")
         run("xdotool", "key", "ctrl+shift+n")
         run("xdotool", "type", "native-folder")
         run("xdotool", "key", "Return")
@@ -411,7 +418,7 @@ def test_desktop_selection(runtime):
         width, _, _ = capture(window)
         edge = 175 * width + 153
         inside = 175 * width + 142
-        until(lambda: capture(window)[2][256 * width + 70] == 0x6C92AE, "both desktop files")
+        until(lambda: icon_pixel(capture(window)[2], 258 * width + 74), "both desktop files")
         wallpaper = capture(window)[2][inside]
         mouse(window, 153, 145, "mousedown", "1")
         mouse(window, 30, 285)
@@ -425,13 +432,290 @@ def test_desktop_selection(runtime):
                                                   for name in names), "both files cut")
         mouse(window, 70, 80, "click", "1")
         run("xdotool", "key", "Return")
-        until(lambda: bounds(window, 0x151B26), "destination opened in Files")
+        until(lambda: bounds(window, 0x232426), "destination opened in Files")
         run("xdotool", "key", "ctrl+v")
         until(lambda: all((folder / name).is_file() for name in names), "both files moved to Files")
         assert all(not (desktop / name).exists() for name in names)
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
     print("PASS: desktop selection rectangle and moving two selected files into Files")
+
+
+def test_files_multi_selection(runtime):
+    home = runtime / "files-multi-home"
+    documents = home / "Documents"
+    destination = documents / "Destination"
+    destination.mkdir(parents=True)
+    (home / "Desktop").mkdir()
+    expected = {"Destination", "a.txt", "b.txt", "c.txt", "d.txt"}
+    for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (documents / name).write_text(name + "\n")
+    with server(runtime, home=home, desktop=True) as (process, address, window):
+        env = dict(os.environ, HOME=str(home), SENIN_DISPLAY=str(address),
+                   XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / ".config"))
+        width, height, _ = capture(window)
+        left, top = (width - 849) * 3 // 5, (height - 44 - 557) // 3
+        files = subprocess.Popen([SERVER.with_name("senin-files"), documents], env=env)
+        try:
+            def selected():
+                pixels = capture(window)[2]
+                return tuple(pixels[(top + 101) * width + left + 206 + col * 128] == 0x363027
+                             for col in range(5))
+
+            def rendered(col):
+                pixels = capture(window)[2]
+                return any(icon_pixel(pixels, (top + y) * width + left + x)
+                           for y in range(96, 190, 4)
+                           for x in range(253 + col * 128 - 25, 253 + col * 128 + 25, 4))
+
+            def click(col, modifier=None):
+                x, y = left + 253 + col * 128, top + 133
+                if modifier:
+                    run("xdotool", "keydown", modifier)
+                mouse(window, x, y, "click", "1")
+                if modifier:
+                    run("xdotool", "keyup", modifier)
+
+            def clipboard():
+                path = address.with_suffix(".files-clipboard")
+                if not path.is_file():
+                    return None
+                data = path.read_bytes()
+                return (data[0], data[1:].split(b"\0")) if data else None
+
+            until(lambda: capture(window)[2][(top + 298) * width + left + 80] == 0x232426,
+                  "Files window")
+            until(lambda: all(rendered(col) for col in range(5)), "Files entries")
+            click(1)
+            until(lambda: selected() == (False, True, False, False, False), "click selection")
+            run("xdotool", "keydown", "Shift_L")
+            mouse(window, left + 253 + 3 * 128, top + 133, "click", "1")
+            run("xdotool", "keyup", "Shift_L")
+            until(lambda: selected() == (False, True, True, True, False), "Shift-click range selection")
+            click(2, "Control_L")
+            until(lambda: selected() == (False, True, False, True, False), "Ctrl-click toggle selection")
+            run("xdotool", "key", "ctrl+a")
+            until(lambda: selected() == (True,) * 5, "Ctrl+A selection")
+            run("xdotool", "key", "ctrl+c")
+            until(lambda: (state := clipboard()) is not None and state[0] == 0, "copied selection")
+            _, paths = clipboard()
+            assert {pathlib.Path(os.fsdecode(path)).name for path in paths} == expected
+
+            click(1)
+            until(lambda: selected() == (False, True, False, False, False), "plain click collapses selection")
+            click(2, "Control_L")
+            until(lambda: selected() == (False, True, True, False, False), "two files selected for cut")
+            run("xdotool", "key", "ctrl+x")
+            until(lambda: (state := clipboard()) is not None and state[0] == 1, "cut selection")
+            _, paths = clipboard()
+            assert {pathlib.Path(os.fsdecode(path)).name for path in paths} == {"a.txt", "b.txt"}
+
+            mouse(window, left + 253, top + 133, "click", "--repeat", "2", "--delay", "75", "1")
+            until(lambda: not any(rendered(col) for col in range(2, 5)), "destination folder shown")
+            run("xdotool", "key", "ctrl+v")
+            until(lambda: (destination / "a.txt").is_file() and (destination / "b.txt").is_file(),
+                  "two files pasted together")
+            assert not (documents / "a.txt").exists() and not (documents / "b.txt").exists()
+            assert (destination / "a.txt").read_text() == "a.txt\n"
+
+            run("xdotool", "key", "alt+Left")
+            until(lambda: all(rendered(col) for col in range(3))
+                  and not any(rendered(col) for col in range(3, 5)), "Files refreshed after paste")
+            mouse(window, left + 500, top + 300, "mousedown", "1")
+            mouse(window, left + 320, top + 100)
+            time.sleep(0.15)
+            run("xdotool", "mouseup", "1")
+            until(lambda: selected() == (False, True, True, False, False), "marquee selects two files")
+            mouse(window, left + 253 + 128, top + 133, "click", "3")
+            run("xdotool", "key", "Down", "Down", "Return")
+            until(lambda: (state := clipboard()) is not None and state[0] == 0,
+                  "Copy from the selection menu")
+            mouse(window, left + 253, top + 133, "click", "--repeat", "2", "--delay", "75", "1")
+            until(lambda: rendered(0) and rendered(1) and not rendered(2), "destination reopened")
+            run("xdotool", "key", "ctrl+v")
+            for name in ("c.txt", "d.txt"):
+                until(lambda: (destination / name).is_file(), "copy " + name)
+                assert (destination / name).read_bytes() == (documents / name).read_bytes()
+
+            run("xdotool", "key", "alt+Left")
+            until(lambda: rendered(2) and not rendered(3), "original files still shown")
+            click(1)
+            click(2, "Control_L")
+            until(lambda: selected() == (False, True, True, False, False), "two files for Trash")
+            run("xdotool", "key", "Delete")
+            trash = home / ".local" / "share" / "Trash"
+            until(lambda: (trash / "files" / "c.txt").is_file() and (trash / "files" / "d.txt").is_file(),
+                  "two files moved to Trash")
+            assert not (documents / "c.txt").exists() and not (documents / "d.txt").exists()
+
+            mouse(window, left + 80, top + 298, "click", "1")
+            until(lambda: rendered(0) and rendered(1) and not rendered(2), "Trash entries shown")
+            click(0)
+            click(1, "Control_L")
+            until(lambda: selected() == (True, True, False, False, False), "two Trash entries selected")
+            run("xdotool", "key", "Delete")
+            confirm = until(lambda: bounds(window, 0xC53440), "permanent deletion confirmation")
+            assert (trash / "files" / "c.txt").is_file() and (trash / "files" / "d.txt").is_file()
+            mouse(window, (confirm[0] + confirm[2]) // 2, (confirm[1] + confirm[3]) // 2, "click", "1")
+            until(lambda: not (trash / "files" / "c.txt").exists()
+                  and not (trash / "files" / "d.txt").exists(), "two Trash entries deleted")
+            assert not (trash / "info" / "c.txt.trashinfo").exists()
+            assert not (trash / "info" / "d.txt.trashinfo").exists()
+        finally:
+            files.terminate()
+            files.wait(timeout=8)
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS: Files click, Ctrl/Shift/Ctrl+A and marquee selection, multi copy/cut/paste, Trash delete")
+
+
+def test_files_multi_drag(runtime):
+    home = runtime / "files-drag-home"
+    source = home / "Source"
+    destination = home / "Destination"
+    desktop = home / "Desktop"
+    source.mkdir(parents=True)
+    destination.mkdir()
+    desktop.mkdir()
+    for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (source / name).write_text(name + "\n")
+    with server(runtime, home=home, desktop=True) as (process, address, window):
+        env = dict(os.environ, HOME=str(home), SENIN_DISPLAY=str(address),
+                   XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / ".config"))
+        width, height, _ = capture(window)
+        left, top = (width - 849) * 3 // 5, (height - 44 - 557) // 3
+        first = subprocess.Popen([SERVER.with_name("senin-files"), destination], env=env)
+        until(lambda: capture(window)[2][(top + 298) * width + left + 80] == 0x232426,
+              "destination Files window")
+        second = subprocess.Popen([SERVER.with_name("senin-files"), source], env=env)
+        try:
+            left2, top2 = left + 24, top + 24
+
+            def selected(cx, cy):
+                pixels = capture(window)[2]
+                return tuple(pixels[(cy + 101) * width + cx + 206 + col * 128] == 0x363027
+                             for col in range(4))
+
+            def rendered(col):
+                pixels = capture(window)[2]
+                return any(icon_pixel(pixels, (top2 + y) * width + left2 + x)
+                           for y in range(96, 190, 4)
+                           for x in range(253 + col * 128 - 25, 253 + col * 128 + 25, 4))
+
+            def click(col, modifier=None):
+                x, y = left2 + 253 + col * 128, top2 + 133
+                if modifier:
+                    run("xdotool", "keydown", modifier)
+                mouse(window, x, y, "click", "1")
+                if modifier:
+                    run("xdotool", "keyup", modifier)
+
+            until(lambda: capture(window)[2][(top2 + 298) * width + left2 + 80] == 0x232426,
+                  "source Files window")
+            until(lambda: all(rendered(col) for col in range(4)), "source entries")
+            click(2)
+            until(lambda: selected(left2, top2) == (False, False, True, False), "one file selected")
+            click(3, "Control_L")
+            until(lambda: selected(left2, top2) == (False, False, True, True), "two files selected for desktop drag")
+            mouse(window, left2 + 253 + 2 * 128, top2 + 133, "mousedown", "1")
+            mouse(window, width - 50, 300)
+            time.sleep(0.2)
+            run("xdotool", "mouseup", "1")
+            until(lambda: (desktop / "c.txt").is_file() and (desktop / "d.txt").is_file(),
+                  "two selected files dragged to the desktop")
+            assert not (source / "c.txt").exists() and not (source / "d.txt").exists()
+
+            until(lambda: rendered(0) and rendered(1) and not rendered(2)
+                  and not rendered(3), "source refreshed after desktop drag")
+            click(0)
+            until(lambda: selected(left2, top2) == (True, False, False, False), "one file selected")
+            click(1, "Control_L")
+            until(lambda: selected(left2, top2) == (True, True, False, False), "two files selected for window drag")
+            # Expose the destination's file area. Its sidebar has separate drop targets.
+            drag(window, left2 + 440, top2 + 14, 0, 180)
+            top2 += 180
+            until(lambda: selected(left2, top2) == (True, True, False, False), "source moved")
+            mouse(window, left2 + 253, top2 + 133, "mousedown", "1")
+            mouse(window, left + 350, top + 155)
+            time.sleep(0.2)
+            run("xdotool", "mouseup", "1")
+            until(lambda: (destination / "a.txt").is_file() and (destination / "b.txt").is_file(),
+                  "two selected files dragged into another Files window")
+            assert not (source / "a.txt").exists() and not (source / "b.txt").exists()
+            assert not (desktop / "a.txt").exists() and not (desktop / "b.txt").exists()
+        finally:
+            second.terminate()
+            second.wait(timeout=8)
+            first.terminate()
+            first.wait(timeout=8)
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS: drag selected files to the desktop and into another Files window")
+
+
+def test_files_picker_selection(runtime):
+    home = runtime / "files-picker-home"
+    documents = home / "Documents"
+    folder = documents / "Sub"
+    folder.mkdir(parents=True)
+    for name in ("one.txt", "two.txt", "three.txt"):
+        (documents / name).write_text(name)
+    with server(runtime, home=home, desktop=True) as (process, address, window):
+        env = dict(os.environ, HOME=str(home), SENIN_DISPLAY=str(address),
+                   XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / ".config"))
+        width, height, _ = capture(window)
+        left, top = (width - 849) * 3 // 5, (height - 44 - 557) // 3
+
+        def rendered(cx, cy, col):
+            pixels = capture(window)[2]
+            return any(icon_pixel(pixels, (cy + y) * width + cx + x)
+                       for y in range(96, 190, 4)
+                       for x in range(253 + col * 128 - 25, 253 + col * 128 + 25, 4))
+
+        def selected(cx, cy, col):
+            pixels = capture(window)[2]
+            return pixels[(cy + 101) * width + cx + 206 + col * 128] == 0x363027
+
+        files = subprocess.Popen([SERVER.with_name("senin-files"), "--pick-files", documents],
+                                 env=env, stdout=subprocess.PIPE)
+        try:
+            until(lambda: capture(window)[2][(top + 298) * width + left + 80] == 0x232426,
+                  "file picker window")
+            until(lambda: all(rendered(left, top, col) for col in range(4)), "file picker entries")
+            mouse(window, left + 253 + 128, top + 133, "click", "1")
+            until(lambda: selected(left, top, 1), "first file picked")
+            mouse(window, left + 253 + 2 * 128, top + 133, "click", "1")
+            until(lambda: selected(left, top, 1) and selected(left, top, 2), "two files picked")
+            run("xdotool", "key", "Return")
+            output = files.communicate(timeout=5)[0]
+            assert output.split(b"\0") == [str(documents / "one.txt").encode(),
+                                           str(documents / "three.txt").encode()]
+        finally:
+            if files.poll() is None:
+                files.terminate()
+                files.wait(timeout=8)
+
+        until(lambda: capture(window)[2][(top + 298) * width + left + 80] != 0x232426,
+              "file picker closed")
+        folders = subprocess.Popen([SERVER.with_name("senin-files"), "--pick-folders", documents],
+                                   env=env, stdout=subprocess.PIPE)
+        try:
+            left2, top2 = left + 24, top + 24
+            until(lambda: capture(window)[2][(top2 + 298) * width + left2 + 80] == 0x232426,
+                  "folder picker window")
+            until(lambda: rendered(left2, top2, 0), "folder picker entry")
+            run("xdotool", "key", "ctrl+a")
+            until(lambda: selected(left2, top2, 0), "folder picked with Ctrl+A")
+            run("xdotool", "key", "Return")
+            output = folders.communicate(timeout=5)[0]
+            assert output.split(b"\0") == [str(folder).encode()]
+        finally:
+            if folders.poll() is None:
+                folders.terminate()
+                folders.wait(timeout=8)
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS: picker multiple file and folder selection")
 
 
 def test_files_hidden(runtime):
@@ -1540,6 +1824,9 @@ if __name__ == "__main__":
         test_files_hidden(runtime)
         test_file_actions(runtime)
         test_desktop_selection(runtime)
+        test_files_multi_selection(runtime)
+        test_files_multi_drag(runtime)
+        test_files_picker_selection(runtime)
         test_native_resize_cursors(runtime)
         test_files_video_thumbnails(runtime)
         test_file_drag_preview(runtime)

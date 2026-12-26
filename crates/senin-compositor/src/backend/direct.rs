@@ -226,6 +226,7 @@ impl Direct {
                 }
                 Event::Pointer(PointerEvent::Button(event)) => {
                     active.keyboard.super_tap.cancel();
+                    desktop.modifiers = active.keyboard.modifiers();
                     let point = self.point();
                     if let Some(mut selection) = self.selection.take() {
                         match (event.button(), event.button_state()) {

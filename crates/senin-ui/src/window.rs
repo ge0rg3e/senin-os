@@ -66,7 +66,7 @@ impl WindowControls {
                 self.hovered = hovered;
                 changed.then_some(true)
             }
-            Event::Button { x, y, pressed } => {
+            Event::Button { x, y, pressed, .. } => {
                 if pressed {
                     self.dragging = false;
                     if let Some(action) = hit(x, y) {

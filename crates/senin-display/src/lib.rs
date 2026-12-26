@@ -21,6 +21,7 @@ pub const ACCESSIBILITY_VERSION: u32 = 12;
 pub const APPEARANCE_VERSION: u32 = 13;
 pub const IDLE_VERSION: u32 = 14;
 pub const MIDDLE_CLICK_VERSION: u32 = 15;
+pub const POINTER_MODIFIERS_VERSION: u32 = 16;
 pub const DRAG_WIDTH: u32 = 112;
 pub const DRAG_HEIGHT: u32 = 96;
 const DRAG_BYTES: usize = (DRAG_WIDTH * DRAG_HEIGHT * 4) as usize;
@@ -191,14 +192,37 @@ pub enum WindowAction {
 pub enum Event {
     Configure(Configure),
     Focus(bool),
-    Motion { x: i32, y: i32 },
-    Button { x: i32, y: i32, pressed: bool },
-    Scroll { lines: i32 },
-    Key { key: Key, modifiers: Modifiers },
+    Motion {
+        x: i32,
+        y: i32,
+    },
+    Button {
+        x: i32,
+        y: i32,
+        pressed: bool,
+        modifiers: Modifiers,
+    },
+    Scroll {
+        lines: i32,
+    },
+    Key {
+        key: Key,
+        modifiers: Modifiers,
+    },
     Close,
-    ContextMenu { x: i32, y: i32 },
-    MiddleClick { x: i32, y: i32 },
-    FileDrop { x: i32, y: i32, paths: Vec<Vec<u8>> },
+    ContextMenu {
+        x: i32,
+        y: i32,
+    },
+    MiddleClick {
+        x: i32,
+        y: i32,
+    },
+    FileDrop {
+        x: i32,
+        y: i32,
+        paths: Vec<Vec<u8>>,
+    },
     ClipboardText(String),
     Settings(Settings),
 }
@@ -222,10 +246,16 @@ impl Event {
                 bytes.extend(y.to_le_bytes());
                 18
             }
-            Self::Button { x, y, pressed } => {
+            Self::Button {
+                x,
+                y,
+                pressed,
+                modifiers,
+            } => {
                 bytes.extend(x.to_le_bytes());
                 bytes.extend(y.to_le_bytes());
                 bytes.push(u8::from(pressed));
+                bytes.push(modifiers.pack());
                 19
             }
             Self::Scroll { lines } => {
@@ -319,10 +349,17 @@ impl Event {
                 x: signed(&bytes[..4])?,
                 y: signed(&bytes[4..])?,
             }),
-            (19, 9) if bytes[8] <= 1 => Ok(Self::Button {
+            (19, 9 | 10) if bytes[8] <= 1 => Ok(Self::Button {
                 x: signed(&bytes[..4])?,
                 y: signed(&bytes[4..8])?,
                 pressed: bytes[8] == 1,
+                modifiers: if bytes.len() == 10 && bytes[9] <= 15 {
+                    Modifiers::unpack(bytes[9])
+                } else if bytes.len() == 9 {
+                    Modifiers::default()
+                } else {
+                    return Err(invalid());
+                },
             }),
             (20, 4) => Ok(Self::Scroll {
                 lines: signed(bytes)?,
@@ -532,6 +569,11 @@ pub fn hello_middle_click(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&MIDDLE_CLICK_VERSION.to_le_bytes())
 }
 
+pub fn hello_pointer_modifiers(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&POINTER_MODIFIERS_VERSION.to_le_bytes())
+}
+
 pub fn hello_idle(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
     stream.write_all(&IDLE_VERSION.to_le_bytes())
@@ -620,10 +662,15 @@ pub fn file_drag(stream: &mut impl Write, paths: &[std::path::PathBuf]) -> io::R
         if !path.is_absolute() {
             return Err(invalid());
         }
-        payload.extend(path.as_os_str().as_encoded_bytes());
+        // FileDrop replaces the final NUL with two i32 coordinates.
+        let bytes = path.as_os_str().as_encoded_bytes();
+        if payload.len() + bytes.len() + 8 > MAX_DROP_BYTES {
+            return Err(invalid());
+        }
+        payload.extend(bytes);
         payload.push(0);
     }
-    if payload.is_empty() || payload.len() > MAX_DROP_BYTES {
+    if payload.is_empty() {
         return Err(invalid());
     }
     stream.write_all(&header(11, payload.len()))?;
@@ -781,14 +828,32 @@ mod tests {
             x: -18,
             y: 200,
             pressed: true,
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Modifiers::default()
+            },
         };
         assert!(matches!(
-            Event::read_from(&mut event.encode().as_slice()).unwrap(),
+            Event::read_from(&mut event.clone().encode().as_slice()).unwrap(),
             Event::Button {
                 x: -18,
                 y: 200,
-                pressed: true
-            }
+                pressed: true,
+                modifiers
+            } if modifiers.ctrl && modifiers.shift && !modifiers.alt
+        ));
+        let mut legacy = event.encode();
+        legacy.pop();
+        legacy[1..5].copy_from_slice(&9u32.to_le_bytes());
+        assert!(matches!(
+            Event::read_from(&mut legacy.as_slice()).unwrap(),
+            Event::Button {
+                x: -18,
+                y: 200,
+                pressed: true,
+                modifiers
+            } if !modifiers.ctrl && !modifiers.shift
         ));
     }
 
@@ -821,6 +886,20 @@ mod tests {
             reader.request().unwrap(),
             Request::FileDrag(paths) if paths == vec![b"/tmp/example.txt".to_vec()]
         ));
+    }
+
+    #[test]
+    fn drag_reserves_room_for_drop_coordinates() {
+        let mut paths = vec![std::path::PathBuf::from("/a"); (MAX_DROP_BYTES - 7) / 3];
+        let mut bytes = Vec::new();
+        file_drag(&mut bytes, &paths).unwrap();
+        paths.push("/b".into());
+        bytes.clear();
+        assert_eq!(
+            file_drag(&mut bytes, &paths).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(bytes.is_empty());
     }
 
     #[test]

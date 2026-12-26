@@ -36,6 +36,8 @@ Press **Super+K** to show the on-screen US keyboard. Click a key to type into th
 
 In **Settings → Appearance → Wallpaper**, pick one of the four supplied backgrounds or use **Choose a picture** to browse in Files. Open an RGB JPEG or PNG up to 32 MiB. PNG images can have up to 9 megapixels and 8192 pixels on either side. Senin keeps a private copy, so deleting the original does not change the desktop. **Set as Wallpaper** in Files and **Reset Wallpaper** on the desktop are also available.
 
+In **Files**, drag from empty space to select a group, **Ctrl+click** to toggle individual items, **Shift+click** to select a range, or press **Ctrl+A** to select all visible and off-screen entries in the current view. Right-click a selected item to cut, copy, or move the group to Trash. Drag a selected item to move the group to the desktop or another Files window.
+
 Brave and other applications that use the XDG FileChooser portal open Senin Files. Click each file to toggle it in a multiple selection, then click **Open**. Use **Ctrl+L** to enter a path. **Save as** accepts an editable filename and asks before replacing an existing file. Applications with a built-in chooser can still show their own dialog.
 
 Choose a blue, purple, pink, orange or green accent in Appearance. Settings, Quick Settings, Notification Center and the window and desktop indicators share your selection.

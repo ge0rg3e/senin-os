@@ -406,7 +406,11 @@ impl DesktopFiles {
                 self.incoming = self
                     .free_cell(size, point)
                     .map(|cell| (directory.join(name), cell));
+            } else {
+                self.incoming = None;
             }
+        } else {
+            self.incoming = None;
         }
         if let (Some((path, (column, row))), Some((anchor, image))) = (&self.incoming, preview) {
             let tile = self.icon_size.tile();

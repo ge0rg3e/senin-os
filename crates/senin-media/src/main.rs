@@ -494,7 +494,7 @@ impl Media {
                     return self.hit() != previous;
                 }
             }
-            Event::Button { x, y, pressed } => {
+            Event::Button { x, y, pressed, .. } => {
                 self.pointer = (x as f32, y as f32);
                 let hit = self.hit();
                 if pressed {

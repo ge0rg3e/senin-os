@@ -115,6 +115,10 @@ pub fn selection_menu(anchor: (f32, f32)) -> senin_ui::ContextMenu<Command> {
     file_menu(anchor, &[Command::Cut, Command::Copy, Command::Trash])
 }
 
+pub fn trash_selection_menu(anchor: (f32, f32)) -> senin_ui::ContextMenu<Command> {
+    file_menu(anchor, &[Command::DeletePermanently])
+}
+
 fn file_menu(anchor: (f32, f32), items: &[Command]) -> senin_ui::ContextMenu<Command> {
     senin_ui::ContextMenu::new(
         anchor,
@@ -235,7 +239,7 @@ impl Command {
 }
 
 pub enum TrashDeletion {
-    Item(PathBuf),
+    Items(Vec<PathBuf>),
     All,
 }
 
@@ -722,7 +726,7 @@ fn delete_from_trash(root: &Path, deletion: TrashDeletion) -> io::Result<&'stati
         }
     }
     let mut paths = match deletion {
-        TrashDeletion::Item(path) => vec![path],
+        TrashDeletion::Items(paths) => paths,
         TrashDeletion::All => fs::read_dir(&files)?
             .map(|e| e.map(|e| e.path()))
             .collect::<io::Result<Vec<_>>>()?,
@@ -846,8 +850,8 @@ mod tests {
         fs::create_dir(files.join(".hidden"))?;
         fs::write(files.join(".hidden/two"), b"two")?;
         symlink(&outside, files.join("link"))?;
-        assert!(delete_from_trash(&root, TrashDeletion::Item(outside.clone())).is_err());
-        delete_from_trash(&root, TrashDeletion::Item(item.clone()))?;
+        assert!(delete_from_trash(&root, TrashDeletion::Items(vec![outside.clone()])).is_err());
+        delete_from_trash(&root, TrashDeletion::Items(vec![item.clone()]))?;
         assert!(!item.exists() && !record.exists() && files.join(".hidden/two").exists());
         delete_from_trash(&root, TrashDeletion::All)?;
         assert_eq!(fs::read_dir(&files)?.count(), 0);

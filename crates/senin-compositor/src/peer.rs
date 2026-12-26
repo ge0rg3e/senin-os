@@ -49,6 +49,7 @@ pub(crate) struct Peer {
     pub context_input: bool,
     pub middle_click: bool,
     pub file_drop: bool,
+    pointer_modifiers: bool,
     clipboard: bool,
     settings_client: bool,
     modes: bool,
@@ -108,6 +109,7 @@ impl Peer {
             context_input: false,
             middle_click: false,
             file_drop: false,
+            pointer_modifiers: false,
             clipboard: false,
             settings_client: false,
             modes: false,
@@ -127,7 +129,13 @@ impl Peer {
         if matches!(event, Event::Focus(false)) {
             self.focus_label.clear();
         }
-        let bytes = event.encode();
+        let legacy_button = !self.pointer_modifiers && matches!(event, Event::Button { .. });
+        let mut bytes = event.encode();
+        if legacy_button {
+            // Older clients decode the tag-19 event as nine payload bytes.
+            bytes.pop();
+            bytes[1..5].copy_from_slice(&9u32.to_le_bytes());
+        }
         if self.events.len() + bytes.len() > MAX_PENDING_EVENTS {
             self.dropped = true;
         } else {
@@ -232,11 +240,13 @@ impl Peer {
                         | senin_display::ACCESSIBILITY_VERSION
                         | senin_display::MIDDLE_CLICK_VERSION
                         | senin_display::IDLE_VERSION
-                        | senin_display::APPEARANCE_VERSION),
+                        | senin_display::APPEARANCE_VERSION
+                        | senin_display::POINTER_MODIFIERS_VERSION),
                     ),
                 ) => {
                     self.decorated = true;
                     self.middle_click = version >= senin_display::MIDDLE_CLICK_VERSION;
+                    self.pointer_modifiers = version >= senin_display::POINTER_MODIFIERS_VERSION;
                     self.idle = version >= senin_display::IDLE_VERSION;
                     self.appearance = version >= senin_display::APPEARANCE_VERSION;
                     self.accessible = version >= senin_display::ACCESSIBILITY_VERSION;
