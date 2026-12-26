@@ -62,6 +62,12 @@ On an older installation, the desktop updater replaces binaries only.
 Install `fonts-noto-color-emoji` through APT and start a fresh session
 with the updated desktop. The desktop can still start without the font.
 
+## Spotify on X11
+
+SeninOS images include the system menu directories that third-party Debian packages use to register launchers. After installing `spotify-client`, open Start and search for **Spotify**. App Center also lists it under **Installed**. Spotify is installed separately.
+
+SeninOS draws a black title bar with minimize, maximize, restore and close controls when Spotify requests a window manager frame. Drag the blank area to move the window or double-click it to toggle maximization. Dialogs and safe mode keep the normal window manager decorations. The compositor leaves windows with their own title bars alone.
+
 ## Graphics drivers
 
 The Senin compositor uses the X11 EGL/OpenGL ES implementation installed for the active display. On AMD and Intel systems this generally comes from Mesa. NVIDIA systems can use a Mesa-supported driver or NVIDIA's EGL implementation. The supported hardware depends on the driver version and firmware installed on the Linux host. See the [Mesa driver list](https://docs.mesa3d.org/systems.html), [Debian graphics guide](https://wiki.debian.org/GraphicsCard), and [NVIDIA EGL components](https://download.nvidia.com/XFree86/Linux-x86_64/570.169/README/installedcomponents.html).

@@ -1011,6 +1011,67 @@ def test_x11_clipboard(runtime):
                        env=dict(os.environ, SENIN_DISPLAY=str(address)), check=True, timeout=60)
 
 
+def test_spotify_frame(runtime):
+    # Exercise the X11 decorations without installing Spotify or using an account.
+    home = runtime / "spotify-frame"
+    home.mkdir()
+    with server(runtime, "--session", home=home, x11_apps=True, desktop=True):
+        client = subprocess.Popen(["xmessage", "-title", "Spotify frame fixture",
+                                   "-geometry", "650x400+240+180", "Player"])
+        try:
+            window = until(lambda: run("xdotool", "search", "--onlyvisible", "--name",
+                                       "^Spotify frame fixture$").decode().split()[0],
+                           "external player window")
+            frame = re.search(rb"Parent window id: (0x[0-9a-f]+)",
+                              run("xwininfo", "-id", window, "-tree"))[1].decode()
+
+            def kind(name):
+                run("xprop", "-id", window, "-f", "_NET_WM_WINDOW_TYPE", "32a", "-set",
+                    "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_" + name)
+
+            def state(name):
+                return name.encode() in run("xprop", "-id", window, "_NET_WM_STATE")
+
+            def point(offset, *action):
+                geometry = run("xdotool", "getwindowgeometry", "--shell", frame)
+                width = int(re.search(rb"WIDTH=(\d+)", geometry)[1])
+                mouse(frame, width - offset, 14, *action)
+
+            def close_hover():
+                width, height, pixels = capture(frame)
+                return width >= 650 and height >= 400 and pixels[8 * width + width - 10] == 0xE81123
+
+            kind("NORMAL")
+            run("xdotool", "set_window", "--class", "Spotify", window)
+            point(23)
+            until(close_hover, "Spotify close button")
+            kind("DIALOG")
+            until(lambda: not close_hover(), "ordinary dialog decorations")
+            kind("NORMAL")
+            until(close_hover, "main window decorations restored")
+            point(69, "click", "1")
+            until(lambda: state("MAXIMIZED_VERT"), "maximize player")
+            until(lambda: capture(frame)[0] > 660, "maximized controls repositioned")
+            point(69, "click", "1")
+            until(lambda: not state("MAXIMIZED_VERT") and capture(frame)[0] < 660, "restore player")
+            point(115, "click", "1")
+            until(lambda: state("HIDDEN") and b"IsUnMapped" in run("xwininfo", "-id", frame),
+                  "minimize player")
+            run("xdotool", "windowactivate", "--sync", window)
+            until(lambda: not state("HIDDEN") and b"IsViewable" in run("xwininfo", "-id", frame),
+                  "restore minimized player")
+            # Openbox maps a tiny frame during its restore animation.
+            until(lambda: capture(frame)[1] >= 400, "restored player geometry")
+            point(23)
+            until(close_hover, "restored close button")
+            run("xdotool", "click", "1")
+            client.wait(timeout=5)
+        finally:
+            client.terminate()
+            client.wait(timeout=5)
+    print("PASS: Spotify frame, dialog fallback, maximize, restore, minimize and close")
+
+
 def test_x11_window_move(runtime):
     home = runtime / "x11-move-home"
     home.mkdir()
@@ -1834,6 +1895,7 @@ if __name__ == "__main__":
         test_dock_menu(runtime)
         test_quick_settings(runtime)
         test_start_power(runtime)
+        test_spotify_frame(runtime)
         test_x11_window_move(runtime)
         test_terminal_links(runtime)
         test_terminal_pairs(runtime)

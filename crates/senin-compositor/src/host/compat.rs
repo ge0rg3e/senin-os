@@ -76,8 +76,10 @@ struct Atoms {
 
 mod animation;
 pub(super) mod placement;
+mod spotify;
 
 struct Client {
+    bar: Option<spotify::Bar>,
     window: Window,
     frame: Window,
     applied: Option<(u16, u16, i32)>,
@@ -314,6 +316,9 @@ fn monitor(
         if let Event::UnmapNotify(unmap) = &event {
             animation.unmapped(&connection, unmap.window, reduced.load(Ordering::Relaxed));
         }
+        if let Err(error) = spotify::handle(&connection, &atoms, root, &mut clients, &event) {
+            tracing::debug!(%error, "Spotify window control failed");
+        }
         if let Err(error) = placement::handle(
             &connection,
             &atoms,
@@ -376,10 +381,13 @@ fn monitor(
                     .find(|client| client.window == event.window)
                 {
                     client.task.class = window_class(&connection, event.window);
+                    let _ = apply(&connection, &atoms, client);
                 }
             }
             Event::PropertyNotify(event)
-                if event.atom == atoms.state || event.atom == atoms.extents =>
+                if event.atom == atoms.state
+                    || event.atom == atoms.extents
+                    || event.atom == atoms.kind =>
             {
                 if let Some(client) = clients
                     .iter_mut()
@@ -522,6 +530,7 @@ fn sync_clients(
         }
         clients.retain(|client| client.window != window);
         let mut client = Client {
+            bar: None,
             window,
             frame,
             applied: None,
@@ -727,6 +736,9 @@ fn apply(connection: &RustConnection, atoms: &Atoms, client: &mut Client) -> Res
     client.fullscreen = state.contains(&atoms.fullscreen);
     let expanded =
         client.fullscreen || (state.contains(&atoms.max_h) && state.contains(&atoms.max_v));
+    if let Err(error) = spotify::sync(connection, atoms, client, expanded) {
+        tracing::debug!(%error, "could not style Spotify frame");
+    }
     if expanded {
         client.opening = None;
         if client.applied.take().is_some() {
