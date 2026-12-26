@@ -4,6 +4,17 @@ See the [preview guide](../distro/vm/README.md) for available features and short
 
 Keep desktop features in Rust and reuse existing Linux services for hardware access and authorization. For each change, run the relevant [tests](TESTING.md), record the result and update the checklist.
 
+## Native app SDK for third-party developers
+
+Developers should be able to build, test and distribute a native SeninOS app from their own repository without rebuilding the OS or compositor.
+
+- [ ] **SDK installer for developers.** Package `senin-sdk` for installation through APT and App Center. Include the `senin` command, starter templates and build dependencies. Verify that a developer can create and run a project on a fresh installation.
+- [ ] **App installer for users.** Have `senin package` build a Debian package with the executable, icon and native desktop entry. Let users open the package in App Center, review its source and requested package changes, then approve installation. Test launch, upgrade and removal on a system without the SDK.
+- [ ] **Developer guide.** Walk developers through installing the SDK, creating a first window, running the app on SeninOS and packaging it for other users. Include a runnable starter project and API reference.
+- [ ] **Native SDK.** Provide a versioned Rust library that external projects can use without a SeninOS checkout. Reuse `senin-display` and `senin-ui` so built-in and third-party apps share the same window, rendering and input code. Document [display protocol](DISPLAY_PROTOCOL.md) compatibility across releases.
+- [ ] **Toolkit support.** Evaluate a native backend for an existing toolkit such as GPUI. Test whether it can submit frames and receive events directly through the Senin socket without an X11 bridge.
+- [ ] **Standalone example.** Build a sample app in a separate repository and install its executable, icon and desktop entry on a stock SeninOS image. Verify that it launches from search in its own process, appears in the taskbar and handles resizing, keyboard and pointer input like Files. The test must pass without modifying or rebuilding `senin-compositor`.
+
 ## Desktop feature plan
 
 ### Session reliability
