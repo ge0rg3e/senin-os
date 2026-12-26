@@ -1,6 +1,6 @@
 // HID protocols, descriptors, lighting and model table adapted from
 // https://github.com/ge0rg3e/openperipherals (01e1759000df6339beaa9e74eaebad493afa09cb,
-// AGPL-3.0). Senin uses its own UI, worker and profiles, without the GPUI runtime.
+// AGPL-3.0). Senin uses its own UI, worker and profiles.
 mod hid;
 pub mod keyfilter;
 pub(super) use hid::{Action as Command, Fx, Kind};
