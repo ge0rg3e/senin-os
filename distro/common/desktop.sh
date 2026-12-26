@@ -12,6 +12,9 @@ base=$root/usr/local/lib/senin
 # xdg-desktop-menu checks both directories even for a standalone launcher.
 install -d "$root/usr/share/desktop-directories" "$root/usr/share/applications" "$root/usr/share/icons/hicolor"
 install -d "$base/$version" "$root/usr/local/bin"
+install -d "$base/$version/sounds" "$root/usr/local/share/senin/sounds"
+install -m 644 "$(dirname "$0")"/sounds/*.wav "$base/$version/sounds/"
+install -m 644 "$(dirname "$0")"/sounds/*.wav "$root/usr/local/share/senin/sounds/"
 for app in senin-{compositor,files,terminal,editor,media,settings,task-manager,software,update}; do
     source_file=$source_dir/$app
     if [[ $app == senin-compositor ]]; then

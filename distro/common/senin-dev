@@ -15,6 +15,7 @@ command -v git >/dev/null || packages+=(git)
 command -v cc >/dev/null || packages+=(build-essential)
 command -v rustup >/dev/null || packages+=(rustup)
 command -v codex >/dev/null || command -v npm >/dev/null || packages+=(npm)
+pkg-config --exists libudev || packages+=(libudev-dev pkg-config)
 if ((${#packages[@]})); then
     sudo apt-get update
     sudo apt-get install -y --no-install-recommends "${packages[@]}"

@@ -156,7 +156,7 @@ impl PowerMenu {
         self.confirmation = None;
     }
 
-    pub fn run(&mut self, action: Power) {
+    pub fn run(&mut self, action: Power, sounds: super::sounds::Player) {
         self.request = Some(thread::spawn(move || {
             if action == Power::SignOut {
                 let session = std::env::var("XDG_SESSION_ID").ok();
@@ -169,6 +169,9 @@ impl PowerMenu {
                     Some(Ok(status)) if status.success() => None,
                     _ => Some(format!("{} request failed", action.label())),
                 };
+            }
+            if matches!(action, Power::Restart | Power::Shutdown) {
+                sounds.play_and_wait(super::sounds::Sound::Poweroff);
             }
             // Let logind enforce permissions and inhibitors. Never prompt for privileges.
             let result = login_manager()

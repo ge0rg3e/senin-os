@@ -628,6 +628,7 @@ dependencies = [
  "tiny-skia",
  "tracing",
  "tracing-subscriber",
+ "udev",
  "x11rb",
  "xkbcommon",
  "xkeysym",

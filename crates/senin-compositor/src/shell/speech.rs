@@ -122,7 +122,7 @@ impl Shell {
         };
         if self.speech.update(text).is_err() {
             self.desktop_files
-                .notify("Check the speech engine and audio output".into());
+                .notify_error("Check the speech engine and audio output".into());
         }
     }
 }

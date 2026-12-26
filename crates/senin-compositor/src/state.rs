@@ -115,6 +115,12 @@ pub(crate) struct Desktop {
 }
 
 impl Desktop {
+    pub(crate) fn play_sound(&self, sound: crate::shell::Sound) {
+        if let Some(shell) = &self.shell {
+            shell.play_sound(sound);
+        }
+    }
+
     pub fn new(socket: PathBuf, shell: Option<Shell>, output: Size) -> Result<Self, crate::Error> {
         Ok(Self {
             output,

@@ -27,6 +27,13 @@ fn signed_release_and_rollback() -> Result<()> {
         repo.join("package-desktop.sh"),
         include_bytes!("../../../distro/common/package-desktop.sh"),
     )?;
+    let sounds = repo.join("sounds");
+    fs::create_dir(&sounds)?;
+    let source_sounds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../distro/common/sounds");
+    for sound in fs::read_dir(source_sounds)? {
+        let sound = sound?;
+        fs::copy(sound.path(), sounds.join(sound.file_name()))?;
+    }
     let base = root.join("image/usr/local/lib/senin");
     let assets = root.join("release");
     let work = root.join("work");
@@ -97,6 +104,11 @@ fn signed_release_and_rollback() -> Result<()> {
     }
     update(&base, &work, "install", fetch)?;
     assert_eq!(installed(&base, "current")?, "1.10.0");
+    assert!(base.join("1.10.0/sounds/startup.wav").is_file());
+    assert!(base.join("1.10.0/sounds/error.wav").is_file());
+    assert!(root
+        .join("image/usr/local/share/senin/sounds/startup.wav")
+        .is_file());
     assert_eq!(
         base.join("current").metadata()?.permissions().mode() & 0o777,
         0o755

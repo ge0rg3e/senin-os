@@ -152,6 +152,7 @@ impl Host {
             if let Err(error) = self.begin_capture(desktop, action) {
                 tracing::warn!(%error,"screenshot unavailable");
                 let _ = self.close_selection();
+                desktop.play_sound(crate::shell::Sound::Error);
                 desktop.capture_notice("Could not capture screen");
             }
         }

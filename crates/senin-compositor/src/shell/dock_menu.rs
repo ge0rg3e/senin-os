@@ -428,7 +428,7 @@ impl Shell {
         if pinned {
             if !self.preferences.current.pin_external(&id) {
                 self.desktop_files
-                    .notify("Could not pin application".into());
+                    .notify_error("Could not pin application".into());
                 return;
             }
         } else {

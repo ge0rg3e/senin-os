@@ -35,11 +35,13 @@ mod palette;
 mod power;
 mod preferences;
 mod quick;
+mod sounds;
 mod speech;
 mod tray;
 pub(crate) use network::Network;
 pub(crate) use power::{Power, PowerMenu};
 pub(crate) use quick::{Change as AudioChange, Quick};
+pub(crate) use sounds::{Player, Sound};
 pub(crate) use start::image as ui_image;
 
 pub(crate) use desktop::Clock;
@@ -341,6 +343,7 @@ pub struct Shell {
     keyboard: keyboard::Keyboard,
     hud: Option<hud::Hud>,
     center: notifications::Center,
+    sounds: sounds::Player,
     launcher: Launcher,
     recent: start::Recent,
     installed: Vec<desktop_actions::Installed>,
@@ -453,6 +456,7 @@ impl Shell {
             keyboard: Default::default(),
             hud: None,
             center: notifications::Center::new(session),
+            sounds: sounds::Player::new(),
             launcher: Launcher::new(),
             recent: Default::default(),
             installed: Vec::new(),
@@ -1185,7 +1189,7 @@ impl Shell {
             self.locker = None;
 
             self.desktop_files
-                .notify("Screen locking is unavailable".into());
+                .notify_warning("Screen locking is unavailable".into());
             self.invalidate();
             return true;
         }
@@ -1203,7 +1207,7 @@ impl Shell {
             Err(error) => {
                 tracing::warn!(%error,"could not update screen lock");
                 self.desktop_files
-                    .notify("Could not update screen lock".into());
+                    .notify_error("Could not update screen lock".into());
                 true
             }
         }
@@ -1223,15 +1227,22 @@ impl Shell {
             self.invalidate();
         }
         if let Some(message) = error {
-            self.desktop_files.notify(message);
+            self.desktop_files.notify_error(message);
         }
         let mut changed = self.desktop_files.poll() || power_changed || lock_changed;
+        if let Some(sound) = self.desktop_files.take_notice_sound() {
+            self.sounds.play(sound);
+        }
         if self.recent.poll() {
             self.menu = None;
             changed = true;
         }
         changed |= self.expire_hud();
-        changed |= self.center.poll(self.preferences.current.quiet);
+        let (center_changed, sound) = self.center.poll(self.preferences.current.quiet);
+        changed |= center_changed;
+        if let Some(sound) = sound {
+            self.sounds.play(sound);
+        }
         if self.tray.poll() {
             self.invalidate();
             changed = true;
@@ -1334,7 +1345,7 @@ impl Shell {
         }
         if setting == senin_display::Setting::ScreenReader && value != 0 && !speech::available() {
             self.desktop_files
-                .notify("Install espeak-ng to use Screen Reader".into());
+                .notify_warning("Install espeak-ng to use Screen Reader".into());
             return;
         }
         if self.preferences.change_setting(setting, value) {
@@ -1382,7 +1393,11 @@ impl Shell {
     }
 
     pub fn request_power(&mut self, action: Power) {
-        self.power.run(action);
+        self.power.run(action, self.sounds.clone());
+    }
+
+    pub(crate) fn play_sound(&self, sound: Sound) {
+        self.sounds.play(sound);
     }
 
     fn power_controls(&self, panel: Size) -> Vec<Control> {

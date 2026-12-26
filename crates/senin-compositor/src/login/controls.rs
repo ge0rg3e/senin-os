@@ -2,7 +2,7 @@ use super::{
     art::{paint, AMBER, WHITE},
     rect, Greeter, Layout, Point, Rectangle, Scene, Target,
 };
-use crate::shell::{icon, AudioChange, Icon, Network, Power, PowerMenu, Quick};
+use crate::shell::{icon, AudioChange, Icon, Network, Player, Power, PowerMenu, Quick, Sound};
 use senin_display::{Key, NamedKey};
 use senin_ui::Area;
 
@@ -27,6 +27,7 @@ pub(super) struct Controls {
     network: Network,
     sound: Quick,
     power: PowerMenu,
+    sounds: Player,
     error: Option<String>,
 }
 impl Controls {
@@ -41,6 +42,7 @@ impl Controls {
             network: Network::Offline,
             sound,
             power: PowerMenu::new(login),
+            sounds: Player::new(),
             error: None,
         }
     }
@@ -51,6 +53,7 @@ impl Controls {
     pub fn poll(&mut self) -> bool {
         let (changed, error) = self.power.poll();
         if error.is_some() {
+            self.sounds.play(Sound::Error);
             self.error = error;
             self.menu = Some(Menu::Power);
         }
@@ -204,7 +207,9 @@ impl Greeter {
             Menu::Confirm(action)
                 if index == 1 && self.controls.power.options.contains(&action) =>
             {
-                self.controls.power.run(action);
+                self.controls
+                    .power
+                    .run(action, self.controls.sounds.clone());
             }
             _ => {}
         }

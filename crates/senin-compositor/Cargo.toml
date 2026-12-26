@@ -15,6 +15,7 @@ senin-display = { path = "../senin-display" }
 senin-files = { path = "../senin-files" }
 senin-ui = { path = "../senin-ui" }
 xkeysym = "=0.2.1"
+udev = { version = "=0.9.3", features = ["send"] }
 x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "cursor", "randr", "shape", "screensaver", "xinput", "xtest", "xfixes"] }
 bytemuck = "1"
 libm = "0.2"

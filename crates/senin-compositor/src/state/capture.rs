@@ -261,12 +261,14 @@ impl Desktop {
             Ok(Ok(shot)) => {
                 if !shot.saved {
                     tracing::warn!("could not save screenshot");
+                    self.play_sound(crate::shell::Sound::Error);
+                } else {
+                    self.play_sound(crate::shell::Sound::Screenshot);
                 }
-                // Screenshots are intentionally silent. The file is saved and copied
-                // to the clipboard without covering the captured screen with a toast.
                 Some(shot.png)
             }
             _ => {
+                self.play_sound(crate::shell::Sound::Error);
                 self.capture_notice("Could not capture screen");
                 None
             }

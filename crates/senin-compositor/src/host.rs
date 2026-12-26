@@ -8,7 +8,7 @@ use std::{
 use senin_display::{Key, Modifiers, NamedKey, MAX_HEIGHT, MAX_WIDTH};
 use x11rb::{
     connection::{Connection, RequestConnection},
-    protocol::{randr, xproto::*, Event},
+    protocol::{randr, xinput as xi, xproto::*, Event},
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
     COPY_FROM_PARENT,
@@ -82,6 +82,7 @@ pub(crate) struct Host {
     frames_below_desktop: usize,
     desktop_shape: Option<Vec<Rectangle>>,
     last_poll: SystemTime,
+    last_device_sound: Option<(crate::shell::Sound, Instant)>,
     pub frame_interval: Duration,
     pub refresh_hz: u16,
     presentation: Presentation,
@@ -299,6 +300,7 @@ impl Host {
             frames_below_desktop: 0,
             desktop_shape: None,
             last_poll: SystemTime::now(),
+            last_device_sound: None,
             frame_interval: Duration::from_secs_f64(1.0 / DEFAULT_HZ),
             refresh_hz: 0,
             presentation: Presentation::default(),
@@ -972,16 +974,23 @@ impl Host {
                         desktop.key(key, modifiers);
                     }
                 }
-                Event::XinputHierarchy(_) => {
+                Event::XinputHierarchy(event) => {
                     self.super_tap = Default::default();
                     if let Some(devices) = &mut self.input {
                         devices.changed = true;
+                    }
+                    if let Some(sound) = device_sound(event.flags) {
+                        let now = Instant::now();
+                        if should_play_device_sound(&mut self.last_device_sound, sound, now) {
+                            desktop.play_sound(sound);
+                        }
                     }
                 }
                 Event::MappingNotify(_) => self.refresh_keys()?,
                 Event::Error(error) => return Err(format!("X11 request failed: {error:?}").into()),
                 _ => {}
             }
+
             if !desktop.running {
                 break;
             }
@@ -1218,6 +1227,33 @@ impl Host {
     }
 }
 
+fn device_sound(flags: xi::HierarchyMask) -> Option<crate::shell::Sound> {
+    if flags.contains(xi::HierarchyMask::SLAVE_ADDED)
+        || flags.contains(xi::HierarchyMask::SLAVE_ATTACHED)
+    {
+        Some(crate::shell::Sound::DeviceConnected)
+    } else if flags.contains(xi::HierarchyMask::SLAVE_REMOVED)
+        || flags.contains(xi::HierarchyMask::SLAVE_DETACHED)
+    {
+        Some(crate::shell::Sound::DeviceDisconnected)
+    } else {
+        None
+    }
+}
+
+fn should_play_device_sound(
+    previous: &mut Option<(crate::shell::Sound, Instant)>,
+    sound: crate::shell::Sound,
+    now: Instant,
+) -> bool {
+    const DEBOUNCE: Duration = Duration::from_millis(900);
+    if previous.is_some_and(|(last, at)| last == sound && now.duration_since(at) < DEBOUNCE) {
+        return false;
+    }
+    *previous = Some((sound, now));
+    true
+}
+
 pub(crate) fn named_key(symbol: u32) -> Option<NamedKey> {
     Some(match symbol {
         0xff1b => NamedKey::Escape,
@@ -1284,5 +1320,42 @@ mod tests {
         };
         assert_eq!(mode_hz(&mode), Some(120.0));
         assert_eq!(mode_hz(&randr::ModeInfo::default()), None);
+    }
+
+    #[test]
+    fn input_device_hierarchy_selects_connect_and_disconnect_sounds() {
+        assert_eq!(
+            device_sound(xi::HierarchyMask::SLAVE_ADDED),
+            Some(crate::shell::Sound::DeviceConnected)
+        );
+        assert_eq!(
+            device_sound(xi::HierarchyMask::SLAVE_REMOVED),
+            Some(crate::shell::Sound::DeviceDisconnected)
+        );
+        assert_eq!(device_sound(xi::HierarchyMask::DEVICE_ENABLED), None);
+    }
+
+    #[test]
+    fn duplicate_input_device_sounds_are_coalesced() {
+        let now = Instant::now();
+        let mut previous = None;
+        let connected = crate::shell::Sound::DeviceConnected;
+        let disconnected = crate::shell::Sound::DeviceDisconnected;
+        assert!(should_play_device_sound(&mut previous, connected, now));
+        assert!(!should_play_device_sound(
+            &mut previous,
+            connected,
+            now + Duration::from_millis(100)
+        ));
+        assert!(should_play_device_sound(
+            &mut previous,
+            disconnected,
+            now + Duration::from_millis(150)
+        ));
+        assert!(should_play_device_sound(
+            &mut previous,
+            connected,
+            now + Duration::from_secs(1)
+        ));
     }
 }

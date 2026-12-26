@@ -21,12 +21,15 @@ struct Source {
     desktop: String,
     icon: Option<Vec<u8>>,
     reply: Option<bus::Reply>,
+    urgency: u8,
+    category: String,
 }
 
 impl From<&str> for Source {
     fn from(app: &str) -> Self {
         Self {
             app: app.into(),
+            urgency: 1,
             ..Default::default()
         }
     }
@@ -199,15 +202,27 @@ impl Center {
         self.image = None;
     }
 
-    pub(super) fn poll(&mut self, quiet: bool) -> bool {
+    pub(super) fn poll(&mut self, quiet: bool) -> (bool, Option<super::Sound>) {
         let mut changed = self
             .banner
             .take_if(|until| *until <= Instant::now())
             .is_some();
+        let mut sound = None;
         for message in self.inbox.try_iter().take(32) {
             changed = true;
             match message {
                 Message::New(id, source, summary, body) => {
+                    if !quiet && id != DESKTOP_UPDATE {
+                        if let Some(next) =
+                            Self::notification_sound(source.urgency, &source.category)
+                        {
+                            if sound.is_none_or(|current| {
+                                Self::sound_priority(next) > Self::sound_priority(current)
+                            }) {
+                                sound = Some(next);
+                            }
+                        }
+                    }
                     self.history.retain(|n| n.id != id);
                     let title = if summary.is_empty() {
                         source.app.clone()
@@ -244,7 +259,7 @@ impl Center {
         if changed {
             self.image = None;
         }
-        changed
+        (changed, sound)
     }
 
     pub(super) fn bounds(&self, size: Size) -> Option<Rectangle> {
@@ -293,6 +308,30 @@ impl Center {
             self.offset.saturating_sub(1)
         };
         self.image = None;
+    }
+
+    fn notification_sound(urgency: u8, category: &str) -> Option<super::Sound> {
+        let category = category.to_ascii_lowercase();
+        if category.contains("error") {
+            return Some(super::Sound::Error);
+        }
+        if category.contains("warning") {
+            return Some(super::Sound::Warning);
+        }
+        match urgency {
+            0 => None,
+            1 => Some(super::Sound::Notification),
+            _ => Some(super::Sound::Warning),
+        }
+    }
+
+    fn sound_priority(sound: super::Sound) -> u8 {
+        match sound {
+            super::Sound::Notification => 1,
+            super::Sound::Warning => 2,
+            super::Sound::Error => 3,
+            _ => 0,
+        }
     }
 
     pub(super) fn panel(&self, size: Size) -> Option<Panel<'_>> {
@@ -869,14 +908,80 @@ mod tests {
                 String::new(),
             ))
             .unwrap();
-            assert!(center.poll(true));
+            assert!(center.poll(true).0);
             assert!(center.banner.is_none());
             assert_eq!(center.history.len(), 1);
             assert_eq!(center.history[0].title, version);
         }
         tx.send(Message::Close(DESKTOP_UPDATE)).unwrap();
-        assert!(center.poll(false));
+        assert!(center.poll(false).0);
         assert!(center.history.is_empty());
+    }
+
+    #[test]
+    fn notification_sound_uses_urgency_and_category() {
+        assert_eq!(Center::notification_sound(0, ""), None);
+        assert_eq!(
+            Center::notification_sound(1, ""),
+            Some(super::super::Sound::Notification)
+        );
+        assert_eq!(
+            Center::notification_sound(2, ""),
+            Some(super::super::Sound::Warning)
+        );
+        assert_eq!(
+            Center::notification_sound(1, "transfer.error"),
+            Some(super::super::Sound::Error)
+        );
+        assert_eq!(
+            Center::notification_sound(1, "device.warning"),
+            Some(super::super::Sound::Warning)
+        );
+    }
+
+    #[test]
+    fn polling_notifications_respects_quiet_mode_for_sound() {
+        for (quiet, expected) in [
+            (false, Some(super::super::Sound::Notification)),
+            (true, None),
+        ] {
+            let mut center = Center::new(false);
+            let (tx, inbox) = mpsc::sync_channel(1);
+            center.inbox = inbox;
+            tx.send(Message::New(
+                1,
+                Source::from("Chat"),
+                "Message".into(),
+                String::new(),
+            ))
+            .unwrap();
+            assert_eq!(center.poll(quiet).1, expected);
+        }
+    }
+
+    #[test]
+    fn polling_a_batch_keeps_the_highest_priority_sound() {
+        let mut center = Center::new(false);
+        let (tx, inbox) = mpsc::sync_channel(2);
+        center.inbox = inbox;
+        tx.send(Message::New(
+            1,
+            Source::from("Chat"),
+            "Message".into(),
+            String::new(),
+        ))
+        .unwrap();
+        tx.send(Message::New(
+            2,
+            Source {
+                urgency: 2,
+                ..Source::from("System")
+            },
+            "Attention".into(),
+            String::new(),
+        ))
+        .unwrap();
+        assert_eq!(center.poll(false).1, Some(super::super::Sound::Warning));
     }
 
     #[test]

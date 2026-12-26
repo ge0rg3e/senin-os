@@ -31,7 +31,7 @@ jobs:
           fi
           docker run --rm -e SENIN_VERSION -v "$PWD:/src" -w /src debian:13 bash -euc '
             apt-get update
-            apt-get install -y --no-install-recommends build-essential ca-certificates curl fonts-dejavu-core openssl
+            apt-get install -y --no-install-recommends build-essential ca-certificates curl fonts-dejavu-core libudev-dev openssl
             curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
             bash /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
             export PATH="$HOME/.cargo/bin:$PATH"

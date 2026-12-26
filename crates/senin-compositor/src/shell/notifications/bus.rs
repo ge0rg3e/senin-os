@@ -118,6 +118,9 @@ unsafe extern "C" fn call(
                 }
             };
             let desktop = hint(c"desktop-entry");
+            let category = hint(c"category");
+            let mut urgency = 1u8;
+            (service.lookup)(hints, c"urgency".as_ptr(), c"y".as_ptr(), &mut urgency);
             let mut icon = text(2);
             if icon.is_empty() {
                 icon = hint(c"image-path");
@@ -134,6 +137,8 @@ unsafe extern "C" fn call(
                 desktop,
                 icon: super::assets::notification_icon(&icon),
                 reply: Some(reply),
+                urgency,
+                category,
             };
             let _ = service
                 .tx

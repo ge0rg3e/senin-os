@@ -195,6 +195,7 @@ fn main() -> Result<(), Error> {
         .as_deref()
         .map(|path| Shell::new(path, session && !greeter))
         .transpose()?;
+    let mut welcome_sound = session && !greeter;
     let socket = DisplaySocket::open()?;
     let mut host = backend::open(direct, session)?;
     if !direct
@@ -264,6 +265,10 @@ fn main() -> Result<(), Error> {
             let damage = desktop.advance_shell(frame_start);
             let used_egl = host.uses_egl();
             host.paint(&mut desktop, &mut scene, damage)?;
+            if welcome_sound {
+                desktop.play_sound(shell::Sound::Welcome);
+                welcome_sound = false;
+            }
             if let Some(reveal) = &mut desktop.reveal {
                 reveal.presented();
             }

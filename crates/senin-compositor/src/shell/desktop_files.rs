@@ -197,6 +197,7 @@ pub(crate) struct DesktopFiles {
     results: Sender<io::Result<&'static str>>,
     busy: bool,
     notice: Option<(String, Instant, Option<Image>)>,
+    notice_sound: Option<super::Sound>,
 }
 
 impl DesktopFiles {
@@ -265,6 +266,7 @@ impl DesktopFiles {
             results,
             busy: false,
             notice: None,
+            notice_sound: None,
         }
     }
 
@@ -323,7 +325,7 @@ impl DesktopFiles {
             }
             if let Err(error) = result {
                 self.name_after_create = None;
-                self.notify(error.to_string());
+                self.notify_error(error.to_string());
             }
             self.refresh();
             changed = true;
@@ -334,6 +336,7 @@ impl DesktopFiles {
             .is_some_and(|(_, expires, _)| Instant::now() >= *expires)
         {
             self.notice = None;
+            self.notice_sound = None;
             changed = true;
         }
         let Some((entries, warm)) = self.updates.try_iter().last() else {
@@ -525,7 +528,7 @@ impl DesktopFiles {
             return;
         };
         if let Err(error) = fs::create_dir_all(&parent) {
-            self.notify(error.to_string());
+            self.notify_error(error.to_string());
             return;
         }
         let base = if folder { "New Folder" } else { "New File" };
@@ -613,7 +616,7 @@ impl DesktopFiles {
                 let target = match senin_files::named(parent, &name) {
                     Ok(path) => path,
                     Err(error) => {
-                        self.notify(error.to_string());
+                        self.notify_error(error.to_string());
                         return;
                     }
                 };
@@ -634,6 +637,21 @@ impl DesktopFiles {
 
     pub fn notify(&mut self, message: String) {
         self.notice = Some((message, Instant::now() + Duration::from_secs(4), None));
+        self.notice_sound = None;
+    }
+
+    pub fn notify_error(&mut self, message: String) {
+        self.notify(message);
+        self.notice_sound = Some(super::Sound::Error);
+    }
+
+    pub fn notify_warning(&mut self, message: String) {
+        self.notify(message);
+        self.notice_sound = Some(super::Sound::Warning);
+    }
+
+    pub fn take_notice_sound(&mut self) -> Option<super::Sound> {
+        self.notice_sound.take()
     }
 
     pub fn has_menu(&self) -> bool {
@@ -756,7 +774,7 @@ impl DesktopFiles {
                     if let Some(path) = desktop_config("desktop-icon-size") {
                         if let Err(error) = save_config(&path, size.pixels().to_string().as_bytes())
                         {
-                            self.notify(format!("Could not save icon size. {error}"));
+                            self.notify_error(format!("Could not save icon size. {error}"));
                         }
                     }
                 }
@@ -1028,7 +1046,7 @@ impl DesktopFiles {
             }
         }
         if let Err(error) = save_config(&config, &data) {
-            self.notify(error.to_string());
+            self.notify_error(error.to_string());
         }
     }
 

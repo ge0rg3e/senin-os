@@ -211,7 +211,8 @@ fn update(
             .arg(archive)
             .arg("-C")
             .arg(&staging)
-            .args(APPS))?;
+            .args(APPS)
+            .arg("sounds"))?;
         validate(&staging)?;
         fs::write(staging.join("sha256"), digest)?;
         File::open(staging.join("sha256"))?.sync_all()?;
