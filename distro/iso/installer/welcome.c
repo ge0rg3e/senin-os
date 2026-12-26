@@ -138,7 +138,7 @@ int main(int argc, char **argv)
     layout.symbol = gdk_pixbuf_new_from_file_at_scale(
         "/usr/share/graphics/senin-symbol.png", mark_size, mark_size, TRUE, NULL);
 
-    gtk_window_set_title(GTK_WINDOW(window), "Install Senin OS");
+    gtk_window_set_title(GTK_WINDOW(window), "Install SeninOS");
     gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
     gtk_window_set_default_size(GTK_WINDOW(window), screen_width, screen_height);
     gtk_widget_set_app_paintable(window, TRUE);
@@ -152,7 +152,7 @@ int main(int argc, char **argv)
     GtkWidget *body = gtk_alignment_new(0, 0.5, 1, 0);
     GtkWidget *art = gtk_alignment_new(0, 0, 0, 0);
     GtkWidget *stack = gtk_vbox_new(FALSE, 12);
-    GtkWidget *title = gtk_label_new("Install Senin OS");
+    GtkWidget *title = gtk_label_new("Install SeninOS");
     GtkWidget *description = gtk_label_new("Choose your language, set up an account, and select a disk.");
     GtkWidget *action = gtk_alignment_new(0, 0.5, 0, 0);
     GtkWidget *next = gtk_button_new_with_label("Continue");

@@ -395,7 +395,7 @@ pub fn scan() -> io::Result<Vec<Card>> {
                 _ => ("No additional driver is available.".into(), None),
             };
             if live {
-                status = "Install Senin OS before changing graphics drivers.".into();
+                status = "Install SeninOS before changing graphics drivers.".into();
                 install = None;
             }
             Card {

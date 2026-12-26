@@ -1,4 +1,4 @@
-# Install Senin OS
+# Install SeninOS
 
 Senin's amd64 hybrid ISO can boot from a USB drive or a virtual DVD. It includes a live desktop, a graphical installer, and a text installer. It uses Debian 13 (trixie) and Debian Installer's live mode, which copies the Senin desktop from the ISO to the selected disk. [Debian Live Installer documentation](https://live-team.pages.debian.net/live-manual/html/live-manual/customizing-installer.en.html)
 
@@ -8,7 +8,7 @@ The live desktop signs you in automatically as `senin`. You can explore the desk
 
 1. Use `senin-amd64.iso` and `SHA256SUMS` from the same [local build](BUILD.md). On Linux, run `sha256sum -c SHA256SUMS` next to the ISO.
 2. Write the ISO to a USB drive in raw image mode, or attach it as a DVD to an amd64 VM with an empty virtual disk. Writing the USB image erases that USB drive.
-3. Choose **Install SeninOS** and click **Continue** on the Senin welcome screen, or choose **Install SeninOS (text)** for text mode. To explore the desktop first, select **Try Senin OS (live)**. The live session opens without an installer window. You can start **Install Senin OS (Debian Installer)** from the application menu.
+3. Choose **Install SeninOS** and click **Continue** on the Senin welcome screen, or choose **Install SeninOS (text)** for text mode. To explore the desktop first, select **Try SeninOS (live)**. The live session opens without an installer window. You can start **Install SeninOS (Debian Installer)** from the application menu.
 4. Choose the language, keyboard, network, user account, and storage layout in the installer. The location step shows all regions and countries. The timezone step offers the complete Senin timezone list with the detected zone selected. The hostname field suggests `senin` and is editable. The first account is the administrator and can use `sudo`, so the installer does not ask for a separate root password. Read the selected disk and partition changes before you confirm them. Debian Installer provides guided and manual partitioning, LVM, encrypted LVM, expert mode, rescue mode, and speech synthesis. The available choices depend on your hardware and boot mode. [Debian Installer guide](https://www.debian.org/releases/trixie/amd64/ch06s03.en.html)
 5. Remove the installation media when prompted. On the first boot, sign in with the account created by the installer.
 
@@ -32,8 +32,8 @@ sudo journalctl -b -k --no-pager | grep -Ei 'drm|firmware|nouveau|nvidia|amdgpu|
 ```
 
 If the console is unavailable, tap **Esc** as GRUB starts on the installed
-disk. Try **Senin OS (boot logs)** to see startup messages, **Senin OS
-(safe graphics)** to use software rendering in the compositor, or **Senin OS
+disk. Try **SeninOS (boot logs)** to see startup messages, **SeninOS
+(safe graphics)** to use software rendering in the compositor, or **SeninOS
 (text console)** to skip graphical login. Safe graphics still needs Xorg.
 After a reboot, use `-b -1` instead of `-b` if the journal retained the
 previous boot. See [startup recovery](../../docs/UPDATES.md#boot-and-startup-recovery).
@@ -41,7 +41,7 @@ previous boot. See [startup recovery](../../docs/UPDATES.md#boot-and-startup-rec
 ### Repair an installation that retains the splash
 
 On the December 19 ISO, Plymouth could leave tty1 active with Xorg waiting
-for tty7. To check for this version, boot **Senin OS (text console)** from
+for tty7. To check for this version, boot **SeninOS (text console)** from
 the installed disk and sign in as an administrator. Run this in the
 affected Senin installation, not on the host or in the live session.
 
@@ -117,7 +117,7 @@ If the check fails, keep the current session open. Inspect `sudo dkms status`
 and the build logs under `/var/lib/dkms`, repair the missing headers or
 build errors and repeat the check. After a successful reboot, run
 `nvidia-smi` to verify the driver is active. If the ordinary text console
-also goes dark, use **Senin OS (GPU recovery console)** in GRUB and check
+also goes dark, use **SeninOS (GPU recovery console)** in GRUB and check
 the previous boot's logs.
 
 ## Ethernet troubleshooting

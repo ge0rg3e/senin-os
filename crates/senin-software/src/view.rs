@@ -424,7 +424,7 @@ fn details(c: &mut Canvas, app: &mut App, i: usize, x: f32, w: f32, offset: f32)
     let mut line = String::new();
     let about = if p.native() {
         format!(
-            "{}. Included with Senin OS and updated with the desktop.",
+            "{}. Included with SeninOS and updated with the desktop.",
             p.description
         )
     } else {
@@ -443,7 +443,7 @@ fn details(c: &mut Canvas, app: &mut App, i: usize, x: f32, w: f32, offset: f32)
     }
     c.text(A::new(x, y, w, 20.), &line, 13., TEXT, false, false);
     let source = if p.native() {
-        "Senin OS".to_string()
+        "SeninOS".to_string()
     } else if p.size == 0 {
         "Local package".into()
     } else {

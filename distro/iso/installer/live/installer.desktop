@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Install Senin OS (Debian Installer)
-Comment=Install Senin OS with Debian Installer
+Name=Install SeninOS (Debian Installer)
+Comment=Install SeninOS with Debian Installer
 Exec=/usr/bin/sudo -n --preserve-env=DISPLAY,XAUTHORITY /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/sbin/debian-installer-launcher
 TryExec=/usr/sbin/debian-installer-launcher
 Icon=debian-installer-launcher

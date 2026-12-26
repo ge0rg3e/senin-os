@@ -223,8 +223,8 @@ mod tests {
             d.mounted.as_deref(),
             Some(Path::new("/media/me/Local Disk"))
         );
-        let usb = device(r"/dev/sdc disk iso9660 Senin\x20OS  31042043904  2026-12-20").unwrap();
-        assert_eq!(usb.title, "Senin OS");
+        let usb = device(r"/dev/sdc disk iso9660 SeninOS  31042043904  2026-12-20").unwrap();
+        assert_eq!(usb.title, "SeninOS");
         assert!(usb.mounted.is_none());
         assert_eq!(decode(r"a\x5cx20\xff").as_encoded_bytes(), b"a\\x20\xff");
     }

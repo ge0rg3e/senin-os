@@ -51,9 +51,9 @@ lb config \
     --architecture amd64 \
     --binary-image iso-hybrid \
     --image-name senin \
-    --iso-volume 'Senin OS amd64' \
-    --iso-publisher 'Senin OS' \
-    --iso-application 'Senin OS Installer' \
+    --iso-volume 'SeninOS amd64' \
+    --iso-publisher 'SeninOS' \
+    --iso-application 'SeninOS Installer' \
     --bootloaders 'grub-pc grub-efi' \
     --uefi-secure-boot enable \
     --debian-installer live \

@@ -17,9 +17,9 @@ recovery_entry() {
     printf '%s\n' "$entry" | sed "/^[[:space:]]*linux[[:space:]]/s/$/ $3/"
     echo '}'
 }
-recovery_entry 'Senin OS (boot logs)' senin-logs 'nosplash plymouth.enable=0 loglevel=7 systemd.show_status=yes'
-recovery_entry 'Senin OS (safe graphics)' senin-safe senin.safe=1
-recovery_entry 'Senin OS (text console)' senin-console systemd.unit=multi-user.target
+recovery_entry 'SeninOS (boot logs)' senin-logs 'nosplash plymouth.enable=0 loglevel=7 systemd.show_status=yes'
+recovery_entry 'SeninOS (safe graphics)' senin-safe senin.safe=1
+recovery_entry 'SeninOS (text console)' senin-console systemd.unit=multi-user.target
 # The normal text console still loads GPU modules. Keep a separate path
 # to the firmware framebuffer if a module hangs during early boot.
-recovery_entry 'Senin OS (GPU recovery console)' senin-gpu-recovery 'systemd.unit=multi-user.target plymouth.enable=0 nomodeset module_blacklist=nouveau,nvidia,nvidia_modeset,nvidia_drm,nvidia_uvm,nvidia_peermem'
+recovery_entry 'SeninOS (GPU recovery console)' senin-gpu-recovery 'systemd.unit=multi-user.target plymouth.enable=0 nomodeset module_blacklist=nouveau,nvidia,nvidia_modeset,nvidia_drm,nvidia_uvm,nvidia_peermem'

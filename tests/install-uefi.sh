@@ -70,7 +70,7 @@ if [[ $1 == check || ( $1 == boot && ! -f pc-profile ) ]]; then
              -device virtserialport,chardev=frames,name=org.senin.boot)
 fi
 # Exit at reboot so the next start has no installation media attached.
-qemu=(qemu-system-x86_64 -name 'Senin OS UEFI test' "${hardware[@]}" "${cpu[@]}"
+qemu=(qemu-system-x86_64 -name 'SeninOS UEFI test' "${hardware[@]}" "${cpu[@]}"
       -smp 4 -vga "$gpu" -no-reboot -serial "file:$log"
       -drive "if=pflash,unit=0,format=raw,readonly=on,file=${code//,/,,}"
       -drive if=pflash,unit=1,format=raw,file=vars.fd
