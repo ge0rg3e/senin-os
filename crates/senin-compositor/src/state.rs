@@ -2450,7 +2450,7 @@ impl Desktop {
             return;
         }
         if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
-            self.redraw |= shell.dock_menu_scroll(self.output, lines);
+            self.redraw |= shell.dock_menu_scroll(self.output, self.pointer, lines);
             return;
         }
         if lines == 0

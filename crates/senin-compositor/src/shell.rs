@@ -357,6 +357,7 @@ pub struct Shell {
     volume_motion: motion::Popup,
     session_motion: motion::Popup,
     context_motion: motion::Popup,
+    dock_menu_motion: motion::Popup,
     power_image: Option<Image>,
     hover_slide: Slide,
     group_hover_since: Option<(Action, Instant)>,
@@ -478,6 +479,7 @@ impl Shell {
             volume_motion: Default::default(),
             session_motion: Default::default(),
             context_motion: Default::default(),
+            dock_menu_motion: Default::default(),
             power_image: None,
             hover_slide: Default::default(),
             group_hover_since: None,
@@ -1065,9 +1067,8 @@ impl Shell {
                 .volume_motion
                 .active(self.hud.as_ref().is_some_and(|h| h.volume))
             || self.session_motion.active(self.power_popup_open())
-            || self
-                .context_motion
-                .active(self.desktop_files.has_menu() || self.dock_menu.is_some())
+            || self.context_motion.active(self.desktop_files.has_menu())
+            || self.dock_menu_motion.active(self.dock_menu.is_some())
     }
 
     pub fn motion_active(&self) -> bool {
@@ -1110,10 +1111,11 @@ impl Shell {
         let history_damage = self.history.advance(now, instant);
         self.preview_motion
             .advance_preview(self.group_open(), now, instant);
-        self.quick_motion.advance(self.quick.open, now, instant);
+        self.quick_motion
+            .advance_taskbar(self.quick.open, now, instant);
         let visible = self.center.bounds(self.size).is_some();
         self.calendar_motion
-            .advance(visible && self.center.open, now, instant);
+            .advance_taskbar(visible && self.center.open, now, instant);
         self.banner_motion
             .advance_banner(visible && !self.center.open, now, instant);
         self.volume_motion.advance_banner(
@@ -1123,11 +1125,10 @@ impl Shell {
         );
         self.session_motion
             .advance(self.power_popup_open(), now, instant);
-        self.context_motion.advance(
-            self.desktop_files.has_menu() || self.dock_menu.is_some(),
-            now,
-            instant,
-        );
+        self.context_motion
+            .advance(self.desktop_files.has_menu(), now, instant);
+        self.dock_menu_motion
+            .advance_taskbar(self.dock_menu.is_some(), now, instant);
         let fade = self.hover_slide.active();
         if fade {
             self.hover_slide.advance(now, instant);
@@ -2235,15 +2236,35 @@ impl Shell {
         }
         let dock_viewport = self.dock_menu_viewport(size);
         panels.extend(self.session_motion.present(power, 9));
-        panels.extend(self.quick_motion.present(quick, 14));
-        let context = if let (Some(menu), Some(fonts)) = (&mut self.dock_menu, &self.menu_fonts) {
-            menu.panel(dock_viewport, fonts, settings)
-        } else if self.desktop_files.has_menu() {
+        // Slide behind the taskbar, keeping the glass sample fixed like Start.
+        let bar_y = size.h - HEIGHT;
+        if let Some(panel) = self.quick_motion.present_taskbar(quick, bar_y) {
+            panels.insert(0, panel);
+        }
+        let dock_open = self.dock_menu.is_some();
+        let mut submenus = Vec::new();
+        let dock_context =
+            if let (Some(menu), Some(fonts)) = (&mut self.dock_menu, &self.menu_fonts) {
+                menu.panels(dock_viewport, fonts, settings, &mut submenus)
+            } else {
+                None
+            };
+        if let Some(panel) = self.dock_menu_motion.present_taskbar(dock_context, bar_y) {
+            // Keep each child aligned to its parent while the root slides.
+            for child in &mut submenus {
+                child.slide_y = panel.slide_y;
+                child.bounds.loc.y += panel.slide_y;
+            }
+            panels.splice(0..0, std::iter::once(panel).chain(submenus));
+        }
+        let context = if self.desktop_files.has_menu() {
             self.menu_fonts
                 .as_ref()
                 .and_then(|fonts| self.desktop_files.context_panel(size, fonts, settings))
         } else {
-            panels.extend(self.desktop_files.notice_panel(size, &self.font));
+            if !dock_open {
+                panels.extend(self.desktop_files.notice_panel(size, &self.font));
+            }
             None
         };
         panels.extend(self.context_motion.present(context, 7));
@@ -2265,10 +2286,10 @@ impl Shell {
             }
         }
         panels.extend(self.keyboard.panel(size));
-        panels.extend(
-            self.calendar_motion
-                .present(self.center.panel(size).filter(|_| self.center.open), 14),
-        );
+        let calendar = self.center.panel(size).filter(|_| self.center.open);
+        if let Some(panel) = self.calendar_motion.present_taskbar(calendar, bar_y) {
+            panels.insert(0, panel);
+        }
         panels.extend(self.banner_motion.present_edge(
             self.center.panel(size).filter(|_| !self.center.open),
             notifications::BANNER_TRAVEL,
@@ -2976,6 +2997,85 @@ mod tests {
         }
         assert_eq!(y, bar.loc.y);
         assert!(shell.visible_launcher(size).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires installed desktop fonts and wallpaper"]
+    fn quick_settings_and_calendar_slide_behind_taskbar() {
+        let mut shell = Shell::new(Path::new("../../distro/common/background.png"), false).unwrap();
+        let size = (1280, 720).into();
+        shell.size = size;
+        let bar = shell.dock_bounds(size).unwrap();
+        let mut now = Instant::now();
+        for calendar in [false, true] {
+            if calendar {
+                shell.toggle_center();
+            } else {
+                shell.quick.toggle();
+            }
+            shell.advance_panel(now, false);
+            let panels = shell.panels(size);
+            assert_eq!(panels[1].bounds, bar);
+            assert_eq!(panels[0].bounds.loc.y, bar.loc.y);
+            let resting = panels[0].resting_bounds();
+            let id = panels[0].image.id;
+            let mut y = bar.loc.y;
+            for _ in 0..40 {
+                now += Duration::from_millis(16);
+                shell.advance_panel(now, false);
+                let panels = shell.panels(size);
+                assert_eq!(panels[1].bounds, bar);
+                assert_eq!(panels[0].resting_bounds(), resting);
+                assert_eq!(panels[0].image.id, id);
+                assert!(panels[0].bounds.loc.y <= y);
+                y = panels[0].bounds.loc.y;
+            }
+            assert_eq!(y, resting.loc.y);
+            shell.close_panels();
+            shell.advance_panel(now, true);
+            assert_eq!(shell.panels(size)[0].bounds, bar);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires installed desktop fonts and wallpaper"]
+    fn taskbar_context_menu_slides_in_both_directions() {
+        let mut shell = Shell::new(Path::new("../../distro/common/background.png"), false).unwrap();
+        let size = (1280, 720).into();
+        shell.size = size;
+        let bar = shell.dock_bounds(size).unwrap();
+        assert!(shell.open_dock_menu(size, (40, bar.loc.y + 20).into()));
+        let mut now = Instant::now();
+        shell.advance_panel(now, false);
+        let panels = shell.panels(size);
+        let resting = panels[0].resting_bounds();
+        let id = panels[0].image.id;
+        let mut y = bar.loc.y;
+        assert_eq!(panels[0].bounds.loc.y, y);
+        for opening in [true, false] {
+            if !opening {
+                shell.close_dock_menu();
+            }
+            let mut steps = 0;
+            for _ in 0..40 {
+                now += Duration::from_millis(16);
+                shell.advance_panel(now, false);
+                let panels = shell.panels(size);
+                if panels[0].bounds == bar {
+                    assert!(!opening);
+                    break;
+                }
+                assert_eq!(panels[1].bounds, bar);
+                assert_eq!(panels[0].resting_bounds(), resting);
+                assert_eq!(panels[0].image.id, id);
+                let next = panels[0].bounds.loc.y;
+                assert!(if opening { next <= y } else { next >= y });
+                steps += usize::from(next != y);
+                y = next;
+            }
+            assert!(steps > 7);
+            assert_eq!(y, if opening { resting.loc.y } else { bar.loc.y });
+        }
     }
 
     #[test]

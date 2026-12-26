@@ -111,6 +111,11 @@ impl Popup {
         self.advance_at_rate(open, now, immediate, 20.);
     }
 
+    pub fn advance_taskbar(&mut self, open: bool, now: Instant, immediate: bool) {
+        self.slide.limit_step(now);
+        self.advance(open, now, immediate);
+    }
+
     pub fn advance_banner(&mut self, open: bool, now: Instant, immediate: bool) {
         self.slide.limit_step(now);
         self.advance_at_rate(open, now, immediate, if open { 26. } else { 34. });
@@ -141,6 +146,19 @@ impl Popup {
         travel: i32,
     ) -> Option<super::Panel<'_>> {
         self.animated_panel(panel, travel, false)
+    }
+
+    pub fn present_taskbar(
+        &mut self,
+        panel: Option<super::Panel<'_>>,
+        bar_y: i32,
+    ) -> Option<super::Panel<'_>> {
+        // Closing uses the retained image after the live panel disappears.
+        let bounds = panel
+            .as_ref()
+            .map(|p| p.bounds)
+            .or_else(|| self.last_bounds())?;
+        self.present_edge(panel, bar_y - bounds.loc.y)
     }
 
     pub fn present_edge(
@@ -181,6 +199,52 @@ impl Popup {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn taskbar_slide_keeps_backdrop_fixed_on_open_and_close() {
+        let start = Instant::now();
+        let mut popup = Popup::default();
+        let bounds = super::super::Rectangle::new((10, 40).into(), (20, 60).into());
+        let image = crate::render::Image::new(bounds.size, vec![255; 20 * 60 * 4]);
+        let panel = || super::super::Panel {
+            bounds,
+            image: &image,
+            slide_y: 0,
+            opacity: 255,
+        };
+        let bar_y = 116;
+        popup.advance_taskbar(true, start, false);
+        assert_eq!(
+            popup
+                .present_taskbar(Some(panel()), bar_y)
+                .unwrap()
+                .bounds
+                .loc
+                .y,
+            bar_y
+        );
+        let mid = start + Duration::from_millis(32);
+        popup.advance_taskbar(true, mid, false);
+        let moving = popup.present_taskbar(Some(panel()), bar_y).unwrap();
+        assert_eq!(moving.resting_bounds(), bounds);
+        assert_eq!(moving.opacity, 255);
+        let y = moving.bounds.loc.y;
+        assert!((bounds.loc.y + 1..bar_y).contains(&y));
+        popup.advance_taskbar(false, mid, false);
+        assert_eq!(popup.present_taskbar(None, bar_y).unwrap().bounds.loc.y, y);
+        popup.advance_taskbar(false, mid + Duration::from_millis(32), false);
+        assert_eq!(
+            popup.present_taskbar(None, bar_y).unwrap().resting_bounds(),
+            bounds
+        );
+        popup.advance_taskbar(false, mid + Duration::from_millis(64), true);
+        assert!(popup.present_taskbar(None, bar_y).is_none());
+        popup.advance_taskbar(true, mid + Duration::from_millis(80), true);
+        assert_eq!(
+            popup.present_taskbar(Some(panel()), bar_y).unwrap().bounds,
+            bounds
+        );
+    }
 
     #[test]
     fn banner_reverses_from_above_and_respects_reduced_motion() {

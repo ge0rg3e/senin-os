@@ -32,6 +32,7 @@ pub struct ContextMenu<A> {
     anchor: (f32, f32),
     selected: Option<usize>,
     first: usize,
+    height_limit: f32,
 }
 
 impl<A: Copy> ContextMenu<A> {
@@ -41,6 +42,7 @@ impl<A: Copy> ContextMenu<A> {
             anchor,
             selected: None,
             first: 0,
+            height_limit: f32::INFINITY,
         }
     }
 
@@ -61,8 +63,15 @@ impl<A: Copy> ContextMenu<A> {
                 .collect(),
             selected: self.selected,
             first: self.first,
+            height_limit: self.height_limit,
             anchor: self.anchor,
         }
+    }
+
+    /// Reserve at most this many standard rows. Separators share the same space.
+    pub fn with_row_limit(mut self, count: usize) -> Self {
+        self.height_limit = 2.0 * PAD + ROW * count.max(1) as f32;
+        self
     }
 
     pub fn push(&mut self, item: MenuItem<A>) {
@@ -81,6 +90,7 @@ impl<A: Copy> ContextMenu<A> {
                 .iter()
                 .map(|item| ROW + if item.starts_group { SEPARATOR } else { 0.0 })
                 .sum::<f32>())
+        .min(self.height_limit)
         .min(viewport.h);
         let x = self
             .anchor
@@ -108,6 +118,31 @@ impl<A: Copy> ContextMenu<A> {
                 (index, area, item)
             })
             .take_while(move |(_, row, _)| row.y + row.h <= bounds.y + bounds.h - PAD)
+    }
+
+    /// Align the first row with the parent's selected row, flipping at screen edges.
+    pub fn position_submenu(&self, child: &mut Self, viewport: Area, prefer_left: bool) -> bool {
+        let bounds = self.bounds(viewport);
+        let y = self
+            .rows(bounds)
+            .find(|(i, _, _)| Some(*i) == self.selected)
+            .map_or(bounds.y, |(_, row, _)| row.y - PAD);
+        let width = child.bounds(viewport).w;
+        let left = bounds.x - viewport.x;
+        let right = viewport.x + viewport.w - bounds.x - bounds.w;
+        let gap = 3.0;
+        let opens_left = if left.min(right) >= width + gap {
+            prefer_left
+        } else {
+            left > right
+        };
+        let x = if opens_left {
+            bounds.x - width - gap
+        } else {
+            bounds.x + bounds.w + gap
+        };
+        child.anchor = (x, y);
+        opens_left
     }
 
     pub fn scroll(&mut self, bounds: Area, steps: i32) -> bool {
@@ -308,6 +343,34 @@ mod tests {
             menu.key(Key::Named(NamedKey::Enter)),
             MenuInput::Activate(2)
         ));
+    }
+
+    #[test]
+    fn submenu_follows_visible_row_and_flips_at_edges() {
+        let item = MenuItem {
+            action: (),
+            label: "More".into(),
+            icon: "",
+            image: None,
+            shortcut: "",
+            enabled: true,
+            starts_group: false,
+        };
+        let viewport = Area::new(6., 6., 1200., 300.);
+        let mut parent = ContextMenu::new((6., 6.), vec![item.clone(); 16]);
+        let mut child = ContextMenu::new((0., 0.), vec![item; 3]);
+        assert!(parent.scroll(parent.bounds(viewport), 4));
+        parent.select_index(5);
+        assert!(!parent.position_submenu(&mut child, viewport, false));
+        let bounds = child.bounds(viewport);
+        assert!(bounds.x > viewport.x + WIDTH);
+        assert_eq!(bounds.y, viewport.y + ROW);
+        parent.anchor.0 = 1200.;
+        parent.select_index(11);
+        assert!(parent.position_submenu(&mut child, viewport, false));
+        let bounds = child.bounds(viewport);
+        assert!(bounds.x + bounds.w < parent.bounds(viewport).x);
+        assert_eq!(bounds.y + bounds.h, viewport.y + viewport.h);
     }
 
     #[test]

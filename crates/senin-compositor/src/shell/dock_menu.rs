@@ -26,6 +26,7 @@ pub(super) struct DockMenu {
     view: ContextMenu<usize>,
     commands: Vec<DockCommand>,
     tray: Option<TrayMenu>,
+    child: Option<Box<DockMenu>>,
     image: Option<(Rectangle, Image)>,
 }
 
@@ -33,13 +34,48 @@ mod tray_menu;
 use tray_menu::TrayMenu;
 
 impl DockMenu {
-    pub(super) fn panel(
-        &mut self,
+    pub(super) fn panels<'a>(
+        &'a mut self,
         viewport: Area,
         fonts: &senin_ui::Fonts,
         settings: senin_display::Settings,
-    ) -> Option<Panel<'_>> {
-        context_panel(&self.view, &mut self.image, viewport, fonts, settings)
+        children: &mut Vec<Panel<'a>>,
+    ) -> Option<Panel<'a>> {
+        let root = context_panel(&self.view, &mut self.image, viewport, fonts, settings)?;
+        let mut view = &self.view;
+        let mut next = &mut self.child;
+        let mut left = false;
+        while let Some(child) = next.as_deref_mut() {
+            left = view.position_submenu(&mut child.view, viewport, left);
+            if let Some(panel) =
+                context_panel(&child.view, &mut child.image, viewport, fonts, settings)
+            {
+                children.push(panel);
+            }
+            view = &child.view;
+            next = &mut child.child;
+        }
+        Some(root)
+    }
+
+    fn hit(&self, viewport: Area, point: (f32, f32)) -> Option<usize> {
+        self.child
+            .as_ref()
+            .and_then(|c| c.hit(viewport, point))
+            .map(|d| d + 1)
+            .or_else(|| self.view.bounds(viewport).contains(point).then_some(0))
+    }
+
+    fn depth(&self) -> usize {
+        self.child.as_ref().map_or(0, |child| 1 + child.depth())
+    }
+
+    fn level(&mut self, depth: usize) -> Option<&mut Self> {
+        if depth == 0 {
+            Some(self)
+        } else {
+            self.child.as_deref_mut()?.level(depth - 1)
+        }
     }
 }
 
@@ -255,6 +291,7 @@ impl Shell {
             view,
             commands,
             tray: None,
+            child: None,
             image: None,
         });
         true
@@ -278,18 +315,37 @@ impl Shell {
         let Some(menu) = &mut self.dock_menu else {
             return false;
         };
-        let changed = menu
-            .view
-            .hover(menu.view.bounds(viewport), (point.x as f32, point.y as f32));
-        if changed {
-            menu.image = None;
+        let point = (point.x as f32, point.y as f32);
+        let depth = menu.hit(viewport, point).unwrap_or(0);
+        let Some(menu) = menu.level(depth) else {
+            return false;
+        };
+        let bounds = menu.view.bounds(viewport);
+        // Keep the branch alive while crossing padding or the gap between panels.
+        if menu.child.is_some() && !matches!(menu.view.click(bounds, point), MenuInput::Activate(_))
+        {
+            return false;
         }
-        changed
+        if !menu.view.hover(bounds, point) {
+            return false;
+        }
+        menu.image = None;
+        menu.child = None;
+        if let Some(index) = menu.view.selected_action() {
+            menu.open_child(&self.tray, index);
+        }
+        true
     }
 
-    pub(crate) fn dock_menu_scroll(&mut self, size: Size, lines: i32) -> bool {
+    pub(crate) fn dock_menu_scroll(&mut self, size: Size, point: Point, lines: i32) -> bool {
         let viewport = self.dock_menu_viewport(size);
         let Some(menu) = &mut self.dock_menu else {
+            return false;
+        };
+        let depth = menu
+            .hit(viewport, (point.x as f32, point.y as f32))
+            .unwrap_or_else(|| menu.depth());
+        let Some(menu) = menu.level(depth) else {
             return false;
         };
         let changed = menu
@@ -297,64 +353,66 @@ impl Shell {
             .scroll(menu.view.bounds(viewport), lines.saturating_neg());
         if changed {
             menu.image = None;
+            menu.child = None;
         }
         changed
     }
 
     pub(crate) fn dock_menu_click(&mut self, size: Size, point: Point) -> Option<DockCommand> {
-        let menu = self.dock_menu.as_ref()?;
-        let input = menu.view.click(
-            menu.view.bounds(self.dock_menu_viewport(size)),
-            (point.x as f32, point.y as f32),
-        );
-        self.dock_menu_input(input)
+        let viewport = self.dock_menu_viewport(size);
+        let point = (point.x as f32, point.y as f32);
+        let root = self.dock_menu.as_mut()?;
+        let Some(depth) = root.hit(viewport, point) else {
+            self.close_dock_menu();
+            return None;
+        };
+        let menu = root.level(depth)?;
+        let input = menu.view.click(menu.view.bounds(viewport), point);
+        self.dock_menu_input(depth, input)
     }
 
     pub(crate) fn dock_menu_key(&mut self, size: Size, key: Key) -> Option<DockCommand> {
         let viewport = self.dock_menu_viewport(size);
-        let menu = self.dock_menu.as_mut()?;
-        if let Some(tray) = &menu.tray {
-            match key {
-                Key::Named(NamedKey::Left) if !tray.parents.is_empty() => {
-                    return self.dock_menu_input(MenuInput::Activate(0));
-                }
-                Key::Named(NamedKey::Right) => {
-                    let input = menu.view.key(Key::Named(NamedKey::Enter));
-                    if matches!(input, MenuInput::Activate(i) if tray.is_submenu(i)) {
-                        return self.dock_menu_input(input);
-                    }
-                    return None;
-                }
-                _ => {}
-            }
+        let root = self.dock_menu.as_mut()?;
+        let depth = root.depth();
+        if depth > 0 && matches!(key, Key::Named(NamedKey::Left | NamedKey::Escape)) {
+            root.level(depth - 1)?.child = None;
+            return None;
+        }
+        let menu = root.level(depth)?;
+        if key == Key::Named(NamedKey::Right) && menu.tray.is_some() {
+            menu.open_child(&self.tray, menu.view.selected_action()?);
+            return None;
         }
         let input = menu.view.key(key);
         if matches!(input, MenuInput::Updated) {
             menu.view.reveal_selected(menu.view.bounds(viewport));
+            menu.image = None;
         }
-        self.dock_menu_input(input)
+        self.dock_menu_input(depth, input)
     }
 
-    fn dock_menu_input(&mut self, input: MenuInput<usize>) -> Option<DockCommand> {
+    fn dock_menu_input(&mut self, depth: usize, input: MenuInput<usize>) -> Option<DockCommand> {
         match input {
             MenuInput::Activate(index) => {
-                let menu = self.dock_menu.take()?;
-                if let Some(tray) = menu.tray {
-                    self.select_tray_row(tray, index);
+                let menu = self.dock_menu.as_mut()?.level(depth)?;
+                if let Some(tray) = &menu.tray {
+                    if tray.is_submenu(index) {
+                        menu.open_child(&self.tray, index);
+                    } else {
+                        menu.invoke(&self.tray, index);
+                        self.close_dock_menu();
+                    }
                     None
                 } else {
-                    menu.commands.into_iter().nth(index)
+                    self.dock_menu.take()?.commands.into_iter().nth(index)
                 }
             }
             MenuInput::Dismiss => {
-                self.dock_menu = None;
+                self.close_dock_menu();
                 None
             }
-            MenuInput::Updated => {
-                self.dock_menu.as_mut()?.image = None;
-                None
-            }
-            MenuInput::Ignored => None,
+            MenuInput::Updated | MenuInput::Ignored => None,
         }
     }
 

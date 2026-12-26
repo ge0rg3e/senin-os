@@ -7,7 +7,7 @@ pub(super) struct TrayMenu {
     id: u64,
     point: Point,
     version: u64,
-    pub(super) parents: Vec<i32>,
+    parents: Vec<i32>,
     rows: Vec<tray::Row>,
     pending: Option<Receiver<tray::Layout>>,
 }
@@ -21,19 +21,7 @@ impl TrayMenu {
     }
 
     fn view(&self) -> ContextMenu<usize> {
-        // Action zero navigates back, all other actions index the current page.
         let mut items = Vec::new();
-        if !self.parents.is_empty() {
-            items.push(MenuItem {
-                action: 0,
-                label: "‹  Back".into(),
-                icon: "",
-                image: None,
-                shortcut: "",
-                enabled: true,
-                starts_group: false,
-            });
-        }
         for (i, row) in self.rows.iter().enumerate() {
             items.push(MenuItem {
                 action: i + 1,
@@ -44,7 +32,7 @@ impl TrayMenu {
                 enabled: row.enabled
                     && (!row.submenu
                         || (self.parents.len() < MAX_DEPTH && !self.parents.contains(&row.id))),
-                starts_group: row.starts_group || (i == 0 && !self.parents.is_empty()),
+                starts_group: row.starts_group,
             });
         }
         if self.rows.is_empty() {
@@ -63,7 +51,12 @@ impl TrayMenu {
                 starts_group: false,
             });
         }
-        ContextMenu::new((self.point.x as f32, self.point.y as f32), items)
+        let view = ContextMenu::new((self.point.x as f32, self.point.y as f32), items);
+        if self.parents.is_empty() {
+            view
+        } else {
+            view.with_row_limit(8)
+        }
     }
 
     fn request(&mut self, tray: &tray::Tray, opening: bool) {
@@ -81,44 +74,20 @@ impl Shell {
             return;
         };
         if let Some(version) = item.menu_version.filter(|_| secondary || item.menu_only) {
-            self.show_tray_page(TrayMenu {
-                id,
-                point,
-                version,
-                parents: Vec::new(),
-                rows: Vec::new(),
-                pending: None,
-            });
+            self.dock_menu = Some(DockMenu::tray_page(
+                &self.tray,
+                TrayMenu {
+                    id,
+                    point,
+                    version,
+                    parents: Vec::new(),
+                    rows: Vec::new(),
+                    pending: None,
+                },
+            ));
         } else {
             self.tray.click(id, secondary, point.x, point.y);
         }
-    }
-
-    fn show_tray_page(&mut self, mut page: TrayMenu) {
-        page.rows.clear();
-        page.request(&self.tray, true);
-        self.dock_menu = Some(DockMenu {
-            view: page.view(),
-            commands: Vec::new(),
-            tray: Some(page),
-            image: None,
-        });
-    }
-
-    pub(super) fn select_tray_row(&mut self, mut page: TrayMenu, index: usize) {
-        if index == 0 {
-            page.parents.pop();
-        } else {
-            let Some(row) = page.rows.get(index - 1).filter(|r| r.enabled) else {
-                return;
-            };
-            if !row.submenu {
-                self.tray.invoke(page.id, page.version, row.id);
-                return;
-            }
-            page.parents.push(row.id);
-        }
-        self.show_tray_page(page);
     }
 
     pub(in crate::shell) fn poll_tray_menu(&mut self) -> bool {
@@ -138,36 +107,215 @@ impl Shell {
             self.close_dock_menu();
             return true;
         };
-        // One in-flight request per page. Dropping the receiver on dismissal
-        // prevents a late reply from opening a menu over a different app.
-        if page.pending.is_none() && version != page.version {
-            page.request(&self.tray, false);
-        }
-        let Some(reply) = &page.pending else {
-            return false;
-        };
-        match reply.try_recv() {
-            Ok(tray::Layout { version, rows }) => {
-                page.pending = None;
-                // Keep the version of the rows we actually received. A newer
-                // signal may have arrived while GetLayout was in flight.
-                page.version = version;
-                if !rows.is_empty() && page.rows == rows {
-                    return false;
-                }
-                page.rows = rows;
-                menu.view = page.view();
-                menu.image = None;
-                true
-            }
-            Err(TryRecvError::Empty) => false,
-            Err(TryRecvError::Disconnected) => {
-                if page.parents.is_empty() && page.rows.is_empty() {
-                    self.tray.click(page.id, true, page.point.x, page.point.y);
-                }
+        match menu.poll_page(&self.tray, version) {
+            Ok(changed) => changed,
+            Err(()) => {
                 self.close_dock_menu();
                 true
             }
         }
+    }
+}
+
+impl DockMenu {
+    fn tray_page(tray: &tray::Tray, mut page: TrayMenu) -> Self {
+        page.request(tray, true);
+        Self {
+            view: page.view(),
+            commands: Vec::new(),
+            tray: Some(page),
+            image: None,
+            child: None,
+        }
+    }
+
+    pub(super) fn open_child(&mut self, tray: &tray::Tray, index: usize) {
+        let Some(page) = &self.tray else { return };
+        let Some(row) = index.checked_sub(1).and_then(|i| page.rows.get(i)) else {
+            return;
+        };
+        if !row.enabled
+            || !row.submenu
+            || page.parents.len() >= MAX_DEPTH
+            || page.parents.contains(&row.id)
+        {
+            return;
+        }
+        if self.child.is_some() && self.view.selected_action() == Some(index) {
+            return;
+        }
+        self.view.select_index(index - 1);
+        self.image = None;
+        let mut parents = page.parents.clone();
+        parents.push(row.id);
+        self.child = Some(Box::new(Self::tray_page(
+            tray,
+            TrayMenu {
+                id: page.id,
+                point: page.point,
+                version: page.version,
+                parents,
+                rows: Vec::new(),
+                pending: None,
+            },
+        )));
+    }
+
+    pub(super) fn invoke(&self, tray: &tray::Tray, index: usize) {
+        let Some(page) = &self.tray else { return };
+        if let Some(row) = index
+            .checked_sub(1)
+            .and_then(|i| page.rows.get(i))
+            .filter(|r| r.enabled && !r.submenu)
+        {
+            tray.invoke(page.id, page.version, row.id);
+        }
+    }
+
+    fn poll_page(&mut self, tray: &tray::Tray, version: u64) -> Result<bool, ()> {
+        let page = self.tray.as_mut().ok_or(())?;
+        if page.pending.is_none() && version != page.version {
+            page.request(tray, false);
+        }
+        // Each visible level owns its receiver. Dropping a branch cancels late replies.
+        match page.pending.as_ref().map(|reply| reply.try_recv()) {
+            Some(Ok(layout)) => {
+                page.pending = None;
+                page.version = layout.version;
+                if page.rows != layout.rows || layout.rows.is_empty() {
+                    page.rows = layout.rows;
+                    self.view = page.view();
+                    self.image = None;
+                    self.child = None;
+                    return Ok(true);
+                }
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                if page.parents.is_empty() && page.rows.is_empty() {
+                    tray.click(page.id, true, page.point.x, page.point.y);
+                }
+                return Err(());
+            }
+            _ => {}
+        }
+        if let Some(child) = &mut self.child {
+            match child.poll_page(tray, version) {
+                Ok(changed) => return Ok(changed),
+                Err(()) => {
+                    self.child = None;
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use senin_display::{Key, NamedKey};
+    use std::{path::Path, sync::mpsc, time::Instant};
+
+    fn row(id: i32, submenu: bool) -> tray::Row {
+        tray::Row {
+            id,
+            label: if submenu { "More" } else { "Open" }.into(),
+            enabled: true,
+            submenu,
+            starts_group: false,
+        }
+    }
+
+    #[test]
+    fn long_submenu_scrolls_without_limiting_its_parent() {
+        let mut page = TrayMenu {
+            id: 1,
+            version: 1,
+            point: (10, 10).into(),
+            parents: vec![],
+            rows: (1..=35).map(|id| row(id, false)).collect(),
+            pending: None,
+        };
+        let viewport = senin_ui::Area::new(0., 0., 1920., 1024.);
+        assert!(page.view().bounds(viewport).h > 900.);
+        page.parents.push(99);
+        let mut view = page.view();
+        let bounds = view.bounds(viewport);
+        assert_eq!(bounds.h, 284.);
+        assert!(view.scroll(bounds, 100));
+        assert!(matches!(
+            view.click(bounds, (40., 275.)),
+            senin_ui::MenuInput::Activate(35)
+        ));
+        view.key(Key::Named(NamedKey::Down));
+        view.reveal_selected(bounds);
+        assert!(matches!(
+            view.click(bounds, (40., 30.)),
+            senin_ui::MenuInput::Activate(1)
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires installed desktop fonts and wallpaper"]
+    fn tray_cascade_preserves_parent_and_routes_input() {
+        let mut shell = Shell::new(Path::new("../../distro/common/background.png"), false).unwrap();
+        let size = (1280, 720).into();
+        shell.size = size;
+        let page = TrayMenu {
+            id: 1,
+            version: 1,
+            point: (1260, 700).into(),
+            parents: vec![],
+            rows: vec![row(2, false), row(3, true), row(4, false)],
+            pending: None,
+        };
+        shell.dock_menu = Some(DockMenu {
+            view: page.view(),
+            tray: Some(page),
+            commands: vec![],
+            child: None,
+            image: None,
+        });
+        shell.advance_panel(Instant::now(), true);
+        let viewport = shell.dock_menu_viewport(size);
+        let parent = shell.dock_menu.as_ref().unwrap().view.bounds(viewport);
+        let more = (parent.x as i32 + 22, parent.y as i32 + 50).into();
+        assert!(shell.dock_menu_motion(size, more));
+        let root = shell.dock_menu.as_mut().unwrap();
+        let child = root.child.as_mut().unwrap();
+        let (tx, rx) = mpsc::channel();
+        child.tray.as_mut().unwrap().pending = Some(rx);
+        tx.send(tray::Layout {
+            version: 1,
+            rows: vec![row(5, true), row(6, false)],
+        })
+        .unwrap();
+        assert_eq!(root.poll_page(&shell.tray, 1), Ok(true));
+        let panels = shell.panels(size);
+        let parent_bounds = panels[0].bounds;
+        let child = panels[1].bounds;
+        assert_eq!(panels[2].bounds.loc.y, size.h - super::super::super::HEIGHT);
+        assert_eq!(parent_bounds.loc.x, parent.x as i32);
+        assert!(child.loc.x + child.size.w < parent_bounds.loc.x);
+        assert_eq!(child.loc.y, parent_bounds.loc.y + 34);
+        assert!(!shell.dock_menu_motion(size, (parent_bounds.loc.x - 1, more.y).into()));
+        let nested = (child.loc.x + 20, child.loc.y + 20).into();
+        shell.dock_menu_click(size, nested);
+        assert_eq!(shell.dock_menu.as_ref().unwrap().depth(), 2);
+        for (key, depth) in [
+            (NamedKey::Left, 1),
+            (NamedKey::Escape, 0),
+            (NamedKey::Right, 1),
+        ] {
+            shell.dock_menu_key(size, Key::Named(key));
+            assert_eq!(shell.dock_menu.as_ref().unwrap().depth(), depth);
+        }
+        shell.dock_menu_motion(size, (more.x, more.y - 34).into());
+        assert_eq!(shell.dock_menu.as_ref().unwrap().depth(), 0);
+        shell.dock_menu_click(size, more);
+        assert_eq!(shell.dock_menu.as_ref().unwrap().depth(), 1);
+        shell.dock_menu_click(size, (0, 0).into());
+        assert!(!shell.dock_menu_open());
     }
 }

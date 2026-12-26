@@ -206,8 +206,7 @@ def test_tray(runtime):
         assert menu.shown == [0, 4]
         assert not menu.events
         run("xdotool", "key", "Left")
-        wait_for_layout(0)
-        assert menu.shown == [0, 4, 0]
+        assert menu.shown == [0, 4]  # The parent stays open.
         until(lambda: pixel(top+10) != background, "restored root")
         menu.extra = True
         menu.LayoutUpdated(3, 0)
@@ -240,16 +239,17 @@ def test_tray(runtime):
         wait_for_layout(4)
 
         def action_visible():
-            # Back and Loading take up the same space as the loaded menu.
-            # Only an enabled action uses the bright text color on row two.
+            # The child opens to the left of More while the parent remains visible.
             pump()
             pixels = capture(window)[2]
-            return (pixels[(top-10)*width+x+120] == above and
-                    label_visible(pixels, top+6+34+6+17, 0xF1F0EB))
+            return (pixels[(top-10)*width+x+120] != above and
+                    any(0xF1F0EB in pixels[row*width+left-240:row*width+left-135]
+                        for row in range(top+19, top+40)))
 
-        until(action_visible, "submenu action rendered")
+        until(action_visible, "submenu action rendered beside parent")
         run("xdotool", "key", "Up")
-        until(lambda: pixel(top+52) == 0x323335, "nested action selected")
+        until(lambda: capture(window)[2][(top+29)*width+left-120] == 0x323335,
+              "nested action selected")
         run("xdotool", "key", "Return")
         until(lambda: pump() and menu.events[-1] == (7, "clicked"), "nested action")
         mouse(window, x+8, y+8, "click", "3")
