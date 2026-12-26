@@ -48,6 +48,7 @@ enum Action {
 struct Playback {
     decode: Decode,
     origin: Duration,
+    started: Instant,
     displayed: bool,
     due: Instant,
     playing: bool,
@@ -95,16 +96,23 @@ impl Media {
                 }
                 let (id, path) = request;
                 let probe = Source::probe(&path);
-                let item = probe.as_ref().ok().map(|s| (s.path.clone(), s.still));
+                let item = probe
+                    .as_ref()
+                    .ok()
+                    .map(|s| (s.path.clone(), s.still, s.video));
                 if updates.send(Update::Opened(id, probe)).is_err() {
                     break;
                 }
-                let Some((path, still)) = item else { continue };
+                let Some((path, still, video)) = item else {
+                    continue;
+                };
                 let Some(dir) = path.parent() else { continue };
                 let kind = if still {
                     senin_files::MediaKind::Image
-                } else {
+                } else if video {
                     senin_files::MediaKind::Video
+                } else {
+                    senin_files::MediaKind::Audio
                 };
                 let mut items: Vec<_> = dir
                     .read_dir()
@@ -232,10 +240,17 @@ impl Media {
         let position = source.duration.map_or(position, |duration| {
             position.min(duration.saturating_sub(FRAME_TIME))
         });
-        let playing = playing && !source.still;
+        let playing = playing && !source.still && (source.video || source.audio);
         self.position = position;
         self.ended = false;
         self.error = None;
+        if !source.video && !playing {
+            return;
+        }
+        if !source.video && !self.audio_output {
+            self.error = Some("Audio output is not available.".into());
+            return;
+        }
         let stage = self.layout().map(|layout| layout.viewport());
         let size = stage.map_or_else(
             || source.fit(874.0, 447.0),
@@ -252,6 +267,7 @@ impl Media {
                 self.playback = Some(Playback {
                     decode,
                     origin: position,
+                    started: Instant::now(),
                     displayed: false,
                     due: Instant::now(),
                     playing,
@@ -268,6 +284,43 @@ impl Media {
     }
 
     fn tick(&mut self, now: Instant) -> bool {
+        let audio_only = self
+            .source
+            .as_ref()
+            .is_some_and(|source| !source.video && source.audio);
+        if audio_only {
+            let duration = self.duration();
+            let Some(playback) = &mut self.playback else {
+                return false;
+            };
+            if now < playback.due {
+                return false;
+            }
+            match playback.decode.frame() {
+                Frame::Pending => {
+                    let elapsed = now.saturating_duration_since(playback.started);
+                    self.position = duration.map_or(playback.origin + elapsed, |duration| {
+                        (playback.origin + elapsed).min(duration)
+                    });
+                    playback.due = now + Duration::from_millis(100);
+                    return true;
+                }
+                Frame::Ended => {
+                    self.playback = None;
+                    self.ended = true;
+                    if let Some(duration) = duration {
+                        self.position = duration;
+                    }
+                    return true;
+                }
+                Frame::Failed => {
+                    self.playback = None;
+                    self.error = Some("Could not play this audio file.".into());
+                    return true;
+                }
+                Frame::Ready(..) => unreachable!("audio-only playback has no video frames"),
+            }
+        }
         let Some(playback) = &mut self.playback else {
             return false;
         };
@@ -304,6 +357,11 @@ impl Media {
                 }
                 true
             }
+            Frame::Failed => {
+                self.playback = None;
+                self.error = Some("Could not play this audio file.".into());
+                true
+            }
         }
     }
 
@@ -314,12 +372,16 @@ impl Media {
             .duration
     }
 
-    fn video(&self) -> bool {
-        !self.loading && self.source.as_ref().is_some_and(|source| !source.still)
+    fn playable(&self) -> bool {
+        !self.loading
+            && self
+                .source
+                .as_ref()
+                .is_some_and(|source| !source.still && (source.video || source.audio))
     }
 
     fn transport(&mut self, command: Transport) {
-        if !self.video() {
+        if !self.playable() {
             return;
         }
         match command {
@@ -346,7 +408,7 @@ impl Media {
     fn toggle(&mut self) {
         if self.playing() {
             self.playback = None;
-        } else if self.video() {
+        } else if self.playable() {
             self.start(
                 if self.ended {
                     Duration::ZERO
@@ -436,12 +498,12 @@ impl Media {
             }
         }
         match key {
-            Key::Named(NamedKey::Left) if !self.video() => self.action(Action::Previous),
-            Key::Named(NamedKey::Right) if !self.video() => self.action(Action::Next),
+            Key::Named(NamedKey::Left) if !self.playable() => self.action(Action::Previous),
+            Key::Named(NamedKey::Right) if !self.playable() => self.action(Action::Next),
             Key::Text('o' | 'O') if mods.ctrl => self.action(Action::Open),
             Key::Text(' ') if !mods.ctrl && !mods.alt && !mods.logo => self.toggle(),
             Key::Named(NamedKey::Left | NamedKey::Right)
-                if self.duration().is_some() && self.video() =>
+                if self.duration().is_some() && self.playable() =>
             {
                 let step = Duration::from_secs(5);
                 let position = if key == Key::Named(NamedKey::Left) {
@@ -578,7 +640,7 @@ fn run(
                         .iter()
                         .position(|p| media.source.as_ref().is_some_and(|s| s.path == *p))
                         .unwrap_or_default();
-                    if !media.video() {
+                    if !media.playable() {
                         media.thumbs = vec![None; photos.len()];
                     }
                     media.gallery = photos;

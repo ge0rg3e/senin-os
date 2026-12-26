@@ -58,7 +58,7 @@ impl Publisher {
     }
 
     pub fn update(&mut self, media: &Media) {
-        let state = if media.video() {
+        let state = if media.playable() {
             State {
                 title: media
                     .source

@@ -123,7 +123,17 @@ impl Picker {
                     ),
                     "audio/*" => matches!(
                         ext.as_str(),
-                        "mp3" | "wav" | "flac" | "aac" | "m4a" | "oga" | "ogg" | "opus"
+                        "mp3"
+                            | "wav"
+                            | "flac"
+                            | "aac"
+                            | "m4a"
+                            | "oga"
+                            | "ogg"
+                            | "opus"
+                            | "wma"
+                            | "aiff"
+                            | "aif"
                     ),
                     "video/*" => {
                         matches!(ext.as_str(), "webm" | "mp4" | "avi" | "mov" | "mkv" | "m4v")
@@ -432,6 +442,9 @@ mod tests {
         let mut p = picker(&["--pick-media"]);
         assert!(p.accepts(Path::new("IMG.TIF")));
         assert!(p.accepts(Path::new("clip.mkv")));
+        assert!(p.accepts(Path::new("track.mp3")));
+        assert!(p.accepts(Path::new("track.ogg")));
+        assert!(p.accepts(Path::new("track.wav")));
         assert!(!p.accepts(Path::new("notes.txt")));
         p.filter = false;
         assert!(p.accepts(Path::new("notes.txt")));

@@ -112,7 +112,7 @@ impl Media {
                 "",
             ));
         }
-        if !self.video() && !self.gallery.is_empty() && !self.loading {
+        if !self.playable() && !self.gallery.is_empty() && !self.loading {
             for (x, action, icon) in [
                 (l.w - 122., Action::Previous, "left"),
                 (l.w - 50., Action::Next, "right"),
@@ -156,9 +156,9 @@ impl Media {
             && layout.stage.contains(point)
         {
             Some(Action::Pan)
-        } else if self.video() && layout.toggle.contains(point) {
+        } else if self.playable() && layout.toggle.contains(point) {
             Some(Action::Toggle)
-        } else if self.duration().is_some() && self.video() && layout.timeline.contains(point) {
+        } else if self.duration().is_some() && self.playable() && layout.timeline.contains(point) {
             Some(Action::Seek)
         } else {
             None
@@ -210,7 +210,7 @@ impl Media {
             self.chrome(&mut canvas, &layout);
         }
         if let Some(frame) = &self.decoded {
-            if self.video() {
+            if self.source.as_ref().is_some_and(|source| source.video) {
                 paint_frame(&mut canvas, layout.viewport(), frame);
             } else if let Some(source) = self.source.as_ref().filter(|s| s.still) {
                 self.photo.paint(
@@ -287,6 +287,10 @@ impl Media {
         }
         if self.decoded.is_none() {
             let y = layout.stage.y + layout.stage.h * 0.5 + 6.;
+            let audio_only = self
+                .source
+                .as_ref()
+                .is_some_and(|source| !source.video && source.audio);
             if layout.stage.h > 154. {
                 let x = layout.w / 2.;
                 canvas.fill(Area::new(x - 32., y - 76., 64., 64.), 20., 0x302b49);
@@ -302,10 +306,18 @@ impl Media {
                     );
                 }
             }
-            let title = if self.loading || self.playback.is_some() {
+            let title = if self.loading {
+                "Opening media…"
+            } else if audio_only {
+                if self.playing() {
+                    "Now playing"
+                } else {
+                    "Audio file"
+                }
+            } else if self.playback.is_some() {
                 "Opening media…"
             } else {
-                "Open a photo or clip"
+                "Open a photo, audio file, or video"
             };
             canvas.text(
                 Area::new(15.0, y, layout.w - 30.0, 33.0),
@@ -315,6 +327,18 @@ impl Media {
                 true,
                 true,
             );
+            if audio_only {
+                if let Some(source) = &self.source {
+                    canvas.text(
+                        Area::new(18., y + 34., layout.w - 36., 24.),
+                        &source.name(),
+                        13.,
+                        MUTED,
+                        false,
+                        true,
+                    );
+                }
+            }
         }
     }
 
@@ -339,7 +363,7 @@ impl Media {
             );
             return;
         }
-        if !self.video() {
+        if !self.playable() {
             if let Some(source) = self.source.as_ref().filter(|_| self.decoded.is_some()) {
                 let dimensions = format!("{} × {} px", source.original.0, source.original.1);
                 canvas.text(

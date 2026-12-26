@@ -28,12 +28,17 @@ pub struct Source {
 
 impl Source {
     pub fn new(path: &Path) -> Option<Self> {
-        media_kind(path)?;
+        if media_kind(path)? == MediaKind::Audio {
+            return None;
+        }
         Self::from_metadata(path, &fs::symlink_metadata(path).ok()?)
     }
 
     pub fn from_metadata(path: &Path, info: &fs::Metadata) -> Option<Self> {
         let kind = media_kind(path)?;
+        if kind == MediaKind::Audio {
+            return None;
+        }
         (info.is_file() && info.len() > 0).then_some(Self {
             kind,
             device: info.dev(),

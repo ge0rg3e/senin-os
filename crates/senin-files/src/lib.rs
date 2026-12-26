@@ -15,10 +15,11 @@ use std::{
 
 use rustix::fs::{flock, renameat_with, FlockOperation, RenameFlags, CWD};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaKind {
     Image,
     Video,
+    Audio,
 }
 
 pub fn media_kind(path: &Path) -> Option<MediaKind> {
@@ -28,7 +29,38 @@ pub fn media_kind(path: &Path) -> Option<MediaKind> {
         }
         "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "mpeg" | "mpg" | "ogv" | "wmv" | "ts"
         | "m2ts" | "3gp" => Some(MediaKind::Video),
+        "mp3" | "wav" | "flac" | "aac" | "m4a" | "oga" | "ogg" | "opus" | "wma" | "aiff"
+        | "aif" => Some(MediaKind::Audio),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod media_kind_tests {
+    use super::{media_kind, MediaKind};
+    use std::path::Path;
+
+    #[test]
+    fn recognizes_common_audio_formats_case_insensitively() {
+        for path in [
+            "track.mp3",
+            "track.WAV",
+            "track.flac",
+            "track.aac",
+            "track.m4a",
+            "track.oga",
+            "track.ogg",
+            "track.opus",
+            "track.wma",
+            "track.aiff",
+            "track.aif",
+        ] {
+            assert_eq!(
+                media_kind(Path::new(path)),
+                Some(MediaKind::Audio),
+                "{path}"
+            );
+        }
     }
 }
 
