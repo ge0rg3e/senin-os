@@ -2,7 +2,7 @@
 
 ## Desktop and native applications
 
-The five native apps share a 56 px header that continues the window background. Files, Editor and Terminal place tabs in the header. Media places image tools there. Settings continues the sidebar into the header. Reserve the rightmost 115 px for window actions. Leave free header space for dragging.
+Native apps share a 44 px header that continues the window background. Files, Editor and Terminal place tabs in the header. Media places image tools there. Settings continues the sidebar into the header. Reserve the rightmost 115 px for window actions. Leave free header space for dragging.
 
 The default dark theme uses #1c1d1f for the main surface, #232426 for sidebars, #323335 for selected tabs, #f1f0eb for text and #f7bd65 for the accent. Read the current appearance from the display connection. Settings offers six accents, two spacing options, text at 90%, 100% or 110%, reduced motion and a window shadow switch.
 
@@ -14,7 +14,7 @@ The fixed taskbar centers the Senin button and application icons, with system st
 
 ## Native window controls
 
-Files, Terminal, Editor, Settings and Media share the Rust window controls in `senin-ui`. The controls in the upper-right corner are minimize, maximize and close, in that order. They highlight on hover, respond on press, and activate when released over the original control. Drag the free area in the app toolbar to move the window, or double-click it to toggle maximize. Floating windows have 18-pixel corners and a compositor-managed resize target along each edge.
+Native apps share the Rust window controls in `senin-ui`. The controls in the upper-right corner are minimize, maximize and close, in that order. They highlight on hover, respond on press, and activate when released over the original control. Drag the free area in the app toolbar to move the window, or double-click it to toggle maximize. Floating windows have 18-pixel corners and a compositor-managed resize target along each edge.
 
 The desktop, taskbar, Settings and Files use `senin_ui::ContextMenu<Action>`. Menus use the sidebar surface, neutral hover color, a fine outline and 34 px rows. Selection menus mark the current choice with a check and keep keyboard focus visible while scrolling. The menu handles positioning, grouped rows, scrolling and keyboard navigation. Applications supply `MenuItem<Action>` values and receive `MenuInput::Activate(action)`. A native Rust application can use the same component by adding `senin-ui` as a dependency and handling the context menu event from [display protocol version 3](DISPLAY_PROTOCOL.md).
 

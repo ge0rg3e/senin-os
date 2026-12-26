@@ -2,9 +2,9 @@
 
 ## QEMU boot
 
-Use a fresh VM build with the `senin-boot-v1` marker. Run `.\preview.ps1` with `show_logs=false` in [boot.conf](../distro/vm/boot.conf). Check that the logo, progress bar and short status text remain visible until the first login frame. Check for an exposed console, black frames or a resize during handoff. Press Escape during a second boot and verify that QEMU becomes visible and stays interactive.
+Boot a fresh [Linux preview](../distro/vm/README.md#linux-preview) with `quiet splash`. Check that the logo, progress bar and short status text remain visible until the first login frame. Check for an exposed console, black frames or a resize during handoff.
 
-Run `.\preview.ps1 -BootLogs` and check for kernel and systemd messages before login. Repeat with `show_logs=true` and no switch, then restore `false`. Shut down the guest between runs.
+Shut down the guest and repeat without `quiet splash` in the kernel arguments. Check for kernel and systemd messages before login.
 
 ## External application startup in the preview
 
@@ -26,9 +26,9 @@ password prompt and retrieve it after signing out and back in.
 
 ## Native desktop visual comparison
 
-Capture the guest output at 1600 by 900 with 100% scaling in the dark theme. Use QEMU monitor screendump and convert the PPM to PNG without resizing. Match the window positions in the reference scene. Name the four captures \`studioMENU.png\`, \`studioCAL.png\`, \`studioFILES.png\` and \`studioAPPS.png\`. Use Start, the date panel with two notifications, Files with Settings, and Terminal with Editor and Media respectively.
+Capture the guest output at 1600 by 900 with 100% scaling in the dark theme. Use QEMU monitor screendump and convert the PPM to PNG without resizing. Match the window positions in the reference scene. Name the four captures `studioMENU.png`, `studioCAL.png`, `studioFILES.png` and `studioAPPS.png`. Use Start, the date panel with two notifications, Files with Settings, and Terminal with Editor and Media respectively.
 
-Run \`python tests/ui_compare.py REFERENCES CAPTURES --diff DIFFS\` on a host with Pillow. Supply the original reference directory with \`06 Senin.png\`, \`07 Senin.png\`, \`08 Start.png\` and \`08a Calendar.png\`. The report counts exact RGB matches and mean absolute error per channel. It includes dynamic content such as the date, notification times and paths. Use \`--exact\` for a nonzero exit code on any changed pixel in the measured regions.
+Run `python3 tests/ui_compare.py REFERENCES CAPTURES --diff DIFFS` on a host with Pillow. Supply the original reference directory with `06 Senin.png`, `07 Senin.png`, `08 Start.png` and `08a Calendar.png`. The report counts exact RGB matches and mean absolute error per channel. It includes dynamic content such as the date, notification times and paths. Use `--exact` for a nonzero exit code on any changed pixel in the measured regions.
 
 ## Session load and client recovery
 
@@ -42,13 +42,13 @@ In a disposable standard VGA preview, record the initial value of `cat /sys/powe
 
 ## Stereo playback in QEMU
 
-Use a disposable preview with the standard Intel HDA output. Replace the SDL audio argument with `-audiodev wav,id=senin-audio,path=out.wav`. Keep the two audio device arguments from preview.ps1. Run `bash tests/audio.sh` inside the logged-in Senin session with DISPLAY and SENIN_DISPLAY exported. Use the default Super+A shortcut and leave the keyboard alone. The probe changes Master volume and mute, plays four test tones and starts Media with a generated MP4.
+Use a disposable preview with the standard Intel HDA output. Add `-audiodev wav,id=senin-audio,path=out.wav -device intel-hda -device hda-duplex,audiodev=senin-audio` to the QEMU command. Run `bash tests/audio.sh` inside the logged-in Senin session with DISPLAY and SENIN_DISPLAY exported. Use the default Super+A shortcut and leave the keyboard alone. The probe changes Master volume and mute, plays four test tones and starts Media with a generated MP4.
 
-After AUDIO_DONE, shut down the guest and run `python tests/audio.py out.wav` on the host. Both channels should show the volume reduction, silence during the 880 Hz probe, recovery of the previous level and the 1320 Hz AAC signal.
+After AUDIO_DONE, shut down the guest and run `python3 tests/audio.py out.wav` on the host. Both channels should show the volume reduction, silence during the 880 Hz probe, recovery of the previous level and the 1320 Hz AAC signal.
 
 ## Wired networking in the preview
 
-Run `python tests/network.py dist/senin-vm-windows` with QEMU on PATH. Use `--qemu` for the executable and `--firmware` for a separate QEMU firmware directory. The test boots a temporary snapshot of the base image into a systemd test target and starts networkd and resolved. It needs internet access and Python 3 in the guest.
+Run `python3 tests/network.py dist/latest` with QEMU on PATH. Use `--qemu` for the executable and `--firmware` for a separate QEMU firmware directory. The test boots a temporary snapshot of the base image into a systemd test target and starts networkd and resolved. It needs internet access and Python 3 in the guest.
 
 The test checks the DHCP default route, flushes the DNS cache, resolves example.com and downloads its HTTPS page into /run. QEMU then disconnects the virtual NIC. The test waits for the route to disappear, reconnects the NIC and repeats the checks without restarting either service. An unreachable example.com can also cause a failure.
 
@@ -131,7 +131,7 @@ In the VM, overlap Brave and Settings, leaving part of each visible. Alternate c
 
 The Editor test clicks the toolbar's Open and Save buttons and closes the window from the top-right control. The X11 drag check pauses Senin while an external window moves and checks that the pixels underneath remain visible without waiting for the next desktop frame. It then moves the external window over the dock, raises the dock above it, and selects Terminal to bring the native desktop forward.
 
-The Terminal test verifies dock retraction when a window moves into its space, edge reveal while Terminal is maximized, and retraction when the pointer leaves. For the VM login check, boot with `quiet splash`, verify the boot logo, reject an incorrect password, and sign in with the preview account. Record sign-in on both VGA and VirtIO GL. Check that the input clears and the sign-in surface stays visible until it slides up over the desktop, without any blank frames. Check Reduced Motion separately for a short fade. Verify that the Xorg PID stays the same through sign-in and changes after logout. Check that the new greeter accepts input.
+For the VM login check, boot with `quiet splash`, verify the boot logo, reject an incorrect password, and sign in with the preview account. Record sign-in on both VGA and VirtIO GL. Check that the input clears and the sign-in surface stays visible until it slides up over the desktop, without any blank frames. Check Reduced Motion separately for a short fade. Verify that the Xorg PID stays the same through sign-in and changes after logout. Check that the new greeter accepts input.
 
 In windowed QEMU, drag Terminal and an external window beyond the top and left edges of the guest. The pointer should stay at the nearest edge and the window should never jump to the opposite side. Move an external window quickly and check for a duplicate at its previous position. Open and dismiss Start, the calendar and Sound & network above a solid browser page. Only the panel and the page should be visible during each transition. In All apps, scroll one tick and check that the first row changes. Launch an external application and check that the three dots under its icon disappear when its window opens.
 

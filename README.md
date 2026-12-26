@@ -47,7 +47,7 @@ The [Rust workspace](crates/) contains the desktop environment, native applicati
 - **Architecture:** [Display architecture](docs/ARCHITECTURE.md) · [Display protocol](docs/DISPLAY_PROTOCOL.md)
 - **Engineering:** [Performance](docs/PERFORMANCE.md) · [Security](docs/SECURITY.md) · [Testing](docs/TESTING.md)
 - **Design:** [Design system](docs/DESIGN_SYSTEM.md) · [Motion guidelines](docs/MOTION_SYSTEM.md)
-- **Progress:** [Status](docs/STATUS.md) · [Roadmap](docs/ROADMAP.md)
+- **Progress:** [Roadmap](docs/ROADMAP.md)
 
 ## License
 

@@ -64,13 +64,17 @@ The preview boots a Debian 13 amd64 kernel and root filesystem. Plymouth display
 
 ## Linux preview
 
-Run the QEMU preview from a Linux checkout. Windows host launchers are not supported.
+From the Linux checkout, start QEMU with the files from the build below. Stop the VM before replacing its disk.
 
 ```sh
-./dist/latest/boot.sh
+cd dist/latest
+qemu-system-x86_64 -machine accel=kvm:tcg -m 4096 -smp 2 -vga std \
+  -kernel vmlinuz -initrd initrd.img -append 'root=LABEL=senin-root rw quiet splash' \
+  -drive file=senin.qcow2,if=virtio,format=qcow2 -nic user,model=virtio-net-pci \
+  -device usb-ehci -device usb-tablet
 ```
 
-The launcher uses the latest image in `dist/latest`, starts a 1600 × 900 window, and keeps the guest cursor visible. Stop the VM before replacing its disk. Desktop-only compositor changes should use the shared development workflow described in `AGENTS.md`.
+For desktop-only compositor changes, use the shared development workflow described in [AGENTS.md](../../AGENTS.md).
 
 ## Rebuild in a disposable Debian 13 amd64 builder
 
@@ -85,4 +89,4 @@ cd /var/tmp/senin-image
 sha256sum -c SHA256SUMS
 ```
 
-Copy the three image files, `senin-boot-v1` and `SHA256SUMS` to `dist/senin-vm-portal` on Windows. The VM uses direct kernel boot. For a bootable DVD or USB image with Debian Installer, see the [Senin installation ISO](../iso/README.md).
+Copy `vmlinuz`, `initrd.img`, `senin.qcow2`, `senin-boot-v1` and `SHA256SUMS` into `dist/latest` in the checkout. The VM uses direct kernel boot. For a bootable DVD or USB image with Debian Installer, see the [Senin installation ISO](../iso/README.md).
