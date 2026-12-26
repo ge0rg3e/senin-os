@@ -26,7 +26,7 @@ mod input;
 mod keyboard;
 mod launcher;
 mod start;
-pub(crate) use hud::{Preview, SPACES};
+pub(crate) use hud::Preview;
 mod locker;
 mod motion;
 mod network;

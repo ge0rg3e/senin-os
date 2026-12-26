@@ -218,6 +218,15 @@ fn monitor(
             .first()
             .copied()?;
         watch(&connection, id, EventMask::FOCUS_CHANGE).ok()?;
+        // Existing installations may still start Openbox with four desktops.
+        window_request(
+            &connection,
+            root,
+            root,
+            b"_NET_NUMBER_OF_DESKTOPS",
+            [1, 0, 0, 0, 0],
+        )
+        .ok();
         Some(id)
     };
     let mut manager = watch_manager();

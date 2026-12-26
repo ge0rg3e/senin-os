@@ -113,12 +113,10 @@ impl Desktop {
     pub(super) fn advance_lifecycle(&mut self, now: Instant, immediate: bool) {
         let Some(t) = &mut self.lifecycle else { return };
         let stale = !t.closing()
-            && !self.windows.iter().any(|w| {
-                w.id == t.id
-                    && w.visible_on(self.space)
-                    && w.bounds == t.target
-                    && !w.transitioning()
-            });
+            && !self
+                .windows
+                .iter()
+                .any(|w| w.id == t.id && w.visible() && w.bounds == t.target && !w.transitioning());
         if immediate || stale || !t.advance(now) {
             self.lifecycle = None;
         }

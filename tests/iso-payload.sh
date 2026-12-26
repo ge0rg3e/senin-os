@@ -50,6 +50,7 @@ image=(unsquashfs -offset "$((lba * 2048))")
 repo=$(dirname "$0")/..
 "${image[@]}" -cat "$iso" etc/xdg/fastfetch/config.jsonc | cmp "$repo/distro/common/fastfetch.jsonc" -
 "${image[@]}" -cat "$iso" usr/local/bin/senin-xclient | cmp "$repo/distro/vm/senin-xclient" -
+"${image[@]}" -cat "$iso" etc/xdg/senin/openbox.xml | bash "$repo/tests/openbox-config.sh"
 for unit in senin-display.service senin-display-failed.service; do
     "${image[@]}" -cat "$iso" "etc/systemd/system/$unit" | cmp "$repo/distro/vm/$unit" -
 done

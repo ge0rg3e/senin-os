@@ -73,6 +73,7 @@ umount "$root"
 udevadm settle
 mount -o loop,ro "$disk" "$root"
 cmp "$(dirname "$0")/senin-xclient" "$root/usr/local/bin/senin-xclient"
+bash "$assets/tests/openbox-config.sh" < "$root/etc/xdg/senin/openbox.xml"
 test -x "$root/usr/bin/fastfetch"
 test -d "$root/usr/share/desktop-directories"
 test -d "$root/usr/share/applications"

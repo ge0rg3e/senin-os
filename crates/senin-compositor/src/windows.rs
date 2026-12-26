@@ -381,7 +381,6 @@ pub(crate) struct Window {
     pub mode: Mode,
     pub fullscreen_from: Mode,
     pub minimized: bool,
-    pub space: u8,
     lift: motion::Lift,
     motion: Option<Motion>,
 }
@@ -504,7 +503,7 @@ fn fit_position(bounds: Rectangle, work: Rectangle) -> Point {
 }
 
 impl Window {
-    pub fn new(id: WindowId, peer: Peer, work: Rectangle, space: u8) -> Self {
+    pub fn new(id: WindowId, peer: Peer, work: Rectangle) -> Self {
         let usable = work.size;
         let (ideal_width, ideal_height) = match peer.app {
             Some(App::Files) => (849, 557),
@@ -532,14 +531,9 @@ impl Window {
             mode: Mode::Floating,
             fullscreen_from: Mode::Floating,
             minimized: false,
-            space,
             lift: Default::default(),
             motion: None,
         }
-    }
-
-    pub fn visible_on(&self, space: u8) -> bool {
-        self.space == space && self.visible()
     }
 
     pub fn visible(&self) -> bool {
@@ -998,7 +992,7 @@ mod tests {
         use std::os::unix::net::UnixStream;
         let (server, mut client) = UnixStream::pair().unwrap();
         let work = Rectangle::from_size((120, 100).into());
-        let mut window = Window::new(1, Peer::new(server).unwrap(), work, 0);
+        let mut window = Window::new(1, Peer::new(server).unwrap(), work);
         let poll = |window: &mut Window| {
             window
                 .peer

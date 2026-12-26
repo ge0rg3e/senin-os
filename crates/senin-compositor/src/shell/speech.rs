@@ -80,7 +80,7 @@ impl Shell {
         }
     }
 
-    pub(crate) fn read_focus(&mut self, space: u8, window: Option<(&str, &str)>) {
+    pub(crate) fn read_focus(&mut self, window: Option<(&str, &str)>) {
         if self.speech.paused || !self.preferences.current.screen_reader {
             self.speech.stop();
             self.speech.last.clear();
@@ -118,7 +118,7 @@ impl Shell {
         {
             format!("Desktop. {}", file.to_string_lossy())
         } else {
-            format!("Desktop {}", space + 1)
+            "Desktop".into()
         };
         if self.speech.update(text).is_err() {
             self.desktop_files

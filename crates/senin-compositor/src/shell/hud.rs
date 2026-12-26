@@ -7,7 +7,6 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
-pub(crate) const SPACES: u8 = 4;
 pub(super) struct Hud {
     image: Image,
     highlight: Option<(Action, Image)>,
@@ -602,38 +601,6 @@ impl Shell {
             tasks: Vec::new(),
             anchor: None,
             volume: true,
-            group: false,
-        });
-    }
-
-    pub(crate) fn show_space(&mut self, current: u8) {
-        let w = 18 + i32::from(SPACES) * 38;
-        let size = (w, 76).into();
-        let mut pixels = self.glass(size);
-        self.draw_label(
-            &mut pixels,
-            w,
-            Rectangle::new((0, 9).into(), (w, 26).into()),
-            &format!("Desktop {}", current + 1),
-            true,
-        );
-        for i in 0..SPACES {
-            let slot = Rectangle::new((13 + 38 * i32::from(i), 41).into(), (30, 20).into());
-            let color = if i == current {
-                self.accent()
-            } else {
-                self.dock_ink([132, 145, 162, 165])
-            };
-            rounded(&mut pixels, w, slot, 6, color);
-        }
-        self.hud = Some(Hud {
-            highlight: None,
-            image: Image::new(size, pixels),
-            until: Some(Instant::now() + Duration::from_millis(850)),
-            selection: None,
-            tasks: Vec::new(),
-            anchor: None,
-            volume: false,
             group: false,
         });
     }

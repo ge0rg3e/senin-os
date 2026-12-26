@@ -92,7 +92,6 @@ pub(crate) struct Desktop {
     lifecycle: Option<lifecycle::Transition>,
     pub has_external_frames: bool,
     magnifier: bool,
-    space: u8,
     capture: capture::Capture,
     next_id: WindowId,
     focused: Option<WindowId>,
@@ -140,7 +139,6 @@ impl Desktop {
             lifecycle: None,
             has_external_frames: false,
             magnifier: false,
-            space: 0,
             capture: Default::default(),
             next_id: 1,
             focused: None,
@@ -493,10 +491,7 @@ impl Desktop {
     }
 
     fn top(&self) -> Option<&Window> {
-        self.windows
-            .iter()
-            .rev()
-            .find(|window| window.visible_on(self.space))
+        self.windows.iter().rev().find(|window| window.visible())
     }
 
     fn shell_visible(&self) -> bool {
@@ -544,11 +539,7 @@ impl Desktop {
     }
 
     pub fn native_regions(&self, id: WindowId) -> Vec<Rectangle> {
-        if let Some(window) = self
-            .windows
-            .iter()
-            .find(|w| w.id == id && w.visible_on(self.space))
-        {
+        if let Some(window) = self.windows.iter().find(|w| w.id == id && w.visible()) {
             return window.corners().regions(self.visual_bounds(window));
         }
         self.lifecycle
@@ -579,7 +570,7 @@ impl Desktop {
                     if let Some(w) = self
                         .windows
                         .iter()
-                        .find(|w| w.id == id && w.visible_on(self.space) && w.contains(point))
+                        .find(|w| w.id == id && w.visible() && w.contains(point))
                     {
                         return Some(w);
                     }
@@ -629,11 +620,7 @@ impl Desktop {
                 Ok((changed, action)) => {
                     window.commit_resize();
                     self.redraw |= changed;
-                    if let Some(mut damage) = window
-                        .peer
-                        .damage
-                        .take()
-                        .filter(|_| window.visible_on(self.space))
+                    if let Some(mut damage) = window.peer.damage.take().filter(|_| window.visible())
                     {
                         damage.loc = damage.loc + window.content().loc;
                         self.client_damage = Some(
@@ -646,7 +633,7 @@ impl Desktop {
                     }
                     if !had_frame && window.peer.frame.is_some() {
                         self.stack.push(TaskId::Native(window.id));
-                        if window.visible_on(self.space) {
+                        if window.visible() {
                             mapped = Some(window.id);
                         }
                     }
@@ -680,8 +667,7 @@ impl Desktop {
             match listener.accept() {
                 Ok((stream, _)) if self.windows.len() < MAX_PEERS => {
                     let peer = Peer::new(stream)?;
-                    self.windows
-                        .push(Window::new(self.next_id, peer, usable, self.space));
+                    self.windows.push(Window::new(self.next_id, peer, usable));
                     self.next_id += 1;
                 }
                 Ok(_) => {}
@@ -784,10 +770,7 @@ impl Desktop {
         }
         if let Some(shell) = &mut self.shell {
             let window = self.windows.iter().find(|w| Some(w.id) == self.focused);
-            shell.read_focus(
-                self.space,
-                window.map(|w| (&*w.peer.title, &*w.peer.focus_label)),
-            );
+            shell.read_focus(window.map(|w| (&*w.peer.title, &*w.peer.focus_label)));
         }
         Ok(clipboard)
     }
@@ -925,9 +908,11 @@ impl Desktop {
 
     fn focus(&mut self, id: Option<WindowId>) {
         if let Some(id) = id {
-            let Some(index) = self.windows.iter().position(|window| {
-                window.space == self.space && window.id == id && window.peer.frame.is_some()
-            }) else {
+            let Some(index) = self
+                .windows
+                .iter()
+                .position(|window| window.id == id && window.peer.frame.is_some())
+            else {
                 return;
             };
             let mut active = self.windows.remove(index);
@@ -1021,7 +1006,7 @@ impl Desktop {
             shell.update_tasks(
                 self.windows
                     .iter()
-                    .filter(|w| w.space == self.space && w.peer.frame.is_some())
+                    .filter(|w| w.peer.frame.is_some())
                     .map(|window| Task {
                         window: TaskId::Native(window.id),
                         preview: None,
@@ -1141,7 +1126,7 @@ impl Desktop {
                 for window in self
                     .windows
                     .iter_mut()
-                    .filter(|window| window.space == self.space && window.peer.app == Some(app))
+                    .filter(|window| window.peer.app == Some(app))
                 {
                     window.peer.send(Event::Close);
                 }
@@ -1186,10 +1171,10 @@ impl Desktop {
             .windows
             .iter()
             .rev()
-            .filter(|window| window.space == self.space && window.peer.app == Some(app));
+            .filter(|window| window.peer.app == Some(app));
         let target = current
             .clone()
-            .find(|window| window.visible_on(self.space))
+            .find(|window| window.visible())
             .or_else(|| current.next());
         match target.map(|window| window.id) {
             Some(id) if self.focused == Some(id) && !self.activate_desktop => self.minimize(id),
@@ -1234,9 +1219,7 @@ impl Desktop {
         let windows: Vec<_> = self
             .windows
             .iter()
-            .filter(|window| {
-                window.space == self.space && window.peer.frame.is_some() && !window.minimized
-            })
+            .filter(|window| window.peer.frame.is_some() && !window.minimized)
             .map(|window| TaskId::Native(window.id))
             .chain(
                 self.external_tasks
@@ -1285,11 +1268,12 @@ impl Desktop {
         }
         match action {
             Action::App(app @ (App::Settings | App::TaskManager | App::Software)) => {
-                if let Some(window) = self.windows.iter().rev().find(|window| {
-                    window.space == self.space
-                        && window.peer.app == Some(app)
-                        && window.peer.frame.is_some()
-                }) {
+                if let Some(window) = self
+                    .windows
+                    .iter()
+                    .rev()
+                    .find(|window| window.peer.app == Some(app) && window.peer.frame.is_some())
+                {
                     self.focus(Some(window.id));
                 } else {
                     app.launch(self.socket.as_os_str(), None);
@@ -1402,27 +1386,6 @@ impl Desktop {
         self.redraw = true;
     }
 
-    fn switch_space(&mut self, next: u8, carry: bool) {
-        if next != self.space {
-            let carried = self.focused.filter(|_| carry);
-            if let Some(window) = carried.and_then(|id| self.window_mut(id)) {
-                window.end_transition();
-                window.space = next;
-            }
-            self.lifecycle = None;
-            self.space = next;
-            if let Some(window) = self.hover.take().and_then(|id| self.window_mut(id)) {
-                window.peer.send(Event::Motion { x: -1, y: -1 });
-            }
-            self.focus(carried.or_else(|| self.top().map(|w| w.id)));
-        }
-        if let Some(shell) = &mut self.shell {
-            shell.close_app_panels();
-            shell.show_space(next);
-        }
-        self.redraw = true;
-    }
-
     fn tile_shortcut(&mut self, id: WindowId, key: Key, modifiers: Modifiers) -> bool {
         if !modifiers.logo || modifiers.shift || modifiers.alt || self.grab.is_some() {
             return false;
@@ -1496,6 +1459,9 @@ impl Desktop {
 
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
         self.modifiers = modifiers;
+        if modifiers.logo && !modifiers.ctrl && !modifiers.alt && key == Key::Named(NamedKey::Tab) {
+            return;
+        }
         if modifiers.logo
             && !modifiers.ctrl
             && !modifiers.alt
@@ -1617,22 +1583,6 @@ impl Desktop {
                     return;
                 }
                 _ => {}
-            }
-        }
-        if self.shell.is_some()
-            && self.grab.is_none()
-            && modifiers.ctrl
-            && modifiers.logo
-            && !modifiers.alt
-        {
-            let next = match key {
-                Key::Named(NamedKey::Left) => Some(self.space.saturating_sub(1)),
-                Key::Named(NamedKey::Right) => Some((self.space + 1).min(crate::shell::SPACES - 1)),
-                _ => None,
-            };
-            if let Some(next) = next {
-                self.switch_space(next, modifiers.shift);
-                return;
             }
         }
         let visible = self.shell_visible();
@@ -2574,15 +2524,12 @@ impl Desktop {
             .windows
             .iter()
             .rposition(|w| {
-                glass.is_none()
-                    && w.visible_on(self.space)
-                    && w.mode == Mode::Fullscreen
-                    && !w.transitioning()
+                glass.is_none() && w.visible() && w.mode == Mode::Fullscreen && !w.transitioning()
             })
             .unwrap_or(0);
         for window in self.windows[start..]
             .iter()
-            .filter(|window| window.visible_on(self.space) && Some(window.id) != omit)
+            .filter(|window| window.visible() && Some(window.id) != omit)
         {
             if let Some(style) = glass {
                 scene.begin_glass(self.visual_bounds(window), style);

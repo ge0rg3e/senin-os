@@ -40,7 +40,7 @@ In **Files**, drag from empty space to select a group, **Ctrl+click** to toggle 
 
 Brave and other applications that use the XDG FileChooser portal open Senin Files. Click each file to toggle it in a multiple selection, then click **Open**. Use **Ctrl+L** to enter a path. **Save as** accepts an editable filename and asks before replacing an existing file. Applications with a built-in chooser can still show their own dialog.
 
-Choose a blue, purple, pink, orange or green accent in Appearance. Settings, Quick Settings, Notification Center and the window and desktop indicators share your selection.
+Choose a blue, purple, pink, orange or green accent in Appearance. Settings, Quick Settings, Notification Center and the window indicator share your selection.
 
 Press **Super+V** to open clipboard history at the pointer. Click a row or use the arrow keys and Enter to paste into the focused app. The selection stays available for **Ctrl+V**. Escape dismisses the popup. **Clear all** removes unpinned history entries and leaves the current **Ctrl+V** contents available. Use **Pin** to keep an item across sessions and **Unpin** to remove its saved copy. Pins are stored unencrypted in a user-only file under `$XDG_STATE_HOME/senin` (normally `~/.local/state/senin`). Avoid pinning secrets.
 
@@ -58,7 +58,7 @@ Press **Super+Shift+3** to save the native desktop or **Super+Shift+4** for the 
 
 Hold **Alt** and press **Tab** to preview native windows on the current desktop. Use the arrow keys or Shift+Tab to change the selection. Release Alt to switch, or press Escape to cancel.
 
-Use **Super+Ctrl+Left/Right** to move between four native desktops. Hold Shift too to bring the focused window. Each desktop has its own native window stack, minimized windows and taskbar tasks. External X11 windows remain under Openbox.
+Native and X11 applications share a single desktop.
 
 The preview boots a Debian 13 amd64 kernel and root filesystem. Plymouth displays the Senin logo. The graphical login lets you choose a local account and sign in. New VM images use the account `senin` with the default password `admin`. This public password is for local testing only. Existing images keep their current passwords. Xorg supplies output and input. Files, Terminal, Editor and Media are native display clients.
 

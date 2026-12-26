@@ -624,7 +624,7 @@ impl Host {
                 }
                 self.tab_code = code;
                 if let Some(tab) = code {
-                    // Openbox uses Super+Tab in the Senin session. Include Caps and Num Lock.
+                    // Keep Alt+Tab available with Caps Lock or Num Lock enabled.
                     for locks in [
                         ModMask::default(),
                         ModMask::LOCK,

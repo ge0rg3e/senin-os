@@ -49,25 +49,17 @@ def test_adaptive_corners(runtime):
     print("PASS adaptive native corners during tiling, fullscreen and restore")
 
 
-def test_spaces(runtime):
-    color = 0xDE6E46
-    with server(runtime, home=runtime, desktop=True) as (_, address, window), Client(address) as client:
+def test_single_desktop(runtime):
+    with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True) as (_, address, window), Client(address) as client:
+        until(lambda: int(run("xdotool", "get_num_desktops")) == 1, "one X11 desktop")
         client.send(1, struct.pack("<I", 1))
-        client.send(2, b"Spaces")
-        client.frame(bytes([222, 110, 70, 255]))
-        original = until(lambda: bounds(window, color), "first desktop")
-        run("xdotool", "key", "super+ctrl+Right")
-        until(lambda: bounds(window, color) is None, "empty second desktop")
-        run("xdotool", "key", "super+ctrl+Left")
-        until(lambda: bounds(window, color) == original, "window restored")
-        run("xdotool", "key", "super+ctrl+shift+Right")
-        w, h, _ = capture(window)
-        until(lambda: capture(window)[2][(h//2+12)*w+w//2-19] == 0xF7BD65, "second desktop indicator")
-        run("xdotool", "key", "x")
-        assert struct.unpack("<IB", client.event(21)) == (ord("x"), 0)
-        run("xdotool", "key", "super+ctrl+Left")
-        until(lambda: bounds(window, color) is None, "original desktop now empty")
-    print("PASS spaces, moving a window and preserving focus")
+        client.frame(bytes.fromhex("de6e46ff"))
+        original = until(lambda: bounds(window, 0xDE6E46), "native window")
+        for key in ("super+ctrl+Right", "super+ctrl+shift+Right", "ctrl+alt+Right"):
+            run("xdotool", "key", key)
+            assert bounds(window, 0xDE6E46) == original
+            assert int(run("xdotool", "get_desktop")) == 0
+    print("PASS single desktop for native and X11 windows")
 
 
 def test_switcher(runtime):
@@ -77,6 +69,10 @@ def test_switcher(runtime):
             client.send(2, f"Window {index}".encode())
             client.frame(bytes([222, 110, 70 + index, 255]))
             until(lambda: bounds(window, 0xDE6E46 + index), "mapped window")
+        # Neither direction of Super+Tab should cycle or deliver Tab to the client.
+        for chord in ("super+Tab", "super+shift+Tab"):
+            run("xdotool", "key", chord, "key", "q")
+            assert struct.unpack("<IB", b.event(21)) == (ord("q"), 0)
         # A window title must yield no Start result. Enter keeps search open,
         # so only the key after Escape should reach the focused client.
         run("xdotool", "key", "ctrl+shift+space")
@@ -665,8 +661,6 @@ def test_taskbar(runtime):
         mouse(window, x+564, y+199, "click", "1")
         path = runtime / ".config/senin/appearance.conf"
         until(lambda: path.exists() and "accent=1" in path.read_text(), "accent preference")
-        run("xdotool", "key", "super+ctrl+Left")
-        until(lambda: capture(window)[2][(h//2+12)*w+w//2-57] == 0x76D4B8, "green desktop indicator")
         run("xdotool", "key", "End")
         mouse(window, x+658, y+359, "click", "1")
         until(lambda: "large_text=1" in path.read_text(), "larger labels")
@@ -773,7 +767,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         test_adaptive_corners(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
-        test_spaces(pathlib.Path(name))
+        test_single_desktop(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_switcher(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:

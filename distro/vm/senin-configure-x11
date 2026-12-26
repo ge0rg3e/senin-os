@@ -33,13 +33,19 @@ for name in auth_senin saver_senin; do
 done
 
 install -d "$root/etc/xdg/senin" "$root/etc/xdg/gtk-3.0" "$root/etc/xdg/gtk-4.0"
-# Leave native shortcuts available to Senin. Disable Openbox's task switcher so
-# Super+Tab does not open a second window-switching menu.
+# Senin handles Alt+Tab. Remove Openbox switchers and desktop navigation.
 # Senin must prepare the native frame and its X11 cutouts before raising it.
 # Openbox's iconify animation would also show a separate moving title bar.
 sed -e '/<keybind key="Print">/,/<\/keybind>/d' \
     -e '/<keybind key="A-Tab">/,/<\/keybind>/d' \
+    -e '/<keybind key="W-Tab">/,/<\/keybind>/d' \
+    -e '/<keybind key="W-S-Tab">/,/<\/keybind>/d' \
     -e '/<keybind key="A-S-Tab">/,/<\/keybind>/d' \
+    -e '/<desktops>/,/<\/desktops>/s#<number>[^<]*</number>#<number>1</number>#' \
+    -e '/<desktops>/,/<\/desktops>/s#<popupTime>[^<]*</popupTime>#<popupTime>0</popupTime>#' \
+    -e '/<keybind key="\(C-A-\|S-A-\)\(Left\|Right\|Up\|Down\)">/,/<\/keybind>/d' \
+    -e '/<keybind key="W-F[1-4]">/,/<\/keybind>/d' \
+    -e '/<action name="\(GoToDesktop\|SendToDesktop\)">/d' \
     -e 's/key="A-Escape"/key="W-Escape"/' \
     -e 's/key="A-F4"/key="C-W-F4"/' \
     -e 's#<animateIconify>yes</animateIconify>#<animateIconify>no</animateIconify>#' \
