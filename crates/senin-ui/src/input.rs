@@ -14,10 +14,13 @@ use unicode_segmentation::UnicodeSegmentation;
 struct Geometry {
     // Absolute x positions and byte offsets at grapheme boundaries.
     stops: Vec<(f32, usize)>,
+    rows: Vec<(usize, usize)>,
     first: usize,
+    left: f32,
     top: f32,
     bottom: f32,
     right: f32,
+    line_height: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -36,6 +39,17 @@ pub struct TextInput {
 pub struct InputLayout<'a> {
     pub text: Cow<'a, str>,
     pub highlight: Option<Area>,
+    pub caret: Option<Area>,
+}
+
+pub struct WrappedLine<'a> {
+    pub text: &'a str,
+    pub area: Area,
+    pub highlight: Option<Area>,
+}
+
+pub struct WrappedInputLayout<'a> {
+    pub lines: Vec<WrappedLine<'a>>,
     pub caret: Option<Area>,
 }
 
@@ -249,17 +263,30 @@ impl TextInput {
         false
     }
 
-    fn hit(&self, x: f32) -> usize {
+    fn hit(&self, x: f32, y: f32) -> usize {
         let g = self.geometry.borrow();
-        g.stops
+        let row = ((y - g.top) / g.line_height.max(1.)).floor() as usize;
+        let (start, end) = g.rows.get(row).copied().unwrap_or_else(|| {
+            if y < g.top {
+                g.rows.first().copied().unwrap_or((0, g.stops.len()))
+            } else {
+                g.rows.last().copied().unwrap_or((0, g.stops.len()))
+            }
+        });
+        g.stops[start..end]
             .windows(2)
             .find(|pair| x < (pair[0].0 + pair[1].0) * 0.5)
             .map(|p| p[0].1)
-            .unwrap_or_else(|| g.stops.last().map_or(0, |s| s.1))
+            .unwrap_or_else(|| g.stops.get(end.saturating_sub(1)).map_or(0, |s| s.1))
     }
 
     pub fn press(&mut self, x: f32) {
-        self.place(self.hit(x), false);
+        self.place(self.hit(x, f32::NEG_INFINITY), false);
+        self.dragging = true;
+    }
+
+    pub fn press_at(&mut self, x: f32, y: f32) {
+        self.place(self.hit(x, y), false);
         self.dragging = true;
     }
 
@@ -267,7 +294,15 @@ impl TextInput {
         if !self.dragging {
             return false;
         }
-        self.place(self.hit(x), true);
+        self.place(self.hit(x, f32::NEG_INFINITY), true);
+        true
+    }
+
+    pub fn drag_at(&mut self, x: f32, y: f32) -> bool {
+        if !self.dragging {
+            return false;
+        }
+        self.place(self.hit(x, y), true);
         true
     }
 
@@ -277,7 +312,7 @@ impl TextInput {
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
         let g = self.geometry.borrow();
-        y >= g.top && y < g.bottom && x <= g.right && g.stops.get(g.first).is_some_and(|p| x >= p.0)
+        y >= g.top && y < g.bottom && x >= g.left && x <= g.right
     }
 
     /// Handle a field that uses its painted text area as the click target.
@@ -338,10 +373,15 @@ impl TextInput {
         for stop in &mut g.stops {
             stop.0 -= offset;
         }
+        g.rows.clear();
+        let stop_count = g.stops.len();
+        g.rows.push((0, stop_count));
         g.first = first;
+        g.left = area.x;
         g.top = area.y;
         g.bottom = area.y + area.h;
         g.right = area.x + area.w;
+        g.line_height = area.h;
         let last = g
             .stops
             .partition_point(|p| p.0 <= area.x + width)
@@ -360,6 +400,87 @@ impl TextInput {
             caret: focused.then(|| Area::new(caret_x, y, 1.5, height)),
             highlight: (focused && anchor != cursor)
                 .then(|| Area::new(caret_x.min(anchor_x), y, (caret_x - anchor_x).abs(), height)),
+        }
+    }
+
+    pub fn layout_wrapped<'a>(
+        &self,
+        area: Area,
+        text: &'a str,
+        line_height: f32,
+        measure: impl Fn(&str) -> f32,
+    ) -> WrappedInputLayout<'a> {
+        let line_height = line_height.max(1.);
+        let mut lines: Vec<(Range<usize>, Vec<(f32, usize)>)> = Vec::new();
+        let mut start = 0;
+        let mut x = area.x;
+        let mut stops = vec![(x, 0)];
+        for (offset, cluster) in text.grapheme_indices(true) {
+            let width = measure(cluster);
+            if x > area.x && x + width > area.x + area.w {
+                lines.push((start..offset, stops));
+                start = offset;
+                x = area.x;
+                stops = vec![(x, offset)];
+            }
+            x += width;
+            stops.push((x, offset + cluster.len()));
+        }
+        lines.push((start..text.len(), stops));
+
+        let selection = self.range(text);
+        let cursor = Self::boundary(text, self.cursor);
+        let last_line = lines.len().saturating_sub(1);
+        let mut geometry = Geometry {
+            left: area.x,
+            top: area.y,
+            bottom: area.y + lines.len() as f32 * line_height,
+            right: area.x + area.w,
+            line_height,
+            ..Geometry::default()
+        };
+        let mut rendered = Vec::with_capacity(lines.len());
+        let mut caret = None;
+        for (index, (range, mut stops)) in lines.into_iter().enumerate() {
+            let y = area.y + index as f32 * line_height;
+            let line_width = stops.last().unwrap().0 - area.x;
+            let offset = ((area.w - line_width).max(0.)) * 0.5;
+            for stop in &mut stops {
+                stop.0 += offset;
+            }
+            let stop_at = |position: usize| {
+                stops
+                    .iter()
+                    .find(|(_, byte)| *byte == position)
+                    .map_or(area.x + offset, |(x, _)| *x)
+            };
+            let highlight = {
+                let begin = selection.start.max(range.start);
+                let end = selection.end.min(range.end);
+                (begin < end).then(|| {
+                    let left = stop_at(begin);
+                    let right = stop_at(end);
+                    Area::new(left.min(right), y, (right - left).abs(), line_height)
+                })
+            };
+            let cursor_on_line = cursor >= range.start
+                && (cursor < range.end || (index == last_line && cursor == range.end));
+            if cursor_on_line {
+                caret = Some(Area::new(stop_at(cursor), y, 1.5, line_height));
+            }
+            let first = geometry.stops.len();
+            geometry.stops.extend(stops);
+            geometry.rows.push((first, geometry.stops.len()));
+            rendered.push(WrappedLine {
+                text: &text[range],
+                area: Area::new(area.x, y, area.w, line_height),
+                highlight,
+            });
+        }
+        *self.geometry.borrow_mut() = geometry;
+        WrappedInputLayout {
+            lines: rendered,
+            caret,
         }
     }
 
@@ -452,6 +573,28 @@ mod tests {
         assert_eq!(layout.caret.unwrap().x, 20.);
         field.pointer(&Event::Focus(false), false);
         assert!(!field.drag(0.));
+    }
+
+    #[test]
+    fn wrapped_layout_keeps_selection_and_pointer_positions_on_visual_lines() {
+        let mut field = TextInput::default();
+        field.select_all();
+        let text = "abcdefgh";
+        let layout = field.layout_wrapped(Area::new(0., 0., 3., 10.), text, 10., |_| 1.);
+        assert_eq!(
+            layout
+                .lines
+                .iter()
+                .map(|line| line.text)
+                .collect::<Vec<_>>(),
+            ["abc", "def", "gh"]
+        );
+        assert!(layout.lines.iter().all(|line| line.highlight.is_some()));
+        assert_eq!(layout.caret.unwrap().y, 20.);
+
+        field.press_at(1., 11.);
+        field.drag_at(2., 1.);
+        assert_eq!(field.selected(text), Some("cd"));
     }
 
     #[test]

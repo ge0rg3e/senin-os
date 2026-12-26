@@ -572,17 +572,18 @@ impl DesktopFiles {
         if !edit.field.contains(p.x as f32, p.y as f32) {
             return false;
         }
-        edit.field.press(p.x as f32);
+        edit.field.press_at(p.x as f32, p.y as f32);
         self.image = None;
         true
     }
 
     pub fn drag_name(&mut self, point: Point) -> bool {
-        if self
-            .name
-            .as_mut()
-            .is_some_and(|e| e.field.drag((point.x - GRID_ORIGIN.x) as f32))
-        {
+        if self.name.as_mut().is_some_and(|e| {
+            e.field.drag_at(
+                (point.x - GRID_ORIGIN.x) as f32,
+                (point.y - GRID_ORIGIN.y) as f32,
+            )
+        }) {
             self.image = None;
             return true;
         }
@@ -1406,15 +1407,16 @@ impl Shell {
             );
         }
         let label = entry.label.as_str();
-        let label_bounds = Rectangle::new((x + 9, y + size + 13).into(), (cell.w - 18, 20).into());
+        let label_bounds = Rectangle::new(
+            (x + (cell.w - 180) / 2, y + size + 13).into(),
+            (180, 20).into(),
+        );
         let label_style = LabelStyle {
             size: 12.0,
             color: [244, 247, 251, 255],
             centered: true,
         };
         if let Some(edit) = edit {
-            tile(4, size + 11, cell.w - 8, 25, 6, [143, 191, 247, 255]);
-            tile(5, size + 12, cell.w - 10, 23, 5, [19, 30, 47, 255]);
             self.draw_input(
                 bgra,
                 width,
@@ -1423,9 +1425,11 @@ impl Shell {
                 &edit.text,
                 "",
                 LabelStyle {
-                    centered: false,
+                    centered: true,
                     ..label_style
                 },
+                true,
+                true,
             );
         } else {
             self.draw_text(

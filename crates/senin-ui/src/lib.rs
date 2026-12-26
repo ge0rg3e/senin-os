@@ -7,7 +7,7 @@ mod context_menu;
 pub mod emoji;
 pub mod fallback;
 mod input;
-pub use input::{InputLayout, TextInput};
+pub use input::{InputLayout, TextInput, WrappedInputLayout, WrappedLine};
 mod mark;
 mod picker;
 pub use picker::{FilePicker, Pick, Selection};

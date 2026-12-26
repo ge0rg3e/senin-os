@@ -2436,6 +2436,8 @@ impl Shell {
                     color: self.dock_ink([235, 244, 241, 255]),
                     centered: false,
                 },
+                true,
+                false,
             );
             if controls
                 .iter()
