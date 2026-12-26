@@ -781,10 +781,7 @@ impl Files {
                 }
             }
             Action::SubmitInput => self.submit_input(),
-            Action::CancelInput => {
-                self.input = None;
-                self.status = None;
-            }
+            Action::CancelInput => self.cancel_input(),
             Action::ToggleView => {
                 self.list_view = !self.list_view;
                 if let Err(error) = Preference::ListView.save(self.list_view) {
@@ -883,6 +880,12 @@ impl Files {
             }
             None => {}
         }
+    }
+
+    fn cancel_input(&mut self) {
+        self.input = None;
+        self.field.reset();
+        self.status = None;
     }
 
     fn key(&mut self, key: Key, mods: Modifiers, stream: &mut UnixStream) {
@@ -1003,6 +1006,17 @@ impl Files {
         self.field.reset();
         if source.is_some() {
             self.field.select_all();
+            if let Some(index) = source
+                .as_ref()
+                .and_then(|path| self.entries.iter().position(|entry| &entry.path == path))
+            {
+                let row = index / self.columns.max(1);
+                if row < self.scroll {
+                    self.scroll = row;
+                } else if row >= self.scroll + self.visible_rows {
+                    self.scroll = row + 1 - self.visible_rows.max(1);
+                }
+            }
         }
         self.input = Some(Input::Name {
             parent,
@@ -1474,18 +1488,25 @@ impl Files {
                 );
             }
             draw_entry_icon(view.canvas, tile, entry, &self.thumbnails, self.list_view);
+            let editing = match &self.input {
+                Some(Input::Name {
+                    source: Some(source),
+                    value,
+                    ..
+                }) if source == &entry.path => Some((&self.field, value.as_str())),
+                _ => None,
+            };
             if let Some(layout) = &details {
-                layout.row(view.canvas, tile, entry, self.settings);
+                layout.row(view.canvas, tile, entry, self.settings, editing);
             } else {
                 let label_y = if compact { 62. } else { 65. };
-                view.canvas.text(
-                    Area::new(x + 7.0, y + label_y, tile.w - 14.0, 17.0),
-                    &entry.name,
-                    13.0,
-                    TEXT,
-                    false,
-                    true,
-                );
+                let label = Area::new(x + 7.0, y + label_y, tile.w - 14.0, 17.0);
+                if let Some((field, value)) = editing {
+                    field.paint(view.canvas, label, value, "Name", 13., true);
+                } else {
+                    view.canvas
+                        .text(label, &entry.name, 13.0, TEXT, false, true);
+                }
                 if !entry.folder {
                     if let Some(size) = &entry.size {
                         view.canvas.text(
@@ -1524,10 +1545,16 @@ impl Files {
         if let Some(Input::Name {
             value: name,
             folder,
-            source,
             ..
-        }) = &self.input
-        {
+        }) = self.input.as_ref().filter(|input| {
+            !matches!(
+                input,
+                Input::Name {
+                    source: Some(_),
+                    ..
+                }
+            )
+        }) {
             let x = (width - 360.0) / 2.0;
             let y = (height - 180.0) / 2.0;
             let modal = Area::new(x, y, 360.0, 180.0);
@@ -1538,13 +1565,7 @@ impl Files {
             view.canvas.fill(modal.inset(1.0), 15.0, BAR);
             view.canvas.text(
                 Area::new(x + 20.0, y + 13.0, 320.0, 35.0),
-                if source.is_some() {
-                    "Rename"
-                } else if *folder {
-                    "New folder"
-                } else {
-                    "New file"
-                },
+                if *folder { "New folder" } else { "New file" },
                 18.0,
                 TEXT,
                 true,
@@ -1580,7 +1601,7 @@ impl Files {
             );
             view.button(
                 Area::new(x + 248.0, y + 125.0, 92.0, 34.0),
-                if source.is_some() { "Rename" } else { "Create" },
+                "Create",
                 Action::SubmitInput,
                 true,
                 !name.trim().is_empty(),
@@ -2014,14 +2035,22 @@ impl Files {
                     } => self.target_at((*x as f32, *y as f32)),
                     _ => None,
                 };
+                let input_hit = self.input.as_ref().is_some_and(|input| {
+                    matches!(
+                        (input, &target),
+                        (Input::Search(_), Some(Action::Search))
+                            | (Input::Path(_), Some(Action::Location))
+                    )
+                });
+                let rename_hit = matches!(
+                    event,
+                    Event::Button {
+                        x, y, pressed: true, ..
+                    } if self.field.contains(*x as f32, *y as f32)
+                );
                 if let Some(input) = &mut self.input {
                     if !(self.busy && matches!(input, Input::Name { .. })) {
-                        let hit = matches!(
-                            (&input, &target),
-                            (Input::Search(_), Some(Action::Search))
-                                | (Input::Path(_), Some(Action::Location))
-                        );
-                        if self.field.pointer(event, hit)
+                        if self.field.pointer(event, input_hit)
                             || (matches!(input, Input::Name { .. })
                                 && self.field.pointer_inside(event))
                         {
@@ -2050,6 +2079,20 @@ impl Files {
                             return Ok(true);
                         }
                     }
+                }
+                if matches!(event, Event::Button { pressed: true, .. })
+                    && self.input.as_ref().is_some_and(|input| match input {
+                        Input::Search(_) | Input::Path(_) => !input_hit,
+                        Input::Name {
+                            source: Some(_), ..
+                        } if !self.busy => !rename_hit,
+                        Input::Name {
+                            source: Some(_), ..
+                        } => false,
+                        Input::Name { source: None, .. } => false,
+                    })
+                {
+                    self.cancel_input();
                 }
             }
             let width = self.config.map_or(900.0, |c| c.width as f32);
@@ -2486,6 +2529,7 @@ impl Files {
                 self.menu = None;
                 self.drag = None;
                 self.marquee = None;
+                self.cancel_input();
             }
             Message::Display(Ok(Event::Focus(true))) => {}
             Message::Display(Err(error)) => return Err(error),
