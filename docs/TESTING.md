@@ -46,6 +46,14 @@ Use a disposable preview with the standard Intel HDA output. Add `-audiodev wav,
 
 After AUDIO_DONE, shut down the guest and run `python3 tests/audio.py out.wav` on the host. Both channels should show the volume reduction, silence during the 880 Hz probe, recovery of the previous level and the 1320 Hz AAC signal.
 
+## System sound effects
+
+The original WAV assets are in `distro/common/sounds` and are installed with the active desktop version. In an audio-enabled disposable preview, check the welcome sound after the first desktop frame, a notification sound for a normal notification, warning/error sounds for critical or categorized notifications, and the screenshot sound only after a screenshot is saved. Attach and remove an input device and USB storage to check the matching device sounds. Quiet mode should suppress notification sounds. Confirm shutdown or restart sound last, since those actions end the guest session.
+
+## Media audio playback
+
+Open an MP3, WAV, FLAC, OGG/OGA, AAC/M4A, or Opus file in Senin Media. Check the audio title, play/pause, elapsed time and seeking, restart after the track ends, and MPRIS play/pause controls. Also open a video with an audio stream and confirm its video and audio continue to play together.
+
 ## Wired networking in the preview
 
 Run `python3 tests/network.py dist/latest` with QEMU on PATH. Use `--qemu` for the executable and `--firmware` for a separate QEMU firmware directory. The test boots a temporary snapshot of the base image into a systemd test target and starts networkd and resolved. It needs internet access and Python 3 in the guest.
