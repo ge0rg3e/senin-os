@@ -2953,7 +2953,7 @@ mod tests {
     #[test]
     #[ignore = "requires installed desktop fonts and wallpaper"]
     fn launcher_closes_below_the_taskbar() {
-        let mut shell = Shell::new(Path::new("../../wallpaper.png"), false).unwrap();
+        let mut shell = Shell::new(Path::new("../../distro/common/background.png"), false).unwrap();
         let size = (1280, 720).into();
         shell.size = size;
         let bar = shell.dock_bounds(size).unwrap();

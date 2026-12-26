@@ -20,7 +20,7 @@ The desktop, taskbar, Settings and Files use `senin_ui::ContextMenu<Action>`. Me
 
 The integrated toolbar, sidebar proportions and compact window controls take visual cues from [Thanas-OS](https://github.com/Thanas-R/Thanas-OS). Senin draws the interface using its own Rust components, palette and assets.
 
-The desktop uses the supplied [wallpaper](../wallpaper.png) and [logo](../icons/logo.png). Build packaging copies the original PNG, and the compositor resamples it for its output. The Start button renders the supplied logo with its transparent background.
+The desktop uses a solid [default background](../distro/common/background.png) and [logo](../icons/logo.png). Build packaging copies the original PNG, and the compositor resamples it for its output. The Start button renders the supplied logo with its transparent background.
 
 Files, Terminal, Editor and Media use the supplied [application icons](../icons/) in the taskbar and launcher. The launcher keeps links to Documents, Downloads, Settings and power controls in its footer. The compositor build prepares the PNGs at the sizes the shell draws.
 

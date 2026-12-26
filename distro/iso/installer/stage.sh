@@ -29,7 +29,7 @@ install -Dm 644 /usr/share/doc/fonts-dejavu-core/copyright \
 # Rasterize the desktop wallpaper for the installer's PNG loader.
 {
     printf '%s' '<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="630"><image width="1120" height="630" href="data:image/png;base64,'
-    base64 -w0 "$repo/wallpaper.png"
+    base64 -w0 "$repo/distro/common/background.png"
     printf '%s' '"/></svg>'
 } | rsvg-convert > "$graphics/senin-wallpaper.png"
 

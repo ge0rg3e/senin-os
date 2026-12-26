@@ -154,7 +154,7 @@ Build on Linux with the development packages for libseat, libinput, libudev and 
 
 ```sh
 cargo build --workspace --locked --release --features senin-compositor/drm-backend
-target/release/senin-compositor --drm --desktop wallpaper.png
+target/release/senin-compositor --drm --desktop distro/common/background.png
 ```
 
 The compositor should report `CPU/DRM/KMS` in the session's `.renderer` file. Open Terminal from the taskbar and type a command. Switch to a different VT with **Ctrl+Alt+F2** and return to the original VT to verify the desktop and window contents recover. Use **Start → Power → Log out** to verify the original text VT returns.

@@ -694,7 +694,11 @@ mod tests {
 #[test]
 #[ignore = "requires installed desktop fonts and wallpaper"]
 fn grouped_hover_switch_and_close_target() {
-    let mut shell = Shell::new(std::path::Path::new("../../wallpaper.png"), false).unwrap();
+    let mut shell = Shell::new(
+        std::path::Path::new("../../distro/common/background.png"),
+        false,
+    )
+    .unwrap();
     let size: Size = (1280, 720).into();
     shell.size = size;
     let tasks = (1..=3)
@@ -786,7 +790,11 @@ fn grouped_hover_switch_and_close_target() {
 #[test]
 #[ignore = "requires installed desktop fonts and wallpaper"]
 fn volume_repeats_and_reverses_behind_taskbar() {
-    let mut shell = Shell::new(std::path::Path::new("../../wallpaper.png"), false).unwrap();
+    let mut shell = Shell::new(
+        std::path::Path::new("../../distro/common/background.png"),
+        false,
+    )
+    .unwrap();
     let size: Size = (1280, 720).into();
     shell.size = size;
     shell.show_volume(false, 85, false);

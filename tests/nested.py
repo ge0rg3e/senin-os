@@ -1442,7 +1442,8 @@ def test_media(runtime):
     home.mkdir()
     photo = home / "photo.png"
     clip = home / "clip.mp4"
-    shutil.copyfile(WALLPAPER, home / "wallpaper.jpg")
+    run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=960x540",
+        "-frames:v", "1", "-threads", "1", str(home / "wallpaper.jpg"))
     run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=green:s=160x90",
         "-frames:v", "1", "-threads", "1", str(photo))
     run("ffmpeg", "-v", "error",
@@ -1502,7 +1503,7 @@ def test_media(runtime):
             }
             return pixels[margin] == 0x0D1214 and len(colors) > 25
 
-        until(jpeg_shown, "bundled wallpaper JPEG opened in Media from Files", timeout=65)
+        until(jpeg_shown, "test JPEG opened in Media from Files", timeout=65)
         mouse(window, photo_left + 880, photo_top + 22, "click", "1")
         until(lambda: not jpeg_shown(), "JPEG window closed")
 
