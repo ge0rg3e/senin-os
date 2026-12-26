@@ -89,13 +89,26 @@ fn asset<T>(name: &str, url: &str, limit: u64, decode: impl Fn(&[u8]) -> Option<
 }
 
 pub fn icons() -> Icons {
-    asset(
+    let mut icons = asset(
         "trixie-icons.tar.gz",
         "https://deb.debian.org/debian/dists/trixie/main/dep11/icons-64x64.tar.gz",
         16 * MB,
         parse_icons,
     )
-    .unwrap_or_default()
+    .unwrap_or_default();
+    // Third-party repositories are absent from Debian's DEP-11 archive.
+    for &(id, _, _) in crate::catalog::PICKS {
+        if icons.contains_key(id) {
+            continue;
+        }
+        let path = format!("/usr/share/icons/hicolor/64x64/apps/{id}.png");
+        if let Ok(data) = fs::read(path) {
+            if data.len() <= 128 * 1024 && crate::photo::png_size(&data, 128) {
+                icons.insert(id.into(), data);
+            }
+        }
+    }
+    icons
 }
 
 // DEP-11 stores package_icon.png in regular tar entries. Never unpack paths.

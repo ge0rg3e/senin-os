@@ -98,6 +98,7 @@ pub const PICKS: &[(&str, &str, usize)] = &[
     ("keepassxc", "KeePassXC", 7),
     ("brave-origin", "Brave Origin", 3),
     ("discord", "Discord", 3),
+    ("spotify-client", "Spotify", 5),
     ("evince", "Evince", 4),
     ("mpv", "mpv", 5),
     ("obs-studio", "OBS Studio", 5),
@@ -320,12 +321,14 @@ impl Index {
             if !valid_id(&id) || self.packages.contains_key(&id) {
                 continue;
             }
-            let desktop = self.desktop.contains(&id) && !driver_package(&id);
+            // Third-party packages can register a launcher in postinst, so
+            // dpkg-query may only know about their private desktop file.
+            let pick = PICKS.iter().find(|p| p.0 == id);
+            let desktop = (pick.is_some() || self.desktop.contains(&id)) && !driver_package(&id);
             let pending = self.upgrades.contains_key(&id);
             if !desktop && !pending {
                 continue;
             }
-            let pick = PICKS.iter().find(|p| p.0 == id);
             let cat = pick.map_or(7, |p| p.2);
             self.packages.insert(
                 id.clone(),
@@ -423,6 +426,24 @@ fn packages() -> io::Result<Vec<Package>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installed_app_with_postinstall_launcher_is_searchable() {
+        for available in [true, false] {
+            let mut index = Index::default();
+            index
+                .installed
+                .insert("spotify-client".into(), ("1".into(), "Music player".into()));
+            if available {
+                index.record("Package: spotify-client\nArchitecture: amd64\nSection: sound\n");
+            }
+            let apps = index.finish();
+            assert_eq!(apps.len(), 1);
+            assert!(apps[0].matches(1, "spotify"));
+            assert_eq!(apps[0].name, "Spotify");
+            assert_eq!(PAGES[apps[0].category], "Multimedia");
+        }
+    }
+
     #[test]
     fn updates_have_one_owner() {
         let mut index = Index::default();
