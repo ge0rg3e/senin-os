@@ -22,6 +22,10 @@ image=(unsquashfs -offset "$((lba * 2048))")
     $NF == "squashfs-root/usr/share/fonts/opentype/PowerlineSymbols.otf" { powerline = ($3+0 > 0) }
     $NF == "squashfs-root/usr/share/nvidia/nvidia.ids" { gpu_ids = ($3+0 > 0) }
     $NF == "squashfs-root/usr/bin/lspci" { lspci = ($3+0 > 0) }
+    $NF == "squashfs-root/usr/share/desktop-directories" { directories = ($1 == "drwxr-xr-x" && $2 == "0/0") }
+    $NF == "squashfs-root/usr/share/applications" { applications = ($1 == "drwxr-xr-x" && $2 == "0/0") }
+    $NF == "squashfs-root/usr/share/icons/hicolor" { icons = ($1 == "drwxr-xr-x" && $2 == "0/0") }
+    $NF == "squashfs-root/usr/bin/xdg-desktop-menu" { menu = ($1 ~ /^-..x/) }
     $NF == "squashfs-root/usr/bin/fastfetch" { fastfetch = ($1 ~ /^-..x/ && $3+0 > 0) }
     $NF == "squashfs-root/usr/bin/gnome-keyring-daemon" { keyring = ($3+0 > 0) }
     $NF == libdir "security/pam_gnome_keyring.so" { keyring_pam = ($3+0 > 0) }
@@ -31,6 +35,8 @@ image=(unsquashfs -offset "$((lba * 2048))")
     END {
         keyboard = libs[libdir xkb_target]
         secrets = keyring && keyring_pam && libsecret
+        registration = directories && applications && icons && menu
+        if (!registration) print "Missing system menu directories or xdg-desktop-menu" > "/dev/stderr"
         if (!secrets) print "Missing keyring daemon, PAM module or libsecret" > "/dev/stderr"
         if (!keyboard) print "Missing or broken libxkbcommon-x11.so.0" > "/dev/stderr"
         if (!fastfetch) print "Missing Fastfetch executable" > "/dev/stderr"
@@ -39,7 +45,7 @@ image=(unsquashfs -offset "$((lba * 2048))")
         if (!symbols || !cjk || !powerline) print "Missing symbol, CJK or Powerline fonts" > "/dev/stderr"
         if (!root) print "Expected root-owned / mode 0755" > "/dev/stderr"
         if (!tmp) print "Expected root-owned /tmp mode 1777" > "/dev/stderr"
-        exit !(root && tmp && fastfetch && emoji && symbols && cjk && powerline && gpu_ids && lspci && keyboard && secrets)
+        exit !(root && tmp && registration && fastfetch && emoji && symbols && cjk && powerline && gpu_ids && lspci && keyboard && secrets)
     }'
 repo=$(dirname "$0")/..
 "${image[@]}" -cat "$iso" etc/xdg/fastfetch/config.jsonc | cmp "$repo/distro/common/fastfetch.jsonc" -

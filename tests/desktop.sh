@@ -1,12 +1,13 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-for command_name in openbox Xvfb xdotool xprop xmessage xwininfo xwd ffmpeg; do
+for command_name in openbox Xvfb xdotool xprop xmessage xwininfo xwd ffmpeg xdg-desktop-menu xdg-icon-resource; do
     command -v "$command_name" >/dev/null 2>&1 || {
-        printf 'missing headless X11 dependency: %s\nInstall with: sudo apt-get install openbox xvfb xdotool x11-utils x11-apps ffmpeg\n' "$command_name" >&2
+        printf 'missing headless X11 dependency: %s\nInstall with: sudo apt-get install openbox xvfb xdotool x11-utils x11-apps ffmpeg xdg-utils\n' "$command_name" >&2
         exit 2
     }
 done
+bash tests/application-menu.sh
 cargo +stable build --locked -p senin-compositor -p senin-settings
 # Exercise the same shortcut and click-to-focus bindings as the installed desktop.
 install -Dm644 /etc/xdg/openbox/rc.xml target/desktop-root/etc/xdg/openbox/rc.xml

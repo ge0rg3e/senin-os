@@ -9,6 +9,8 @@ version=${SENIN_VERSION:-0.0.0}
     exit 1
 }
 base=$root/usr/local/lib/senin
+# xdg-desktop-menu checks both directories even for a standalone launcher.
+install -d "$root/usr/share/desktop-directories" "$root/usr/share/applications" "$root/usr/share/icons/hicolor"
 install -d "$base/$version" "$root/usr/local/bin"
 for app in senin-{compositor,files,terminal,editor,media,settings,task-manager,software,update}; do
     source_file=$source_dir/$app
