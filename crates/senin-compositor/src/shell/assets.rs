@@ -116,7 +116,34 @@ fn load_sized(path: &Path, size: i32) -> Option<Vec<u8>> {
     crate::icon_image::from_png(&fs::read(path).ok()?, size as u32).ok()
 }
 
-pub(super) fn status_icon(name: &str) -> Option<Vec<u8>> {
+// App-provided theme directories are untrusted. Never block on a FIFO,
+// follow an icon symlink or read more than the icon size limit.
+fn tray_png(path: &Path) -> Option<Vec<u8>> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    for dim in bytes.get(16..24)?.chunks_exact(4) {
+        if u32::from_be_bytes(dim.try_into().ok()?) > 2048 {
+            return None;
+        }
+    }
+    crate::icon_image::from_png(&bytes, STATUS_SIZE as u32).ok()
+}
+
+pub(super) fn status_icon(name: &str, theme: &str) -> Option<Vec<u8>> {
     if name.is_empty()
         || !name
             .bytes()
@@ -125,10 +152,17 @@ pub(super) fn status_icon(name: &str) -> Option<Vec<u8>> {
         return None;
     }
     let name = format!("{}.png", name.trim_end_matches(".png"));
-    for root in ["/usr/local/share", "/usr/share"] {
+    // Chromium and Electron export a flat IconThemePath and no IconPixmap.
+    let directory = Path::new(theme);
+    if directory.is_absolute() {
+        if let Some(bitmap) = tray_png(&directory.join(&name)) {
+            return Some(bitmap);
+        }
+    }
+    for root in icon_roots() {
         for size in [22, 24, 32, 48, 16, 64, 128] {
             for category in ["status", "apps"] {
-                let path = Path::new(root)
+                let path = root
                     .join(format!("icons/hicolor/{size}x{size}/{category}"))
                     .join(&name);
                 if let Some(bitmap) = load_sized(&path, STATUS_SIZE) {
@@ -211,4 +245,27 @@ pub(crate) fn argb_icon(width: i32, height: i32, data: &[u8], size: i32) -> Opti
         }
     }
     Some(pixels)
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_private_tray_icon_and_rejects_traversal() {
+        let dir = env::temp_dir().join(format!("senin-tray-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let theme = dir.to_str().unwrap();
+        let mut icon = tiny_skia::Pixmap::new(32, 32).unwrap();
+        icon.fill(tiny_skia::Color::WHITE);
+        icon.save_png(dir.join("status_icon_0.png")).unwrap();
+        let pixels = status_icon("status_icon_0", theme).unwrap();
+        assert_eq!(pixels.len(), (STATUS_SIZE * STATUS_SIZE * 4) as usize);
+        assert_eq!(pixels[pixels.len() / 2 + 40], 255);
+        assert_eq!(status_icon("status_icon_0.png", theme).unwrap(), pixels);
+        assert!(status_icon("../status_icon_0", theme).is_none());
+        std::os::unix::fs::symlink("status_icon_0.png", dir.join("linked.png")).unwrap();
+        assert!(tray_png(&dir.join("linked.png")).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

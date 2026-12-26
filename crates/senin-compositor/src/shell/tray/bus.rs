@@ -211,7 +211,9 @@ impl Watcher {
             None
         }
         .or_else(|| data.pixels(c"IconPixmap"))
-        .or_else(|| super::assets::status_icon(&data.text(c"IconName")));
+        .or_else(|| {
+            super::assets::status_icon(&data.text(c"IconName"), &data.text(c"IconThemePath"))
+        });
         entry.item.menu_only = data.flag(c"ItemIsMenu", false);
         let menu = data.menu_path();
         if entry.menu != menu {
