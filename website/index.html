@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SeninOS — A Linux operating system for everyday use</title>
+  <meta name="description" content="SeninOS is a complete Linux operating system for your PC, with a desktop built from scratch in Rust, native apps, an app store and system updates.">
+  <link rel="icon" href="logo.svg">
+  <script>
+    const systemTheme = matchMedia('(prefers-color-scheme: dark)')
+    let themePreference
+    try { themePreference = localStorage.getItem('senin-theme') } catch {}
+    document.documentElement.dataset.theme = themePreference || (systemTheme.matches ? 'dark' : 'light')
+  </script>
+  <link rel="stylesheet" href="style.css?v=star-1">
+</head>
+<body>
+  <header>
+    <a class="brand" href="#"><img src="logo.svg" width="32" height="32" alt="">SeninOS</a>
+    <nav aria-label="Main">
+      <a href="#tour">Features</a>
+      <a href="#built-in">Apps</a>
+      <a href="#install">Installation</a>
+      <a class="star" href="https://github.com/ge0rg3e/senin-os" target="_blank" rel="noopener noreferrer" aria-label="Star SeninOS on GitHub" title="Star SeninOS on GitHub">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+          <path d="m12 2 3.1 6.4 7.1 1-5.1 5 .9 7-6-3.3-6.3 3.3 1.2-7-5.1-5 7.1-1Z"/>
+        </svg>
+        Star
+      </a>
+      <button class="theme" type="button" aria-label="Dark mode" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path class="moon" d="M20.7 14A9 9 0 0 1 10 3.3 9 9 0 1 0 20.7 14Z"/>
+          <g class="sun">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>
+          </g>
+        </svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <section class="intro">
+      <div class="copy">
+      <h1>SeninOS</h1>
+      <p>A complete Linux operating system for your PC, with a <strong>desktop built from scratch in Rust.</strong></p>
+      <div class="actions">
+        <a class="button primary" href="https://github.com/ge0rg3e/senin-os" target="_blank" rel="noopener noreferrer" aria-describedby="status"><span>Download ISO</span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+        </a>
+        <a class="button" href="#tour">Explore</a>
+      </div>
+        <small id="status">x86-64 · Opens the project on GitHub</small>
+      </div>
+      <figure>
+        <a class="preview" href="apps.png?v=5f1153eb" aria-label="Enlarge desktop preview">
+          <span class="display">
+            <img src="apps.png?v=5f1153eb" width="1920" height="1080" alt="SeninOS desktop with Brave, Terminal, Files, Settings and App Center">
+            <span class="wall"></span>
+            <span class="files"></span>
+          </span>
+        </a>
+        <figcaption>
+          <div class="views" role="group" aria-label="Desktop preview">
+            <button aria-pressed="true" data-view="full">Overview</button>
+            <button aria-pressed="false" data-view="files">Files</button>
+            <button aria-pressed="false" data-view="empty">Wallpaper</button>
+          </div>
+          <button class="expand" aria-label="Expand preview">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg>
+          </button>
+        </figcaption>
+      </figure>
+    </section>
+    <dialog aria-label="SeninOS desktop">
+      <form method="dialog"><button aria-label="Close preview">×</button></form>
+    </dialog>
+    <section id="tour">
+      <h2>Inside SeninOS</h2>
+      <p>SeninOS has its own display server, compositor, window manager and shell.</p>
+      <div class="features">
+        <article class="gear">
+          <div>
+            <h3>RGB lighting in Settings.</h3>
+            <p>Set the color, brightness and lighting effects for your keyboard and mouse. Adjust mouse DPI and polling rate in the same place.</p>
+            <small>Shown here are the Razer Huntsman Elite and Corsair Sabre RGB. Controls vary by model.</small>
+          </div>
+          <div class="devices">
+            <img src="razer-huntsman-elite.png" alt="Razer Huntsman Elite with rainbow lighting">
+            <img src="corsair-sabre-rgb.png" alt="Corsair Sabre RGB mouse">
+          </div>
+        </article>
+        <article class="capture">
+          <h3>Screenshots and recording.</h3>
+          <p>Press <strong>Super + Shift + S</strong> to copy part of your screen. Use <strong>Super + Shift + 5</strong> to start or stop a silent desktop recording.</p>
+          <div class="keys" aria-hidden="true"><kbd>Super</kbd><kbd>Shift</kbd><kbd>S</kbd></div>
+        </article>
+        <article class="store">
+          <h3><img src="senin-software.png" alt="">App Center</h3>
+          <p>Find an app, then review and approve the package changes in Terminal.</p>
+          <div class="store-preview" role="img" aria-label="Firefox ESR in the SeninOS App Center"></div>
+        </article>
+        <article>
+          <img src="senin-settings.png" alt="">
+          <h3>Roll back, even offline.</h3>
+          <p>Settings brings desktop, system and driver updates together. Choose Roll back in Settings → Updates to restore the previous desktop offline.</p>
+        </article>
+        <article class="spaces">
+          <h3>Four desktops. One shortcut.</h3>
+          <p>Switch between native desktops with Super + Ctrl + ← or →. Hold Shift to bring the active window along.</p>
+          <div class="desktops" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+        </article>
+        <article class="appearance">
+          <h3>Make the desktop yours.</h3>
+          <p>Choose an accent for Settings, Quick Settings and notifications. Try the six Senin colors here.</p>
+          <div class="sample">
+            <div class="sample-bar"><span aria-hidden="true"></span><strong aria-live="polite">Amber</strong></div>
+            <div class="colors" role="group" aria-label="Preview desktop accent">
+              <button aria-pressed="true" aria-label="Amber" style="--light:#874b03;--dark:#f7bd65"></button>
+              <button aria-pressed="false" aria-label="Mint" style="--light:#046450;--dark:#76d4b8"></button>
+              <button aria-pressed="false" aria-label="Blue" style="--light:#0d51ab;--dark:#7db5ff"></button>
+              <button aria-pressed="false" aria-label="Purple" style="--light:#6a34b4;--dark:#b69ef6"></button>
+              <button aria-pressed="false" aria-label="Rose" style="--light:#a42056;--dark:#f38695"></button>
+              <button aria-pressed="false" aria-label="Silver" style="--light:#414f58;--dark:#afb8be"></button>
+            </div>
+          </div>
+        </article>
+        <article>
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <rect x="8" y="2" width="8" height="5" rx="2"/>
+            <path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M8 12h8m-8 4h5"/>
+          </svg>
+          <h3>Copy now. Paste later.</h3>
+          <p>Press Super + V to browse up to 30 clipboard items, including screenshots. Pin a snippet to keep it after you sign out.</p>
+        </article>
+      </div>
+      <div class="more">
+        <details>
+          <summary>Volume controls for each app</summary>
+          <p>Turn down your browser while keeping a call at full volume. Open the mixer in Sound settings to adjust individual apps and choose your speakers and microphone.</p>
+        </details>
+        <details>
+          <summary>Screen reader and magnifier</summary>
+          <p>Press Super + Alt + S to hear native window titles, menu items and file selections. Super + Alt + Z opens a 2× magnifier that follows the pointer.</p>
+        </details>
+        <details>
+          <summary>Live performance graphs</summary>
+          <p>Track CPU, memory, storage and network activity in Task Manager. Pause the graphs to inspect a spike or search for a running process by name.</p>
+        </details>
+        <details id="install">
+          <summary>Trying and installing SeninOS</summary>
+          <p id="availability">Check the GitHub repository for ISO availability and build instructions. SeninOS supports x86-64 PCs with UEFI Secure Boot or legacy BIOS.</p>
+          <p>Verify the ISO against its checksum, then write it to a USB drive. This erases the drive. Boot from USB and choose <strong>Try SeninOS (live)</strong> to explore the desktop or <strong>Install SeninOS</strong> to start the installer.</p>
+        </details>
+      </div>
+    </section>
+    <section id="built-in">
+      <h2>Everyday apps, built&nbsp;in.</h2>
+      <p>Select a Senin app to explore what it can do.</p>
+      <div class="picker" role="group" aria-label="Explore native apps">
+        <button aria-pressed="true" data-description="Browse folders, preview images and mount removable drives. Press Ctrl+L to jump straight to a path.">
+          <img src="senin-files.png" alt="">Files
+        </button>
+        <button aria-pressed="false" data-description="Split two Terminal tabs side by side or stack them vertically. Drag the divider to give a command more room.">
+          <img src="senin-terminal.png" alt="">Terminal
+        </button>
+        <button aria-pressed="false" data-description="Open a text file directly from Files to jot down notes or edit a configuration file.">
+          <img src="senin-editor.png" alt="">Editor
+        </button>
+        <button aria-pressed="false" data-description="Open photos and videos from Files to view them in Senin Media.">
+          <img src="senin-media.png" alt="">Media
+        </button>
+        <button aria-pressed="false" data-description="Browse the software catalog, install applications and check for updates.">
+          <img src="senin-software.png" alt="">App Center
+        </button>
+        <button aria-pressed="false" data-description="Choose a wallpaper, set default apps and manage desktop, system and driver updates.">
+          <img src="senin-settings.png" alt="">Settings
+        </button>
+        <button aria-pressed="false" data-description="Find a running process or watch CPU, memory, disk and network activity in real time.">
+          <img src="senin-task-manager.png" alt="">Task Manager
+        </button>
+      </div>
+      <p class="description" aria-live="polite">Browse folders, preview images and mount removable drives. Press Ctrl+L to jump straight to a path.</p>
+    </section>
+  </main>
+  <footer>
+    <span>SeninOS · AGPL-3.0</span>
+    <a href="https://github.com/ge0rg3e/senin-os" target="_blank" rel="noopener noreferrer">github.com/ge0rg3e/senin-os</a>
+    <a href="#">Back to top ↑</a>
+  </footer>
+  <script>
+    const toggle = document.querySelector('.theme')
+    function setTheme(theme) {
+      document.documentElement.dataset.theme = theme
+      toggle.setAttribute('aria-pressed', theme === 'dark')
+      toggle.title = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'
+    }
+    setTheme(document.documentElement.dataset.theme)
+    toggle.addEventListener('click', () => {
+      themePreference = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
+      setTheme(themePreference)
+      try { localStorage.setItem('senin-theme', themePreference) } catch {}
+    })
+    systemTheme.addEventListener('change', event => {
+      if (!themePreference) setTheme(event.matches ? 'dark' : 'light')
+    })
+
+    const install = document.querySelector('#install')
+    for (const link of document.querySelectorAll('a[href="#install"]')) {
+      link.addEventListener('click', () => {
+        if (link.hash === '#install') install.open = true
+      })
+    }
+    if (location.hash === '#install') install.open = true
+
+    // Illustrate each shortcut once, when its keys or desktop thumbnails come into view.
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          entry.target.classList.add('demonstrate')
+          observer.unobserve(entry.target)
+        }
+      }, { threshold: 0.6 })
+      document.querySelectorAll('.keys, .desktops').forEach(element => observer.observe(element))
+    }
+
+    const dialog = document.querySelector('dialog')
+    const screenPreview = document.querySelector('.display')
+    dialog.append(screenPreview.cloneNode(true))
+    document.querySelector('.expand').addEventListener('click', () => dialog.showModal())
+    document.querySelector('.preview').addEventListener('click', event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return
+      event.preventDefault()
+      dialog.showModal()
+    })
+    dialog.addEventListener('click', event => {
+      if (event.target === dialog) dialog.close()
+    })
+
+    function connectPicker(selector, onSelect) {
+      const buttons = document.querySelectorAll(selector)
+      for (const button of buttons) {
+        button.addEventListener('click', () => {
+          for (const item of buttons) item.setAttribute('aria-pressed', item === button)
+          onSelect(button.dataset)
+        })
+      }
+    }
+
+    const sample = document.querySelector('.sample')
+    function previewAccent() {
+      const current = sample.querySelector('[aria-pressed=true]')
+      sample.style.setProperty('--light', current.style.getPropertyValue('--light'))
+      sample.style.setProperty('--dark', current.style.getPropertyValue('--dark'))
+      sample.querySelector('strong').textContent = current.getAttribute('aria-label')
+    }
+    previewAccent()
+    connectPicker('.colors button', previewAccent)
+
+    connectPicker('.views button', ({ view }) => {
+      document.body.dataset.view = view
+      const descriptions = {
+        full: 'SeninOS desktop with Brave, Terminal, Files, Settings and App Center',
+        files: 'Senin Files showing the home folder',
+        empty: 'SeninOS wallpaper and taskbar'
+      }
+      for (const image of document.querySelectorAll('.display img')) image.alt = descriptions[view]
+    })
+    connectPicker('.picker button', ({ description }) => {
+      document.querySelector('.description').textContent = description
+    })
+  </script>
+</body>
+</html>
