@@ -1,3 +1,4 @@
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/logo.svg">
@@ -5,42 +6,50 @@
   </picture>
 </h1>
 
-**Senin OS** is a Linux distribution based on Debian 13 for x86-64 computers. Its desktop environment is written in Rust and includes a display server, compositor, window manager, and desktop shell.
+<p align="center">
+  <img src="https://img.shields.io/badge/Debian-13-A81D33?logo=debian&logoColor=white" alt="Debian 13">
+  <img src="https://img.shields.io/badge/Rust-CE422B?logo=rust&logoColor=white" alt="Rust">
+  <img src="https://img.shields.io/badge/Architecture-x86--64-555555" alt="x86-64">
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-AGPL--3.0-007EC6" alt="License">
+  </a>
+</p>
 
-Senin’s native applications run alongside X11 applications. You can browse files, edit documents, play media, and work in a terminal using the built-in apps. App Center installs and updates applications from Debian’s APT repositories. Settings groups desktop, operating system, and driver updates under **Updates**.
+**Senin OS** is a Debian 13-based Linux distribution for x86-64 systems, featuring a native desktop environment written in Rust.
 
-![Senin OS desktop with Files, Terminal, and a web browser open](.github/preview.png)
+It includes a custom compositor, window manager, desktop shell, native applications, and APT-based package management.
 
-## Try or install Senin OS
+![Senin OS desktop](.github/preview.png)
 
-The live ISO lets you explore the desktop before installing. It supports UEFI Secure Boot and legacy BIOS.
+## Getting Started
 
-1. [Build the ISO](distro/iso/BUILD.md) on Debian 13 amd64 and verify it against the generated checksum manifest.
-2. [Boot the ISO](distro/iso/README.md) from a USB drive or attach it to a virtual machine as a DVD. Writing the image to a USB drive erases its contents.
-3. Choose **Try Senin OS (live)** to start a temporary session, or **Install SeninOS** to launch the graphical installer. A text installer is also available.
+> [!WARNING]
+> Prebuilt ISO images are not yet available. Official downloads are coming soon. In the meantime, you can build the ISO from source.
 
-For a virtual machine with Senin OS already installed, follow the [QEMU preview guide](distro/vm/README.md#linux-preview).
+Senin OS supports live sessions and installation on UEFI, Secure Boot, and legacy BIOS systems.
 
-## Using the desktop
+- [Build the ISO](distro/iso/BUILD.md)
+- [Try or install Senin OS](distro/iso/README.md)
+- [Run in a virtual machine](distro/vm/README.md#linux-preview)
 
-| Task | Guide |
+## Documentation
+
+| Guide | Description |
 | --- | --- |
-| Find applications, customize the desktop, and use keyboard shortcuts | [Desktop guide](distro/vm/README.md) |
-| Monitor CPU, memory, storage, and network activity | [Task Manager](docs/TASK_MANAGER.md) |
-| Install a desktop update or restore the previous version | [Updates and rollback](docs/UPDATES.md) |
-| Check which applications and graphics drivers have been tested | [Compatibility](docs/COMPATIBILITY.md) |
+| [Desktop](distro/vm/README.md) | Desktop features and customization |
+| [Task Manager](docs/TASK_MANAGER.md) | System resource monitoring |
+| [Updates](docs/UPDATES.md) | System updates and rollback |
+| [Compatibility](docs/COMPATIBILITY.md) | Application and driver support |
 
 ## Development
 
-The [Rust workspace](crates/) contains the desktop, native applications, and update tools. The [distribution build scripts](distro/) assemble the live ISO and virtual machine images.
+The [Rust workspace](crates/) contains the desktop environment, native applications, and system utilities. Distribution images are built using the [build scripts](distro/).
 
-Native applications communicate with the compositor over a Unix socket. Each application draws its own interface and submits frames to the compositor, which manages window placement, focus, and input. The compositor supports both GPU acceleration and software rendering.
-
-- [Display architecture](docs/ARCHITECTURE.md) and [native application protocol](docs/DISPLAY_PROTOCOL.md)
-- [Rendering and performance](docs/PERFORMANCE.md) and [session security](docs/SECURITY.md)
-- [Design system](docs/DESIGN_SYSTEM.md) and [motion guidelines](docs/MOTION_SYSTEM.md)
-- [Testing guide](docs/TESTING.md), [engineering status](docs/STATUS.md), and [roadmap](docs/ROADMAP.md)
+- **Architecture:** [Display architecture](docs/ARCHITECTURE.md) · [Display protocol](docs/DISPLAY_PROTOCOL.md)
+- **Engineering:** [Performance](docs/PERFORMANCE.md) · [Security](docs/SECURITY.md) · [Testing](docs/TESTING.md)
+- **Design:** [Design system](docs/DESIGN_SYSTEM.md) · [Motion guidelines](docs/MOTION_SYSTEM.md)
+- **Progress:** [Status](docs/STATUS.md) · [Roadmap](docs/ROADMAP.md)
 
 ## License
 
-Senin OS is licensed under the [GNU Affero General Public License, version 3](LICENSE).
+Licensed under the [GNU Affero General Public License v3.0](LICENSE).
