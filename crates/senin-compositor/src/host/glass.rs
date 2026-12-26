@@ -17,6 +17,12 @@ use crate::{
 
 impl Host {
     pub(super) fn overlay_backdrop(&self, bounds: Rectangle, style: Glass) -> Canvas {
+        let mut canvas = self.sample_backdrop(bounds, None);
+        canvas.begin_glass(Rectangle::from_size(bounds.size), style);
+        canvas
+    }
+
+    pub(super) fn sample_backdrop(&self, bounds: Rectangle, omit: Option<Window>) -> Canvas {
         let mut canvas = Canvas::new(bounds.size);
         canvas.pixels.fill(0x121825);
         let output = Rectangle::from_size(self.size);
@@ -24,7 +30,7 @@ impl Host {
         // it. Never read the root, which already includes the overlay itself.
         let (below, above) = self.external_frames.split_at(self.frames_below_desktop);
         let frames = |canvas: &mut Canvas, entries: &[compat::ExternalFrame]| {
-            for frame in entries {
+            for frame in entries.iter().filter(|f| Some(f.frame) != omit) {
                 // A client may have closed or resized since the last update.
                 let _ =
                     self.sample_layer(canvas, bounds, frame.frame, frame.bounds, &[frame.bounds]);
@@ -37,7 +43,6 @@ impl Host {
             .unwrap_or(std::slice::from_ref(&output));
         let _ = self.sample_layer(&mut canvas, bounds, self.window, output, clips);
         frames(&mut canvas, above);
-        canvas.begin_glass(Rectangle::from_size(bounds.size), style);
         canvas
     }
 

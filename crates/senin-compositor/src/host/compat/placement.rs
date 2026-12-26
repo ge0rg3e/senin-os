@@ -29,7 +29,7 @@ pub(in crate::host) fn shortcut(symbol: u32, ctrl: bool) -> Option<u8> {
 pub(super) struct Placement {
     tile: Option<(Rectangle, Rectangle)>, // floating and tiled frame bounds
     pending: Option<Pending>,
-    drag: Option<Rectangle>,
+    pub(super) drag: Option<Rectangle>,
 }
 enum Pending {
     Tile(Mode),

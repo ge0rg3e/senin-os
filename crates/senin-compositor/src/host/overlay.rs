@@ -21,6 +21,12 @@ use crate::{
 
 use super::{compat, Host};
 
+pub(super) struct SnapOverlay {
+    window: u32,
+    sibling: u32,
+    bounds: Rectangle,
+}
+
 pub(super) struct DragOverlay {
     pub(super) id: WindowId,
     window: u32,
@@ -92,6 +98,7 @@ impl Host {
                 tracing::debug!(%error, "could not focus the native desktop");
             }
         }
+        self.present_snap(desktop, omit)?;
         if let Some(layer) = self.drag_overlay.as_mut().filter(|_| omit.is_none()) {
             // EGL can queue the swap. Leave the final drag pixels covering the
             // handoff until the desktop has presented at the new location.
@@ -373,6 +380,82 @@ impl Host {
             c.destroy_window(old.window)?;
         }
         Ok(Some(id))
+    }
+
+    // A native preview drawn into the desktop would be cut out wherever
+    // an X11 frame is visible. Cache one input-transparent surface per target.
+    fn present_snap(&mut self, desktop: &Desktop, omit: Option<WindowId>) -> Result<(), Error> {
+        let target = if omit.is_some() {
+            self.drag_overlay
+                .as_ref()
+                .zip(desktop.snap_bounds())
+                .map(|(drag, bounds)| (drag.window, bounds.map_output(self.logical, self.size)))
+        } else {
+            self.external_snap
+        };
+        let c = &self.connection;
+        if let Some(old) = &self.snap_overlay {
+            if target == Some((old.sibling, old.bounds)) {
+                return Ok(());
+            }
+            c.destroy_window(old.window)?;
+            self.snap_overlay = None;
+        }
+        let Some((sibling, bounds)) = target else {
+            return Ok(());
+        };
+        let mut pixels = self.sample_backdrop(bounds, Some(sibling));
+        Desktop::paint_snap(&mut pixels, Rectangle::from_size(bounds.size));
+        let pixmap = c.generate_id()?;
+        let (w, h) = (bounds.size.w as u16, bounds.size.h as u16);
+        c.create_pixmap(self.depth, pixmap, self.root, w, h)?;
+        self.upload(pixmap, &pixels, Point::default())?;
+        let window = c.generate_id()?;
+        c.create_window(
+            self.depth,
+            window,
+            self.root,
+            bounds.loc.x as i16,
+            bounds.loc.y as i16,
+            w,
+            h,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            COPY_FROM_PARENT,
+            &CreateWindowAux::new()
+                .override_redirect(1)
+                .background_pixmap(pixmap),
+        )?;
+        c.free_pixmap(pixmap)?;
+        c.shape_rectangles(
+            SO::SET,
+            SK::INPUT,
+            ClipOrdering::UNSORTED,
+            window,
+            0,
+            0,
+            &[],
+        )?;
+        // The dragged app can disappear between the monitor update and this request.
+        if c.configure_window(
+            window,
+            &ConfigureWindowAux::new()
+                .sibling(sibling)
+                .stack_mode(StackMode::BELOW),
+        )?
+        .check()
+        .is_err()
+        {
+            c.destroy_window(window)?;
+            return Ok(());
+        }
+        c.map_window(window)?;
+        self.snap_overlay = Some(SnapOverlay {
+            window,
+            sibling,
+            bounds,
+        });
+        Ok(())
     }
 
     pub(super) fn is_shell_overlay(&self, window: u32) -> bool {

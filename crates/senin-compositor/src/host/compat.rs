@@ -150,6 +150,7 @@ pub(super) struct Windows {
     pub above_desktop: Vec<Rectangle>,
     pub desktop_frame: Option<Window>,
     pub external_frames: Vec<ExternalFrame>,
+    pub moving_frame: Option<Window>,
 }
 
 pub(super) fn start(
@@ -446,6 +447,13 @@ fn overlapping_windows(
         let Some(bounds) = viewable_bounds(connection, frame) else {
             continue;
         };
+        if client
+            .placement
+            .drag
+            .is_some_and(|start| start.size == bounds.size)
+        {
+            result.moving_frame = Some(frame);
+        }
         if i > index {
             result.above_desktop.push(bounds);
         }

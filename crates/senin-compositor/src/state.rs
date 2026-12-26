@@ -357,6 +357,32 @@ impl Desktop {
         }
     }
 
+    pub fn snap_bounds(&self) -> Option<Rectangle> {
+        let Some(Grab::Move(_, drag)) = self.grab else {
+            return None;
+        };
+        Some(drag.snap?.placement(self.output, self.usable()))
+    }
+
+    pub fn paint_snap(scene: &mut impl Scene, bounds: Rectangle) {
+        let (x, y) = (bounds.loc.x + 5, bounds.loc.y + 5);
+        let (w, h) = (bounds.size.w - 10, bounds.size.h - 10);
+        if w > 4 && h > 4 {
+            scene.fill_translucent(Rectangle::new((x, y).into(), (w, h).into()), 0x559dff, 72);
+            for (left, top, width, height) in [
+                (x, y, w, 2),
+                (x, y + h - 2, w, 2),
+                (x, y, 2, h),
+                (x + w - 2, y, 2, h),
+            ] {
+                scene.fill(
+                    Rectangle::new((left, top).into(), (width, height).into()),
+                    0xa9d2ff,
+                );
+            }
+        }
+    }
+
     pub fn drag_window(&self) -> Option<(WindowId, Rectangle, crate::windows::Corners)> {
         if self.magnifier {
             return None;
@@ -364,14 +390,16 @@ impl Desktop {
         let Some(Grab::Move(
             id,
             MoveDrag {
-                active: true,
-                snap: None,
-                ..
+                active: true, snap, ..
             },
         )) = self.grab
         else {
             return None;
         };
+        // X11 gives the preview its own layer below the moving window.
+        if snap.is_some() && !self.has_external_frames {
+            return None;
+        }
         self.top()
             .filter(|window| window.id == id)
             .map(|window| (id, window.bounds, window.corners()))
@@ -456,7 +484,7 @@ impl Desktop {
             })
     }
 
-    fn usable(&self) -> Rectangle {
+    pub(crate) fn usable(&self) -> Rectangle {
         self.shell
             .as_ref()
             .map_or(Rectangle::from_size(self.output), |_| {
@@ -838,7 +866,9 @@ impl Desktop {
                     window.transition(drag.translated(old, point), Default::default(), immediate);
                 }
                 self.drag_moved |= old != window.bounds;
-                self.redraw |= !active || previous_snap != drag.snap || drag.snap.is_some();
+                self.redraw |= !active
+                    || previous_snap != drag.snap
+                    || (drag.snap.is_some() && !self.has_external_frames);
             }
         }
         self.grab = Some(Grab::Move(id, drag));
@@ -2598,30 +2628,8 @@ impl Desktop {
                 }
             }
         }
-        if let Some(Grab::Move(
-            _,
-            MoveDrag {
-                snap: Some(target), ..
-            },
-        )) = self.grab
-        {
-            let bounds = target.placement(self.output, self.usable());
-            let (x, y) = (bounds.loc.x + 5, bounds.loc.y + 5);
-            let (w, h) = (bounds.size.w - 10, bounds.size.h - 10);
-            if w > 4 && h > 4 {
-                scene.fill_translucent(Rectangle::new((x, y).into(), (w, h).into()), 0x559dff, 72);
-                for (left, top, width, height) in [
-                    (x, y, w, 2),
-                    (x, y + h - 2, w, 2),
-                    (x, y, 2, h),
-                    (x + w - 2, y, 2, h),
-                ] {
-                    scene.fill(
-                        Rectangle::new((left, top).into(), (width, height).into()),
-                        0xa9d2ff,
-                    );
-                }
-            }
+        if let Some(bounds) = self.snap_bounds().filter(|_| omit.is_none()) {
+            Self::paint_snap(scene, bounds);
         }
         let shadows = self.shell.as_ref().is_some_and(Shell::shadows);
         let mut shadow = self.panel_shadow.take();

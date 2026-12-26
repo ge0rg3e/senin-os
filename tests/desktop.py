@@ -359,6 +359,102 @@ def test_external_taskbar_order(home):
     print("PASS running and closed external task drag, minimize, restore and pin persistence")
 
 
+def test_snap_preview(runtime):
+    import re
+    import time
+
+    with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True) as (_, address, _):
+        root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
+        w, h, _ = capture(root)
+        h -= 44
+
+        def border(x, y):
+            return capture(root)[2][y * w + x] == 0xA9D2FF
+
+        app = subprocess.Popen(
+            [
+                "xmessage",
+                "-title",
+                "Snap test",
+                "-bg",
+                "#229977",
+                "-geometry",
+                "550x320+90+80",
+                "External window",
+            ]
+        )
+        try:
+            other = until(
+                lambda: run("xdotool", "search", "--onlyvisible", "--name", "^Snap test$")
+                .decode()
+                .split()[0],
+                "external window",
+            )
+            run("xdotool", "windowactivate", "--sync", other)
+            time.sleep(0.65)
+            info = run("xwininfo", "-id", other).decode()
+            x, y = map(int, re.findall(r"Absolute upper-left [XY]:\s+(-?\d+)", info))
+            run(
+                "xdotool",
+                "mousemove",
+                str(x + 120),
+                str(y - 10),
+                "mousedown",
+                "1",
+                "mousemove_relative",
+                "12",
+                "1",
+            )
+            time.sleep(0.18)
+            run("xdotool", "mousemove", "1", "400")
+            until(lambda: border(w // 2 - 6, 100), "left snap on X11", timeout=4)
+            run("xdotool", "mousemove", "550", "400")
+            until(lambda: not border(w // 2 - 6, 100), "clear on exit", timeout=4)
+            run("xdotool", "mousemove", str(w - 1), "1")
+            until(lambda: border(w // 2 + 5, h // 2 - 6), "corner on X11", timeout=4)
+            run("xdotool", "mousemove", str(w // 2), "1")
+            until(lambda: border(5, h - 10), "maximize on X11", timeout=4)
+            run("xdotool", "mouseup", "1")
+            until(
+                lambda: b"_NET_WM_STATE_MAXIMIZED_VERT" in run("xprop", "-id", other, "_NET_WM_STATE"),
+                "maximize after release",
+                timeout=4,
+            )
+            until(lambda: not border(5, h - 10), "clear after release", timeout=4)
+            time.sleep(0.5)
+            with Client(address) as client:
+                client.send(1, struct.pack("<I", 1))
+                client.frame(bytes.fromhex("de6e46ff"))
+                time.sleep(0.65)
+                if not bounds(root, 0xDE6E46):
+                    run("xdotool", "key", "alt+Tab")
+                until(lambda: bounds(root, 0xDE6E46), "native on top", timeout=5)
+                time.sleep(0.5)
+                x, y, _, _ = bounds(root, 0xDE6E46)
+                run(
+                    "xdotool",
+                    "mousemove",
+                    str(x + 120),
+                    str(y - 15),
+                    "mousedown",
+                    "1",
+                    "mousemove_relative",
+                    "20",
+                    "5",
+                )
+                time.sleep(0.2)
+                run("xdotool", "mousemove", str(w - 1), "400")
+                until(lambda: border(w // 2 + 5, 100), "native on maximized X11", timeout=4)
+                run("xdotool", "mouseup", "1")
+                client.frame(bytes.fromhex("de6e46ff"))
+                until(lambda: not border(w // 2 + 5, 100), "native clear", timeout=4)
+        finally:
+            run("xdotool", "mouseup", "1")
+            app.terminate()
+            app.wait()
+    print("PASS snap previews for X11 and native windows")
+
+
 def test_external_placement(runtime):
     import re
     import time
@@ -692,6 +788,8 @@ if __name__ == "__main__":
         test_external_preview(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_external_placement(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_snap_preview(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_screenshot(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:

@@ -73,6 +73,9 @@ pub(crate) struct Host {
     manager_code: Option<u8>,
     shell_overlays: Vec<overlay::Overlay>,
     drag_overlay: Option<overlay::DragOverlay>,
+    moving_frame: Option<Window>,
+    external_snap: Option<(Window, Rectangle)>,
+    snap_overlay: Option<overlay::SnapOverlay>,
     file_drag_overlay: Option<overlay::Overlay>,
     desktop_frame: Option<u32>,
     external_frames: Vec<compat::ExternalFrame>,
@@ -287,6 +290,9 @@ impl Host {
             login_cursor: None,
             shell_overlays: Vec::new(),
             drag_overlay: None,
+            moving_frame: None,
+            external_snap: None,
+            snap_overlay: None,
             file_drag_overlay: None,
             desktop_frame: None,
             external_frames: Vec::new(),
@@ -702,6 +708,7 @@ impl Host {
             {
                 self.invalidate_overlay_backdrops();
             }
+            self.moving_frame = windows.moving_frame;
             self.external_frames = windows.external_frames;
             // QueryTree returns siblings bottom to top. The frames above the
             // desktop form a suffix, even when two windows have equal bounds.
@@ -716,6 +723,22 @@ impl Host {
                     .collect(),
                 windows.fullscreen,
             );
+        }
+        // Openbox grabs motion during an external move. Query only while its
+        // placement tracker owns a drag, including when the frame hits a stop.
+        let snap = if let Some(frame) = self.moving_frame {
+            let p = self.connection.query_pointer(self.root)?.reply()?;
+            let point = (i32::from(p.root_x), i32::from(p.root_y)).into();
+            let work = desktop.usable().map_output(self.logical, self.size);
+            crate::windows::Mode::edge(point, self.size, work)
+                .filter(|_| p.mask.contains(KeyButMask::BUTTON1))
+                .map(|mode| (frame, mode.placement(self.size, work)))
+        } else {
+            None
+        };
+        if self.external_snap != snap {
+            self.external_snap = snap;
+            desktop.redraw = true;
         }
         let raw_keys = self.input.as_ref().is_some_and(|devices| devices.raw_keys);
         let mut login_position = None;
