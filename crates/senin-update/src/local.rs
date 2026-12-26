@@ -34,7 +34,7 @@ pub(super) fn build() -> Result<()> {
     let source = Path::new("target/x86_64-unknown-linux-gnu/release");
     validate(source)?;
     let mut child = Command::new("/usr/bin/sudo")
-        .args(["/usr/local/bin/senin-update", "--apply-local"])
+        .args(["-A", "/usr/local/bin/senin-update", "--apply-local"])
         .stdin(Stdio::piped())
         .spawn()?;
     let result = send(source, child.stdin.take().unwrap());
