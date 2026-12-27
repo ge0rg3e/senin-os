@@ -6,10 +6,10 @@ use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
+    ffi::{CString, OsString},
     fs::{self, File},
     io,
-    os::unix::ffi::OsStringExt,
+    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     sync::mpsc::Sender,
 };
@@ -28,6 +28,27 @@ pub enum Access {
 pub struct Storage {
     pub mounted: BTreeMap<PathBuf, Access>,
     pub devices: Vec<Device>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub available: u64,
+    pub total: u64,
+}
+
+pub fn space(path: &Path) -> io::Result<Space> {
+    let path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Path contains a NUL byte"))?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let stats = unsafe { stats.assume_init() };
+    let block_size = stats.f_frsize as u64;
+    Ok(Space {
+        available: block_size.saturating_mul(stats.f_bavail as u64),
+        total: block_size.saturating_mul(stats.f_blocks as u64),
+    })
 }
 
 pub fn watch(updates: Sender<Message>) -> io::Result<()> {
@@ -171,6 +192,13 @@ fn unescape(mut field: &[u8]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_available_and_total_space_for_a_mounted_path() {
+        let space = space(Path::new("/")).unwrap();
+        assert!(space.total > 0);
+        assert!(space.available <= space.total);
+    }
 
     #[test]
     fn only_list_mounted_locations_once() {

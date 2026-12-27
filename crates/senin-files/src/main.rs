@@ -1909,11 +1909,26 @@ impl Files {
                     mounted.is_some_and(|p| p == path),
                 )
             };
-            let detail = if self.storage.mounted.get(path) == Some(&volumes::Access::ReadOnly) {
-                device.map_or_else(
-                    || "Read-only".into(),
-                    |d| format!("Read-only · {}", d.capacity),
-                )
+            let access = self.storage.mounted.get(path).copied();
+            let mounted = path == Path::new("/") || access.is_some();
+            let detail = if mounted {
+                match volumes::space(path) {
+                    Ok(space) => {
+                        let available = properties::short_size(space.available);
+                        if access == Some(volumes::Access::ReadOnly) {
+                            format!("Read-only · {available} free")
+                        } else {
+                            format!("{available} free")
+                        }
+                    }
+                    Err(_) => {
+                        if access == Some(volumes::Access::ReadOnly) {
+                            "Read-only · Space unavailable".into()
+                        } else {
+                            "Space unavailable".into()
+                        }
+                    }
+                }
             } else {
                 device.map_or_else(|| path.to_string_lossy().into_owned(), |d| d.detail())
             };
