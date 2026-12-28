@@ -48,6 +48,10 @@ image=(unsquashfs -offset "$((lba * 2048))")
         exit !(root && tmp && registration && fastfetch && emoji && symbols && cjk && powerline && gpu_ids && lspci && keyboard && secrets)
     }'
 repo=$(dirname "$0")/..
+for file in usr/share/alsa-card-profile/mixer/profile-sets/senin-blackshark.conf \
+            etc/wireplumber/wireplumber.conf.d/60-senin-blackshark.conf; do
+    "${image[@]}" -cat "$iso" "$file" | cmp "$repo/distro/common/audio/${file##*/}" -
+done
 "${image[@]}" -cat "$iso" etc/xdg/fastfetch/config.jsonc | cmp "$repo/distro/common/fastfetch.jsonc" -
 "${image[@]}" -cat "$iso" usr/local/bin/senin-xclient | cmp "$repo/distro/vm/senin-xclient" -
 "${image[@]}" -cat "$iso" etc/xdg/senin/openbox.xml | bash "$repo/tests/openbox-config.sh"

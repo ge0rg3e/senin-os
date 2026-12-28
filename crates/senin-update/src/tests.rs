@@ -27,12 +27,14 @@ fn signed_release_and_rollback() -> Result<()> {
         repo.join("package-desktop.sh"),
         include_bytes!("../../../distro/common/package-desktop.sh"),
     )?;
-    let sounds = repo.join("sounds");
-    fs::create_dir(&sounds)?;
-    let source_sounds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../distro/common/sounds");
-    for sound in fs::read_dir(source_sounds)? {
-        let sound = sound?;
-        fs::copy(sound.path(), sounds.join(sound.file_name()))?;
+    let common = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../distro/common");
+    for folder in ["sounds", "audio"] {
+        let dest = repo.join(folder);
+        fs::create_dir(&dest)?;
+        for file in fs::read_dir(common.join(folder))? {
+            let file = file?;
+            fs::copy(file.path(), dest.join(file.file_name()))?;
+        }
     }
     let base = root.join("image/usr/local/lib/senin");
     let assets = root.join("release");
