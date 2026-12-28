@@ -629,6 +629,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "udev",
+ "unicode-segmentation",
  "x11rb",
  "xkbcommon",
  "xkeysym",

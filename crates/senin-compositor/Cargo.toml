@@ -14,6 +14,7 @@ senin-update = { path = "../senin-update" }
 senin-display = { path = "../senin-display" }
 senin-files = { path = "../senin-files" }
 senin-ui = { path = "../senin-ui" }
+unicode-segmentation = "=1.14.0"
 xkeysym = "=0.2.1"
 udev = { version = "=0.9.3", features = ["send"] }
 x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "cursor", "randr", "shape", "screensaver", "xinput", "xtest", "xfixes"] }

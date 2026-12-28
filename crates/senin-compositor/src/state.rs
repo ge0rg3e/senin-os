@@ -625,6 +625,15 @@ impl Desktop {
             self.wallpaper = None;
             self.redraw = true;
         }
+        let hover = self.grab.is_none()
+            && self.hit(self.pointer).is_none()
+            && !self.history_open()
+            && !self.switching();
+        if let Some(shell) = &mut self.shell {
+            let point = (hover && !shell.pointer_over(self.output, self.pointer.to_f64()))
+                .then_some(self.pointer);
+            self.redraw |= shell.desktop_files.hover_label(point, Instant::now());
+        }
         let image = self.poll_capture();
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_apps);
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_preferences);
@@ -2524,6 +2533,9 @@ impl Desktop {
         if let Some(shell) = &mut self.shell {
             if let Some(items) = shell.desktop_items(self.output) {
                 scene.overlay(items.bounds, items.image, items.opacity);
+            }
+            if let Some(panel) = shell.expanded_label(self.output) {
+                scene.overlay(panel.bounds, panel.image, panel.opacity);
             }
             if let Some(panel) = shell.desktop_files.landing() {
                 scene.overlay(panel.bounds, panel.image, panel.opacity);

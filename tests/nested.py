@@ -1362,14 +1362,14 @@ def test_file_drag_preview(runtime):
                     assert folder.is_dir()
             until(lambda: (desktop / folder.name).is_dir(), "folder moved to desktop")
             time.sleep(0.25)
-            assert blue_folder(capture(window)[2], 74, 348), "folder landed at the drop cell"
-            mouse(window, 74, 348, "mousedown", "1")
+            assert blue_folder(capture(window)[2], 84, 338), "folder landed at the drop cell"
+            mouse(window, 84, 338, "mousedown", "1")
             mouse(window, left + 500, top + 340)
-            until(lambda: not blue_folder(capture(window)[2], 74, 348), "lift desktop folder")
+            until(lambda: not blue_folder(capture(window)[2], 84, 338), "lift desktop folder")
             run("xdotool", "mouseup", "1")
             until(folder.is_dir, "folder moved back into Files")
             for _ in range(5):
-                assert not blue_folder(capture(window)[2], 74, 348), "source flashed back"
+                assert not blue_folder(capture(window)[2], 84, 338), "source flashed back"
                 time.sleep(0.04)
         finally:
             files.terminate()
@@ -1391,11 +1391,11 @@ def test_desktop_inline(runtime):
         width, height, _ = capture(window)
 
         def file_at(x):
-            return capture(window)[2][168 * width + x] == 0x6C92AE
+            return capture(window)[2][160 * width + x] == 0xC0C0C0
 
-        until(lambda: file_at(70), "original desktop icon")
+        until(lambda: file_at(80), "original desktop icon")
         wallpaper_sample = 90 * width + 248
-        label_sample = 208 * width + 33
+        label_sample = 200 * width + 33
         notice_sample = (height - 90) * width + 338
         _, _, desktop_pixels = capture(window)
         before = desktop_pixels[wallpaper_sample]
@@ -1403,67 +1403,67 @@ def test_desktop_inline(runtime):
 
         def ghost_at(x):
             _, _, pixels = capture(window)
-            color = pixels[168 * width + x]
-            return (pixels[168 * width + 70] != 0x6C92AE
+            color = pixels[160 * width + x]
+            return (pixels[160 * width + 80] != 0xC0C0C0
                     and all(abs(((color >> shift) & 255) - channel) <= 23
-                            for shift, channel in ((16, 108), (8, 146), (0, 174))))
+                            for shift, channel in ((16, 192), (8, 192), (0, 192))))
 
-        mouse(window, 70, 168, "mousedown", "1")
-        mouse(window, 129, 168)
+        mouse(window, 80, 160, "mousedown", "1")
+        mouse(window, 129, 160)
         until(lambda: ghost_at(129), "dragged file follows the pointer between grid cells")
-        mouse(window, 197, 168)
+        mouse(window, 197, 160)
         until(lambda: ghost_at(197), "dragged file follows continued pointer motion")
         _, _, during_drag = capture(window)
         assert during_drag[wallpaper_sample] == before, "the grid stays invisible during drag"
         assert during_drag[label_sample] == desktop_pixels[label_sample], "filenames have no background panel"
         run("xdotool", "mouseup", "1")
-        until(lambda: file_at(178), "desktop icon snaps to the cell on release")
-        assert original.is_file() and not file_at(70)
-        right_x = 70 + ((width - 20) // 108 - 1) * 108
-        drag(window, 178, 168, width - 8 - 178, 80 - 168)
-        until(lambda: capture(window)[2][80 * width + right_x] == 0x6C92AE,
+        until(lambda: file_at(208), "desktop icon snaps to the cell on release")
+        assert original.is_file() and not file_at(80)
+        right_x = 80 + ((width - 20) // 128 - 1) * 128
+        drag(window, 208, 160, width - 8 - 208, 73 - 160)
+        until(lambda: capture(window)[2][73 * width + right_x] == 0xC0C0C0,
               "desktop icon drops at the far right edge")
-        drag(window, right_x, 80, 178 - right_x, 168 - 80)
-        until(lambda: file_at(178), "desktop icon dragged back from the right edge")
+        drag(window, right_x, 73, 208 - right_x, 160 - 73)
+        until(lambda: file_at(208), "desktop icon dragged back from the right edge")
         run("xdotool", "key", "F2")
-        until(lambda: bounds(window, 0x8FBFF7), "inline desktop rename")
+        until(lambda: bounds(window, 0x915F28), "inline desktop rename")
         run("xdotool", "type", renamed.name)
         def name_centered():
             _, _, pixels = capture(window)
-            text = [x for x in range(137, 227) for y in range(203, 217)
+            text = [x for x in range(167, 257) for y in range(198, 214)
                     if ((pixels[y * width + x] >> 16) & 255) >= 225]
-            caret = any(pixels[212 * width + x] == 0xE1EEFF for x in range(137, 227))
-            return caret and text and abs(min(text) + max(text) - 2 * 182) <= 8
+            caret = any(pixels[205 * width + x] == 0xF7BD65 for x in range(167, 257))
+            return caret and text and abs(min(text) + max(text) - 2 * 212) <= 8
         until(name_centered, "typed name centered inside the rename field")
         run("xdotool", "key", "Return")
         until(renamed.is_file, "inline rename saved")
-        until(lambda: not bounds(window, 0x8FBFF7), "inline rename field closed")
+        until(lambda: not bounds(window, 0x915F28), "inline rename field closed")
         assert capture(window)[2][notice_sample] == before_notice, "successful rename stays quiet"
-        assert file_at(178) and not original.exists()
+        assert file_at(208) and not original.exists()
         config = home / ".config" / "senin" / "desktop-positions"
         until(lambda: b"1 1\x00Renamed.txt\x00" in config.read_bytes(), "renamed icon position saved")
         mouse(window, 150, 394, "click", "3")
         run("xdotool", "key", "Down", "Down", "Return")
-        until(lambda: bounds(window, 0x8FBFF7), "inline new folder name")
+        until(lambda: bounds(window, 0x915F28), "inline new folder name")
         assert (desktop / "New Folder").is_dir()
         assert capture(window)[2][notice_sample] == before_notice, "successful creation stays quiet"
         run("xdotool", "type", "Projects")
         run("xdotool", "key", "Return")
         until((desktop / "Projects").is_dir, "new folder renamed in place")
-        until(lambda: not bounds(window, 0x8FBFF7), "inline folder name field closed")
-        assert not bounds(window, 0x151B26), "creation and rename did not open Files"
+        until(lambda: not bounds(window, 0x915F28), "inline folder name field closed")
+        assert capture(window)[2][(height // 2) * width + width // 2] != 0x1C1D1F, "creation and rename did not open Files"
         run("xdotool", "key", "alt+F4")
         assert process.wait(timeout=8) == 0 and not address.exists()
 
     with server(runtime, home=home, desktop=True) as (process, address, window):
         width, height, _ = capture(window)
-        until(lambda: file_at(178), "desktop position restored after restart")
-        mouse(window, 70, 80, "click", "1")
+        until(lambda: file_at(208), "desktop position restored after restart")
+        mouse(window, 80, 73, "click", "1")
         run("xdotool", "key", "Return")
         left, top = (width - 900) * 3 // 5, (height - 48 - 620) // 3
-        until(lambda: capture(window)[2][(top + 365) * width + left + 540] == 0x151B26,
+        until(lambda: capture(window)[2][(top + 365) * width + left + 540] == 0x1C1D1F,
               "Files window open to Archive")
-        drag(window, 178, 168, left + 540 - 178, top + 365 - 168)
+        drag(window, 208, 160, left + 540 - 208, top + 365 - 160)
         moved = archive / renamed.name
         until(moved.is_file, "file dropped from the desktop into Files")
         assert moved.read_text() == "Desktop drag\n" and not renamed.exists()

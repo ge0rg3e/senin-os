@@ -19,6 +19,9 @@ use senin_ui::{Area, Canvas, ContextMenu, Fonts, MenuInput, MenuItem};
 
 use senin_files::{icons::IconSize as FileSize, thumbnails};
 
+mod labels;
+use labels::{LINE, WIDTH};
+const ART_TOP: i32 = 3;
 const INSET: i32 = 20;
 const GRID_ORIGIN: Point = Point { x: INSET, y: 50 };
 type GridCell = (usize, usize);
@@ -85,8 +88,7 @@ impl IconSize {
     }
 
     fn tile(self) -> Size {
-        let w = [92, 100, 108, 132][self as usize];
-        (w, self.pixels() + 40).into()
+        (WIDTH + 8, self.pixels() + ART_TOP + 2 * LINE + 2).into()
     }
 
     fn origin(self, origin: Point, index: usize, rows: usize) -> Point {
@@ -102,8 +104,8 @@ impl IconSize {
     fn entry_bounds(self, origin: Point, index: usize, rows: usize) -> Rectangle {
         let tile = self.tile();
         Rectangle::new(
-            self.origin(origin, index, rows) + (8, 8).into(),
-            (tile.w - 16, tile.h - 14).into(),
+            self.origin(origin, index, rows) + (2, 1).into(),
+            (tile.w - 4, tile.h - 2).into(),
         )
     }
 }
@@ -191,6 +193,9 @@ pub(crate) struct DesktopFiles {
     last_click: Option<(PathBuf, Instant)>,
     offset: usize,
     image: Option<(Rectangle, Image)>,
+    clipped: Vec<(Rectangle, PathBuf)>,
+    hover: Option<(PathBuf, Instant)>,
+    expanded: Option<(PathBuf, Rectangle, Image)>,
     drag: Option<Vec<(Rectangle, Image)>>,
     menu: Option<Popup>,
     operations: Receiver<io::Result<&'static str>>,
@@ -260,6 +265,9 @@ impl DesktopFiles {
             last_click: None,
             offset: 0,
             image: None,
+            clipped: Vec::new(),
+            hover: None,
+            expanded: None,
             drag: None,
             menu: None,
             operations,
@@ -268,6 +276,33 @@ impl DesktopFiles {
             notice: None,
             notice_sound: None,
         }
+    }
+
+    pub fn hover_label(&mut self, point: Option<Point>, now: Instant) -> bool {
+        let hovered = point
+            .filter(|_| {
+                self.visible
+                    && !self.dragging()
+                    && !self.has_menu()
+                    && !self.editing_name()
+                    && self.selection_box.is_none()
+            })
+            .and_then(|p| self.clipped.iter().find(|(rect, _)| rect.contains(p)))
+            .map(|(_, path)| path);
+        if self.hover.as_ref().map(|(path, _)| path) != hovered {
+            self.hover = hovered.map(|path| (path.clone(), now + Duration::from_millis(500)));
+        }
+        self.expanded.as_ref().map(|(path, ..)| path) != self.expansion(now).map(|(_, path)| path)
+    }
+
+    fn expansion(&self, now: Instant) -> Option<&(Rectangle, PathBuf)> {
+        let target = self
+            .hover
+            .as_ref()
+            .filter(|(_, deadline)| now >= *deadline)
+            .map(|(path, _)| path.as_path())
+            .or_else(|| self.selected())?;
+        self.clipped.iter().find(|(_, path)| path == target)
     }
 
     pub(super) fn poll(&mut self) -> bool {
@@ -1292,7 +1327,7 @@ impl Shell {
         Some((
             (
                 image.size.w / 2,
-                10 + self.desktop_files.icon_size.pixels() / 2,
+                ART_TOP + self.desktop_files.icon_size.pixels() / 2,
             )
                 .into(),
             image,
@@ -1336,9 +1371,89 @@ impl Shell {
         }
     }
 
+    fn label_lines(&self, name: &str, width: i32, compact: bool) -> (Vec<String>, bool) {
+        let px = self.label_size(12., LINE);
+        labels::lines(name, (width - 6) as f32, compact, |s| {
+            senin_ui::emoji::symbols(s)
+                .map(|symbol| symbol.advance(&self.font, px, 1.))
+                .sum()
+        })
+    }
+
+    pub(crate) fn expanded_label(&mut self, size: Size) -> Option<Panel<'_>> {
+        let Some((cell, path)) = self.desktop_files.expansion(Instant::now()) else {
+            self.desktop_files.expanded = None;
+            return None;
+        };
+        if self
+            .desktop_files
+            .expanded
+            .as_ref()
+            .is_none_or(|(p, ..)| p != path)
+        {
+            let name = path.file_name()?.to_string_lossy();
+            let area = Shell::work_area(size).size;
+            let mut width = WIDTH;
+            let lines = loop {
+                let (lines, _) = self.label_lines(&name, width, false);
+                if lines.len() as i32 * LINE + 8 <= area.h || width >= area.w - 8 {
+                    break lines;
+                }
+                width = (width * 2).min(area.w - 8);
+            };
+            let h = (lines.len() as i32 * LINE + 8).min(area.h);
+            let w = width + 4;
+            let x = (cell.loc.x + (cell.size.w - w) / 2).clamp(0, area.w - w);
+            let y = (cell.loc.y + cell.size.h - 2 * LINE - 4).min(area.h - h);
+            let bounds = Rectangle::new((x, y).into(), (w, h).into());
+            let mut pixels = vec![0; (w * h * 4) as usize];
+            let selected = self.desktop_files.selected.contains(path);
+            rounded(
+                &mut pixels,
+                w,
+                Rectangle::from_size(bounds.size),
+                8,
+                if selected {
+                    [42, 70, 102, 255]
+                } else {
+                    [27, 34, 46, 255]
+                },
+            );
+            for (i, line) in lines.iter().enumerate() {
+                if 4 + (i as i32 + 1) * LINE > h {
+                    break;
+                }
+                self.draw_text(
+                    &mut pixels,
+                    w,
+                    Rectangle::new((2, 4 + i as i32 * LINE).into(), (width, LINE).into()),
+                    line,
+                    LabelStyle {
+                        size: 12.,
+                        centered: true,
+                        color: [244, 247, 251, 255],
+                    },
+                );
+            }
+            self.desktop_files.expanded =
+                Some((path.clone(), bounds, Image::new(bounds.size, pixels)));
+        }
+        let (_, bounds, image) = self.desktop_files.expanded.as_ref()?;
+        Some(Panel {
+            bounds: *bounds,
+            image,
+            slide_y: 0,
+            opacity: 255,
+        })
+    }
+
     pub(crate) fn desktop_items(&mut self, size: Size) -> Option<Panel<'_>> {
         self.desktop_files.settle_positions(size);
-        let (bounds, rows, slots) = self.desktop_files.layout(size)?;
+        let Some((bounds, rows, slots)) = self.desktop_files.layout(size) else {
+            self.desktop_files.clipped.clear();
+            self.desktop_files.expanded = None;
+            return None;
+        };
         let entries = &self.desktop_files.entries;
         self.desktop_files.previews.request(
             slots
@@ -1352,6 +1467,8 @@ impl Shell {
             .as_ref()
             .is_none_or(|(cached, _)| *cached != bounds)
         {
+            self.desktop_files.expanded = None;
+            let mut clipped = Vec::new();
             let width = bounds.size.w;
             let mut bgra = vec![0; (width * bounds.size.h * 4) as usize];
             for (index, entry) in slots.into_iter().enumerate().filter_map(|(index, slot)| {
@@ -1372,7 +1489,7 @@ impl Shell {
                     .name
                     .as_ref()
                     .filter(|edit| edit.path == entry.path);
-                self.draw_desktop_entry(
+                if self.draw_desktop_entry(
                     &mut bgra,
                     width,
                     self.desktop_files
@@ -1381,8 +1498,16 @@ impl Shell {
                     entry,
                     edit,
                     selected,
-                );
+                ) {
+                    clipped.push((
+                        self.desktop_files
+                            .icon_size
+                            .entry_bounds(bounds.loc, index, rows),
+                        entry.path.clone(),
+                    ));
+                }
             }
+            self.desktop_files.clipped = clipped;
             self.desktop_files.image = Some((bounds, Image::new(bounds.size, bgra)));
         }
         Some(Panel {
@@ -1400,66 +1525,62 @@ impl Shell {
         entry: &Entry,
         edit: Option<&NameEdit>,
         selected: bool,
-    ) {
+    ) -> bool {
         let icon = self.desktop_files.icon_size;
         let size = icon.pixels();
         let cell = icon.tile();
         let Point { x, y } = origin;
-        let mut tile = |left, top, w, h, r, color| {
+        let (lines, clipped) = self.label_lines(&entry.label, WIDTH, true);
+        let label_y = y + ART_TOP + size + 1;
+        if selected {
+            let count = if edit.is_some() {
+                2
+            } else {
+                lines.len() as i32
+            };
             rounded(
                 bgra,
                 width,
-                Rectangle::new((x + left, y + top).into(), (w, h).into()),
-                r,
-                color,
-            );
-        };
-        if selected {
-            tile(
-                4,
-                2,
-                cell.w - 8,
-                cell.h - 6,
-                12,
+                Rectangle::new(
+                    (x + 2, y).into(),
+                    (cell.w - 4, label_y - y + count * LINE + 1).into(),
+                ),
+                10,
                 self.material([42, 70, 102, 210]),
             );
         }
-        let label = entry.label.as_str();
-        let label_bounds = Rectangle::new(
-            (x + (cell.w - 180) / 2, y + size + 13).into(),
-            (180, 20).into(),
-        );
-        let label_style = LabelStyle {
-            size: 12.0,
+        let style = LabelStyle {
+            size: 12.,
             color: [244, 247, 251, 255],
             centered: true,
         };
         if let Some(edit) = edit {
+            let bounds = Rectangle::new((x + 4, label_y).into(), (WIDTH, 2 * LINE).into());
             self.draw_input(
                 bgra,
                 width,
-                label_bounds,
+                bounds,
                 &edit.field,
                 &edit.text,
                 "",
-                LabelStyle {
-                    centered: true,
-                    ..label_style
-                },
+                style,
                 true,
-                true,
+                false,
             );
         } else {
-            self.draw_text(
-                bgra,
-                width,
-                Rectangle::new(label_bounds.loc + (0, 1).into(), label_bounds.size),
-                label,
-                LabelStyle {
-                    color: [16, 11, 8, 210],
-                    ..label_style
-                },
-            );
+            for (i, line) in lines.iter().enumerate() {
+                let loc = Point::from((x + 4, label_y + i as i32 * LINE));
+                let size = (WIDTH, LINE).into();
+                for (offset, color) in [(1, [16, 11, 8, 210]), (0, style.color)] {
+                    self.draw_text(
+                        bgra,
+                        width,
+                        Rectangle::new(loc + (0, offset).into(), size),
+                        line,
+                        LabelStyle { color, ..style },
+                    );
+                }
+            }
         }
         let image = self.desktop_files.previews.artwork(
             &entry.path,
@@ -1467,12 +1588,10 @@ impl Shell {
             entry.media,
             icon.artwork(),
         );
-        let top = 10 + (size - image.rgba().height() as i32) / 2;
+        let top = ART_TOP + (size - image.rgba().height() as i32) / 2;
         let w = image.rgba().width() as i32;
         super::assets::draw(bgra, width, x + (cell.w - w) / 2, y + top, w, image.bgra());
-        if edit.is_none() {
-            self.draw_text(bgra, width, label_bounds, label, label_style);
-        }
+        clipped && edit.is_none()
     }
 }
 
@@ -1560,7 +1679,7 @@ fn landing_eases_from_the_grab_to_the_desktop_tile() {
 #[test]
 fn desktop_size_round_trips_and_invalid_values_use_the_original_grid() {
     let path = env::temp_dir().join(format!("senin-icon-size-{}", std::process::id()));
-    assert_eq!(IconSize::load(&path).tile(), (108, 88).into());
+    assert_eq!(IconSize::load(&path).tile(), (128, 87).into());
     for size in IconSize::ALL {
         save_config(&path, size.pixels().to_string().as_bytes()).unwrap();
         assert_eq!(IconSize::load(&path), size);
