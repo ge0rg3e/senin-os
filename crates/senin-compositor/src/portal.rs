@@ -18,6 +18,8 @@ pub fn is_picker(pid: u32) -> bool {
     pid != 0 && PICKER_PID.load(Ordering::Acquire) == pid
 }
 
+const FILES: &CStr = c"org.freedesktop.FileManager1";
+const FILES_PATH: &CStr = c"/org/freedesktop/FileManager1";
 const BROKER: &CStr = c"org.freedesktop.portal.Desktop";
 const NAME: &CStr = c"org.freedesktop.impl.portal.desktop.senin";
 const INTERFACE: &CStr = c"org.freedesktop.impl.portal.FileChooser";
@@ -61,6 +63,91 @@ fn uri(path: &Path) -> CString {
         }
     }
     CString::new(url).unwrap()
+}
+
+// The MIME launcher runs in the caller's environment, without SENIN_DISPLAY.
+// Ask the desktop session to launch its own copy of Files.
+pub fn open_folder(path: &Path) -> Result<(), crate::Error> {
+    let url = uri(&std::path::absolute(path)?);
+    unsafe {
+        let a = Gio::load()?;
+        let conn = (a.g_bus_get_sync)(2, null_mut(), null_mut());
+        if conn.is_null() {
+            return Err("no session bus".into());
+        }
+        let urls = (a.g_variant_new_strv)(&url.as_ptr(), 1);
+        let params = (a.g_variant_new)(c"(@ass)".as_ptr(), urls, c"".as_ptr());
+        let ok = a
+            .request(
+                conn,
+                (FILES, FILES_PATH),
+                FILES,
+                c"ShowFolders",
+                params,
+                c"()",
+            )
+            .is_some();
+        (a.g_object_unref)(conn);
+        if !ok {
+            return Err("could not open folder in Senin Files".into());
+        }
+    }
+    Ok(())
+}
+
+fn local_path(a: &Gio, url: &CStr) -> Option<PathBuf> {
+    unsafe {
+        let mut host = null();
+        let path = (a.g_filename_from_uri)(url.as_ptr(), &mut host, null_mut());
+        let local = host.is_null()
+            || CStr::from_ptr(host)
+                .to_bytes()
+                .eq_ignore_ascii_case(b"localhost");
+        let result = (local && !path.is_null())
+            .then(|| PathBuf::from(OsStr::from_bytes(CStr::from_ptr(path.cast()).to_bytes())));
+        (a.g_free)(host.cast_mut().cast());
+        (a.g_free)(path);
+        result.filter(|p| p.is_absolute())
+    }
+}
+
+unsafe fn show_files(b: &Backend, method: &CStr, params: Ptr) -> Option<()> {
+    let a = &b.api;
+    let urls = Value(a, (a.g_variant_get_child_value)(params, 0));
+    let count = (a.g_variant_n_children)(urls.1);
+    if !(1..=256).contains(&count) {
+        return None;
+    }
+    let mut folders = std::collections::BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+    for i in 0..count {
+        let path = local_path(a, &a.string(urls.1, i))?;
+        if method == c"ShowItems" && path.parent().is_some() {
+            folders
+                .entry(path.parent()?.to_owned())
+                .or_default()
+                .push(path);
+        } else {
+            folders.entry(path).or_default();
+        }
+    }
+    if folders.len() > 16 {
+        return None;
+    }
+    let files = std::env::current_exe().ok()?.with_file_name("senin-files");
+    for (folder, items) in folders {
+        let mut command = Command::new(&files);
+        crate::native_client(&mut command, b.socket.as_os_str());
+        let mut child = command
+            .arg("--show-folder")
+            .arg(folder)
+            .args(items)
+            .spawn()
+            .ok()?;
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+    Some(())
 }
 
 fn basename(name: &OsStr) -> bool {
@@ -302,7 +389,17 @@ unsafe extern "C" fn call(
     let b = &mut *data.cast::<Backend>();
     let sender = CStr::from_ptr(sender);
     let method = CStr::from_ptr(method);
-    if method == c"Close" {
+    if CStr::from_ptr(path) == FILES_PATH {
+        if show_files(b, method, params).is_some() {
+            (b.api.g_dbus_method_invocation_return_value)(invocation, null_mut());
+        } else {
+            (b.api.g_dbus_method_invocation_return_dbus_error)(
+                invocation,
+                c"org.freedesktop.DBus.Error.Failed".as_ptr(),
+                c"Cannot show these items in Senin Files".as_ptr(),
+            );
+        }
+    } else if method == c"Close" {
         if b.pending.as_ref().is_some_and(|p| {
             p.handle.as_c_str() == CStr::from_ptr(path) && p.sender.as_c_str() == sender
         }) {
@@ -342,7 +439,11 @@ unsafe fn run(socket: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     for method in ["OpenFile", "SaveFile", "SaveFiles"] {
         xml.push_str(&format!(r#"<method name="{method}"><arg type="o"/><arg type="s"/><arg type="s"/><arg type="s"/><arg type="a{{sv}}"/><arg type="u" direction="out"/><arg type="a{{sv}}" direction="out"/></method>"#));
     }
-    xml.push_str(r#"</interface><interface name="org.freedesktop.impl.portal.Request"><method name="Close"/></interface></node>"#);
+    xml.push_str(r#"</interface><interface name="org.freedesktop.impl.portal.Request"><method name="Close"/></interface>
+        <interface name="org.freedesktop.FileManager1">
+        <method name="ShowItems"><arg type="as"/><arg type="s"/></method>
+        <method name="ShowFolders"><arg type="as"/><arg type="s"/></method>
+        </interface></node>"#);
     let node = (api.g_dbus_node_info_new_for_xml)(CString::new(xml)?.as_ptr(), null_mut());
     if node.is_null() {
         return Err("invalid portal interface".into());
@@ -357,27 +458,31 @@ unsafe fn run(socket: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         pending: None,
     };
     let data = (&raw mut backend).cast();
-    if (backend.api.g_dbus_connection_register_object)(
-        conn,
-        PATH.as_ptr(),
-        iface,
-        &METHODS,
-        data,
-        null_mut(),
-        null_mut(),
-    ) == 0
-    {
-        return Err("cannot register portal".into());
+    let files = (backend.api.g_dbus_node_info_lookup_interface)(node, FILES.as_ptr());
+    for (name, path, interface) in [(NAME, PATH, iface), (FILES, FILES_PATH, files)] {
+        if (backend.api.g_dbus_connection_register_object)(
+            conn,
+            path.as_ptr(),
+            interface,
+            &METHODS,
+            data,
+            null_mut(),
+            null_mut(),
+        ) == 0
+        {
+            tracing::warn!(?name, "cannot register desktop service");
+            continue;
+        }
+        (backend.api.g_bus_own_name_on_connection)(
+            conn,
+            name.as_ptr(),
+            4,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
     }
-    (backend.api.g_bus_own_name_on_connection)(
-        conn,
-        NAME.as_ptr(),
-        4,
-        null_mut(),
-        null_mut(),
-        null_mut(),
-        null_mut(),
-    );
     loop {
         (backend.api.g_main_context_iteration)(ctx, i32::from(backend.pending.is_none()));
         backend.finish(false);
@@ -390,6 +495,24 @@ unsafe fn run(socket: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_file_urls() {
+        let api = unsafe { Gio::load().unwrap() };
+        let path = Path::new("/a #%.é");
+        assert_eq!(local_path(&api, &uri(path)).as_deref(), Some(path));
+        assert_eq!(
+            local_path(&api, c"file://localhost/tmp").unwrap(),
+            Path::new("/tmp")
+        );
+        for url in [
+            c"https://example.org/",
+            c"file://remote/tmp",
+            c"file:///tmp/%00",
+        ] {
+            assert!(local_path(&api, url).is_none());
+        }
+    }
+
     #[test]
     fn portal_paths() {
         assert_eq!(

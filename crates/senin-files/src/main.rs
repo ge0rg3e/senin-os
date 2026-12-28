@@ -199,6 +199,7 @@ struct Files {
     field: senin_ui::TextInput,
     status: Option<String>,
     request_id: u64,
+    reveal: Vec<PathBuf>,
     requests: Sender<Request>,
     updates: Sender<Message>,
     fonts: Fonts,
@@ -314,6 +315,7 @@ impl Files {
             field: senin_ui::TextInput::bytes(1024),
             status: None,
             request_id: 0,
+            reveal: Vec::new(),
             requests,
             updates,
             fonts,
@@ -604,6 +606,7 @@ impl Files {
             self.properties = None;
         }
         self.sizes.cancel();
+        self.reveal.clear();
         self.request_id += 1;
         self.status = None;
         let request = Request {
@@ -1436,6 +1439,24 @@ impl Files {
             (width - side - 8.0).max(0.0),
             (height - content_top - footer + 4.0).max(0.0),
         );
+        // Wait for both the directory listing and the actual window geometry.
+        if self.directory_watch.is_some() && !self.reveal.is_empty() {
+            let paths = std::mem::take(&mut self.reveal);
+            self.selection = self
+                .entries
+                .iter()
+                .filter(|e| paths.contains(&e.path))
+                .map(|e| e.path.clone())
+                .collect();
+            self.selected = self
+                .entries
+                .iter()
+                .position(|e| self.selection.first() == Some(&e.path));
+            self.selection_anchor = self.selected;
+            if let Some(index) = self.selected {
+                self.scroll = (index / self.columns).saturating_sub(self.visible_rows / 2);
+            }
+        }
         let rows = self.entries.len().div_ceil(self.columns);
         self.scroll = self.scroll.min(rows.saturating_sub(self.visible_rows));
         if self.entries.is_empty() {
@@ -2568,7 +2589,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--properties") => Some(FileCommand::Properties),
         _ => None,
     };
-    let initial_path = if prompt.is_some() || picking {
+    // A folder request must never execute a document, even if the directory
+    // was replaced between the request and startup.
+    let folder = first.as_deref() == Some(std::ffi::OsStr::new("--show-folder"));
+    let initial_path = if prompt.is_some() || picking || folder {
         args.next()
     } else {
         first
@@ -2584,7 +2608,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .transpose()?;
     let initial_file = initial_path
         .as_deref()
-        .filter(|_| !picking)
+        .filter(|_| !picking && !folder)
         .filter(|path| match prompt {
             Some(FileCommand::Rename | FileCommand::Properties) => true,
             None => !path.is_dir(),
@@ -2625,6 +2649,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if picking {
         files.chrome = WindowControls::dialog();
     }
+    let reveal: Vec<PathBuf> = if folder {
+        args.map(PathBuf::from).collect()
+    } else {
+        Vec::new()
+    };
+    files.hidden |= reveal.iter().any(|p| {
+        p.file_name()
+            .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+    });
     let initial_directory = if let Some(path) = initial_file {
         path.parent()
     } else {
@@ -2635,6 +2668,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         files.request(files.home.clone(), Visit::Refresh);
     }
+    files.reveal = reveal;
     if prompt == Some(FileCommand::Properties) {
         if let Some(path) = initial_file {
             files.show_properties(path.to_path_buf());

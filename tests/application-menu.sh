@@ -11,6 +11,10 @@ for app in senin-{compositor,files,terminal,editor,media,settings,task-manager,s
     ln -s /bin/true "$work/bin/$app"
 done
 bash distro/common/desktop.sh "$work/bin" "$work/root"
+export PATH="$work/root/usr/local/bin:$PATH"
+install -Dm644 distro/iso/config/includes.chroot/etc/xdg/mimeapps.list "$XDG_CONFIG_DIRS/mimeapps.list"
+desktop-file-validate "$XDG_DATA_DIRS/applications/senin-files.desktop"
+LC_ALL=C gio mime inode/directory | grep '^Default application for .*: senin-files[.]desktop$'
 cat > "$work/player.desktop" <<'ENTRY'
 [Desktop Entry]
 Type=Application

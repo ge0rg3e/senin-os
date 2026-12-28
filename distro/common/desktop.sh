@@ -11,6 +11,15 @@ version=${SENIN_VERSION:-0.0.0}
 base=$root/usr/local/lib/senin
 # xdg-desktop-menu checks both directories even for a standalone launcher.
 install -d "$root/usr/share/desktop-directories" "$root/usr/share/applications" "$root/usr/share/icons/hicolor"
+# Files already has a built-in launcher in the shell.
+cat > "$root/usr/share/applications/senin-files.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Senin Files
+NoDisplay=true
+Exec=senin-compositor --open-folder %f
+MimeType=inode/directory;
+EOF
 install -d "$base/$version" "$root/usr/local/bin"
 install -d "$base/$version/sounds" "$root/usr/local/share/senin/sounds"
 install -m 644 "$(dirname "$0")"/sounds/*.wav "$base/$version/sounds/"

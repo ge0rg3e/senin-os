@@ -67,6 +67,7 @@ qt6-svg-plugins
 xauth
 xdg-user-dirs
 xdg-utils
+file
 xdg-desktop-portal
 xdotool
 xinit

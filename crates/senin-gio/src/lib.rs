@@ -28,6 +28,8 @@ macro_rules! bindings {
 }
 
 bindings! {
+    g_filename_from_uri: unsafe extern "C" fn(Str,*mut Str,Ptr)->Ptr,
+    g_free: unsafe extern "C" fn(Ptr),
     g_object_unref: unsafe extern "C" fn(Ptr),
     g_main_context_pop_thread_default: unsafe extern "C" fn(Ptr),
     g_main_context_unref: unsafe extern "C" fn(Ptr),
