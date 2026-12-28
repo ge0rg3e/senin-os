@@ -500,6 +500,10 @@ impl Desktop {
         self.windows.iter().rev().find(|window| window.visible())
     }
 
+    pub fn picker_visible(&self) -> bool {
+        self.top().is_some_and(|w| w.peer.picker)
+    }
+
     fn shell_visible(&self) -> bool {
         self.shell.as_ref().is_some_and(Shell::showing_hud)
             || (!self.external_fullscreen
@@ -524,7 +528,7 @@ impl Desktop {
         for &(id, ..) in &frames {
             let task = TaskId::X11(id);
             if !self.stack.contains(&task) {
-                self.stack.push(task);
+                self.raise(task);
             }
         }
         self.external_frames = frames;
@@ -542,6 +546,15 @@ impl Desktop {
     fn raise(&mut self, task: TaskId) {
         self.stack.retain(|id| *id != task);
         self.stack.push(task);
+        // Keep paint order, input hit testing and the X11 shape in sync.
+        if self.windows.iter().any(|w| w.peer.picker) {
+            self.windows.sort_by_key(|w| w.peer.picker);
+            self.stack.sort_by_key(|task| {
+                self.windows
+                    .iter()
+                    .any(|w| w.peer.picker && *task == TaskId::Native(w.id))
+            });
+        }
     }
 
     pub fn native_regions(&self, id: WindowId) -> Vec<Rectangle> {
@@ -691,12 +704,14 @@ impl Desktop {
             }
         }
         if let Some(id) = mapped {
+            if self.windows.iter().any(|w| w.id == id && w.peer.picker) {
+                self.activate_desktop = true;
+            }
             if self
                 .windows
                 .iter()
                 .any(|w| w.id == id && w.peer.portal_picker)
             {
-                self.activate_desktop = true;
                 self.picker_parent =
                     self.external_tasks
                         .iter()
@@ -708,7 +723,7 @@ impl Desktop {
             self.focus(Some(id));
             self.lifecycle = self
                 .top()
-                .filter(|w| animate && w.peer.decorated)
+                .filter(|w| w.id == id && animate && w.peer.decorated)
                 .map(lifecycle::Transition::open);
         } else if self
             .focused
@@ -826,8 +841,9 @@ impl Desktop {
 
     fn begin_move(&mut self, id: WindowId, anchor: Point) {
         let Some(window) = self
-            .top()
-            .filter(|w| w.id == id && w.mode != Mode::Fullscreen)
+            .windows
+            .iter()
+            .find(|w| w.id == id && w.visible() && w.mode != Mode::Fullscreen)
         else {
             return;
         };
@@ -971,6 +987,9 @@ impl Desktop {
     }
 
     fn minimize(&mut self, id: WindowId) {
+        if self.windows.iter().any(|w| w.id == id && w.peer.picker) {
+            return;
+        }
         if let Some(window) = self.window_mut(id) {
             window.end_transition();
             window.minimized = true;
@@ -1012,7 +1031,7 @@ impl Desktop {
             shell.update_tasks(
                 self.windows
                     .iter()
-                    .filter(|w| w.peer.frame.is_some())
+                    .filter(|w| w.peer.frame.is_some() && !w.peer.picker)
                     .map(|window| Task {
                         window: TaskId::Native(window.id),
                         preview: None,
@@ -1132,7 +1151,7 @@ impl Desktop {
                 for window in self
                     .windows
                     .iter_mut()
-                    .filter(|window| window.peer.app == Some(app))
+                    .filter(|window| !window.peer.picker && window.peer.app == Some(app))
                 {
                     window.peer.send(Event::Close);
                 }
@@ -1177,7 +1196,7 @@ impl Desktop {
             .windows
             .iter()
             .rev()
-            .filter(|window| window.peer.app == Some(app));
+            .filter(|window| !window.peer.picker && window.peer.app == Some(app));
         let target = current
             .clone()
             .find(|window| window.visible())
@@ -1225,7 +1244,7 @@ impl Desktop {
         let windows: Vec<_> = self
             .windows
             .iter()
-            .filter(|window| window.peer.frame.is_some() && !window.minimized)
+            .filter(|window| window.visible() && !window.peer.picker)
             .map(|window| TaskId::Native(window.id))
             .chain(
                 self.external_tasks
@@ -1397,8 +1416,9 @@ impl Desktop {
             return false;
         }
         let Some(window) = self
-            .top()
-            .filter(|w| w.id == id && w.mode != Mode::Fullscreen)
+            .windows
+            .iter()
+            .find(|w| w.id == id && w.visible() && w.mode != Mode::Fullscreen)
         else {
             return false;
         };

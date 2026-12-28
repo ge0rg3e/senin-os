@@ -18,6 +18,7 @@ const BUTTON_HEIGHT: f32 = HEADER_HEIGHT;
 
 #[derive(Default)]
 pub struct WindowControls {
+    dialog: bool,
     hovered: Option<WindowAction>,
     pressed: Option<WindowAction>,
     focused: bool,
@@ -31,6 +32,21 @@ struct Click {
 }
 
 impl WindowControls {
+    pub fn dialog() -> Self {
+        Self {
+            dialog: true,
+            ..Self::default()
+        }
+    }
+
+    fn actions(&self) -> &'static [WindowAction] {
+        if self.dialog {
+            &ACTIONS[..2]
+        } else {
+            &ACTIONS
+        }
+    }
+
     fn center(width: f32, index: usize) -> f32 {
         width - RIGHT_INSET - BUTTON_STEP * index as f32
     }
@@ -42,13 +58,18 @@ impl WindowControls {
         title: Area,
         width: f32,
     ) -> io::Result<Option<bool>> {
+        let actions = self.actions();
         let hit = |x: i32, y: i32| {
-            ACTIONS.into_iter().enumerate().find_map(|(index, action)| {
-                let cx = Self::center(width, index);
-                Area::new(cx - BUTTON_STEP * 0.5, 0.0, BUTTON_STEP, BUTTON_HEIGHT)
-                    .contains((x as f32, y as f32))
-                    .then_some(action)
-            })
+            actions
+                .iter()
+                .copied()
+                .enumerate()
+                .find_map(|(index, action)| {
+                    let cx = Self::center(width, index);
+                    Area::new(cx - BUTTON_STEP * 0.5, 0.0, BUTTON_STEP, BUTTON_HEIGHT)
+                        .contains((x as f32, y as f32))
+                        .then_some(action)
+                })
         };
         Ok(match *event.borrow() {
             Event::Focus(focused) => {
@@ -121,7 +142,7 @@ impl WindowControls {
             width: 1.2,
             ..Stroke::default()
         };
-        for (index, action) in ACTIONS.into_iter().enumerate() {
+        for (index, action) in self.actions().iter().copied().enumerate() {
             let x = Self::center(width as f32, index);
             let y = BUTTON_HEIGHT / 2.0;
             let hovered = self.hovered == Some(action);

@@ -93,6 +93,13 @@ impl Host {
         if omit.is_none() || activate {
             self.shape_desktop(desktop, omit)?;
         }
+        // Openbox stacks the shared desktop as a unit. Its shape keeps
+        // other apps accessible around the picker without stealing focus.
+        let above = desktop.picker_visible();
+        if self.window_updates.is_some() && self.picker_above != above {
+            compat::set_above(&self.connection, self.root, self.window, above)?;
+            self.picker_above = above;
+        }
         if activate {
             if let Err(error) = compat::focus(&self.connection, self.root, self.window) {
                 tracing::debug!(%error, "could not focus the native desktop");
@@ -225,7 +232,11 @@ impl Host {
         // X already clips the desktop under higher siblings. Cutting those
         // out a second time exposes whatever is below Senin at the old bounds
         // between a move/resize and the next ConfigureNotify.
-        let below = &self.external_frames[..self.frames_below_desktop];
+        let below = if desktop.picker_visible() {
+            &self.external_frames[..]
+        } else {
+            &self.external_frames[..self.frames_below_desktop]
+        };
         if below.is_empty() {
             if self.desktop_shape.is_some() {
                 self.connection

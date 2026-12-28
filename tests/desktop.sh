@@ -8,7 +8,7 @@ for command_name in openbox Xvfb xdotool xprop xmessage xwininfo xwd ffmpeg xdg-
     }
 done
 bash tests/application-menu.sh
-cargo +stable build --locked -p senin-compositor -p senin-settings
+cargo +stable build --locked -p senin-compositor -p senin-settings -p senin-files
 # Exercise the same shortcut and click-to-focus bindings as the installed desktop.
 install -Dm644 /etc/xdg/openbox/rc.xml target/desktop-root/etc/xdg/openbox/rc.xml
 bash distro/vm/senin-configure-x11 target/desktop-root

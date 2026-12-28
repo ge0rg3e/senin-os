@@ -49,6 +49,58 @@ def test_adaptive_corners(runtime):
     print("PASS adaptive native corners during tiling, fullscreen and restore")
 
 
+def test_file_picker(runtime):
+    import os
+    import time
+    from nested import SERVER
+
+    with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True) as (_, address, window):
+        root = run("xwininfo", "-root").decode().split("Window id: ")[1].split()[0]
+        width, height, _ = capture(root)
+
+        def above():
+            return b"_NET_WM_STATE_ABOVE" in run("xprop", "-id", window, "_NET_WM_STATE")
+
+        def buttons():
+            pixels = capture(root)[2]
+            return [pixels[y*width+width//2-100:y*width+width//2+100].tobytes()
+                    for y in range(height-42, height-2)]
+
+        until(lambda: len(set(b"".join(buttons()))) > 80, "taskbar icons painted")
+        time.sleep(0.5)
+        before = buttons()
+        env = dict(os.environ, HOME=str(runtime), SENIN_DISPLAY=str(address))
+        picker = subprocess.Popen([SERVER.with_name("senin-files"), "--pick-file", runtime], env=env)
+        try:
+            until(above, "picker raised above X11 apps")
+            time.sleep(0.5)
+            assert buttons() == before, "picker changed the taskbar"
+            with Client(address) as native:
+                native.send(1, struct.pack("<I", 1))
+                native.frame(bytes.fromhex("de6e46ff"))
+                until(lambda: bounds(root, 0xDE6E46), "native window behind picker")
+                assert capture(root)[2][320*width+740] != 0xDE6E46
+            app = subprocess.Popen(["xmessage", "-title", "Picker backdrop", "-bg", "#229977",
+                                    "-geometry", "900x480+320+190", "External window"])
+            try:
+                other = until(lambda: run("xdotool", "search", "--onlyvisible", "--name",
+                                          "^Picker backdrop$").decode().strip(), "external task")
+                run("xdotool", "windowactivate", "--sync", other)
+                time.sleep(0.5)
+                assert capture(root)[2][320*width+740] != 0x229977
+                picker.terminate()
+                picker.wait(timeout=5)
+                until(lambda: not above() and capture(root)[2][320*width+740] == 0x229977,
+                      "external window exposed after picker closes")
+            finally:
+                app.terminate()
+                app.wait()
+        finally:
+            picker.terminate()
+            picker.wait()
+    print("PASS file picker stays on top without a taskbar entry")
+
+
 def test_single_desktop(runtime):
     with server(runtime, "--session", home=runtime, desktop=True, x11_apps=True) as (_, address, window), Client(address) as client:
         until(lambda: int(run("xdotool", "get_num_desktops")) == 1, "one X11 desktop")
@@ -766,6 +818,8 @@ def test_zoom(runtime):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as name:
         test_adaptive_corners(pathlib.Path(name))
+    with tempfile.TemporaryDirectory() as name:
+        test_file_picker(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:
         test_single_desktop(pathlib.Path(name))
     with tempfile.TemporaryDirectory() as name:

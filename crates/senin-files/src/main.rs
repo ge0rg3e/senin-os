@@ -2600,7 +2600,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(error) => error,
             });
     let mut stream = UnixStream::connect(&address)?;
-    senin_display::hello_pointer_modifiers(&mut stream)?;
+    if picking {
+        senin_display::hello_picker(&mut stream)?;
+    } else {
+        senin_display::hello_pointer_modifiers(&mut stream)?;
+    }
     let mut speech = senin_display::FocusLabel::default();
     senin_display::title(&mut stream, "Senin Files")?;
     let mut reader = stream.try_clone()?;
@@ -2618,6 +2622,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(env::current_dir()?);
     let mut files = Files::new(home, address.into(), updates, Fonts::load()?);
     files.picker = picker;
+    if picking {
+        files.chrome = WindowControls::dialog();
+    }
     let initial_directory = if let Some(path) = initial_file {
         path.parent()
     } else {

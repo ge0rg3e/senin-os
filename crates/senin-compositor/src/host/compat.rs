@@ -660,6 +660,25 @@ fn is_browser(connection: &RustConnection, atoms: &Atoms, window: Window) -> boo
     })
 }
 
+pub(super) fn set_above(
+    connection: &RustConnection,
+    root: Window,
+    window: Window,
+    above: bool,
+) -> Result<(), Error> {
+    let atom = connection
+        .intern_atom(false, b"_NET_WM_STATE_ABOVE")?
+        .reply()?
+        .atom;
+    window_request(
+        connection,
+        root,
+        window,
+        b"_NET_WM_STATE",
+        [u32::from(above), atom, 0, 1, 0],
+    )
+}
+
 pub(super) fn focus(
     connection: &RustConnection,
     root: Window,

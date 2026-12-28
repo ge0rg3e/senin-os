@@ -39,6 +39,7 @@ pub(crate) struct Peer {
     dropped: bool,
     pub title: String,
     pub portal_picker: bool,
+    pub picker: bool,
     pub focus_label: String,
     accessible: bool,
     appearance: bool,
@@ -99,6 +100,7 @@ impl Peer {
             dropped: false,
             title: "Application".into(),
             portal_picker,
+            picker: portal_picker,
             focus_label: String::new(),
             accessible: false,
             appearance: false,
@@ -241,9 +243,16 @@ impl Peer {
                         | senin_display::MIDDLE_CLICK_VERSION
                         | senin_display::IDLE_VERSION
                         | senin_display::APPEARANCE_VERSION
-                        | senin_display::POINTER_MODIFIERS_VERSION),
+                        | senin_display::POINTER_MODIFIERS_VERSION
+                        | senin_display::PICKER_HELLO),
                     ),
                 ) => {
+                    let version = if version == senin_display::PICKER_HELLO {
+                        self.picker = self.app == Some(App::Files);
+                        senin_display::POINTER_MODIFIERS_VERSION
+                    } else {
+                        version
+                    };
                     self.decorated = true;
                     self.middle_click = version >= senin_display::MIDDLE_CLICK_VERSION;
                     self.pointer_modifiers = version >= senin_display::POINTER_MODIFIERS_VERSION;

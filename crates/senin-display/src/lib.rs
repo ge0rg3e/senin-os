@@ -22,6 +22,8 @@ pub const APPEARANCE_VERSION: u32 = 13;
 pub const IDLE_VERSION: u32 = 14;
 pub const MIDDLE_CLICK_VERSION: u32 = 15;
 pub const POINTER_MODIFIERS_VERSION: u32 = 16;
+/// Picker role is independent of the protocol capabilities.
+pub const PICKER_HELLO: u32 = POINTER_MODIFIERS_VERSION | (1 << 31);
 pub const DRAG_WIDTH: u32 = 112;
 pub const DRAG_HEIGHT: u32 = 96;
 const DRAG_BYTES: usize = (DRAG_WIDTH * DRAG_HEIGHT * 4) as usize;
@@ -567,6 +569,11 @@ pub fn hello_with_regions(stream: &mut impl Write) -> io::Result<()> {
 pub fn hello_middle_click(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
     stream.write_all(&MIDDLE_CLICK_VERSION.to_le_bytes())
+}
+
+pub fn hello_picker(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&PICKER_HELLO.to_le_bytes())
 }
 
 pub fn hello_pointer_modifiers(stream: &mut impl Write) -> io::Result<()> {
