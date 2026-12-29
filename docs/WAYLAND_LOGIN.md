@@ -1,0 +1,55 @@
+# Direct Wayland login
+
+The optional session runs the Senin shell on DRM/KMS. Native clients and Wayland clients share one desktop. The greeter has its own seat lifetime and never starts a Wayland server. The authenticated user gets a new Wayland socket. X11-only applications require the previous session.
+
+## Recovery
+
+If login fails, switch to a console with Ctrl+Alt+F3 and sign in. The following command restores the previous login immediately and ends the current graphical session. Save open work first.
+
+```sh
+sudo /usr/local/sbin/senin-wayland-rollback --restart
+```
+
+Omit `--restart` to restore the previous login on the next boot. If the console is inaccessible, boot GRUB with `systemd.unit=multi-user.target`, sign in, run the rollback command without `--restart`, then reboot. The override uses systemd bind mounts scoped to greetd. The underlying greetd configuration, PAM hook and previous desktop binaries remain in place. If greetd fails repeatedly and reaches its service start limit, the recovery unit disables the override and restarts greetd. A user session that exits back to a functioning greeter may still require manual rollback.
+
+## Build and install
+
+Run from the repository root on an installed SeninOS system. This uses a separate directory from the standard updater. Repeat the build and install for future Wayland changes.
+
+```sh
+cargo build --locked --release --workspace --features senin-compositor/gbm-backend
+sudo ./distro/vm/senin-install-wayland
+```
+
+Reboot to start the new login. For a software rendering test, append `senin.safe=1` to the kernel command line in GRUB for one boot. From Terminal check the session and renderer with
+
+```sh
+loginctl show-session "$XDG_SESSION_ID" -p Type -p Active -p LockedHint
+cat "${SENIN_DISPLAY%.sock}.renderer"
+```
+
+## Display settings
+
+Settings lists the active connector's supported progressive resolutions and refresh rates at 100% scale. Select Keep within 15 seconds to save a change. Revert or let the timer expire to restore the previous mode. The next login restores the saved mode if the monitor still offers it. Booting with `senin.safe=1` skips the saved mode and uses software rendering.
+
+The pointer uses the installed cursor theme at a nominal size of 24. Set `XCURSOR_THEME` and `XCURSOR_SIZE` in the session environment before the compositor starts to override these defaults.
+
+## Terminal image paste
+
+Use Ctrl+V in Codex to attach a copied image. Ctrl+Shift+V requests plain text from Senin Terminal. Programs running inside the terminal have no Wayland surface of their own. The compositor exposes the ext and wlr data control protocols to same-user foreground jobs in Senin Terminal when they connect. These protocols allow reading and replacing the clipboard for the lifetime of the connection, even after focus changes.
+
+To include the optional image paste check, run `SENIN_TEST_CODEX="$(command -v codex)" python3 tests/wayland_desktop.py` with a configured CLI and release builds of the compositor and terminal. The test pastes a generated PNG into an empty prompt and closes it without submitting.
+
+## Verification on December 29, 2026
+
+Brave uses a Wayland subsurface for its fullscreen notice. Without a frame callback on that surface, a video left fullscreen after about 1.5 seconds. The compositor now paints direct child overlays and returns their callbacks after painting. The nested test holds F11 and video fullscreen for eight seconds each. A separate accelerated test on the GTX 1050 Ti kept a local canvas video fullscreen for 12 seconds using DMA-BUF.
+
+The Brave copy test starts Ctrl during a mouse selection and releases the mouse before pressing C. A pointer grab by the focused client must still deliver modifier keys. The test checks the actual copied text using a separate native client.
+
+In a disposable QEMU guest, `tests/direct_modes.rs` switched from 1280×800 at 75 Hz to 1280×768 at 60 Hz through the Settings protocol. Manual revert and idle timeout both restored the original mode. Keep persisted the selected mode across login. This test changes the saved resolution, so run it only in a disposable guest.
+
+The GTX 1050 Ti passed the offscreen GBM resize test, including a rejected change and repeated resizes with the same EGL context. This test does not switch the physical monitor. The nested Brave test in `tests/wayland_desktop.py` checks both wheel directions using browser wheel events.
+
+A disposable Debian 13 QEMU/KVM snapshot with software KMS completed two logins through greetd. The session unlocked the login keyring, launched Files, exposed the Wayland seat and output, and removed the previous sockets on logout. Super+L, loginctl lock-session, wrong and correct credentials, switching to tty3 and returning, and suspend followed by QMP wake all exercised the isolated lock prompt. The VM included the Debian PAM helper, logind, polkit and gnome-keyring. A missing compositor triggered rollback to the Xorg greeter and a successful X11 login.
+
+The GTX 1050 Ti passed the offscreen GBM capture test. Physical NVIDIA boot, VT return and suspend with imported buffers still require verification. The direct backend currently selects one output. XWayland, gaming compatibility and PipeWire screen sharing remain outside this session's verified coverage.
