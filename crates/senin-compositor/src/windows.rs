@@ -298,6 +298,20 @@ pub(crate) struct Edges {
 }
 
 impl Edges {
+    #[cfg(feature = "wayland-backend")]
+    pub fn from_wayland(
+        edge: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+    ) -> Option<Self> {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge::*;
+        let edges = Self {
+            left: matches!(edge, Left | TopLeft | BottomLeft),
+            right: matches!(edge, Right | TopRight | BottomRight),
+            top: matches!(edge, Top | TopLeft | TopRight),
+            bottom: matches!(edge, Bottom | BottomLeft | BottomRight),
+        };
+        (edges.left || edges.right || edges.top || edges.bottom).then_some(edges)
+    }
+
     fn at(local: Point, size: Size) -> Option<Self> {
         // Rounded windows clip the entire intersection of the two 5px borders.
         // Leave a diagonal grip on the visible part of each corner.
@@ -329,7 +343,18 @@ impl Edges {
         }
     }
 
-    pub fn resize(self, mut rect: Rectangle, delta: Point, work: Rectangle) -> Rectangle {
+    pub fn resize(self, rect: Rectangle, delta: Point, work: Rectangle) -> Rectangle {
+        self.resize_with_limits(rect, delta, work, Size::default(), Size::default())
+    }
+
+    pub fn resize_with_limits(
+        self,
+        mut rect: Rectangle,
+        delta: Point,
+        work: Rectangle,
+        min: Size,
+        max: Size,
+    ) -> Rectangle {
         let horizontal = if self.left {
             -delta.x
         } else if self.right {
@@ -350,8 +375,23 @@ impl Edges {
         if self.top {
             max_h = max_h.min(rect.loc.y + rect.size.h - work.loc.y);
         }
-        let w = (rect.size.w + horizontal).clamp(MIN_WIDTH.min(rect.size.w).min(max_w), max_w);
-        let h = (rect.size.h + vertical).clamp(MIN_HEIGHT.min(rect.size.h).min(max_h), max_h);
+        // Zero means unspecified on each xdg axis. Output limits take priority
+        // over impossible hints, and a one-axis drag must not resize the other.
+        let axis = |start: i32, delta: i32, fallback: i32, limit: i32, min: i32, max: i32| {
+            let upper = if max > 0 { max.min(limit) } else { limit };
+            let lower = if min > 0 { min } else { fallback.min(start) };
+            start.saturating_add(delta).clamp(lower.min(upper), upper)
+        };
+        let w = if self.left || self.right {
+            axis(rect.size.w, horizontal, MIN_WIDTH, max_w, min.w, max.w)
+        } else {
+            rect.size.w
+        };
+        let h = if self.top || self.bottom {
+            axis(rect.size.h, vertical, MIN_HEIGHT, max_h, min.h, max.h)
+        } else {
+            rect.size.h
+        };
         if self.left {
             rect.loc.x += rect.size.w - w;
         }
@@ -817,6 +857,36 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "wayland-backend")]
+    #[test]
+    fn client_edges_keep_opposite_corner_fixed_at_both_limits() {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
+        assert!(Edges::from_wayland(ResizeEdge::None).is_none());
+        let start = Rectangle::new((200, 200).into(), (600, 400).into());
+        let work = Rectangle::from_size((1200, 800).into());
+        let resize = |edge, delta| {
+            Edges::from_wayland(edge).unwrap().resize_with_limits(
+                start,
+                delta,
+                work,
+                (240, 150).into(),
+                (700, 500).into(),
+            )
+        };
+        assert_eq!(
+            resize(ResizeEdge::TopLeft, (500, 300).into()),
+            Rectangle::new((560, 450).into(), (240, 150).into())
+        );
+        assert_eq!(
+            resize(ResizeEdge::TopLeft, (-500, -300).into()),
+            Rectangle::new((100, 100).into(), (700, 500).into())
+        );
+        assert_eq!(
+            resize(ResizeEdge::Left, (-500, -300).into()),
+            Rectangle::new((100, 200).into(), (700, 400).into())
+        );
+    }
 
     #[test]
     fn visible_resize_grips_match_the_axes_they_move() {
