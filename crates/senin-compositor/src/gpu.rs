@@ -794,7 +794,7 @@ impl Scene for Renderer {
                     region.size.h as f32 / h,
                 ],
                 [f32::from(opacity) / 255.0; 4],
-                true,
+                !surface.premultiplied,
             );
         }
     }
@@ -823,7 +823,7 @@ impl Scene for Renderer {
                     region.size.h as f32 / surface.size.h as f32,
                 ],
                 [f32::from(opacity) / 255.0; 4],
-                true,
+                !surface.premultiplied,
             );
         }
     }

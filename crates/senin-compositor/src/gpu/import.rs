@@ -37,6 +37,14 @@ pub(crate) struct Texture {
     pub size: Size,
     pub buffer: Dmabuf,
 }
+impl Texture {
+    pub fn has_alpha(&self) -> bool {
+        matches!(
+            self.buffer.format().code,
+            Fourcc::Argb8888 | Fourcc::Abgr8888
+        )
+    }
+}
 impl Drop for Texture {
     fn drop(&mut self) {
         if let Some(gl) = self.gl.upgrade() {

@@ -27,6 +27,8 @@ impl Image {
 
 #[derive(Default)]
 pub(crate) struct Surface {
+    // Wayland popup and subsurface buffers can contain premultiplied ARGB.
+    pub premultiplied: bool,
     #[cfg(feature = "gbm-backend")]
     pub imported: Option<std::rc::Rc<crate::gpu::import::Texture>>,
     pub size: Size,
@@ -134,7 +136,15 @@ impl Scene for Canvas {
         if surface.pixels.is_empty() {
             return;
         }
-        if opacity == 255 && bounds.size == surface.size {
+        if surface.premultiplied {
+            self.blend_bgra(
+                bounds,
+                clip,
+                surface.size,
+                bytemuck::cast_slice(&surface.pixels),
+                opacity,
+            );
+        } else if opacity == 255 && bounds.size == surface.size {
             self.surface_clipped(bounds, surface.size, &surface.pixels, clip);
         } else {
             self.resample(bounds, clip, surface.size, &surface.pixels, opacity);
@@ -152,7 +162,7 @@ impl Scene for Canvas {
         if surface.pixels.is_empty() {
             return;
         }
-        if opacity == 255 {
+        if opacity == 255 && !surface.premultiplied {
             self.surface_clipped(bounds, surface.size, &surface.pixels, clip);
         } else {
             self.surface(0, bounds, surface, clip, opacity);
@@ -288,17 +298,29 @@ impl Canvas {
 
     /// Blend a premultiplied BGRA shell image over the opaque scene.
     pub fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8) {
+        self.blend_bgra(bounds, bounds, image.size, &image.bgra, opacity);
+    }
+
+    fn blend_bgra(
+        &mut self,
+        bounds: Rectangle,
+        clip: Rectangle,
+        size: Size,
+        bgra: &[u8],
+        opacity: u8,
+    ) {
+        let Some(region) = bounds.intersection(clip) else {
+            return;
+        };
         if opacity == 0 {
             return;
         }
         // GPU overlays scale the original texture directly. On software outputs
         // filter all four premultiplied channels, including rounded corners.
         let scaled;
-        let pixels = if bounds.size != image.size {
+        let pixels = if bounds.size != size {
             use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, PixmapRef, Transform};
-            let Some(source) =
-                PixmapRef::from_bytes(&image.bgra, image.size.w as u32, image.size.h as u32)
-            else {
+            let Some(source) = PixmapRef::from_bytes(bgra, size.w as u32, size.h as u32) else {
                 return;
             };
             let Size { w, h } = bounds.size;
@@ -316,18 +338,15 @@ impl Canvas {
                     quality: FilterQuality::Bilinear,
                     ..Default::default()
                 },
-                Transform::from_scale(
-                    w as f32 / image.size.w as f32,
-                    h as f32 / image.size.h as f32,
-                ),
+                Transform::from_scale(w as f32 / size.w as f32, h as f32 / size.h as f32),
                 None,
             );
             scaled = target;
             scaled.data()
         } else {
-            image.bgra.as_slice()
+            bgra
         };
-        let (left, top, right, bottom) = self.clip(bounds);
+        let (left, top, right, bottom) = self.clip(region);
         let opacity = u32::from(opacity);
         for y in top..bottom {
             for x in left..right {
@@ -346,7 +365,8 @@ impl Canvas {
                 let under = self.pixels[dest];
                 let a = u32::from(a) * opacity / 255;
                 let blend = |over: u8, shift: u32| {
-                    (u32::from(over) * opacity + ((under >> shift) & 255) * (255 - a)) / 255
+                    ((u32::from(over) * opacity + ((under >> shift) & 255) * (255 - a)) / 255)
+                        .min(255)
                 };
                 self.pixels[dest] = (blend(r, 16) << 16) | (blend(g, 8) << 8) | blend(b, 0);
             }
@@ -496,6 +516,7 @@ mod tests {
     #[test]
     fn native_surface_keeps_pixels_at_one_to_one_scale() {
         let surface = Surface {
+            premultiplied: false,
             size: (2, 2).into(),
             pixels: vec![0x112233, 0x445566, 0x778899, 0xaabbcc],
             revision: 1,

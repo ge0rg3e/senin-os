@@ -118,6 +118,7 @@ fn retained_window_across_gbm_swaps() {
     let dir = tempfile::tempdir().unwrap();
     let mut desktop = Desktop::new(dir.path().join("test"), None, size).unwrap();
     let pixels = Pixels {
+        premultiplied: false,
         size: (100, 100).into(),
         pixels: vec![0x3377aa; 10000],
         revision: 1,
@@ -149,6 +150,27 @@ fn retained_window_across_gbm_swaps() {
         );
         front = Some(back);
     }
+    let popup = Pixels {
+        premultiplied: true,
+        size: (3, 1).into(),
+        pixels: vec![0, 0x80800000, 0xffabcdef],
+        revision: 1,
+        ..Default::default()
+    };
+    let bounds = Rectangle::new((10, 10).into(), popup.size);
+    let _frame = output
+        .paint(&mut desktop, |scene| {
+            scene.request_capture();
+            scene.fill(bounds, 0x112233);
+            scene.surface(8, bounds, &popup, bounds, 255);
+        })
+        .unwrap();
+    let frame = output.take_capture().unwrap();
+    let start = 10 * 320 + 10;
+    assert_eq!(
+        &frame.pixels[start..start + 3],
+        &[0x112233, 0x881119, 0xabcdef]
+    );
 }
 
 #[cfg(test)]

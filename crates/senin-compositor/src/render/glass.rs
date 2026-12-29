@@ -128,6 +128,7 @@ mod tests {
             };
         }
         let mut surface = Surface {
+            premultiplied: false,
             size,
             pixels: vec![senin_ui::BG; scene.pixels.len()],
             revision: 1,

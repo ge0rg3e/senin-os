@@ -264,12 +264,17 @@ impl View {
             });
             changed = frame.is_some();
         }
-        Ok(state.apply(self.top.wl_surface(), frame)? || changed)
+        Ok(state.apply(self.top.wl_surface(), frame, false)? || changed)
     }
 }
 
 impl Pending {
-    fn apply(&mut self, wl_surface: &WlSurface, frame: &mut Option<Surface>) -> io::Result<bool> {
+    fn apply(
+        &mut self,
+        wl_surface: &WlSurface,
+        frame: &mut Option<Surface>,
+        overlay: bool,
+    ) -> io::Result<bool> {
         let mut changed = false;
         if !self.sample || self.blocked {
             return Ok(false);
@@ -290,6 +295,7 @@ impl Pending {
                 self.active_dma = self.pending_dma.take();
                 if let Some(lease) = &self.active_dma {
                     let surface = frame.get_or_insert_with(Default::default);
+                    surface.premultiplied = overlay && lease.texture.has_alpha();
                     surface.size = lease.texture.size;
                     surface.imported = Some(lease.texture.clone());
                     surface.pixels = Vec::new();
@@ -306,6 +312,7 @@ impl Pending {
                 &buffer,
                 frame.get_or_insert_with(Default::default),
                 self.damage.take(),
+                overlay,
             );
             buffer.release();
             let Some(bytes) = result else {
@@ -320,7 +327,12 @@ impl Pending {
     }
 }
 
-fn copy_buffer(buffer: &WlBuffer, frame: &mut Surface, damage: Option<Rectangle>) -> Option<u64> {
+fn copy_buffer(
+    buffer: &WlBuffer,
+    frame: &mut Surface,
+    damage: Option<Rectangle>,
+    overlay: bool,
+) -> Option<u64> {
     with_buffer_contents(buffer, |ptr, len, b| {
         if !matches!(b.format, Format::Xrgb8888 | Format::Argb8888)
             || b.offset < 0
@@ -349,8 +361,9 @@ fn copy_buffer(buffer: &WlBuffer, frame: &mut Surface, damage: Option<Rectangle>
         }
         let size = (b.width, b.height).into();
         let full = Rectangle::from_size(size);
+        let premultiplied = overlay && b.format == Format::Argb8888;
         let area = damage
-            .filter(|_| frame.size == size)
+            .filter(|_| frame.size == size && frame.premultiplied == premultiplied)
             .and_then(|rect| rect.intersection(full))
             .unwrap_or(full);
         let x = area.loc.x as usize;
@@ -367,11 +380,13 @@ fn copy_buffer(buffer: &WlBuffer, frame: &mut Surface, damage: Option<Rectangle>
                     width * 4,
                 );
             }
-            // The opaque RGB scene composites premultiplied ARGB over black.
-            for pixel in row {
-                *pixel &= 0x00ff_ffff;
+            if !premultiplied {
+                for pixel in row {
+                    *pixel &= 0x00ff_ffff;
+                }
             }
         }
+        frame.premultiplied = premultiplied;
         frame.size = size;
         frame.revision = frame.revision.wrapping_add(1);
         frame.patch = (area != full).then_some(area);
