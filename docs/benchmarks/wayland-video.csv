@@ -1,0 +1,7 @@
+clip,mode,duration_s,video_s,total,drops,loss_pct,waits,resizes,paints,dma_updates,shm_bytes,texture_bytes,decoder,senin_cpu,senin_pss_mib,brave_cpu,brave_pss_mib,gpu_busy,decode_busy,vram_mib
+nx3bxwcEfv4,resize,15.465,15.426,924,23,2.489,0,173,925,918,0,68240016,Dav1dVideoDecoder,12.267,76.772,358.595,1025.115,14.484,0,692.194
+MJUeEMIGgco,resize,15.472,15.448,927,24,2.589,0,173,926,925,0,68202548,Dav1dVideoDecoder,12.394,87.745,332.39,985.482,20.516,0,700.806
+nx3bxwcEfv4,move,15.456,15.454,928,1,0.108,0,0,927,927,0,0,Dav1dVideoDecoder,4.775,64.458,208.516,844.708,18.258,0,701.548
+MJUeEMIGgco,move,15.469,15.467,928,0,0.0,0,0,928,928,0,0,Dav1dVideoDecoder,4.446,75.769,204.054,814.715,6.194,0,722.419
+nx3bxwcEfv4,stationary,15.46,15.459,928,1,0.108,0,0,927,927,0,0,Dav1dVideoDecoder,3.715,64.329,225.942,887.286,6.387,0,704.452
+MJUeEMIGgco,stationary,15.462,15.46,928,0,0.0,0,0,928,928,0,0,Dav1dVideoDecoder,5.241,75.743,194.784,854.372,11.161,0,681.161
