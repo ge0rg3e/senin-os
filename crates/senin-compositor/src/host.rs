@@ -23,9 +23,8 @@ use crate::{
 mod clipboard;
 mod compat;
 pub(crate) mod cursor;
-mod egl;
+use crate::gpu;
 mod glass;
-mod gpu;
 mod input;
 mod modes;
 mod overlay;

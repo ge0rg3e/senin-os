@@ -1,5 +1,6 @@
 mod backend;
 mod geometry;
+mod gpu;
 use senin_gio as gio;
 mod host;
 mod icon_image;

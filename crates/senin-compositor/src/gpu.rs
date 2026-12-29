@@ -5,7 +5,8 @@ use fontdue::Font;
 use glow::{HasContext, NativeTexture, NativeUniformLocation};
 use plan::{Command, Plan};
 
-use super::egl::WindowContext;
+mod egl;
+use egl::WindowContext;
 use crate::{
     geometry::{Rectangle, Size},
     render::{label_pixels, Image, Scene, Surface},
