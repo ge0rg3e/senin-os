@@ -29,6 +29,13 @@ enum Hit {
     Cancel,
 }
 
+struct Location {
+    page: usize,
+    query: String,
+    package: Option<String>,
+    scroll: i32,
+}
+
 #[derive(Default)]
 struct App {
     config: Option<Configure>,
@@ -43,7 +50,7 @@ struct App {
     search: bool,
     scroll: i32,
     limit: i32,
-    previous: i32,
+    history: senin_ui::Navigation<Location>,
     detail: Option<usize>,
     icons: assets::Icons,
     photos: Vec<photo::Photo>,
@@ -108,10 +115,49 @@ impl App {
             self.shot = (self.shot as i32 + delta).rem_euclid(self.photos.len() as i32) as usize;
         }
     }
+    fn location(&self) -> Location {
+        Location {
+            page: self.page,
+            query: self.query.clone(),
+            package: self.detail.map(|i| self.packages[i].id.clone()),
+            scroll: self.scroll,
+        }
+    }
+
+    fn detail_page(&mut self, i: usize) {
+        self.detail = Some(i);
+        self.photos = self.packages[i]
+            .shots
+            .iter()
+            .map(|(_, png)| photo::Photo::decode(png))
+            .collect();
+    }
+
+    fn navigate(&mut self, forward: bool) {
+        let Some(location) = self.history.go(forward, self.location()) else {
+            return;
+        };
+        self.reset();
+        self.search = false;
+        self.query_input.reset();
+        self.page = location.page;
+        self.query = location.query;
+        self.scroll = location.scroll;
+        // A catalog refresh can reorder or remove packages.
+        if let Some(id) = location.package {
+            if let Some(i) = self.packages.iter().position(|p| p.id == id) {
+                self.detail_page(i);
+            }
+        }
+    }
+
     fn activate(&mut self, h: Hit) {
         self.search = matches!(h, Hit::Search | Hit::Clear);
         match h {
             Hit::Page(n) => {
+                if self.page != n || self.detail.is_some() || !self.query.is_empty() {
+                    self.history.leaving(self.location());
+                }
                 self.reset();
                 self.page = n;
                 self.query_input.reset();
@@ -124,19 +170,11 @@ impl App {
                 self.query.clear()
             }
             Hit::Open(i) => {
-                self.previous = self.scroll;
+                self.history.leaving(self.location());
                 self.reset();
-                self.detail = Some(i);
-                self.photos = self.packages[i]
-                    .shots
-                    .iter()
-                    .map(|(_, png)| photo::Photo::decode(png))
-                    .collect();
+                self.detail_page(i);
             }
-            Hit::Back => {
-                self.reset();
-                self.scroll = self.previous;
-            }
+            Hit::Back => self.navigate(false),
             Hit::Action(i) => {
                 let p = &self.packages[i];
                 if p.installed.is_some() && self.detail.is_none() && !p.pending {
@@ -201,6 +239,14 @@ impl App {
                 Key::Named(K::Escape) => self.confirm = None,
                 Key::Named(K::Enter) => self.activate(Hit::Confirm),
                 _ => {}
+            }
+            return;
+        }
+        if let Some(forward) = senin_ui::navigation_direction(key, mods) {
+            if self.zoom {
+                self.zoom = false;
+            } else {
+                self.navigate(forward);
             }
             return;
         }

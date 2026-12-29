@@ -173,3 +173,20 @@ fn update_all_only_includes_applications() {
         Some(Task::Upgrade(vec!["mousepad".into(), "vlc".into()]))
     );
 }
+
+#[test]
+fn back_and_forward_restore_the_package_after_reordering() {
+    let mut app = example();
+    let mods = senin_display::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    app.query = "vlc".into();
+    app.activate(Hit::Open(2));
+    app.key(Key::Named(K::Left), mods, &mut Vec::new());
+    assert_eq!(app.detail, None);
+    assert_eq!(app.query, "vlc");
+    app.packages.swap(0, 2);
+    app.key(Key::Named(K::Right), mods, &mut Vec::new());
+    assert_eq!(app.detail, Some(0));
+}
