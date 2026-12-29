@@ -8,8 +8,83 @@ import sys
 import tempfile
 import time
 
-from nested import Client, mouse, run, until
+from nested import Client, capture, mouse, run, until
 from wayland_browser import samples
+
+
+def check_file_drops(window, root, address, trace, wait_width):
+    # A local drop zone reads the exact filename and bytes. Never upload.
+    original = address.parent / "home" / "Desktop" / "Senin #1%.txt"
+    original.write_text("test data")
+    drop = root / "drop.html"
+    drop.write_text("""<!doctype html><body>Drop here<script>
+      document.ondragover = e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; };
+      document.ondrop = async e => {
+        e.preventDefault();
+        const file = e.dataTransfer.files[0];
+        document.body.innerText = file.name + ':' + await file.text();
+        document.body.style.background = '#238b57';
+      };
+      </script></body>""")
+    run("xdotool", "key", "ctrl+l")
+    run("xdotool", "type", "--delay", "10", drop.as_uri())
+    run("xdotool", "key", "Return")
+    time.sleep(1.2)
+
+    def drag_file(x, y, end_x, end_y, cancel=False):
+        mouse(window, x, y, "mousedown", "1")
+        time.sleep(.15)
+        for i in range(1, 13):
+            mouse(window, x + (end_x - x) * i // 12, y + (end_y - y) * i // 12)
+            time.sleep(.04)
+        time.sleep(.15)
+        if cancel:
+            run("xdotool", "key", "Escape")
+            time.sleep(.15)
+        run("xdotool", "mouseup", "1")
+
+    def assert_drop():
+        until(lambda: capture(window)[2][710 + 340 * 1200] == 0x238b57, "drop into Brave", timeout=5)
+        mouse(window, 710, 340, "click", "1")
+        run("xdotool", "key", "ctrl+a", "ctrl+c")
+        time.sleep(.3)
+        with Client(address) as reader:
+            reader.send(1, struct.pack("<I", 5))
+            reader.frame(bytes([92, 163, 72, 255]))
+            assert reader.event(17) == b"\x01"
+            reader.send(6, b"")
+            result = reader.event(25)
+            assert result.strip() == b"Senin #1%.txt:test data", result
+        assert original.read_text() == "test data"
+        wait_width(900)
+
+    drag_file(74, 80, 690, 380, cancel=True)
+    time.sleep(.5)
+    assert capture(window)[2][710 + 340 * 1200] != 0x238b57
+    drag_file(74, 80, 690, 380)
+    assert_drop()
+    run("xdotool", "key", "ctrl+r")
+    time.sleep(.8)
+    env = dict(os.environ, HOME=str(original.parents[1]), SENIN_DISPLAY=str(address),
+               XDG_RUNTIME_DIR=str(address.parent), XDG_CONFIG_HOME=str(original.parents[1] / ".config"))
+    with subprocess.Popen(["target/release/senin-files", str(original.parent)], env=env) as files:
+        try:
+            wait_width(849)
+            left = int(samples(trace)[-1]["x"])
+            # Windows cascade. Locate the white document icon in the first
+            # column and use whichever side of Brave is still exposed.
+            width, _, pixels = capture(window)
+            x = left + 253
+            y = next(y for y in range(150, 280)
+                     if all(pixels[row * width + x] > 0xb00000 for row in range(y, y + 12)))
+            dest = 230 if left > 245 else 1080
+            drag_file(x, y + 12, dest, 300)
+            until(lambda: capture(window)[2][dest + 340 * width] == 0x238b57,
+                  "Files drop into Brave", timeout=5)
+        finally:
+            files.terminate()
+    time.sleep(.4)
+    assert_drop()
 
 
 def check_terminal_image(address, root, codex):
@@ -276,7 +351,8 @@ def smoke(root):
             time.sleep(.4)
             url = read_url()
             assert url.endswith(b"/link.html"), url
-            print("Files and Wayland Brave passed launcher, popup, fullscreen, middle click, taskbar, Alt+Tab, scrolling and clipboard checks")
+            check_file_drops(window, root, address, trace, wait_width)
+            print("Files and Wayland Brave passed launcher, popup, fullscreen, middle click, taskbar, Alt+Tab, scrolling, clipboard and file drop checks")
         finally:
             if preview.poll() is None:
                 preview.send_signal(signal.SIGINT)
