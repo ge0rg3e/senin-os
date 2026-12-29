@@ -1597,8 +1597,15 @@ impl Desktop {
 
     #[cfg(feature = "wayland-backend")]
     pub fn raw_key(&mut self, code: u8, pressed: bool) {
+        // Text selection grabs the pointer, not the keyboard. Ctrl can go
+        // down during the drag before C arrives after the mouse release.
+        let blocks_keyboard = match self.grab {
+            None => false,
+            Some(Grab::Client(owner, _)) => self.focused != Some(owner),
+            Some(_) => true,
+        };
         if pressed
-            && (self.grab.is_some()
+            && (blocks_keyboard
                 || self.switching()
                 || self.history_open()
                 || self.shell.as_ref().is_some_and(|s| {

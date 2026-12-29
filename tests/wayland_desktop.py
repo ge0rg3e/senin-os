@@ -120,6 +120,30 @@ def smoke(root):
                 result = reader.event(25)
                 assert result == text + b"x", result
             wait_width(900)
+            # Real page selection, without a JS clipboard handler.
+            article = root / "article.html"
+            article.write_text("""<!doctype html>
+                <body style="margin-left:100px;font:32px/300px monospace">Senin clipboard test</body>""")
+            run("xdotool", "key", "ctrl+l")
+            run("xdotool", "type", "--delay", "10", article.as_uri())
+            run("xdotool", "key", "Return")
+            time.sleep(.8)
+            # Ctrl can go down before the mouse comes up during selection.
+            mouse(window, 262, 300, "mousedown", "1")
+            time.sleep(.1)
+            mouse(window, 850, 300)
+            time.sleep(.15)
+            run("xdotool", "keydown", "Control_L", "mouseup", "1", "key", "c",
+                "keyup", "Control_L")
+            time.sleep(.2)
+            with Client(address) as reader:
+                reader.send(1, struct.pack("<I", 5))
+                reader.frame(bytes([92, 163, 72, 255]))
+                assert reader.event(17) == b"\x01"
+                reader.send(6, b"")
+                result = reader.event(25)
+                assert result.strip() == b"Senin clipboard test", result
+            wait_width(900)
             # A local page supplies known pixels with a real user gesture.
             page = root / "clipboard.html"
             page.write_text("""<!doctype html><canvas width="37" height="23"></canvas>
