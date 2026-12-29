@@ -34,6 +34,27 @@ Settings lists the active connector's supported progressive resolutions and refr
 
 The pointer uses the installed cursor theme at a nominal size of 24. Set `XCURSOR_THEME` and `XCURSOR_SIZE` in the session environment before the compositor starts to override these defaults.
 
+## Quiet USB headset
+
+If a Razer BlackShark V2 X USB stays quiet at maximum volume, check whether WirePlumber discovered its speaker route. With the headset selected as the default output, run the following commands.
+
+```sh
+wpctl inspect @DEFAULT_AUDIO_SINK@ | grep -E 'node.name|device.routes'
+wpctl get-volume @DEFAULT_AUDIO_SINK@
+cat /proc/asound/cards
+```
+
+Find the headset's card ID in brackets. For a card named `USB`, run `amixer -c USB sget Speaker`. Compare its dB reading before and after lowering the desktop volume. ALSA and the desktop use different percentage scales.
+
+If `device.routes` is zero and the dB reading stays fixed, pause playback and take off the headset. A new probe can restore a much louder saved level. Restarting WirePlumber briefly interrupts audio for all apps in your session.
+
+```sh
+systemctl --user restart wireplumber
+wpctl status
+```
+
+Confirm the headset is still the default output before running `wpctl set-volume @DEFAULT_AUDIO_SINK@ 25%`. Check the route count and mixer again. Resume playback at low volume and raise it gradually.
+
 ## Terminal image paste
 
 Use Ctrl+V in Codex to attach a copied image. Ctrl+Shift+V requests plain text from Senin Terminal. Programs running inside the terminal have no Wayland surface of their own. The compositor exposes the ext and wlr data control protocols to same-user foreground jobs in Senin Terminal when they connect. These protocols allow reading and replacing the clipboard for the lifetime of the connection, even after focus changes.
