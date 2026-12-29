@@ -163,7 +163,13 @@ impl Direct {
         } else {
             desktop.motion(position);
         }
-        desktop.redraw |= position != before;
+        // The renderer tracks both the old and new cursor rectangles. A
+        // motion alone must not force a full repaint of every client.
+        if self.selection.is_some() || desktop.greeter.is_some() {
+            desktop.redraw |= position != before;
+        } else {
+            desktop.cursor_moved |= position != before && desktop.cursor_name.is_some();
+        }
     }
 
     fn scroll(&mut self, desktop: &mut Desktop, lines: f64, wheel: Option<i32>) {

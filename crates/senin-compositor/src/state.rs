@@ -75,6 +75,8 @@ pub(crate) struct Desktop {
     pub redraw: bool,
     pub traffic: crate::frame_trace::Traffic,
     pub drag_moved: bool,
+    #[cfg(feature = "drm-backend")]
+    pub cursor_moved: bool,
     pub running: bool,
     pub greeter: Option<Greeter>,
     pub reveal: Option<Reveal>,
@@ -137,6 +139,8 @@ impl Desktop {
             redraw: true,
             traffic: Default::default(),
             drag_moved: false,
+            #[cfg(feature = "drm-backend")]
+            cursor_moved: false,
             running: true,
             greeter: None,
             reveal: None,
@@ -307,6 +311,10 @@ impl Desktop {
     }
 
     pub fn needs_frame(&self) -> bool {
+        #[cfg(feature = "drm-backend")]
+        if self.cursor_moved {
+            return true;
+        }
         self.redraw
             || self.drag_moved
             || self.client_damage.is_some()
@@ -354,6 +362,10 @@ impl Desktop {
     }
 
     pub fn advance_shell(&mut self, now: Instant) -> Option<Rectangle> {
+        #[cfg(feature = "drm-backend")]
+        {
+            self.cursor_moved = false;
+        }
         self.redraw |= self.magnifier;
         let immediate = self.reduced_motion();
         self.advance_lifecycle(now, immediate);
