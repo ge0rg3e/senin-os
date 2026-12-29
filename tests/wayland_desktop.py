@@ -154,7 +154,7 @@ def check_terminal_image(address, root, codex):
     time.sleep(.5)
 
 
-def smoke(root):
+def smoke(root, gtk_only=False):
     trace = root / "desktop.trace"
     with subprocess.Popen([sys.executable, "tests/wayland_browser.py", "--desktop",
                            "--trace", str(trace)], stdout=subprocess.PIPE, text=True) as preview:
@@ -185,8 +185,9 @@ def smoke(root):
             wait_width(849)
             address = Path(preview.stdout.readline().strip().removeprefix("SENIN_DISPLAY="))
             assert address.is_socket()
-            if os.environ.get("SENIN_TEST_GTK"):
+            if gtk_only:
                 check_incoming_drop(window, root, address, wait_width)
+                return
             launch("brave")
             wait_width(900)
             assert any(int(row["native_bytes"]) for row in samples(trace))
@@ -411,5 +412,8 @@ if __name__ == "__main__":
         subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
                         sys.executable, __file__, "--inside-xvfb"], check=True)
     elif sys.argv[1:] == ["--inside-xvfb"]:
+        if os.environ.get("SENIN_TEST_GTK"):
+            with tempfile.TemporaryDirectory() as directory:
+                smoke(Path(directory), gtk_only=True)
         with tempfile.TemporaryDirectory() as directory:
             smoke(Path(directory))
