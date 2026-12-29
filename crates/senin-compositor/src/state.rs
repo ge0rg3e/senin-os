@@ -2860,6 +2860,73 @@ impl Desktop {
         self.shell.as_ref().map(Shell::wallpaper)
     }
 
+    pub(crate) fn render_windows(
+        &mut self,
+        scene: &mut impl Scene,
+        omit: Option<WindowId>,
+        glass: Option<crate::render::Glass>,
+    ) {
+        let start = self
+            .windows
+            .iter()
+            .rposition(|w| {
+                glass.is_none() && w.visible() && w.mode == Mode::Fullscreen && !w.transitioning()
+            })
+            .unwrap_or(0);
+        for window in self.windows[start..]
+            .iter()
+            .filter(|window| window.visible() && Some(window.id) != omit)
+        {
+            // Wayland clients supply their own alpha. Never tint their opaque
+            // pixels or capture a blurred backdrop for their surfaces.
+            let glass = glass.filter(|_| !window.peer.is_wayland());
+            if let Some(style) = glass {
+                scene.begin_glass(self.visual_bounds(window), style);
+            }
+            if let Some(t) = self.lifecycle.as_ref().filter(|t| t.id == window.id) {
+                t.draw(
+                    scene,
+                    window.peer.frame.as_ref().unwrap(),
+                    self.has_external_frames,
+                    self.shell.as_ref().is_none_or(Shell::shadows),
+                );
+            } else {
+                window.draw(
+                    scene,
+                    self.shell.as_ref().is_none_or(Shell::shadows),
+                    &self.font,
+                    self.focused == Some(window.id),
+                    if omit.is_some() {
+                        (-1, -1).into()
+                    } else {
+                        self.pointer
+                    },
+                    matches!(self.grab, Some(Grab::Resize(id, ..)) if id == window.id),
+                );
+            }
+            if glass.is_some() {
+                scene.end_glass();
+            }
+        }
+        if let Some(t) = &self.lifecycle {
+            if let Some(frame) = &t.last_frame {
+                let glass = glass.filter(|_| t.native);
+                if let Some(style) = glass {
+                    scene.begin_glass(t.bounds(), style);
+                }
+                t.draw(
+                    scene,
+                    frame,
+                    self.has_external_frames,
+                    self.shell.as_ref().is_none_or(Shell::shadows),
+                );
+                if glass.is_some() {
+                    scene.end_glass();
+                }
+            }
+        }
+    }
+
     pub fn render_layers(&mut self, scene: &mut impl Scene, omit: Option<WindowId>) {
         if let Some(greeter) = &self.greeter {
             login::dim(scene, self.output);
@@ -2896,61 +2963,7 @@ impl Desktop {
             }
         }
         let glass = self.glass();
-        let start = self
-            .windows
-            .iter()
-            .rposition(|w| {
-                glass.is_none() && w.visible() && w.mode == Mode::Fullscreen && !w.transitioning()
-            })
-            .unwrap_or(0);
-        for window in self.windows[start..]
-            .iter()
-            .filter(|window| window.visible() && Some(window.id) != omit)
-        {
-            if let Some(style) = glass {
-                scene.begin_glass(self.visual_bounds(window), style);
-            }
-            if let Some(t) = self.lifecycle.as_ref().filter(|t| t.id == window.id) {
-                t.draw(
-                    scene,
-                    window.peer.frame.as_ref().unwrap(),
-                    self.has_external_frames,
-                    self.shell.as_ref().is_none_or(Shell::shadows),
-                );
-            } else {
-                window.draw(
-                    scene,
-                    self.shell.as_ref().is_none_or(Shell::shadows),
-                    &self.font,
-                    self.focused == Some(window.id),
-                    if omit.is_some() {
-                        (-1, -1).into()
-                    } else {
-                        self.pointer
-                    },
-                    matches!(self.grab, Some(Grab::Resize(id, ..)) if id == window.id),
-                );
-            }
-            if glass.is_some() {
-                scene.end_glass();
-            }
-        }
-        if let Some(t) = &self.lifecycle {
-            if let Some(frame) = &t.last_frame {
-                if let Some(style) = glass {
-                    scene.begin_glass(t.bounds(), style);
-                }
-                t.draw(
-                    scene,
-                    frame,
-                    self.has_external_frames,
-                    self.shell.as_ref().is_none_or(Shell::shadows),
-                );
-                if glass.is_some() {
-                    scene.end_glass();
-                }
-            }
-        }
+        self.render_windows(scene, omit, glass);
         if let Some(bounds) = self.snap_bounds().filter(|_| omit.is_none()) {
             Self::paint_snap(scene, bounds);
         }

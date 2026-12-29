@@ -631,7 +631,7 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
         let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
         let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
         let mut file = tempfile::tempfile().unwrap();
-        let mut parent_pixels = vec![0xff112233u32; 64 * 64];
+        let mut parent_pixels = vec![0xff222222u32; 64 * 64];
         // An explicitly transparent strip in the toplevel must reveal the
         // desktop. XRGB would instead force these pixels to opaque black.
         parent_pixels[24 * 64..40 * 64].fill(0);
@@ -722,7 +722,21 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
                     );
                     let corner = parent.loc + (362, 20).into();
                     let i = (corner.y * scene.size.w + corner.x) as usize;
-                    assert_eq!(&scene.pixels[i..i + 2], &[0x112233, 0x881019]);
+                    assert_eq!(&scene.pixels[i..i + 2], &[0x222222, 0x901010]);
+                    // Dark, neutral pixels would pick up the bright desktop
+                    // if the shell applied its glass effect to this client.
+                    let mut bright = Canvas::new(scene.size);
+                    bright.pixels.fill(0xffffff);
+                    desktop.render_windows(
+                        &mut bright,
+                        None,
+                        Some(crate::render::Glass {
+                            light: false,
+                            amount: 255,
+                        }),
+                    );
+                    assert_eq!(bright.pixels[i], 0x222222);
+                    assert_eq!(bright.pixels[(y * scene.size.w + x) as usize], 0xffffff);
                     desktop.motion(pos);
                     desktop.button(true);
                     desktop.button(false);

@@ -13,6 +13,7 @@ const CLOSE: Duration = Duration::from_millis(165);
 // previous effect. A retiring surface has no socket, task or input target.
 pub(super) struct Transition {
     pub id: WindowId,
+    pub native: bool,
     target: Rectangle,
     corners: Corners,
     start: Option<Instant>,
@@ -25,6 +26,7 @@ impl Transition {
     pub fn open(window: &Window) -> Self {
         Self {
             id: window.id,
+            native: !window.peer.is_wayland(),
             target: window.bounds,
             corners: window.corners(),
             start: None,
@@ -132,6 +134,7 @@ mod tests {
         let target = Rectangle::new((20, 30).into(), (900, 620).into());
         let mut t = Transition {
             id: 1,
+            native: true,
             target,
             corners: Corners::uniform(18),
             start: None,
