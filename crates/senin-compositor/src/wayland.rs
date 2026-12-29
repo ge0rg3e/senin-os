@@ -344,7 +344,10 @@ impl Pending {
                     surface.size = lease.texture.size;
                     surface.imported = Some(lease.texture.clone());
                     surface.pixels = Vec::new();
-                    surface.revision = surface.revision.wrapping_add(1);
+                    // Unique even when a client remaps or GL reuses a name.
+                    use std::sync::atomic::{AtomicU64, Ordering};
+                    static NEXT_IMPORT: AtomicU64 = AtomicU64::new(1);
+                    surface.revision = NEXT_IMPORT.fetch_add(1, Ordering::Relaxed);
                     surface.patch = None;
                     self.mapped = true;
                     return Ok(true);

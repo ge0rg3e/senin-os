@@ -120,7 +120,7 @@ pub(super) struct Renderer {
     uploaded: u64,
     upload_bytes: u64,
     #[cfg(feature = "gbm-backend")]
-    imported: Vec<NativeTexture>,
+    imported: HashMap<NativeTexture, u64>,
     #[cfg(all(test, feature = "gbm-backend"))]
     probe: Option<[u8; 4]>,
     #[cfg(feature = "gbm-backend")]
@@ -255,7 +255,7 @@ impl Renderer {
                 uploaded: 0,
                 upload_bytes: 0,
                 #[cfg(feature = "gbm-backend")]
-                imported: Vec::new(),
+                imported: HashMap::new(),
                 #[cfg(all(test, feature = "gbm-backend"))]
                 probe: None,
                 #[cfg(feature = "gbm-backend")]
@@ -340,7 +340,7 @@ impl Renderer {
             self.gl.clear(glow::COLOR_BUFFER_BIT);
         }
         desktop.traffic.upload_bytes += self.upload_bytes;
-        self.execute(&commands)?;
+        self.execute(&commands, (repair != full).then_some(repair))?;
         if scissor.is_some() {
             unsafe {
                 self.gl.disable(glow::SCISSOR_TEST);
@@ -519,8 +519,7 @@ impl Renderer {
     ) -> Option<NativeTexture> {
         #[cfg(feature = "gbm-backend")]
         if let Some(texture) = &surface.imported {
-            self.imported.push(texture.name);
-            self.updates.insert(texture.name, None);
+            self.imported.insert(texture.name, surface.revision);
             return Some(texture.name);
         }
         self.texture(
@@ -542,6 +541,10 @@ impl Renderer {
         opaque: bool,
     ) {
         self.commands.push(Command::Draw {
+            #[cfg(feature = "gbm-backend")]
+            imported_revision: self.imported.get(&texture).copied(),
+            #[cfg(not(feature = "gbm-backend"))]
+            imported_revision: None,
             texture,
             bounds,
             uv,
@@ -550,7 +553,7 @@ impl Renderer {
         });
     }
 
-    fn execute(&mut self, commands: &[Command]) -> Result<(), Error> {
+    fn execute(&mut self, commands: &[Command], repair: Option<Rectangle>) -> Result<(), Error> {
         unsafe {
             let gl = &self.gl;
             for name in self
@@ -578,9 +581,12 @@ impl Renderer {
                     uv,
                     color,
                     opaque,
+                    imported_revision,
                 } => {
-                    #[cfg(feature = "gbm-backend")]
-                    if self.imported.contains(&texture) {
+                    if repair.is_some_and(|area| bounds.intersection(area).is_none()) {
+                        continue;
+                    }
+                    if imported_revision.is_some() {
                         // EGL samples RGB directly. CPU-backed textures use the BGRA swizzle.
                         unsafe {
                             self.gl.uniform_1_i32(Some(&self.screen_copy), 1);

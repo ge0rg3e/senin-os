@@ -5,6 +5,8 @@ use crate::render::Glass;
 pub(super) enum Command {
     Draw {
         texture: NativeTexture,
+        // A client may submit new pixels using the same DMA-BUF handle.
+        imported_revision: Option<u64>,
         bounds: Rectangle,
         uv: [f32; 4],
         color: [f32; 4],
@@ -101,11 +103,45 @@ mod tests {
     fn draw(id: u32, bounds: Rectangle) -> Command {
         Command::Draw {
             texture: NativeTexture(id.try_into().unwrap()),
+            imported_revision: None,
             bounds,
             uv: [0., 0., 1., 1.],
             color: [1.; 4],
             opaque: true,
         }
+    }
+
+    #[test]
+    fn cursor_motion_repairs_only_its_trail_over_an_unchanged_import() {
+        let size = (1920, 1080).into();
+        let full = Rectangle::from_size(size);
+        let cursor = |x| draw(2, Rectangle::new((x, 10).into(), (24, 24).into()));
+        let mut frame = draw(1, full);
+        if let Command::Draw {
+            imported_revision, ..
+        } = &mut frame
+        {
+            *imported_revision = Some(1);
+        }
+        let mut plan = Plan {
+            previous: vec![frame, cursor(10)],
+            ..Default::default()
+        };
+        let updates = HashMap::new();
+        assert_eq!(
+            plan.prepare(&[frame, cursor(20)], &updates, size, false),
+            Some(Rectangle::new((10, 10).into(), (34, 24).into()))
+        );
+        if let Command::Draw {
+            imported_revision, ..
+        } = &mut frame
+        {
+            *imported_revision = Some(2);
+        }
+        assert_eq!(
+            plan.prepare(&[frame, cursor(20)], &updates, size, false),
+            Some(full)
+        );
     }
 
     #[test]
