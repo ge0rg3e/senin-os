@@ -58,6 +58,7 @@ pub(crate) struct Peer {
     pub context_input: bool,
     pub middle_click: bool,
     pub file_drop: bool,
+    pub copy_drop: bool,
     pointer_modifiers: bool,
     clipboard: bool,
     settings_client: bool,
@@ -146,6 +147,7 @@ impl Peer {
             context_input: false,
             middle_click: false,
             file_drop: false,
+            copy_drop: false,
             pointer_modifiers: false,
             clipboard: false,
             settings_client: false,
@@ -321,6 +323,7 @@ impl Peer {
                         | senin_display::IDLE_VERSION
                         | senin_display::APPEARANCE_VERSION
                         | senin_display::POINTER_MODIFIERS_VERSION
+                        | senin_display::COPY_DROP_VERSION
                         | senin_display::PICKER_HELLO),
                     ),
                 ) => {
@@ -338,6 +341,7 @@ impl Peer {
                     self.accessible = version >= senin_display::ACCESSIBILITY_VERSION;
                     self.context_input = version >= CONTEXT_MENU_VERSION;
                     self.file_drop = version >= FILE_DROP_VERSION;
+                    self.copy_drop = version >= senin_display::COPY_DROP_VERSION;
                     self.clipboard = version >= CLIPBOARD_VERSION;
                     self.settings_client = version >= SETTINGS_VERSION;
                     self.desktop_settings = version >= senin_display::DESKTOP_VERSION;

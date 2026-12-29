@@ -22,6 +22,7 @@ pub const APPEARANCE_VERSION: u32 = 13;
 pub const IDLE_VERSION: u32 = 14;
 pub const MIDDLE_CLICK_VERSION: u32 = 15;
 pub const POINTER_MODIFIERS_VERSION: u32 = 16;
+pub const COPY_DROP_VERSION: u32 = 17;
 /// Picker role is independent of the protocol capabilities.
 pub const PICKER_HELLO: u32 = POINTER_MODIFIERS_VERSION | (1 << 31);
 pub const DRAG_WIDTH: u32 = 112;
@@ -221,6 +222,7 @@ pub enum Event {
         y: i32,
     },
     FileDrop {
+        copy_only: bool,
         x: i32,
         y: i32,
         paths: Vec<Vec<u8>>,
@@ -280,11 +282,20 @@ impl Event {
                 bytes.extend(y.to_le_bytes());
                 27
             }
-            Self::FileDrop { x, y, paths } => {
+            Self::FileDrop {
+                x,
+                y,
+                paths,
+                copy_only,
+            } => {
                 bytes.extend(x.to_le_bytes());
                 bytes.extend(y.to_le_bytes());
                 bytes.extend(paths.join(&0));
-                24
+                if copy_only {
+                    28
+                } else {
+                    24
+                }
             }
             Self::ClipboardText(text) => {
                 bytes.extend(text.into_bytes());
@@ -314,7 +325,7 @@ impl Event {
                 String::from_utf8(payload).map_err(|_| invalid())?,
             ));
         }
-        if head[0] == 24 {
+        if matches!(head[0], 24 | 28) {
             if !(9..=MAX_DROP_BYTES).contains(&length) {
                 return Err(invalid());
             }
@@ -328,6 +339,7 @@ impl Event {
                 return Err(invalid());
             }
             return Ok(Self::FileDrop {
+                copy_only: head[0] == 28,
                 x: signed(&payload[..4])?,
                 y: signed(&payload[4..8])?,
                 paths,
@@ -576,6 +588,11 @@ pub fn hello_picker(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&PICKER_HELLO.to_le_bytes())
 }
 
+pub fn hello_copy_drop(stream: &mut impl Write) -> io::Result<()> {
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&COPY_DROP_VERSION.to_le_bytes())
+}
+
 pub fn hello_pointer_modifiers(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
     stream.write_all(&POINTER_MODIFIERS_VERSION.to_le_bytes())
@@ -768,6 +785,23 @@ fn invalid() -> io::Error {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn file_drop_preserves_copy_intent() {
+        for (copy_only, tag) in [(false, 24), (true, 28)] {
+            let paths = vec![b"/tmp/a".to_vec(), b"/tmp/b".to_vec()];
+            let bytes = Event::FileDrop {
+                x: 10,
+                y: 120,
+                paths: paths.clone(),
+                copy_only,
+            }
+            .encode();
+            assert_eq!(bytes[0], tag);
+            assert!(matches!(Event::read_from(&mut bytes.as_slice()).unwrap(),
+                Event::FileDrop { x: 10, y: 120, paths: got, copy_only: copy } if got == paths && copy == copy_only));
+        }
+    }
 
     #[test]
     fn focus_labels_are_opt_in_bounded_and_deduplicated() {

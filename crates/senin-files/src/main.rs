@@ -2411,7 +2411,12 @@ impl Files {
             Message::Display(Ok(Event::ContextMenu { x, y })) => {
                 self.open_menu((x as f32, y as f32))
             }
-            Message::Display(Ok(Event::FileDrop { x, y, paths })) => {
+            Message::Display(Ok(Event::FileDrop {
+                x,
+                y,
+                paths,
+                copy_only,
+            })) => {
                 let sources: Vec<_> = paths
                     .into_iter()
                     .map(|path| PathBuf::from(std::ffi::OsString::from_vec(path)))
@@ -2425,11 +2430,11 @@ impl Files {
                 self.menu = None;
                 let target = self.target_at((x as f32, y as f32));
                 let operation = match target {
-                    Some(Action::OpenTrash) => Operation::Trash(sources),
+                    Some(Action::OpenTrash) if !copy_only => Operation::Trash(sources),
                     Some(Action::Open(directory)) if directory.is_dir() => Operation::Transfer {
                         sources,
                         directory,
-                        cut: true,
+                        cut: !copy_only,
                     },
                     Some(Action::Entry(_)) | None if y >= 111 && !self.showing_trash() => {
                         let directory = match target {
@@ -2444,10 +2449,12 @@ impl Files {
                         Operation::Transfer {
                             sources,
                             directory,
-                            cut: true,
+                            cut: !copy_only,
                         }
                     }
-                    Some(Action::Entry(_)) | None if y >= 111 && self.showing_trash() => {
+                    Some(Action::Entry(_)) | None
+                        if !copy_only && y >= 111 && self.showing_trash() =>
+                    {
                         Operation::Trash(sources)
                     }
                     _ => return Ok(false),
@@ -2627,7 +2634,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if picking {
         senin_display::hello_picker(&mut stream)?;
     } else {
-        senin_display::hello_pointer_modifiers(&mut stream)?;
+        senin_display::hello_copy_drop(&mut stream)?;
     }
     let mut speech = senin_display::FocusLabel::default();
     senin_display::title(&mut stream, "Senin Files")?;

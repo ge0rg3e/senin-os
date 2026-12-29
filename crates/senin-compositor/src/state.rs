@@ -2117,6 +2117,7 @@ impl Desktop {
             self.focus(Some(id));
             if let Some(window) = self.window_mut(id) {
                 window.peer.send(Event::FileDrop {
+                    copy_only: false,
                     x: local.x,
                     y: local.y,
                     paths,
@@ -2193,6 +2194,7 @@ impl Desktop {
         self.focus(Some(id));
         if let Some(window) = self.window_mut(id) {
             window.peer.send(Event::FileDrop {
+                copy_only: false,
                 x: local.x,
                 y: local.y,
                 paths,
