@@ -302,8 +302,37 @@ pub enum Operation {
     Delete(TrashDeletion),
 }
 
+/// Item counts refer to the selection, byte counts to the current regular file.
+#[derive(Debug, Clone, Copy)]
+pub enum Progress<'a> {
+    Transfer {
+        cut: bool,
+    },
+    Item {
+        path: &'a Path,
+        index: usize,
+        total: usize,
+    },
+    Copy {
+        path: &'a Path,
+        bytes: u64,
+        total: u64,
+    },
+    Failed(&'a Path),
+}
+
+type Report<'a> = dyn FnMut(Progress<'_>) + 'a;
+
 impl Operation {
     pub fn run(self, socket: &Path) -> io::Result<&'static str> {
+        self.run_with_progress(socket, |_| {})
+    }
+
+    pub fn run_with_progress(
+        self,
+        socket: &Path,
+        mut report: impl FnMut(Progress<'_>),
+    ) -> io::Result<&'static str> {
         match self {
             Self::Print(path) => {
                 use std::os::unix::fs::OpenOptionsExt;
@@ -355,7 +384,9 @@ impl Operation {
                 mut sources,
                 directory,
                 cut,
-            } => apply_paths(&mut sources, |path| transfer(path, &directory, cut)),
+            } => apply_paths(&mut sources, &mut report, |path, report| {
+                transfer(path, &directory, cut, report)
+            }),
             Self::Mark { paths, cut } => clipboard(socket, |state| {
                 write_clipboard(state, &paths, cut)?;
                 Ok(if cut {
@@ -367,7 +398,10 @@ impl Operation {
             Self::Paste(directory) => clipboard(socket, |state| {
                 let (cut, mut paths) = read_clipboard(state)?;
                 let count = paths.len();
-                let result = apply_paths(&mut paths, |path| transfer(path, &directory, cut));
+                report(Progress::Transfer { cut });
+                let result = apply_paths(&mut paths, &mut report, |path, report| {
+                    transfer(path, &directory, cut, report)
+                });
                 if cut && paths.len() < count {
                     if paths.is_empty() {
                         fs::remove_file(state)?;
@@ -377,14 +411,21 @@ impl Operation {
                 }
                 result
             }),
-            Self::Trash(mut paths) => {
-                apply_paths(&mut paths, |path| trash(path).map(|()| "Moved to Trash"))
-            }
-            Self::Delete(deletion) => {
-                delete_from_trash(&trash_root().ok_or_else(invalid_path)?, deletion)
-            }
+            Self::Trash(mut paths) => apply_paths(&mut paths, &mut report, |path, report| {
+                trash(path, report).map(|()| "Moved to Trash")
+            }),
+            Self::Delete(deletion) => delete_from_trash(
+                &trash_root().ok_or_else(invalid_path)?,
+                deletion,
+                &mut report,
+            ),
             Self::Restore(source) => {
-                restore(&source)?;
+                report(Progress::Item {
+                    path: &source,
+                    index: 1,
+                    total: 1,
+                });
+                restore(&source, &mut report)?;
                 Ok("Restored")
             }
         }
@@ -517,19 +558,32 @@ fn write_clipboard(state: &Path, paths: &[PathBuf], cut: bool) -> io::Result<()>
 
 fn apply_paths(
     paths: &mut Vec<PathBuf>,
-    mut action: impl FnMut(&Path) -> io::Result<&'static str>,
+    report: &mut Report,
+    mut action: impl FnMut(&Path, &mut Report) -> io::Result<&'static str>,
 ) -> io::Result<&'static str> {
     let count = paths.len();
     let mut message = "No items selected";
     let mut failure = None;
-    paths.retain(|path| match action(path) {
-        Ok(status) => {
-            message = status;
-            false
-        }
-        Err(error) => {
-            failure.get_or_insert(error);
-            true
+    let mut index = 0;
+    paths.retain(|path| {
+        index += 1;
+        report(Progress::Item {
+            path,
+            index,
+            total: count,
+        });
+        match action(path, report) {
+            Ok(status) => {
+                message = status;
+                false
+            }
+            Err(error) => {
+                if failure.is_none() {
+                    report(Progress::Failed(path));
+                    failure = Some(error);
+                }
+                true
+            }
         }
     });
     match failure {
@@ -559,15 +613,20 @@ fn transfer_target(path: &Path, directory: &Path, cut: bool) -> io::Result<Optio
     Ok(Some(directory.join(name)))
 }
 
-fn transfer(path: &Path, directory: &Path, cut: bool) -> io::Result<&'static str> {
+fn transfer(
+    path: &Path,
+    directory: &Path,
+    cut: bool,
+    report: &mut Report,
+) -> io::Result<&'static str> {
     let Some(target) = transfer_target(path, &fs::canonicalize(directory)?, cut)? else {
         return Ok("Already in this folder");
     };
     if cut {
-        move_path(path, &target)?;
+        move_path(path, &target, report)?;
         Ok("Moved")
     } else {
-        copy_path(path, &target)?;
+        copy_path(path, &target, report)?;
         Ok("Copied")
     }
 }
@@ -576,10 +635,10 @@ fn rename(source: &Path, target: &Path) -> io::Result<()> {
     renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE).map_err(Into::into)
 }
 
-fn move_path(source: &Path, target: &Path) -> io::Result<()> {
+fn move_path(source: &Path, target: &Path, report: &mut Report) -> io::Result<()> {
     match rename(source, target) {
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            copy_path(source, target)?;
+            copy_path(source, target, report)?;
             let remove = if fs::symlink_metadata(source)?.is_dir() {
                 fs::remove_dir_all(source)
             } else {
@@ -595,7 +654,7 @@ fn move_path(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
-fn copy_path(source: &Path, target: &Path) -> io::Result<()> {
+fn copy_path(source: &Path, target: &Path, report: &mut Report) -> io::Result<()> {
     let parent = fs::canonicalize(target.parent().ok_or_else(invalid_path)?)?;
     if fs::symlink_metadata(source)?.is_dir() && parent.starts_with(fs::canonicalize(source)?) {
         return Err(io::Error::new(
@@ -605,14 +664,14 @@ fn copy_path(source: &Path, target: &Path) -> io::Result<()> {
     }
     let temporary = Temporary::create(&parent)?;
     let staged = temporary.0.join("item");
-    copy_tree(source, &staged)?;
+    copy_tree(source, &staged, report)?;
     rename(
         &staged,
         &parent.join(target.file_name().ok_or_else(invalid_path)?),
     )
 }
 
-fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
+fn copy_tree(source: &Path, target: &Path, report: &mut Report) -> io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.is_symlink() {
         symlink(fs::read_link(source)?, target)?;
@@ -620,14 +679,41 @@ fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
         fs::create_dir(target)?;
         for entry in fs::read_dir(source)? {
             let entry = entry?;
-            copy_tree(&entry.path(), &target.join(entry.file_name()))?;
+            copy_tree(&entry.path(), &target.join(entry.file_name()), report)?;
         }
         fs::set_permissions(
             target,
             fs::Permissions::from_mode(metadata.permissions().mode() & 0o777),
         )?;
     } else if metadata.is_file() {
-        fs::copy(source, target)?;
+        // Bound each copy so a single large file can report progress. Read
+        // through EOF even if the source changes size while being copied.
+        const CHUNK: u64 = 4 * 1024 * 1024;
+        let total = metadata.len();
+        report(Progress::Copy {
+            path: source,
+            bytes: 0,
+            total,
+        });
+        if total <= CHUNK {
+            fs::copy(source, target)?;
+        } else {
+            let mut input = fs::File::open(source)?;
+            let mut output = fs::File::create_new(target)?;
+            let mut bytes = 0;
+            loop {
+                let n = io::copy(&mut (&mut input).take(CHUNK), &mut output)?;
+                bytes += n;
+                report(Progress::Copy {
+                    path: source,
+                    bytes,
+                    total,
+                });
+                if n < CHUNK {
+                    break;
+                }
+            }
+        }
         fs::set_permissions(
             target,
             fs::Permissions::from_mode(metadata.permissions().mode() & 0o777),
@@ -683,7 +769,7 @@ pub fn trash_directory(root: &Path) -> io::Result<PathBuf> {
     Ok(files)
 }
 
-fn trash(source: &Path) -> io::Result<()> {
+fn trash(source: &Path, report: &mut Report) -> io::Result<()> {
     let filename = source.file_name().ok_or_else(invalid_path)?;
     let parent = fs::canonicalize(source.parent().ok_or_else(invalid_path)?)?;
     let absolute = parent.join(filename);
@@ -723,7 +809,7 @@ fn trash(source: &Path) -> io::Result<()> {
         let target = files.join(name);
         let result = writeln!(file, "[Trash Info]\nPath={escaped}\nDeletionDate={date}")
             .and_then(|_| file.sync_all())
-            .and_then(|_| move_path(&absolute, &target));
+            .and_then(|_| move_path(&absolute, &target, report));
         match result {
             Ok(()) => return Ok(()),
             Err(error) => {
@@ -742,7 +828,11 @@ fn trash(source: &Path) -> io::Result<()> {
     ))
 }
 
-fn delete_from_trash(root: &Path, deletion: TrashDeletion) -> io::Result<&'static str> {
+fn delete_from_trash(
+    root: &Path,
+    deletion: TrashDeletion,
+    report: &mut Report,
+) -> io::Result<&'static str> {
     let files = root.join("files");
     let info = root.join("info");
     // Never follow a redirected Trash directory or use a path from .trashinfo.
@@ -763,7 +853,7 @@ fn delete_from_trash(root: &Path, deletion: TrashDeletion) -> io::Result<&'stati
             .map(|e| e.map(|e| e.path()))
             .collect::<io::Result<Vec<_>>>()?,
     };
-    apply_paths(&mut paths, |path| {
+    apply_paths(&mut paths, report, |path, _| {
         let name = path.file_name().ok_or_else(invalid_path)?;
         if path != files.join(name) {
             return Err(invalid_path());
@@ -784,7 +874,7 @@ fn delete_from_trash(root: &Path, deletion: TrashDeletion) -> io::Result<&'stati
     })
 }
 
-fn restore(source: &Path) -> io::Result<()> {
+fn restore(source: &Path, report: &mut Report) -> io::Result<()> {
     let root = trash_root().ok_or_else(invalid_path)?;
     let files = fs::canonicalize(root.join("files"))?;
     if fs::canonicalize(source.parent().ok_or_else(invalid_path)?)? != files {
@@ -834,7 +924,7 @@ fn restore(source: &Path) -> io::Result<()> {
     } else {
         root.parent().ok_or_else(invalid_path)?.join(target)
     };
-    move_path(source, &target)?;
+    move_path(source, &target, report)?;
     fs::remove_file(record)
 }
 
@@ -882,16 +972,60 @@ mod tests {
         fs::create_dir(files.join(".hidden"))?;
         fs::write(files.join(".hidden/two"), b"two")?;
         symlink(&outside, files.join("link"))?;
-        assert!(delete_from_trash(&root, TrashDeletion::Items(vec![outside.clone()])).is_err());
-        delete_from_trash(&root, TrashDeletion::Items(vec![item.clone()]))?;
+        assert!(delete_from_trash(
+            &root,
+            TrashDeletion::Items(vec![outside.clone()]),
+            &mut |_| {}
+        )
+        .is_err());
+        delete_from_trash(&root, TrashDeletion::Items(vec![item.clone()]), &mut |_| {})?;
         assert!(!item.exists() && !record.exists() && files.join(".hidden/two").exists());
-        delete_from_trash(&root, TrashDeletion::All)?;
+        let mut counts = Vec::new();
+        delete_from_trash(&root, TrashDeletion::All, &mut |event| {
+            if let Progress::Item { index, total, .. } = event {
+                counts.push((index, total));
+            }
+        })?;
+        assert_eq!(counts, [(1, 2), (2, 2)]);
         assert_eq!(fs::read_dir(&files)?.count(), 0);
         assert!(outside.exists());
         fs::remove_dir(&files)?;
         symlink(&temp.0, &files)?;
-        assert!(delete_from_trash(&root, TrashDeletion::All).is_err());
+        assert!(delete_from_trash(&root, TrashDeletion::All, &mut |_| {}).is_err());
         assert!(outside.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_reports_large_file_bytes_and_partial_failure() -> io::Result<()> {
+        let temp = Temporary::create(&env::temp_dir())?;
+        let source = temp.0.join("large");
+        let target = temp.0.join("dest");
+        fs::create_dir(&target)?;
+        let size = 5 * 1024 * 1024;
+        fs::File::create(&source)?.set_len(size)?;
+        let missing = temp.0.join("missing");
+        let mut bytes = vec![];
+        let mut failed = false;
+        let error = Operation::Transfer {
+            sources: vec![source, missing.clone()],
+            directory: target.clone(),
+            cut: false,
+        }
+        .run_with_progress(&temp.0, |event| match event {
+            Progress::Copy {
+                bytes: n, total, ..
+            } => {
+                assert_eq!(total, size);
+                bytes.push(n);
+            }
+            Progress::Failed(path) => failed = path == missing,
+            _ => {}
+        })
+        .unwrap_err();
+        assert_eq!(bytes, [0, 4 * 1024 * 1024, size]);
+        assert!(failed && error.to_string().contains("1 of 2 completed"));
+        assert_eq!(fs::metadata(target.join("large"))?.len(), size);
         Ok(())
     }
 
@@ -982,7 +1116,7 @@ mod tests {
         let child = source.join("child");
         fs::create_dir_all(&child)?;
         assert_eq!(
-            copy_path(&source, &child.join("parent"))
+            copy_path(&source, &child.join("parent"), &mut |_| {})
                 .unwrap_err()
                 .kind(),
             ErrorKind::InvalidInput
