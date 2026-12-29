@@ -59,7 +59,7 @@ Confirm the headset is still the default output before running `wpctl set-volume
 
 Drag a file from the desktop or Senin Files onto a drop area in an app such as Brave. Press Escape before releasing the mouse to cancel. The compositor offers a copy and keeps the original file in place. It sends file paths only after release. The receiving app decides what to do with the files.
 
-The test in `tests/wayland_desktop.py` uses a local page in Brave to check cancellation, filenames, file contents and preservation of the original. Dragging from Wayland apps back into Senin Files remains unsupported.
+The test in `tests/wayland_desktop.py` uses a local page in Brave to check cancellation, filenames, file contents and preservation of the original. In the other direction, drag local files from a Wayland app into a Senin Files folder. These drops always copy. The file picker and Trash do not accept external drops. Set `SENIN_TEST_GTK=1` when running the desktop test to check this direction with GTK 3, including Escape cancellation.
 
 ## Terminal image paste
 
