@@ -9,7 +9,7 @@ use x11rb::{
     CURRENT_TIME, NONE,
 };
 
-pub(crate) const URI_LIST: &str = "text/uri-list";
+pub(crate) use crate::file_uris::URI_LIST;
 pub(crate) const XDND_PROTOCOL: u32 = 5;
 
 pub(crate) struct Source {
@@ -48,16 +48,10 @@ pub(crate) fn start(
     let status = atom(conn, b"XdndStatus")?;
     let finished = atom(conn, b"XdndFinished")?;
     let uri_atom = atom(conn, URI_LIST.as_bytes())?;
-    let mut data = Vec::new();
-    for path in paths {
-        if path.is_empty() || !path.starts_with(b"/") {
-            return Err("XDND path must be absolute".into());
-        }
-        data.extend_from_slice(format!("file://{}\r\n", percent_encode(path)).as_bytes());
-    }
-    if data.is_empty() {
+    let Some(list) = crate::file_uris::encode(paths) else {
         return Ok(None);
-    }
+    };
+    let data = list.into_bytes();
     let source = conn.generate_id()?;
     conn.create_window(
         COPY_FROM_PARENT as u8,
@@ -227,29 +221,5 @@ pub(crate) fn event(
             Ok(true)
         }
         _ => Ok(false),
-    }
-}
-
-fn percent_encode(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for &byte in bytes {
-        if matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/')
-        {
-            out.push(byte as char);
-        } else {
-            out.push('%');
-            out.push(char::from(b"0123456789ABCDEF"[(byte >> 4) as usize]));
-            out.push(char::from(b"0123456789ABCDEF"[(byte & 15) as usize]));
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn encodes_spaces() {
-        assert_eq!(percent_encode(b"/tmp/a b"), "/tmp/a%20b");
     }
 }

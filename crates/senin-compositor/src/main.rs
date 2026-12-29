@@ -1,5 +1,6 @@
 mod activation;
 mod backend;
+mod file_uris;
 mod frame_trace;
 mod geometry;
 mod gpu;
