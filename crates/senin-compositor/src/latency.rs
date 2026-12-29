@@ -108,6 +108,20 @@ pub fn mark(label: &'static str) {
     });
 }
 
+static EVENTS: std::sync::OnceLock<std::sync::mpsc::SyncSender<String>> =
+    std::sync::OnceLock::new();
+
+// Only record process IDs and protocol metadata, never titles or command lines.
+pub fn report(event: std::fmt::Arguments<'_>) {
+    if let Some(sender) = EVENTS.get() {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let _ = sender.try_send(format!("unix_ms={timestamp} {event}"));
+    }
+}
+
 pub struct Monitor {
     last: Instant,
     before: Usage,
@@ -153,6 +167,10 @@ impl Monitor {
             before: Usage::default(),
             sender,
         })
+    }
+
+    pub fn register(&self) {
+        let _ = EVENTS.set(self.sender.clone());
     }
 
     pub fn begin(&mut self) {

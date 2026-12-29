@@ -202,6 +202,7 @@ impl DmabufHandler for Protocol {
     fn dmabuf_imported(&mut self, _: &DmabufGlobal, buffer: Dmabuf, notifier: ImportNotifier) {
         let dma = self.dma.as_mut().unwrap();
         if dma.textures.len() >= MAX_IMPORTS {
+            crate::latency::report(format_args!("event=dmabuf-rejected reason=capacity"));
             notifier.failed();
             return;
         }
@@ -212,6 +213,7 @@ impl DmabufHandler for Protocol {
                 }
             }
             Err(error) => {
+                crate::latency::report(format_args!("event=dmabuf-rejected reason=import"));
                 tracing::warn!(%error,"DMA-BUF import failed");
                 notifier.failed();
             }

@@ -342,6 +342,9 @@ fn main() -> Result<(), Error> {
             latency::Monitor::new(&socket.path)
         })
         .flatten();
+    if let Some(monitor) = &latency {
+        monitor.register();
+    }
     let mut next_frame = Instant::now();
     while desktop.running
         && !((session || direct || preview) && child_exited.load(Ordering::Acquire))

@@ -22,7 +22,7 @@ use smithay::{
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            backend::ClientData,
+            backend::{ClientData, ClientId, DisconnectReason},
             protocol::{
                 wl_buffer::WlBuffer,
                 wl_callback::WlCallback,
@@ -64,8 +64,20 @@ mod receive;
 pub(crate) use popup::PointerAction;
 
 #[derive(Default)]
-struct Connection(CompositorClientState, bool);
-impl ClientData for Connection {}
+struct Connection(CompositorClientState, bool, i32);
+impl ClientData for Connection {
+    fn disconnected(&self, _: ClientId, reason: DisconnectReason) {
+        match reason {
+            DisconnectReason::ConnectionClosed => {
+                crate::latency::report(format_args!("event=wayland-disconnect pid={}", self.2))
+            }
+            DisconnectReason::ProtocolError(e) => crate::latency::report(format_args!(
+                "event=wayland-protocol-error pid={} interface={} code={}",
+                self.2, e.object_interface, e.code
+            )),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ModeRequest {
@@ -144,6 +156,19 @@ pub(crate) struct View {
     events: Events,
 }
 impl View {
+    fn close(&self, reason: &'static str) {
+        let pid = self
+            .top
+            .wl_surface()
+            .client()
+            .and_then(|c| c.get_data::<Connection>().map(|c| c.2))
+            .unwrap_or_default();
+        crate::latency::report(format_args!(
+            "event=wayland-close pid={pid} reason={reason}"
+        ));
+        self.top.send_close();
+    }
+
     pub fn limits(&self) -> (Size, Size) {
         self.state.borrow().limits
     }
@@ -269,7 +294,7 @@ impl View {
                     self.top.send_configure();
                 }
             }
-            Event::Close => self.top.send_close(),
+            Event::Close => self.close("requested"),
             Event::Focus(active) => {
                 if !active {
                     self.popups.dismiss();
@@ -907,9 +932,12 @@ impl Server {
                 break;
             };
             let control = clipboard::terminal_peer(&stream);
-            self.display
-                .handle()
-                .insert_client(stream, Arc::new(Connection(Default::default(), control)))?;
+            let pid = rustix::net::sockopt::socket_peercred(&stream)
+                .map_or(0, |p| p.pid.as_raw_nonzero().get());
+            self.display.handle().insert_client(
+                stream,
+                Arc::new(Connection(Default::default(), control, pid)),
+            )?;
         }
         let mode = Mode {
             size: (desktop.output.w, desktop.output.h).into(),
@@ -950,7 +978,7 @@ impl Server {
                     state.registered = true;
                     self.protocol.output.enter(v.top.wl_surface());
                 } else {
-                    v.top.send_close();
+                    v.close("capacity");
                     state.ready = false;
                 }
             }

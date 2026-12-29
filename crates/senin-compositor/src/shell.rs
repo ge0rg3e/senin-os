@@ -276,8 +276,19 @@ impl App {
         };
         match command.args(args).spawn() {
             Ok(mut child) => {
+                let browser = self == Self::Browser;
+                let pid = child.id();
+                if browser {
+                    crate::latency::report(format_args!("event=browser-launch pid={pid}"));
+                }
                 std::thread::spawn(move || {
-                    let _ = child.wait();
+                    if let Ok(status) = child.wait() {
+                        if browser {
+                            crate::latency::report(format_args!(
+                                "event=browser-exit pid={pid} status={status}"
+                            ));
+                        }
+                    }
                 });
             }
             Err(error) => tracing::warn!(%error, executable, "could not launch application"),
