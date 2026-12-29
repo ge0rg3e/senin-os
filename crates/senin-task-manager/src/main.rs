@@ -41,6 +41,7 @@ struct App {
     snapshots: VecDeque<Snapshot>,
     tasks: Vec<Task>,
     order: Vec<usize>,
+    history: senin_ui::Navigation<bool>,
     processes: bool,
     device: Device,
     device_scroll: usize,
@@ -75,6 +76,7 @@ impl Default for App {
             snapshots: VecDeque::new(),
             tasks: vec![],
             order: vec![],
+            history: Default::default(),
             processes: false,
             device: Device::Cpu,
             device_scroll: 0,
@@ -215,7 +217,12 @@ impl App {
         self.searching = hit == Hit::Search || hit == Hit::Clear;
         self.popup = hit == Hit::Interval && !self.popup;
         match hit {
-            Hit::Page(p) => self.processes = p,
+            Hit::Page(p) => {
+                if p != self.processes {
+                    self.history.leaving(self.processes);
+                    self.processes = p;
+                }
+            }
             Hit::Device(i) => {
                 self.device = i;
                 self.core_scroll = 0;
@@ -288,12 +295,19 @@ impl App {
             self.popup = false;
             return;
         }
+        if let Some(forward) = senin_ui::navigation_direction(key, mods) {
+            if let Some(page) = self.history.go(forward, self.processes) {
+                self.searching = false;
+                self.processes = page;
+            }
+            return;
+        }
         if key == Key::Named(K::Tab) {
             self.activate(Hit::Page(!self.processes));
             return;
         }
         if ctrl && matches!(key, Key::Text('f' | 'F')) {
-            self.processes = true;
+            self.activate(Hit::Page(true));
             self.searching = true;
             self.query_input.select_all();
             return;
@@ -618,4 +632,18 @@ mod tests {
         app.sample(Snapshot::default(), vec![]);
         assert_eq!((app.device, app.sort, app.desc), (Device::Cpu, 2, true));
     }
+}
+
+#[test]
+fn navigation_revisits_the_processes_tab() {
+    let mut app = App::default();
+    let mods = senin_display::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    app.activate(Hit::Page(true));
+    app.key(Key::Named(K::Left), mods, &mut Vec::new());
+    assert!(!app.processes);
+    app.key(Key::Named(K::Right), mods, &mut Vec::new());
+    assert!(app.processes);
 }
