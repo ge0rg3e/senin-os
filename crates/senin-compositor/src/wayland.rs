@@ -62,7 +62,7 @@ mod popup;
 pub(crate) use popup::PointerAction;
 
 #[derive(Default)]
-struct Connection(CompositorClientState);
+struct Connection(CompositorClientState, bool);
 impl ClientData for Connection {}
 
 #[derive(Default)]
@@ -409,6 +409,7 @@ struct Protocol {
     shm: ShmState,
     seats: SeatState<Self>,
     data: DataDeviceState,
+    control: clipboard::Control,
     handle: DisplayHandle,
     seat: Seat<Self>,
     output: Output,
@@ -759,6 +760,7 @@ impl Server {
             shm: ShmState::new::<Protocol>(&dh, vec![]),
             seats,
             data: DataDeviceState::new::<Protocol>(&dh),
+            control: clipboard::Control::new(&dh),
             handle: dh,
             seat,
             output,
@@ -799,9 +801,10 @@ impl Server {
             let Some(stream) = self.socket.accept()? else {
                 break;
             };
+            let control = clipboard::terminal_peer(&stream);
             self.display
                 .handle()
-                .insert_client(stream, Arc::new(Connection::default()))?;
+                .insert_client(stream, Arc::new(Connection(Default::default(), control)))?;
         }
         let mode = Mode {
             size: (desktop.output.w, desktop.output.h).into(),

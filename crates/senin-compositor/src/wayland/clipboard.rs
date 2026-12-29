@@ -436,3 +436,83 @@ mod tests {
         panic!("transfer did not finish");
     }
 }
+
+// A terminal child has no wl_surface and never receives wl_keyboard focus.
+// Data control exposes the entire clipboard, so restrict these globals to
+// foreground jobs of our terminal at connection time.
+use smithay::reexports::wayland_server::{Client, DisplayHandle};
+use smithay::wayland::selection::{ext_data_control as ext, wlr_data_control as wlr};
+
+pub(super) struct Control {
+    ext: ext::DataControlState,
+    wlr: wlr::DataControlState,
+}
+
+impl Control {
+    pub fn new(handle: &DisplayHandle) -> Self {
+        let allowed = |c: &Client| c.get_data::<super::Connection>().is_some_and(|c| c.1);
+        Self {
+            ext: ext::DataControlState::new::<Protocol, _>(handle, None, allowed),
+            wlr: wlr::DataControlState::new::<Protocol, _>(handle, None, allowed),
+        }
+    }
+}
+
+impl ext::DataControlHandler for Protocol {
+    fn data_control_state(&self) -> &ext::DataControlState {
+        &self.control.ext
+    }
+}
+impl wlr::DataControlHandler for Protocol {
+    fn data_control_state(&self) -> &wlr::DataControlState {
+        &self.control.wlr
+    }
+}
+smithay::delegate_ext_data_control!(Protocol);
+smithay::delegate_data_control!(Protocol);
+
+fn job(stat: &str) -> Option<(u32, u32)> {
+    // comm can itself contain spaces and closing parentheses.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+    let parent = fields.next()?.parse().ok()?;
+    let group: u32 = fields.next()?.parse().ok()?;
+    let session = fields.next()?.parse().ok()?;
+    let tty: i32 = fields.next()?.parse().ok()?;
+    let foreground: u32 = fields.next()?.parse().ok()?;
+    (tty != 0 && group == foreground).then_some((parent, session))
+}
+
+pub(super) fn terminal_peer(stream: &UnixStream) -> bool {
+    fn check(stream: &UnixStream) -> Option<bool> {
+        let peer = rustix::net::sockopt::socket_peercred(stream).ok()?;
+        if peer.uid != rustix::process::getuid() {
+            return None;
+        }
+        let stat = |pid| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+        let (_, session) = job(&stat(peer.pid.as_raw_nonzero().get() as u32)?)?;
+        // The session leader (usually a shell) may be in the background.
+        let leader = stat(session)?;
+        let parent: u32 = leader
+            .rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()?;
+        let terminal = std::fs::read_link(format!("/proc/{parent}/exe")).ok()?;
+        Some(
+            terminal
+                == std::env::current_exe()
+                    .ok()?
+                    .with_file_name("senin-terminal"),
+        )
+    }
+    check(stream).unwrap_or(false)
+}
+
+#[test]
+fn clipboard_requires_a_foreground_job() {
+    assert_eq!(job("12 (a ) b) S 9 10 8 34816 10 0"), Some((9, 8)));
+    assert_eq!(job("12 (job) S 9 10 8 34816 11 0"), None);
+    assert_eq!(job("12 (job) S 9 10 8 0 -1 0"), None);
+}

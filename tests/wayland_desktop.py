@@ -12,6 +12,28 @@ from nested import Client, mouse, run, until
 from wayland_browser import samples
 
 
+def check_terminal_image(address, root, codex):
+    """Optional integration check with a local, configured Codex CLI. Never submit."""
+    env = dict(os.environ, SENIN_DISPLAY=str(address), XDG_RUNTIME_DIR=str(address.parent),
+               WAYLAND_DISPLAY="wayland-" + address.stem, TMPDIR=str(root))
+    env.pop("DISPLAY", None)
+    env.pop("WAYLAND_SOCKET", None)
+    with subprocess.Popen(["target/release/senin-terminal", "--exec", codex,
+                           "--no-daemon", "--no-alt-screen"], env=env) as terminal:
+        try:
+            time.sleep(5)
+            run("xdotool", "key", "ctrl+v")
+
+            def pasted():
+                return any(path.read_bytes()[16:24] == struct.pack(">II", 37, 23)
+                           for path in root.glob("codex-clipboard-*.png"))
+
+            until(pasted, "Wayland image paste into Codex", timeout=8)
+        finally:
+            terminal.terminate()
+    time.sleep(.5)
+
+
 def smoke(root):
     trace = root / "desktop.trace"
     with subprocess.Popen([sys.executable, "tests/wayland_browser.py", "--desktop",
@@ -133,6 +155,8 @@ def smoke(root):
             png = address.with_suffix(".png")
             until(lambda: address.with_suffix(".files-clipboard").exists(), "image file selection", timeout=4)
             assert struct.unpack(">II", png.read_bytes()[16:24]) == (37, 23)
+            if codex := os.environ.get("SENIN_TEST_CODEX"):
+                check_terminal_image(address, root, codex)
             time.sleep(.3)
             run("xdotool", "key", "alt+Tab")
             wait_width(849)
