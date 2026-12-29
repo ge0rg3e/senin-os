@@ -581,7 +581,7 @@ impl Window {
     }
 
     pub fn corners(&self) -> Corners {
-        if self.peer.decorated && self.mode != Mode::Fullscreen {
+        if (self.peer.decorated || self.peer.is_wayland()) && self.mode != Mode::Fullscreen {
             Corners::adaptive(self.bounds, self.work)
         } else {
             Corners::default()
@@ -838,15 +838,17 @@ impl Window {
         bounds: Rectangle,
         resizing: bool,
     ) {
-        // Wayland clients own all chrome, including their outermost pixels.
-        if self.peer.is_wayland() {
+        // Clip the client and its subsurfaces to the same shape as input.
+        // Popups have their own geometry and can extend outside the window.
+        #[cfg(feature = "wayland-backend")]
+        if let Some(view) = self.peer.wayland_view() {
             if let Some(surface) = &self.peer.frame {
-                canvas.surface(self.id, self.surface_bounds(bounds), surface, bounds, 255);
-                #[cfg(feature = "wayland-backend")]
-                if let Some(view) = self.peer.wayland_view() {
-                    view.draw_children(canvas, self.surface_bounds(bounds).loc, bounds);
-                    view.draw_popups(canvas, bounds.loc);
+                let frame = self.surface_bounds(bounds);
+                for region in self.corners().regions(bounds) {
+                    canvas.surface(self.id, frame, surface, region, 255);
+                    view.draw_children(canvas, frame.loc, region);
                 }
+                view.draw_popups(canvas, bounds.loc);
             }
             return;
         }

@@ -261,7 +261,14 @@ fn mixed_scene_without_x11() {
             // The client is blocked waiting on its callback. Drag the right
             // border twice before it can possibly acknowledge another size.
             let id = desktop.focused_client().unwrap();
-            let original = desktop.native_regions(id)[0];
+            let extent = |desktop: &Desktop| {
+                desktop
+                    .native_regions(id)
+                    .into_iter()
+                    .reduce(crate::geometry::Rectangle::union)
+                    .unwrap()
+            };
+            let original = extent(&desktop);
             let x = original.loc.x + original.size.w - 2;
             let y = original.loc.y + original.size.h / 2;
             desktop.motion((x, y).into());
@@ -269,7 +276,7 @@ fn mixed_scene_without_x11() {
             for delta in [-40, -80, 600, -700, -80] {
                 desktop.motion((x + delta, y).into());
                 assert_eq!(
-                    desktop.native_regions(id)[0].size.w,
+                    extent(&desktop).size.w,
                     (original.size.w + delta).clamp(470, 940)
                 );
             }
@@ -279,14 +286,22 @@ fn mixed_scene_without_x11() {
             desktop.scroll_input(-1, Some(90));
             desktop.scroll(1);
             output.paint(&mut desktop, &mut scene, None).unwrap();
-            // All four corners belong to the client, including the area
-            // previously occupied by the compositor title and buttons.
-            let bounds = desktop.native_regions(id)[0];
+            // Free corners are clipped. At screen edges the client keeps
+            // every pixel, including the first row of its own title bar.
+            let bounds = extent(&desktop);
+            let shape = desktop.native_regions(id);
+            assert!(shape.len() > 1);
             for x in [bounds.loc.x, bounds.loc.x + bounds.size.w - 1] {
                 for y in [bounds.loc.y, bounds.loc.y + bounds.size.h - 1] {
-                    assert_eq!(scene.pixels[(y * scene.size.w + x) as usize], 0x445566);
+                    let inside = shape.iter().any(|r| r.contains((x, y)));
+                    assert_eq!(
+                        scene.pixels[(y * scene.size.w + x) as usize] == 0x445566,
+                        inside
+                    );
                 }
             }
+            let top = bounds.loc.y * scene.size.w + bounds.loc.x + bounds.size.w / 2;
+            assert_eq!(scene.pixels[top as usize], 0x445566);
             mixed |= scene.pixels.contains(&0x112233) && scene.pixels.contains(&0x445566);
         } else if paint {
             output.paint(&mut desktop, &mut scene, None).unwrap();
