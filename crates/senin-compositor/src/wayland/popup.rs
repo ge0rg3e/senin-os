@@ -265,6 +265,7 @@ pub(crate) enum PointerAction {
     Motion,
     Button(bool),
     Scroll(i32),
+    Wheel(i32),
     Context,
     Middle,
 }
@@ -332,6 +333,12 @@ impl View {
             },
             PointerAction::Middle => Event::MiddleClick { x, y },
             PointerAction::Context => Event::ContextMenu { x, y },
+            PointerAction::Wheel(v120) => {
+                self.events
+                    .borrow_mut()
+                    .push((surface, Input::Wheel { x, y, v120 }));
+                return true;
+            }
             PointerAction::Scroll(lines) => Event::Scroll { lines },
         };
         self.events

@@ -166,14 +166,14 @@ impl Direct {
         desktop.redraw |= position != before;
     }
 
-    fn scroll(&mut self, desktop: &mut Desktop, lines: f64) {
+    fn scroll(&mut self, desktop: &mut Desktop, lines: f64, wheel: Option<i32>) {
         if self.selection.is_some() {
             return;
         }
         self.scroll += lines;
         let steps = self.scroll.trunc();
         self.scroll -= steps;
-        desktop.scroll(steps as i32);
+        desktop.scroll_input(steps as i32, wheel);
     }
 
     fn input(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
@@ -326,13 +326,14 @@ impl Direct {
                     }
                 }
                 Event::Pointer(PointerEvent::ScrollWheel(event)) => {
-                    self.scroll(desktop, -event.scroll_value_v120(Axis::Vertical) / 120.0)
+                    let v120 = event.scroll_value_v120(Axis::Vertical);
+                    self.scroll(desktop, -v120 / 120.0, Some(v120.round() as i32))
                 }
                 Event::Pointer(PointerEvent::ScrollFinger(event)) => {
-                    self.scroll(desktop, -event.scroll_value(Axis::Vertical) / 12.0)
+                    self.scroll(desktop, -event.scroll_value(Axis::Vertical) / 12.0, None)
                 }
                 Event::Pointer(PointerEvent::ScrollContinuous(event)) => {
-                    self.scroll(desktop, -event.scroll_value(Axis::Vertical) / 12.0)
+                    self.scroll(desktop, -event.scroll_value(Axis::Vertical) / 12.0, None)
                 }
                 _ => {}
             }

@@ -17,7 +17,8 @@ use wayland_client::{
     delegate_noop,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm,
+        wl_shm_pool, wl_surface,
     },
     Connection, Dispatch, QueueHandle,
 };
@@ -28,7 +29,63 @@ struct Client {
     configured: bool,
     frames: usize,
     releases: usize,
+    wheel: [Vec<wl_pointer::Event>; 2],
 }
+delegate_noop!(Client: ignore wl_seat::WlSeat);
+impl Dispatch<wl_pointer::WlPointer, usize> for Client {
+    fn event(
+        s: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        s.wheel[*index].push(event);
+    }
+}
+
+fn check_wheel_events(client: &Client) {
+    use wayland_client::WEnum;
+    use wl_pointer::Event::*;
+    for (index, events) in client.wheel.iter().enumerate() {
+        let frames: Vec<_> = events
+            .split(|e| matches!(e, Frame))
+            .filter(|f| f.iter().any(|e| matches!(e, Axis { .. })))
+            .collect();
+        assert_eq!(frames.len(), 3, "{events:?}");
+        for (frame, units) in frames.iter().zip([30, 90, -120]) {
+            assert!(frame.iter().any(|e| matches!(
+                e,
+                AxisSource {
+                    axis_source: WEnum::Value(wl_pointer::AxisSource::Wheel)
+                }
+            )));
+            assert!(frame
+                .iter()
+                .any(|e| matches!(e, Axis {value, ..} if *value == f64::from(units)/8.)));
+            if index == 0 {
+                let step = frame.iter().find_map(|e| match e {
+                    AxisDiscrete { discrete, .. } => Some(*discrete),
+                    _ => None,
+                });
+                assert_eq!(
+                    step,
+                    match units {
+                        30 => None,
+                        90 => Some(1),
+                        _ => Some(-1),
+                    }
+                );
+            } else {
+                assert!(frame
+                    .iter()
+                    .any(|e| matches!(e, AxisValue120 {value120,..} if *value120 == units)));
+            }
+        }
+    }
+}
+
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
 delegate_noop!(Client: ignore wl_shm::WlShm);
@@ -119,6 +176,10 @@ fn mixed_scene_without_x11() {
         let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
         let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
         let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
+        let old: wl_seat::WlSeat = globals.bind(q, 7..=7, ()).unwrap();
+        let new: wl_seat::WlSeat = globals.bind(q, 9..=9, ()).unwrap();
+        let _old_pointer = old.get_pointer(q, 0usize);
+        let _new_pointer = new.get_pointer(q, 1usize);
         let surface = compositor.create_surface(q, ());
         let shell = base.get_xdg_surface(&surface, q, ());
         let top = shell.get_toplevel(q, ());
@@ -153,6 +214,8 @@ fn mixed_scene_without_x11() {
             while state.frames < i * 2 - 1 {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
+            check_wheel_events(&state);
+            state.wheel = Default::default();
             assert_eq!(state.releases, i * 3 - 1);
             // Only these six pixels changed. The stride includes padding.
             use std::os::unix::fs::FileExt;
@@ -211,6 +274,10 @@ fn mixed_scene_without_x11() {
                 );
             }
             desktop.button(false);
+            desktop.motion(original.loc + (100, 100).into());
+            desktop.scroll_input(0, Some(30));
+            desktop.scroll_input(-1, Some(90));
+            desktop.scroll(1);
             output.paint(&mut desktop, &mut scene, None).unwrap();
             // All four corners belong to the client, including the area
             // previously occupied by the compositor title and buttons.

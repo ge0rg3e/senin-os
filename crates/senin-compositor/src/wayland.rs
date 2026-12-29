@@ -10,7 +10,7 @@ use crate::{
 use rustix::event::{PollFd, PollFlags};
 use senin_display::Event;
 use smithay::{
-    backend::input::{ButtonState, KeyState},
+    backend::input::{Axis, AxisSource, ButtonState, KeyState},
     delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
     delegate_xdg_shell,
     input::{
@@ -116,6 +116,7 @@ impl Drop for Pending {
 
 enum Input {
     Pointer(Event),
+    Wheel { x: i32, y: i32, v120: i32 },
     Focus(bool),
     Key(u8, bool),
 }
@@ -205,6 +206,14 @@ impl View {
             .borrow_mut()
             .push((self.top.wl_surface().clone(), event));
     }
+    pub fn wheel(&self, point: crate::geometry::Point, v120: i32) {
+        self.queue(Input::Wheel {
+            x: point.x,
+            y: point.y,
+            v120,
+        });
+    }
+
     pub fn key(&self, code: u8, pressed: bool) {
         self.queue(Input::Key(code, pressed));
     }
@@ -697,15 +706,23 @@ impl ServerDndGrabHandler for Protocol {
 delegate_data_device!(Protocol);
 impl smithay::wayland::tablet_manager::TabletSeatHandler for Protocol {}
 smithay::delegate_cursor_shape!(Protocol);
-// Senin uses positive steps for up. Wayland vertical axes increase downwards.
-fn wayland_scroll(lines: i32) -> f64 {
-    -f64::from(lines) * 15.0
+// Keep libinput's native sign and fractional detents. Smithay emits
+// axis_discrete for pointer versions 5–7 and axis_value120 from version 8.
+fn wheel_frame(time: u32, v120: i32) -> AxisFrame {
+    AxisFrame::new(time)
+        .source(AxisSource::Wheel)
+        .v120(Axis::Vertical, v120)
+        .value(Axis::Vertical, f64::from(v120) / 8.0)
 }
 
 #[test]
 fn wheel_direction_matches_native_clients() {
-    assert_eq!(wayland_scroll(1), -15.);
-    assert_eq!(wayland_scroll(-2), 30.);
+    for (steps, distance) in [(-120, -15.), (240, 30.), (30, 3.75)] {
+        let frame = wheel_frame(1, steps);
+        assert!(matches!(frame.source, Some(AxisSource::Wheel)));
+        assert_eq!(frame.axis, (0., distance));
+        assert_eq!(frame.v120, Some((0, steps)));
+    }
 }
 
 impl SeatHandler for Protocol {
@@ -973,6 +990,27 @@ impl Server {
                         }
                         continue;
                     }
+                    Input::Wheel { x, y, v120 } => {
+                        // A window or popup can move under a stationary mouse.
+                        let location = (f64::from(x), f64::from(y)).into();
+                        if pointer.current_focus().as_ref() != Some(&surface)
+                            || pointer.current_location() != location
+                        {
+                            pointer.motion(
+                                p,
+                                Some((surface, (0., 0.).into())),
+                                &MotionEvent {
+                                    location,
+                                    serial: SERIAL_COUNTER.next_serial(),
+                                    time,
+                                },
+                            );
+                            pointer.frame(p);
+                        }
+                        pointer.axis(p, wheel_frame(time, v120));
+                        pointer.frame(p);
+                        continue;
+                    }
                     Input::Pointer(event) => event,
                 };
                 match event {
@@ -1025,7 +1063,7 @@ impl Server {
                         p,
                         AxisFrame::new(time).value(
                             smithay::backend::input::Axis::Vertical,
-                            wayland_scroll(lines),
+                            -f64::from(lines) * 15.0,
                         ),
                     ),
                     _ => {}
