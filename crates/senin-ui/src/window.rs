@@ -39,8 +39,8 @@ impl WindowControls {
         }
     }
 
-    fn actions(&self) -> &'static [WindowAction] {
-        if self.dialog {
+    fn actions(dialog: bool) -> &'static [WindowAction] {
+        if dialog {
             &ACTIONS[..2]
         } else {
             &ACTIONS
@@ -51,6 +51,18 @@ impl WindowControls {
         width - RIGHT_INSET - BUTTON_STEP * index as f32
     }
 
+    /// Shared horizontal hit targets for native and server-decorated windows.
+    pub fn button_at(width: f32, x: f32, dialog: bool) -> Option<WindowAction> {
+        Self::actions(dialog)
+            .iter()
+            .copied()
+            .enumerate()
+            .find_map(|(i, action)| {
+                let left = Self::center(width, i) - BUTTON_STEP * 0.5;
+                (left..left + BUTTON_STEP).contains(&x).then_some(action)
+            })
+    }
+
     pub fn input(
         &mut self,
         stream: &mut impl Write,
@@ -58,18 +70,12 @@ impl WindowControls {
         title: Area,
         width: f32,
     ) -> io::Result<Option<bool>> {
-        let actions = self.actions();
+        let dialog = self.dialog;
         let hit = |x: i32, y: i32| {
-            actions
-                .iter()
-                .copied()
-                .enumerate()
-                .find_map(|(index, action)| {
-                    let cx = Self::center(width, index);
-                    Area::new(cx - BUTTON_STEP * 0.5, 0.0, BUTTON_STEP, BUTTON_HEIGHT)
-                        .contains((x as f32, y as f32))
-                        .then_some(action)
-                })
+            (0..BUTTON_HEIGHT as i32)
+                .contains(&y)
+                .then(|| Self::button_at(width, x as f32, dialog))
+                .flatten()
         };
         Ok(match *event.borrow() {
             Event::Focus(focused) => {
@@ -137,14 +143,34 @@ impl WindowControls {
             return;
         };
         mark.draw(&mut target, 12., (HEADER_HEIGHT - 24.) / 2., 24.);
+        self.paint_buttons(&mut target, BUTTON_HEIGHT / 2., light);
+    }
+
+    /// Paint only the controls where the window manager reserves a title strip.
+    pub fn paint_frame_buttons(
+        target: &mut PixmapMut<'_>,
+        focused: bool,
+        hovered: Option<WindowAction>,
+        pressed: Option<WindowAction>,
+    ) {
+        let y = (target.height() / 2) as f32;
+        Self {
+            focused,
+            hovered,
+            pressed,
+            ..Self::default()
+        }
+        .paint_buttons(target, y, false);
+    }
+
+    fn paint_buttons(&self, target: &mut PixmapMut<'_>, y: f32, light: bool) {
         let mut paint = Paint::default();
         let stroke = Stroke {
             width: 1.2,
             ..Stroke::default()
         };
-        for (index, action) in self.actions().iter().copied().enumerate() {
-            let x = Self::center(width as f32, index);
-            let y = BUTTON_HEIGHT / 2.0;
+        for (index, action) in Self::actions(self.dialog).iter().copied().enumerate() {
+            let x = Self::center(target.width() as f32, index);
             let hovered = self.hovered == Some(action);
             let pressed = self.pressed == Some(action);
             if hovered {
