@@ -81,6 +81,7 @@ struct App {
     mixer: senin_audio::Mixer,
     updates: Updates,
     account: Account,
+    history: senin_ui::Navigation<Page>,
     page: Page,
     query: String,
     query_input: senin_ui::TextInput,
@@ -241,6 +242,7 @@ impl App {
             network: Default::default(),
             mixer: senin_audio::Mixer::with_devices(),
             updates: Updates::default(),
+            history: Default::default(),
             page: Page::Appearance,
             query: String::new(),
             query_input: senin_ui::TextInput::chars(80),
@@ -273,6 +275,13 @@ impl App {
     }
 
     fn show(&mut self, page: Page) {
+        if self.page != page {
+            self.history.leaving(self.page);
+        }
+        self.visit(page);
+    }
+
+    fn visit(&mut self, page: Page) {
         if self.page != page {
             if page == Page::Appearance {
                 self.wallpaper.refresh();
@@ -518,6 +527,17 @@ impl App {
         key: Key,
         modifiers: Modifiers,
     ) -> io::Result<bool> {
+        if let Some(forward) = senin_ui::navigation_direction(key, modifiers) {
+            if !forward && self.page == Page::Input && self.peripherals.panel.detail {
+                self.activate(stream, Target::Peripheral(Peripheral::Back), false)?;
+            } else if !forward && self.page == Page::Network && self.network.editor.is_some() {
+                self.activate(stream, Target::Network(Net::Back), false)?;
+            } else if let Some(page) = self.history.go(forward, self.page) {
+                self.change = Change::Instant;
+                self.visit(page);
+            }
+            return Ok(true);
+        }
         if self.page == Page::Input
             && self.peripherals.panel.detail
             && self.focus != Some(Target::Search)
@@ -1153,4 +1173,34 @@ fn main() -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn navigation_revisits_settings_pages() {
+    let (mut stream, _peer) = UnixStream::pair().unwrap();
+    let mut app = App::new();
+    let config = Configure {
+        width: 707,
+        height: 527,
+        serial: 1,
+    };
+    app.show(Page::General);
+    app.show(Page::Shortcuts);
+    for (key, page) in [
+        (NamedKey::Left, Page::General),
+        (NamedKey::Right, Page::Shortcuts),
+    ] {
+        let layout = Layout::new(&app, config);
+        app.keyboard(
+            &mut stream,
+            &layout,
+            Key::Named(key),
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(app.page == page);
+    }
 }
