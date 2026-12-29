@@ -382,6 +382,10 @@ fn main() -> Result<(), Error> {
         #[cfg(feature = "wayland-backend")]
         let paint = paint && server.as_ref().is_none_or(|s| s.sampled);
         if paint {
+            #[cfg(feature = "wayland-backend")]
+            if let Some(s) = &mut server {
+                s.begin_frame()?;
+            }
             let damage = desktop.advance_shell(frame_start);
             let used_egl = host.uses_egl();
             host.paint(&mut desktop, &mut scene, damage)?;

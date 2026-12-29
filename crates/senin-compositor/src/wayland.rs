@@ -967,7 +967,7 @@ impl Server {
                 || (state.mapped && !state.callbacks.is_empty()));
     }
     // Give clients a chance to process input while this frame is drawn.
-    // Buffer retirement and frame callbacks still belong after submission.
+    // Input can arrive even when there is no frame to draw.
     pub fn flush_input(&mut self) -> Result<(), Error> {
         if !self.protocol.events.borrow().is_empty() {
             self.send_input();
@@ -1133,14 +1133,43 @@ impl Server {
         }
     }
 
+    // Once the current buffers have been sampled, let clients prepare the
+    // next frame in parallel with composition. A frame callback never grants
+    // permission to reuse a buffer. GPU leases retire only after submission.
+    pub fn begin_frame(&mut self) -> Result<(), Error> {
+        debug_assert!(self.sampled);
+        let time = self.start.elapsed().as_millis() as u32;
+        let p = &mut self.protocol;
+        for v in &p.views {
+            v.popups.send_frame_callbacks(time);
+            let mut state = v.state.borrow_mut();
+            if state.resizing.is_none() {
+                if let Some(size) = state.target.take() {
+                    v.top.with_pending_state(|s| s.size = Some(size.into()));
+                    state.resizing = if std::mem::take(&mut state.respond_to_mode) {
+                        Some(v.top.send_configure())
+                    } else {
+                        v.top.send_pending_configure()
+                    };
+                }
+            }
+            if !state.mapped || state.blocked {
+                continue;
+            }
+            for callback in state.callbacks.drain(..) {
+                callback.done(time);
+            }
+        }
+        Ok(self.display.flush_clients()?)
+    }
+
     pub fn flush(&mut self, painted: bool) -> Result<(), Error> {
         if !self.protocol.events.borrow().is_empty() {
             self.send_input();
         }
-        let time = self.start.elapsed().as_millis() as u32;
-        let p = &mut self.protocol;
+        #[cfg(feature = "gbm-backend")]
         if painted {
-            #[cfg(feature = "gbm-backend")]
+            let p = &mut self.protocol;
             if let Some(dma) = &mut p.dma {
                 let mut leases = Vec::new();
                 for v in &p.views {
@@ -1149,27 +1178,9 @@ impl Server {
                 }
                 dma.submitted(leases)?;
             }
-            for v in &p.views {
-                v.popups.finish(time);
-                let mut state = v.state.borrow_mut();
-                if state.resizing.is_none() {
-                    if let Some(size) = state.target.take() {
-                        v.top.with_pending_state(|s| s.size = Some(size.into()));
-                        state.resizing = if std::mem::take(&mut state.respond_to_mode) {
-                            Some(v.top.send_configure())
-                        } else {
-                            v.top.send_pending_configure()
-                        };
-                    }
-                }
-                if !state.mapped || state.blocked {
-                    continue;
-                }
-                for callback in state.callbacks.drain(..) {
-                    callback.done(time);
-                }
-            }
         }
+        #[cfg(not(feature = "gbm-backend"))]
+        let _ = painted;
         Ok(self.display.flush_clients()?)
     }
     pub fn popup_count(&self) -> usize {

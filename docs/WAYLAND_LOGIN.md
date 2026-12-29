@@ -69,7 +69,7 @@ To include the optional image paste check, run `SENIN_TEST_CODEX="$(command -v c
 
 ## Verification on December 29, 2026
 
-Brave uses a Wayland subsurface for its fullscreen notice. Without a frame callback on that surface, a video left fullscreen after about 1.5 seconds. The compositor now paints direct child overlays and returns their callbacks after painting. The nested test holds F11 and video fullscreen for eight seconds each. A separate accelerated test on the GTX 1050 Ti kept a local canvas video fullscreen for 12 seconds using DMA-BUF.
+Brave uses a Wayland subsurface for its fullscreen notice. Without a frame callback on that surface, a video left fullscreen after about 1.5 seconds. Senin samples direct child overlays with their parent and sends frame callbacks before painting. Clients can prepare their next frame while the GPU draws the current one. DMA-BUF release still waits for the completion fence. The nested test holds F11 and video fullscreen for eight seconds each. A separate accelerated test on the GTX 1050 Ti kept a local canvas video fullscreen for 12 seconds using DMA-BUF.
 
 The Brave copy test starts Ctrl during a mouse selection and releases the mouse before pressing C. A pointer grab by the focused client must still deliver modifier keys. The test checks the actual copied text using a separate native client.
 

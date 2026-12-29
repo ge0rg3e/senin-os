@@ -15,7 +15,7 @@ pub(super) struct Tree {
 }
 
 // Chromium draws its fullscreen security notice on a wl_subsurface.
-// It needs its own buffer lifetime and a frame callback after presentation.
+// It needs its own buffer lifetime and its own frame callbacks.
 struct Child {
     surface: WlSurface,
     state: Rc<RefCell<Pending>>,
@@ -239,7 +239,7 @@ impl Tree {
     pub(super) fn leases(&self, leases: &mut Vec<Rc<dma::Lease>>) {
         self.each_state(|state| leases.extend(state.active_dma.clone()));
     }
-    pub(super) fn finish(&self, time: u32) {
+    pub(super) fn send_frame_callbacks(&self, time: u32) {
         self.each_state(|state| {
             if state.mapped && !state.blocked {
                 for cb in state.callbacks.drain(..) {

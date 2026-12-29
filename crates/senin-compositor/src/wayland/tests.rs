@@ -156,6 +156,7 @@ fn mixed_scene_without_x11() {
     native.set_nonblocking(true).unwrap();
     let mut desktop = Desktop::new(path.clone(), None, output.size()).unwrap();
     let mut scene = Canvas::new(Default::default());
+    let (submitted, next_buffer) = std::sync::mpsc::channel();
     let client = thread::spawn(move || {
         let mut stream = UnixStream::connect(path).unwrap();
         senin_display::hello(&mut stream).unwrap();
@@ -219,14 +220,20 @@ fn mixed_scene_without_x11() {
             assert_eq!(state.releases, i * 3 - 1);
             // Only these six pixels changed. The stride includes padding.
             use std::os::unix::fs::FileExt;
+            let patch = if i == 1 { 0x778899_u32 } else { 0x8899aa };
             for y in 9..11 {
-                file.write_all_at(&[0x99, 0x88, 0x77, 0xff].repeat(3), 4 + y * 516 + 4 * 7)
-                    .unwrap();
+                file.write_all_at(
+                    &(patch | 0xff000000).to_le_bytes().repeat(3),
+                    4 + y * 516 + 4 * 7,
+                )
+                .unwrap();
             }
             surface.attach(Some(&buffer), 0, 0);
             surface.damage_buffer(7, 9, 3, 2);
             surface.frame(q, ());
             surface.commit();
+            conn.flush().unwrap();
+            submitted.send(patch).unwrap();
             while state.frames < i * 2 {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
@@ -241,6 +248,7 @@ fn mixed_scene_without_x11() {
     let mut mixed = false;
     let mut copied = 0;
     let mut expecting_patch = false;
+    let mut next_color = 0;
     while !client.is_finished() {
         assert!(
             start.elapsed() < Duration::from_secs(8),
@@ -287,7 +295,12 @@ fn mixed_scene_without_x11() {
             desktop.scroll(1);
             server.flush_input().unwrap();
             assert!(server.protocol.events.borrow().is_empty());
+            server.begin_frame().unwrap();
+            // The client must be able to submit its next frame even if paint
+            // stalls. Its rewritten SHM must not leak into this sampled frame.
+            next_color = next_buffer.recv_timeout(Duration::from_secs(3)).unwrap();
             output.paint(&mut desktop, &mut scene, None).unwrap();
+            assert!(!scene.pixels.contains(&next_color));
             // Free corners are clipped. At screen edges the client keeps
             // every pixel, including the first row of its own title bar.
             let bounds = extent(&desktop);
@@ -306,8 +319,9 @@ fn mixed_scene_without_x11() {
             assert_eq!(scene.pixels[top as usize], 0x445566);
             mixed |= scene.pixels.contains(&0x112233) && scene.pixels.contains(&0x445566);
         } else if paint {
+            server.begin_frame().unwrap();
             output.paint(&mut desktop, &mut scene, None).unwrap();
-            assert!(scene.pixels.contains(&0x778899));
+            assert!(scene.pixels.contains(&next_color));
         }
         let bytes = server.collect_bytes();
         if paint {
@@ -497,6 +511,7 @@ mod gpu {
             desktop.poll(&native).unwrap();
             let paint = server.sampled && desktop.needs_frame();
             if paint {
+                server.begin_frame().unwrap();
                 let _frame = output.paint(&mut desktop, |_| {}).unwrap();
                 if desktop.focused_client().is_some()
                     && desktop.traffic.dma_frames == 1
@@ -613,6 +628,7 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
         desktop.poll(&native).unwrap();
         let paint = desktop.needs_frame();
         if paint {
+            server.begin_frame().unwrap();
             output.paint(&mut desktop, &mut scene, None).unwrap();
             if let Some(parent) = desktop.focused_wayland_bounds() {
                 let pos = parent.loc + (910, 34).into();
