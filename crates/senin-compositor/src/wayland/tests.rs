@@ -855,3 +855,55 @@ fn compact_client_keeps_its_committed_size_when_moved() {
     }
     client.join().unwrap();
 }
+
+#[test]
+fn browser_windows_do_not_exhaust_native_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("wayland");
+    let listener =
+        smithay::reexports::wayland_server::ListeningSocket::bind_absolute(socket.clone()).unwrap();
+    let size = (1280, 720).into();
+    let mut server = Server::bind("test".into(), listener, size, 60).unwrap();
+    let path = dir.path().join("native");
+    let native = UnixListener::bind(&path).unwrap();
+    native.set_nonblocking(true).unwrap();
+    let mut desktop = Desktop::new(path, None, size).unwrap();
+    let client = thread::spawn(move || {
+        let conn = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let q = &queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
+        let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
+        for _ in 0..13 {
+            let surface = compositor.create_surface(q, ());
+            let shell = base.get_xdg_surface(&surface, q, ());
+            let _top = shell.get_toplevel(q, ());
+            surface.commit();
+        }
+        let mut state = Client::default();
+        queue.roundtrip(&mut state).unwrap();
+        queue.roundtrip(&mut state).unwrap();
+    });
+    let start = Instant::now();
+    let mut registered = false;
+    while !client.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(8));
+        server.dispatch(&mut desktop, true).unwrap();
+        desktop.poll(&native).unwrap();
+        if server.protocol.views.len() == 13 && !registered {
+            assert!(server
+                .protocol
+                .views
+                .iter()
+                .all(|v| v.state.borrow().registered));
+            let (socket, _other) = UnixStream::pair().unwrap();
+            assert!(desktop.add_peer(crate::peer::Peer::new(socket).unwrap()));
+            registered = true;
+        }
+        server.begin_frame().unwrap();
+        server.flush(true).unwrap();
+        thread::sleep(Duration::from_millis(1));
+    }
+    client.join().unwrap();
+    assert!(registered);
+}

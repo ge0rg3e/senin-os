@@ -30,7 +30,10 @@ use crate::{
 pub(crate) mod capture;
 mod lifecycle;
 
-const MAX_PEERS: usize = 12;
+// One native socket represents one application window. Wayland processes
+// routinely create multiple toplevels, including temporary dialogs.
+const MAX_NATIVE_PEERS: usize = 12;
+const MAX_WAYLAND_TOPLEVELS: usize = 64;
 
 pub(crate) enum ExternalCommand {
     Frame(u32, crate::shell::FrameAction),
@@ -288,7 +291,19 @@ impl Desktop {
     }
 
     pub(crate) fn add_peer(&mut self, peer: Peer) -> bool {
-        if self.windows.len() >= MAX_PEERS {
+        let wayland = peer.is_wayland();
+        let limit = if wayland {
+            MAX_WAYLAND_TOPLEVELS
+        } else {
+            MAX_NATIVE_PEERS
+        };
+        if self
+            .windows
+            .iter()
+            .filter(|w| w.peer.is_wayland() == wayland)
+            .count()
+            >= limit
+        {
             return false;
         }
         self.windows
@@ -850,13 +865,12 @@ impl Desktop {
             self.redraw = true;
         }
         // Reclaim disconnected clients before applying the limit to new connections.
-        for _ in 0..MAX_PEERS {
+        for _ in 0..MAX_NATIVE_PEERS {
             match listener.accept() {
-                Ok((stream, _)) if self.windows.len() < MAX_PEERS => {
+                Ok((stream, _)) => {
                     let peer = Peer::new(stream)?;
                     self.add_peer(peer);
                 }
-                Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
