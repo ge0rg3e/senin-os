@@ -1,5 +1,11 @@
 # Rendering and performance
 
+See the [installed X11 video benchmark](benchmarks/x11-video.md) for measured frame loss and resource usage during window movement and resize.
+
+See the [Wayland headless smoke test](benchmarks/wayland-headless.md) for early SHM copy costs and browser CPU measurements. Its workload and output differ from the X11 video test.
+
+The [DMA-BUF preview](benchmarks/dmabuf.md) imports client textures and includes a nested Brave launcher. The [YouTube motion test](benchmarks/dmabuf.md#youtube-motion-test) measures dropped frames and resource use for two 1080p60 clips on the offscreen output. See the [GBM comparison](benchmarks/gbm.md) for GPU composition measurements. For the physical display tests, see the [latency and resource budgets](NATIVE_RENDERING.md#2-define-acceptance-before-optimizing). Those targets have not yet been measured.
+
 On an accelerated EGL/OpenGL ES driver, Senin keeps the wallpaper, native window surfaces and shell panels as textures. A client commit refreshes that window's texture. Moving a native window only changes the draw coordinates while its content is unchanged. OpenGL handles blending, clipping and presentation, and Senin requests a swap interval of one.
 
 The software backend uses X11 backing pixmaps to present completed frames. During a title-bar drag, it retains the desktop backdrop and moving window in separate pixmaps. It restores the damaged output and copies the window at the latest pointer position. Only shell pixels that overlap the moving window need a new blend when the content and desktop layers are unchanged.
