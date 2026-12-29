@@ -1568,12 +1568,23 @@ impl Shell {
             } else {
                 lines.len() as i32
             };
+            // Leave room for two-line names and the rename field. Short labels
+            // share a compact minimum width so adjacent folders line up.
+            let highlight = if count == 1 {
+                let px = self.label_size(12., LINE);
+                let text: f32 = senin_ui::emoji::symbols(&lines[0])
+                    .map(|symbol| symbol.advance(&self.font, px, 1.))
+                    .sum();
+                (text.ceil() as i32 + 16).clamp((size + 24).max(80), cell.w - 4)
+            } else {
+                cell.w - 4
+            };
             rounded(
                 bgra,
                 width,
                 Rectangle::new(
-                    (x + 2, y).into(),
-                    (cell.w - 4, label_y - y + count * LINE + 1).into(),
+                    (x + (cell.w - highlight) / 2, y).into(),
+                    (highlight, label_y - y + count * LINE + 1).into(),
                 ),
                 10,
                 self.material([42, 70, 102, 210]),
