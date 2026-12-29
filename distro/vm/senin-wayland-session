@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/local/bin:/usr/bin:/usr/local/sbin:/usr/sbin
+unset DISPLAY XAUTHORITY WAYLAND_DISPLAY WAYLAND_SOCKET SENIN_X11_APPS SENIN_X11_DISPLAY SENIN_LOGIN_DISPLAY SENIN_DISPLAY
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Senin:GNOME
+export LANG="${LANG:-C.UTF-8}"
+binary=/usr/local/lib/senin-wayland/senin-compositor
+case ${1-} in
+    --greeter)
+        export SENIN_DIRECT_LOGIN=1 SENIN_RENDERER=software
+        exec "$binary" --drm --session --greeter --desktop ;;
+    --login-transition)
+        unset GREETD_SOCK SENIN_DIRECT_LOGIN
+        export SENIN_LOGIN_ACTIVATION=1
+        if command -v gnome-keyring-daemon >/dev/null; then
+            timeout 5s gnome-keyring-daemon --start --components=secrets >/dev/null || true
+        fi
+        if grep -Eq '(^| )senin[.]safe=1( |$)' /proc/cmdline; then
+            export SENIN_RENDERER=software SENIN_SAFE_MODE=1
+        fi
+        exec "$binary" --wayland --drm --session --login-transition --desktop ;;
+    *) exit 2 ;;
+esac

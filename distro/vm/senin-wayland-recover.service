@@ -1,0 +1,8 @@
+[Unit]
+Description=Restore the previous Senin login after Wayland startup failure
+After=greetd.service
+ConditionPathExists=/etc/systemd/system/greetd.service.d/zz-senin-wayland.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/senin-wayland-rollback --restart

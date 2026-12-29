@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin
+[ "$(id -u)" = 0 ] || { echo 'Run with sudo.' >&2; exit 1; }
+case ${1-} in ''|--restart) ;; *) exit 2 ;; esac
+override=/etc/systemd/system/greetd.service.d/zz-senin-wayland.conf
+if [ -f "$override" ]; then
+    mv -f "$override" /etc/systemd/system/greetd.service.d/zz-senin-wayland.disabled
+fi
+systemctl daemon-reload
+systemctl reset-failed greetd.service || true
+if [ "${1-}" = --restart ]; then
+    systemctl --no-block restart greetd.service
+else
+    echo 'Original login restored for the next boot. The current session is unchanged.'
+fi

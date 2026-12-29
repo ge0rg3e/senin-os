@@ -1,0 +1,41 @@
+#!/bin/sh
+# Install an opt-in direct session alongside the existing desktop.
+set -eu
+export PATH=/usr/sbin:/usr/bin
+umask 022
+[ "$(id -u)" = 0 ] || { echo 'Run with sudo.' >&2; exit 1; }
+[ "$#" = 0 ] || exit 2
+source=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+release=$source/../../target/release
+dest=/usr/local/lib/senin-wayland
+units=/etc/systemd/system
+override=$units/greetd.service.d/zz-senin-wayland.conf
+apps='senin-compositor senin-editor senin-files senin-media senin-settings senin-software senin-task-manager senin-terminal'
+for app in $apps; do
+    test -x "$release/$app" || { echo "Missing release build for $app" >&2; exit 1; }
+done
+test -x /usr/libexec/xsecurelock/authproto_pam
+test -f /etc/greetd/config.toml
+test -x /usr/local/libexec/senin-display-session
+for name in greetd greetd-greeter; do
+    grep -Fq 'pam_exec.so quiet /usr/local/libexec/senin-display-session' "/etc/pam.d/$name"
+done
+test -f /usr/local/share/senin/wallpaper-session.jpg || test -f /usr/local/share/senin/wallpaper.png
+# Avoid enabling a regular X11-only binary. Never run a user-built binary as root.
+grep -aFq 'wayland-senin-' "$release/senin-compositor"
+grep -aFq 'opened direct scanout' "$release/senin-compositor"
+install -d "$dest" "$units/greetd.service.d" /usr/local/sbin
+for app in $apps; do
+    install -m755 "$release/$app" "$dest/$app.new"
+    mv -f "$dest/$app.new" "$dest/$app"
+done
+install -m644 "$source/greetd-wayland.toml" "$dest/"
+install -m755 "$source/senin-display-session" "$dest/"
+install -m755 "$source/senin-wayland-session" /usr/local/libexec/
+install -m755 "$source/senin-wayland-rollback" /usr/local/sbin/
+install -m644 "$source/senin-wayland-recover.service" "$units/"
+install -m644 "$source/senin-wayland.conf" "$override.new"
+mv -f "$override.new" "$override"
+if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+echo 'Wayland login enabled for the next boot. The current session is unchanged.'
+echo 'Restore the previous login with sudo /usr/local/sbin/senin-wayland-rollback.'
