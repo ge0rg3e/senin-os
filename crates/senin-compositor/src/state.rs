@@ -178,6 +178,23 @@ impl Desktop {
         }
     }
 
+    pub fn focused_bounds(&self) -> Option<Rectangle> {
+        let id = self.focused?;
+        self.windows
+            .iter()
+            .find(|w| w.id == id && w.visible())
+            .map(|w| w.bounds)
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    pub fn focused_wayland_bounds(&self) -> Option<Rectangle> {
+        let id = self.focused?;
+        self.windows
+            .iter()
+            .find(|w| w.id == id && w.visible() && w.peer.is_wayland())
+            .map(|w| w.bounds)
+    }
+
     pub fn focused_client(&self) -> Option<WindowId> {
         self.focused
     }
@@ -250,8 +267,20 @@ impl Desktop {
         self.windows.iter_mut().find(|window| window.id == id)
     }
 
+    pub(crate) fn add_peer(&mut self, peer: Peer) -> bool {
+        if self.windows.len() >= MAX_PEERS {
+            return false;
+        }
+        self.windows
+            .push(Window::new(self.next_id, peer, self.usable()));
+        self.next_id += 1;
+        true
+    }
+
     pub fn client_fds(&self) -> impl Iterator<Item = PollFd<'_>> {
-        self.windows.iter().map(|window| window.peer.poll_fd())
+        self.windows
+            .iter()
+            .filter_map(|window| window.peer.poll_fd())
     }
 
     fn held_window(&self) -> Option<WindowId> {
@@ -507,6 +536,15 @@ impl Desktop {
         self.top().is_some_and(|w| w.peer.picker)
     }
 
+    #[cfg(feature = "wayland-backend")]
+    pub fn popup_area(&self) -> Rectangle {
+        if self.shell_visible() {
+            self.usable()
+        } else {
+            Rectangle::from_size(self.output)
+        }
+    }
+
     fn shell_visible(&self) -> bool {
         self.shell.as_ref().is_some_and(Shell::showing_hud)
             || (!self.external_fullscreen
@@ -640,15 +678,31 @@ impl Desktop {
         let image = self.poll_capture();
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_apps);
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_preferences);
-        let usable = self.usable();
         let mut mapped = None;
         let mut actions = Vec::new();
         let animate = !self.reduced_motion() && self.shell.is_some();
         let top = self.top().map(|w| w.id);
+        #[cfg(feature = "wayland-backend")]
+        let work = self.usable();
         self.windows.retain_mut(|window| {
+            #[cfg(feature = "wayland-backend")]
+            if let Some(request) = window
+                .peer
+                .wayland_view()
+                .and_then(|view| view.take_mode_request())
+            {
+                window.apply_mode_request(request, self.output, work, !animate);
+                self.redraw = true;
+            }
+            #[cfg(feature = "wayland-backend")]
+            if let Some(view) = window.peer.wayland_view() {
+                let active = matches!(self.grab, Some(Grab::Resize(id, ..)) if id == window.id);
+                self.redraw |= view.interactive_resize(active, window.bounds.size);
+            }
             let had_frame = window.peer.frame.is_some();
             match window.peer.poll(window.content().size, window.bounds.size) {
                 Ok((changed, action)) => {
+                    self.traffic.native_bytes += std::mem::take(&mut window.peer.native_bytes);
                     window.commit_resize();
                     self.redraw |= changed;
                     if let Some(mut damage) = window.peer.damage.take().filter(|_| window.visible())
@@ -698,8 +752,7 @@ impl Desktop {
             match listener.accept() {
                 Ok((stream, _)) if self.windows.len() < MAX_PEERS => {
                     let peer = Peer::new(stream)?;
-                    self.windows.push(Window::new(self.next_id, peer, usable));
-                    self.next_id += 1;
+                    self.add_peer(peer);
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
@@ -747,6 +800,27 @@ impl Desktop {
         clipboard.extend(image.into_iter().map(ClipboardRequest::Image));
         for (id, action) in actions {
             match action {
+                #[cfg(feature = "wayland-backend")]
+                PeerAction::Resize(edges) => {
+                    let Some(Grab::Client(owner, anchor)) = self.grab else {
+                        continue;
+                    };
+                    if owner != id || self.focused != Some(id) {
+                        continue;
+                    }
+                    let Some(window) = self
+                        .windows
+                        .iter()
+                        .find(|w| w.id == id && w.visible() && w.mode == Mode::Floating)
+                    else {
+                        continue;
+                    };
+                    let bounds = window.bounds;
+                    self.release_drag_source(id);
+                    self.grab = Some(Grab::Resize(id, anchor, bounds, edges));
+                    // A client request may arrive after several pointer events.
+                    self.drag_resize(id, bounds, edges, self.pointer - anchor);
+                }
                 PeerAction::Window(action) => self.window_action(id, action),
                 PeerAction::CopyText(text) if self.focused == Some(id) => {
                     clipboard.push(ClipboardRequest::Copy(text));
@@ -842,12 +916,26 @@ impl Desktop {
                     return;
                 };
                 if owner == id {
+                    if self
+                        .windows
+                        .iter()
+                        .any(|w| w.id == id && w.peer.is_wayland())
+                    {
+                        self.release_drag_source(id);
+                    }
                     self.begin_move(id, anchor);
                 }
             }
             WindowAction::Minimize => self.minimize(id),
             WindowAction::Maximize => self.toggle_mode(id, Mode::Maximized),
             WindowAction::Close => self.close(id),
+        }
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    pub fn begin_test_move(&mut self, anchor: Point) {
+        if let Some(id) = self.focused {
+            self.begin_move(id, anchor);
         }
     }
 
@@ -1348,6 +1436,9 @@ impl Desktop {
                     crate::native_client(&mut command, self.socket.as_os_str());
                 } else {
                     command.env_remove(senin_display::DISPLAY_ENV);
+                    if let Some(display) = crate::shell::WAYLAND_DISPLAY.get() {
+                        crate::wayland_client_env(&mut command, display);
+                    }
                 }
                 std::thread::spawn(move || {
                     let result = command.status();
@@ -1500,7 +1591,27 @@ impl Desktop {
         }
     }
 
+    #[cfg(feature = "wayland-backend")]
+    pub fn raw_key(&mut self, code: u8, pressed: bool) {
+        if pressed
+            && (self.grab.is_some()
+                || self.switching()
+                || self.history_open()
+                || self.shell.as_ref().is_some_and(|s| {
+                    s.panel_needs_keys() || s.dock_menu_open() || s.desktop_files.editing_name()
+                }))
+        {
+            return;
+        }
+        if let Some(window) = self.focused.and_then(|id| self.window_mut(id)) {
+            window.peer.raw_key(code, pressed);
+        }
+    }
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.key_with_code(key, modifiers, None);
+    }
+
+    pub fn key_with_code(&mut self, key: Key, modifiers: Modifiers, _code: Option<u8>) {
         self.modifiers = modifiers;
         if modifiers.logo && !modifiers.ctrl && !modifiers.alt && key == Key::Named(NamedKey::Tab) {
             return;
@@ -1668,6 +1779,15 @@ impl Desktop {
             if self.tile_shortcut(id, key, modifiers) {
                 return;
             }
+            // A Wayland client handles F11 itself and requests fullscreen
+            // through xdg-shell, including when a video player owns the key.
+            #[cfg(feature = "wayland-backend")]
+            if _code.is_some_and(|code| {
+                self.window_mut(id)
+                    .is_some_and(|w| w.peer.raw_key(code, true))
+            }) {
+                return;
+            }
             if key == Key::Named(NamedKey::F11)
                 && !modifiers.ctrl
                 && !modifiers.alt
@@ -1734,7 +1854,30 @@ impl Desktop {
         }
     }
 
+    #[cfg(feature = "wayland-backend")]
+    fn popup_pointer(&mut self, action: crate::wayland::PointerAction) -> bool {
+        if self.grab.is_some() || self.greeter.is_some() || self.switching() || self.history_open()
+        {
+            return false;
+        }
+        let Some(view) = self
+            .windows
+            .iter()
+            .find(|w| Some(w.id) == self.focused && w.visible())
+            .and_then(|w| w.peer.wayland_view())
+        else {
+            return false;
+        };
+        let handled = view.popup_pointer(self.pointer, action);
+        self.redraw |= handled;
+        handled
+    }
+
     pub fn context_menu(&mut self) {
+        #[cfg(feature = "wayland-backend")]
+        if self.popup_pointer(crate::wayland::PointerAction::Context) {
+            return;
+        }
         if self.switching() {
             self.finish_switch(false);
             return;
@@ -1784,7 +1927,7 @@ impl Desktop {
                 .window_mut(id)
                 .filter(|window| window.peer.context_input && window.content().contains(point))
             {
-                let local = point - window.content().loc;
+                let local = window.client_point(point);
                 window.peer.send(Event::ContextMenu {
                     x: local.x,
                     y: local.y,
@@ -2074,6 +2217,26 @@ impl Desktop {
         self.redraw = true;
     }
 
+    fn drag_resize(&mut self, id: WindowId, start: Rectangle, edges: Edges, delta: Point) {
+        let usable = self.usable();
+        if let Some(window) = self.window_mut(id) {
+            window.interrupt();
+            let old = window.bounds;
+
+            #[cfg(feature = "wayland-backend")]
+            let target = if let Some(view) = window.peer.wayland_view() {
+                let (min, max) = view.limits();
+                edges.resize_with_limits(start, delta, usable, min, max)
+            } else {
+                edges.resize(start, delta, usable)
+            };
+            #[cfg(not(feature = "wayland-backend"))]
+            let target = edges.resize(start, delta, usable);
+            window.resize_floating(target);
+            self.redraw |= old != window.bounds;
+        }
+    }
+
     pub fn motion(&mut self, point: Point) {
         if point == self.pointer {
             return;
@@ -2081,6 +2244,10 @@ impl Desktop {
         self.redraw |= self.magnifier;
         let old = self.pointer;
         self.pointer = point;
+        #[cfg(feature = "wayland-backend")]
+        if self.popup_pointer(crate::wayland::PointerAction::Motion) {
+            return;
+        }
         if let Some(shell) = self.shell.as_mut().filter(|s| s.selection().is_some()) {
             if let Some(Action::Window(id)) = shell.hud_hit(self.output, point.to_f64()) {
                 if shell.selection() != Some(id) {
@@ -2111,7 +2278,7 @@ impl Desktop {
             self.redraw = true;
             return;
         }
-        let (output, usable) = (self.output, self.usable());
+        let output = self.output;
         if let Some(shell) = self.shell.as_mut().filter(|shell| shell.dock_menu_open()) {
             self.redraw |= shell.dock_menu_motion(output, point);
             return;
@@ -2130,12 +2297,7 @@ impl Desktop {
                 return;
             }
             Some(Grab::Resize(id, anchor, start, edges)) => {
-                if let Some(window) = self.window_mut(id) {
-                    window.interrupt();
-                    let old = window.bounds;
-                    window.resize_floating(edges.resize(start, point - anchor, usable));
-                    self.redraw |= old != window.bounds;
-                }
+                self.drag_resize(id, start, edges, point - anchor);
                 return;
             }
             Some(Grab::Client(id, _)) => {
@@ -2196,6 +2358,10 @@ impl Desktop {
     }
 
     pub fn button(&mut self, pressed: bool) {
+        #[cfg(feature = "wayland-backend")]
+        if self.popup_pointer(crate::wayland::PointerAction::Button(pressed)) {
+            return;
+        }
         if self.history_open() {
             let history = &mut self.shell.as_mut().unwrap().history;
             if pressed {
@@ -2426,6 +2592,10 @@ impl Desktop {
     }
 
     pub fn scroll(&mut self, lines: i32) {
+        #[cfg(feature = "wayland-backend")]
+        if self.popup_pointer(crate::wayland::PointerAction::Scroll(lines)) {
+            return;
+        }
         if self.switching() {
             return;
         }

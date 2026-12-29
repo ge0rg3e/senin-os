@@ -1,0 +1,1018 @@
+//! Opt-in xdg-shell frontend. The desktop owns placement, stacking and drawing.
+//! Only the protocol thread touches views. Keep one pending SHM attachment per view.
+use crate::{
+    geometry::{Rectangle, Size},
+    peer::Peer,
+    render::Surface,
+    state::Desktop,
+    Error,
+};
+use rustix::event::{PollFd, PollFlags};
+use senin_display::Event;
+use smithay::{
+    backend::input::{ButtonState, KeyState},
+    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
+    delegate_xdg_shell,
+    input::{
+        keyboard::FilterResult,
+        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+        Seat, SeatHandler, SeatState,
+    },
+    output::{Mode, Output, PhysicalProperties, Subpixel},
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::{
+            backend::ClientData,
+            protocol::{
+                wl_buffer::WlBuffer,
+                wl_callback::WlCallback,
+                wl_output::{Transform, WlOutput},
+                wl_seat::WlSeat,
+                wl_shm::Format,
+                wl_surface::WlSurface,
+            },
+            Client, Display, DisplayHandle, ListeningSocket, Resource,
+        },
+    },
+    utils::{Serial, SERIAL_COUNTER},
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{
+            with_states, BufferAssignment, CompositorClientState, CompositorHandler,
+            CompositorState, Damage, SurfaceAttributes,
+        },
+        output::OutputHandler,
+        selection::data_device::{
+            set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
+            ServerDndGrabHandler,
+        },
+        shell::xdg::{
+            Configure, PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler,
+            XdgShellState, XdgToplevelSurfaceData,
+        },
+        shm::{with_buffer_contents, ShmHandler, ShmState},
+    },
+};
+use std::{cell::RefCell, io, rc::Rc, sync::Arc, time::Instant};
+
+mod clipboard;
+#[cfg(feature = "gbm-backend")]
+mod dma;
+mod popup;
+pub(crate) use popup::PointerAction;
+
+#[derive(Default)]
+struct Connection(CompositorClientState);
+impl ClientData for Connection {}
+
+#[derive(Default)]
+pub(crate) struct ModeRequest {
+    pub fullscreen: Option<bool>,
+    pub maximized: Option<bool>,
+}
+
+#[derive(Default)]
+struct Pending {
+    mode: ModeRequest,
+    respond_to_mode: bool,
+    action: Option<crate::peer::Action>,
+    geometry: Option<Rectangle>,
+    ready: bool,
+    sample: bool,
+    mapped: bool,
+    copied: u64,
+    registered: bool,
+    removed: bool,
+    buffer: Option<WlBuffer>,
+    #[cfg(feature = "gbm-backend")]
+    pending_dma: Option<Rc<dma::Lease>>,
+    #[cfg(feature = "gbm-backend")]
+    active_dma: Option<Rc<dma::Lease>>,
+    blocked: bool,
+    damage: Option<Rectangle>,
+    callbacks: Vec<WlCallback>,
+    metadata: bool,
+    // At most one size request awaiting acknowledgement and one latest target.
+    interactive: bool,
+    resizing: Option<Serial>,
+    target: Option<(i32, i32)>,
+}
+impl Pending {
+    fn release(&mut self) {
+        if let Some(buffer) = self.buffer.take() {
+            #[cfg(feature = "gbm-backend")]
+            if self.pending_dma.take().is_some() {
+                return;
+            }
+            buffer.release();
+        }
+    }
+}
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+enum Input {
+    Pointer(Event),
+    Focus(bool),
+    Key(u8, bool),
+}
+type Events = Rc<RefCell<Vec<(WlSurface, Input)>>>;
+#[derive(Clone)]
+pub(crate) struct View {
+    top: ToplevelSurface,
+    popups: Rc<popup::Tree>,
+    state: Rc<RefCell<Pending>>,
+    events: Events,
+}
+impl View {
+    pub fn limits(&self) -> (Size, Size) {
+        with_states(self.top.wl_surface(), |states| {
+            let mut cached = states
+                .cached_state
+                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
+            let state = cached.current();
+            (
+                (state.min_size.w, state.min_size.h).into(),
+                (state.max_size.w, state.max_size.h).into(),
+            )
+        })
+    }
+
+    pub fn interactive_resize(&self, active: bool, size: Size) -> bool {
+        let mut pending = self.state.borrow_mut();
+        if pending.interactive == active {
+            return false;
+        }
+        pending.interactive = active;
+        self.top.with_pending_state(|s| {
+            if active {
+                s.states.set(xdg_toplevel::State::Resizing);
+            } else {
+                s.states.unset(xdg_toplevel::State::Resizing);
+            }
+        });
+        pending.target = Some((size.w, size.h));
+        true
+    }
+
+    pub fn take_action(&self) -> Option<crate::peer::Action> {
+        self.state.borrow_mut().action.take()
+    }
+    pub fn geometry(&self, size: Size) -> Option<Rectangle> {
+        self.state
+            .borrow()
+            .geometry?
+            .intersection(Rectangle::from_size(size))
+    }
+    pub fn take_mode_request(&self) -> Option<ModeRequest> {
+        let mut state = self.state.borrow_mut();
+        if state.mode.fullscreen.is_none() && state.mode.maximized.is_none() {
+            return None;
+        }
+        state.respond_to_mode = self.top.is_initial_configure_sent();
+        Some(std::mem::take(&mut state.mode))
+    }
+
+    pub fn set_mode(&self, mode: crate::windows::Mode, size: Size) {
+        use crate::windows::Mode;
+        use xdg_toplevel::State;
+        let changed = self.top.with_pending_state(|s| {
+            let mut changed = false;
+            for (flag, enabled) in [
+                (State::Maximized, mode == Mode::Maximized),
+                (State::Fullscreen, mode == Mode::Fullscreen),
+            ] {
+                changed |= if enabled {
+                    s.states.set(flag)
+                } else {
+                    s.states.unset(flag)
+                };
+            }
+            changed
+        });
+        let mut state = self.state.borrow_mut();
+        // State-only transitions also require a configure, even when the
+        // output and work area happen to have identical dimensions.
+        if self.top.is_initial_configure_sent() && (changed || state.respond_to_mode) {
+            state.target = Some((size.w, size.h));
+        }
+    }
+    fn queue(&self, event: Input) {
+        self.events
+            .borrow_mut()
+            .push((self.top.wl_surface().clone(), event));
+    }
+    pub fn key(&self, code: u8, pressed: bool) {
+        self.queue(Input::Key(code, pressed));
+    }
+    pub fn send(&self, event: Event) {
+        match event {
+            Event::Configure(config) => {
+                let size = (config.width as i32, config.height as i32);
+                if self.top.is_initial_configure_sent() {
+                    self.state.borrow_mut().target = Some(size);
+                } else {
+                    self.top.with_pending_state(|s| s.size = Some(size.into()));
+                    self.top.send_configure();
+                }
+            }
+            Event::Close => self.top.send_close(),
+            Event::Focus(active) => {
+                if !active {
+                    self.popups.dismiss();
+                }
+                self.queue(Input::Focus(active));
+                self.top.with_pending_state(|s| {
+                    if active {
+                        s.states.set(xdg_toplevel::State::Activated);
+                    } else {
+                        s.states.unset(xdg_toplevel::State::Activated);
+                    }
+                });
+                self.top.send_pending_configure();
+            }
+            Event::Motion { .. }
+            | Event::Button { .. }
+            | Event::Scroll { .. }
+            | Event::ContextMenu { .. } => self.queue(Input::Pointer(event)),
+            _ => {}
+        }
+    }
+
+    pub fn update(
+        &self,
+        frame: &mut Option<Surface>,
+        title: &mut String,
+        class: &mut Option<String>,
+    ) -> io::Result<bool> {
+        let mut state = self.state.borrow_mut();
+        if !self.top.alive() || state.removed {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        let mut changed = false;
+        if std::mem::take(&mut state.metadata) {
+            with_states(self.top.wl_surface(), |states| {
+                if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
+                    let role = data.lock().unwrap();
+                    *title = role.title.clone().unwrap_or_else(|| "Application".into());
+                    class.clone_from(&role.app_id);
+                }
+            });
+            changed = frame.is_some();
+        }
+        Ok(state.apply(self.top.wl_surface(), frame)? || changed)
+    }
+}
+
+impl Pending {
+    fn apply(&mut self, wl_surface: &WlSurface, frame: &mut Option<Surface>) -> io::Result<bool> {
+        let mut changed = false;
+        if !self.sample || self.blocked {
+            return Ok(false);
+        }
+        let geometry = with_states(wl_surface, |states| {
+            states
+                .cached_state
+                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>()
+                .current()
+                .geometry
+                .map(|g| Rectangle::new((g.loc.x, g.loc.y).into(), (g.size.w, g.size.h).into()))
+        });
+        changed |= geometry != self.geometry;
+        self.geometry = geometry;
+        if let Some(buffer) = self.buffer.take() {
+            #[cfg(feature = "gbm-backend")]
+            {
+                self.active_dma = self.pending_dma.take();
+                if let Some(lease) = &self.active_dma {
+                    let surface = frame.get_or_insert_with(Default::default);
+                    surface.size = lease.texture.size;
+                    surface.imported = Some(lease.texture.clone());
+                    surface.pixels = Vec::new();
+                    surface.revision = surface.revision.wrapping_add(1);
+                    surface.patch = None;
+                    self.mapped = true;
+                    return Ok(true);
+                }
+                if frame.as_ref().is_some_and(|f| f.imported.is_some()) {
+                    *frame = None;
+                }
+            }
+            let result = copy_buffer(
+                &buffer,
+                frame.get_or_insert_with(Default::default),
+                self.damage.take(),
+            );
+            buffer.release();
+            let Some(bytes) = result else {
+                wl_surface.post_error(0u32, "Unsupported SHM buffer");
+                return Err(io::ErrorKind::InvalidData.into());
+            };
+            self.mapped = true;
+            self.copied += bytes;
+            changed = true;
+        }
+        Ok(changed)
+    }
+}
+
+fn copy_buffer(buffer: &WlBuffer, frame: &mut Surface, damage: Option<Rectangle>) -> Option<u64> {
+    with_buffer_contents(buffer, |ptr, len, b| {
+        if !matches!(b.format, Format::Xrgb8888 | Format::Argb8888)
+            || b.offset < 0
+            || b.width <= 0
+            || b.height <= 0
+            || b.width > 8192
+            || b.height > 8192
+            || b.stride < b.width * 4
+        {
+            return None;
+        }
+        let (w, h, start, stride) = (
+            b.width as usize,
+            b.height as usize,
+            b.offset as usize,
+            b.stride as usize,
+        );
+        if w * h > 4096 * 2160
+            || (h - 1)
+                .checked_mul(stride)
+                .and_then(|n| n.checked_add(start))
+                .and_then(|n| n.checked_add(w * 4))
+                .is_none_or(|end| end > len)
+        {
+            return None;
+        }
+        let size = (b.width, b.height).into();
+        let full = Rectangle::from_size(size);
+        let area = damage
+            .filter(|_| frame.size == size)
+            .and_then(|rect| rect.intersection(full))
+            .unwrap_or(full);
+        let x = area.loc.x as usize;
+        let width = area.size.w as usize;
+        frame.pixels.resize(w * h, 0);
+        for y in area.loc.y as usize..(area.loc.y + area.size.h) as usize {
+            let row = &mut frame.pixels[y * w + x..y * w + x + width];
+            // The pool can change under us. Copy bytes from the checked range
+            // without forming references to shared storage or assuming alignment.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    ptr.add(start + y * stride + x * 4),
+                    row.as_mut_ptr().cast(),
+                    width * 4,
+                );
+            }
+            // The opaque RGB scene composites premultiplied ARGB over black.
+            for pixel in row {
+                *pixel &= 0x00ff_ffff;
+            }
+        }
+        frame.size = size;
+        frame.revision = frame.revision.wrapping_add(1);
+        frame.patch = (area != full).then_some(area);
+        Some(width as u64 * area.size.h as u64 * 4)
+    })
+    .ok()
+    .flatten()
+}
+
+// Bound client coordinates before union to avoid overflowing on INT_MAX damage.
+// The SHM import above enforces this same per-axis limit.
+fn damage_bounds(damage: &[Damage]) -> Option<Rectangle> {
+    damage
+        .iter()
+        .filter_map(|d| {
+            let (x, y, w, h) = match d {
+                Damage::Surface(r) => (r.loc.x, r.loc.y, r.size.w, r.size.h),
+                Damage::Buffer(r) => (r.loc.x, r.loc.y, r.size.w, r.size.h),
+            };
+            let right = x.saturating_add(w).min(8192);
+            let bottom = y.saturating_add(h).min(8192);
+            let (x, y) = (x.max(0), y.max(0));
+            (right > x && bottom > y)
+                .then(|| Rectangle::new((x, y).into(), (right - x, bottom - y).into()))
+        })
+        .reduce(Rectangle::union)
+}
+
+struct Protocol {
+    clipboard: clipboard::Clipboard,
+    #[cfg(feature = "gbm-backend")]
+    dma: Option<dma::Dma>,
+    compositor: CompositorState,
+    shell: XdgShellState,
+    shm: ShmState,
+    seats: SeatState<Self>,
+    data: DataDeviceState,
+    handle: DisplayHandle,
+    seat: Seat<Self>,
+    output: Output,
+    work: Rectangle,
+    last_press: Option<(WlSurface, Serial)>,
+    views: Vec<View>,
+    events: Events,
+    commits: u64,
+    superseded: u64,
+}
+
+impl CompositorHandler for Protocol {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor
+    }
+    fn client_compositor_state<'a>(&self, c: &'a Client) -> &'a CompositorClientState {
+        &c.get_data::<Connection>().unwrap().0
+    }
+    fn commit(&mut self, surface: &WlSurface) {
+        self.commits += 1;
+        let (buffer, mut callbacks, damage) = with_states(surface, |states| {
+            let mut cached = states.cached_state.get::<SurfaceAttributes>();
+            let attrs = cached.current();
+            let delta = attrs.buffer_delta.take();
+            let damage = if attrs.buffer_scale == 1
+                && attrs.buffer_transform == Transform::Normal
+                && delta.is_none_or(|p| p.x == 0 && p.y == 0)
+            {
+                damage_bounds(&attrs.damage)
+            } else {
+                None
+            };
+            attrs.damage.clear();
+            (
+                attrs.buffer.take(),
+                std::mem::take(&mut attrs.frame_callbacks),
+                damage,
+            )
+        });
+        #[cfg(feature = "gbm-backend")]
+        let points = with_states(surface, dma::Points::take);
+        let release_unused = |buffer: WlBuffer| {
+            #[cfg(feature = "gbm-backend")]
+            if points.explicit() {
+                return;
+            }
+            buffer.release();
+        };
+        // xdg-shell methods lock the surface too. Call them outside with_states.
+        let top = self
+            .views
+            .iter_mut()
+            .find(|v| v.top.wl_surface() == surface);
+        let (pending, configured) = if let Some(view) = top {
+            let configured = !matches!(buffer, Some(BufferAssignment::NewBuffer(_)))
+                || view.top.ensure_configured();
+            let pending = view.state.clone();
+            if matches!(buffer, Some(BufferAssignment::Removed)) {
+                view.popups.dismiss();
+                view.state = Default::default();
+                view.popups = Default::default();
+                self.output.leave(surface);
+                view.top.reset_initial_configure_sent();
+            }
+            (pending, configured)
+        } else if let Some((state, role)) = self.views.iter().find_map(|v| v.popups.lookup(surface))
+        {
+            if !role.is_initial_configure_sent() && buffer.is_none() {
+                if role.send_configure().is_err() {
+                    role.send_popup_done();
+                    return;
+                }
+                self.output.enter(surface);
+            }
+            (
+                state,
+                !matches!(buffer, Some(BufferAssignment::NewBuffer(_))) || role.ensure_configured(),
+            )
+        } else {
+            if let Some(BufferAssignment::NewBuffer(b)) = buffer {
+                release_unused(b);
+            }
+            return;
+        };
+        let mut state = pending.borrow_mut();
+        state.ready = true;
+        state.metadata |= !state.registered;
+        state.callbacks.append(&mut callbacks);
+        if let Some(assignment) = buffer {
+            // Damage is relative to the preceding commit. If it was skipped,
+            // refresh the entire attachment to avoid stale pixels.
+            state.damage = if state.buffer.is_some() { None } else { damage };
+            self.superseded += u64::from(state.buffer.is_some());
+            state.release();
+            match assignment {
+                BufferAssignment::NewBuffer(b) => {
+                    if configured {
+                        #[cfg(feature = "gbm-backend")]
+                        if let Some(texture) = self.dma.as_ref().and_then(|d| d.textures.get(&b)) {
+                            match dma::Lease::new(texture.clone(), b.clone(), points) {
+                                Ok(lease) => state.pending_dma = Some(lease),
+                                Err(_) => {
+                                    surface.post_error(0u32, "invalid acquire fence");
+                                    return;
+                                }
+                            }
+                        }
+                        state.buffer = Some(b);
+                    } else {
+                        release_unused(b);
+                    }
+                }
+                BufferAssignment::Removed => {
+                    state.removed = true;
+                }
+            }
+        }
+    }
+}
+impl Protocol {
+    fn request_mode(&self, top: ToplevelSurface, update: impl FnOnce(&mut ModeRequest)) {
+        if let Some(view) = self.views.iter().find(|view| view.top == top) {
+            update(&mut view.state.borrow_mut().mode);
+        }
+    }
+    fn request(&self, top: ToplevelSurface, action: crate::peer::Action) {
+        if let Some(view) = self.views.iter().find(|view| view.top == top) {
+            view.state.borrow_mut().action = Some(action);
+        }
+    }
+}
+
+impl Protocol {
+    fn owns_pointer_grab(&self, top: &ToplevelSurface, seat: &WlSeat, serial: Serial) -> bool {
+        Seat::<Self>::from_resource(seat) == Some(self.seat.clone())
+            && self.seat.get_pointer().is_some_and(|p| {
+                p.has_grab(serial) && p.current_focus().as_ref() == Some(top.wl_surface())
+            })
+    }
+}
+
+impl XdgShellHandler for Protocol {
+    fn resize_request(
+        &mut self,
+        top: ToplevelSurface,
+        seat: WlSeat,
+        serial: Serial,
+        edge: xdg_toplevel::ResizeEdge,
+    ) {
+        if self.owns_pointer_grab(&top, &seat, serial) {
+            if let Some(edges) = crate::windows::Edges::from_wayland(edge) {
+                self.request(top, crate::peer::Action::Resize(edges));
+            }
+        }
+    }
+    fn move_request(&mut self, top: ToplevelSurface, seat: WlSeat, serial: Serial) {
+        if self.owns_pointer_grab(&top, &seat, serial) {
+            self.request(
+                top,
+                crate::peer::Action::Window(senin_display::WindowAction::Move),
+            );
+        }
+    }
+    fn maximize_request(&mut self, top: ToplevelSurface) {
+        self.request_mode(top, |mode| mode.maximized = Some(true));
+    }
+    fn unmaximize_request(&mut self, top: ToplevelSurface) {
+        self.request_mode(top, |mode| mode.maximized = Some(false));
+    }
+    fn fullscreen_request(&mut self, top: ToplevelSurface, _: Option<WlOutput>) {
+        self.request_mode(top, |mode| mode.fullscreen = Some(true));
+    }
+    fn unfullscreen_request(&mut self, top: ToplevelSurface) {
+        self.request_mode(top, |mode| mode.fullscreen = Some(false));
+    }
+    fn minimize_request(&mut self, top: ToplevelSurface) {
+        self.request(
+            top,
+            crate::peer::Action::Window(senin_display::WindowAction::Minimize),
+        );
+    }
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.shell
+    }
+    fn new_toplevel(&mut self, top: ToplevelSurface) {
+        self.views.push(View {
+            top,
+            popups: Default::default(),
+            state: Default::default(),
+            events: self.events.clone(),
+        });
+    }
+    fn ack_configure(&mut self, surface: WlSurface, config: Configure) {
+        let Configure::Toplevel(config) = config else {
+            return;
+        };
+        if let Some(view) = self
+            .views
+            .iter()
+            .find(|view| view.top.wl_surface() == &surface)
+        {
+            let mut state = view.state.borrow_mut();
+            if state
+                .resizing
+                .is_some_and(|serial| config.serial.is_no_older_than(&serial))
+            {
+                state.resizing = None;
+            }
+        }
+    }
+    fn title_changed(&mut self, top: ToplevelSurface) {
+        if let Some(view) = self.views.iter().find(|v| v.top == top) {
+            view.state.borrow_mut().metadata = true;
+        }
+    }
+    fn app_id_changed(&mut self, top: ToplevelSurface) {
+        self.title_changed(top);
+    }
+    fn new_popup(&mut self, role: PopupSurface, positioner: PositionerState) {
+        self.place_popup(role, positioner, None);
+    }
+    fn grab(&mut self, role: PopupSurface, seat: WlSeat, serial: Serial) {
+        let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        let valid_seat = Seat::<Self>::from_resource(&seat) == Some(self.seat.clone());
+        for v in &self.views {
+            let valid = valid_seat
+                && focused.as_ref() == Some(v.top.wl_surface())
+                && self.last_press.as_ref().is_some_and(|(source, press)| {
+                    *press == serial
+                        && (source == v.top.wl_surface() || v.popups.lookup(source).is_some())
+                });
+            if v.popups.grab(&role, valid) {
+                break;
+            }
+        }
+    }
+    fn reposition_request(&mut self, role: PopupSurface, positioner: PositionerState, token: u32) {
+        self.place_popup(role, positioner, Some(token));
+    }
+}
+impl OutputHandler for Protocol {}
+impl ShmHandler for Protocol {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm
+    }
+}
+impl BufferHandler for Protocol {
+    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {
+        #[cfg(feature = "gbm-backend")]
+        if let Some(dma) = &mut self.dma {
+            dma.textures.remove(_buffer);
+        }
+    }
+}
+impl DataDeviceHandler for Protocol {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data
+    }
+}
+impl ClientDndGrabHandler for Protocol {}
+impl ServerDndGrabHandler for Protocol {
+    fn send(&mut self, _: String, _: std::os::fd::OwnedFd, _: Seat<Self>) {}
+}
+delegate_data_device!(Protocol);
+impl SeatHandler for Protocol {
+    fn focus_changed(&mut self, seat: &Seat<Self>, focus: Option<&WlSurface>) {
+        set_data_device_focus(&self.handle, seat, focus.and_then(Resource::client));
+    }
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.seats
+    }
+}
+delegate_compositor!(Protocol);
+delegate_shm!(Protocol);
+delegate_xdg_shell!(Protocol);
+delegate_seat!(Protocol);
+delegate_output!(Protocol);
+
+pub(crate) struct Server {
+    pub name: String,
+    pub sampled: bool,
+    socket: ListeningSocket,
+    display: Display<Protocol>,
+    protocol: Protocol,
+    start: Instant,
+}
+impl Server {
+    pub fn new(size: Size, hz: u16) -> Result<Self, Error> {
+        let name = format!("wayland-senin-{}", std::process::id());
+        let socket = ListeningSocket::bind(&name)?;
+        Self::bind(name, socket, size, hz)
+    }
+    fn bind(name: String, socket: ListeningSocket, size: Size, hz: u16) -> Result<Self, Error> {
+        let display = Display::new()?;
+        let dh = display.handle();
+        let mut seats = SeatState::new();
+        let mut seat = seats.new_wl_seat(&dh, "seat0");
+        seat.add_pointer();
+        seat.add_keyboard(Default::default(), 400, 30)?;
+        let output = Output::new(
+            "Senin-1".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Senin".into(),
+                model: "Preview".into(),
+            },
+        );
+        let mode = Mode {
+            size: (size.w, size.h).into(),
+            refresh: i32::from(hz) * 1000,
+        };
+        output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
+        output.set_preferred(mode);
+        output.create_global::<Protocol>(&dh);
+        let protocol = Protocol {
+            clipboard: Default::default(),
+            #[cfg(feature = "gbm-backend")]
+            dma: None,
+            compositor: CompositorState::new::<Protocol>(&dh),
+            shell: XdgShellState::new::<Protocol>(&dh),
+            shm: ShmState::new::<Protocol>(&dh, vec![]),
+            seats,
+            data: DataDeviceState::new::<Protocol>(&dh),
+            handle: dh,
+            seat,
+            output,
+            work: Rectangle::from_size(size),
+            last_press: None,
+            views: Vec::new(),
+            events: Default::default(),
+            commits: 0,
+            superseded: 0,
+        };
+        Ok(Self {
+            name,
+            sampled: false,
+            socket,
+            display,
+            protocol,
+            start: Instant::now(),
+        })
+    }
+    pub fn poll_fds<'a>(&'a self, sources: &mut Vec<PollFd<'a>>) {
+        self.protocol.clipboard.poll_fds(sources);
+        #[cfg(feature = "gbm-backend")]
+        if let Some(dma) = &self.protocol.dma {
+            dma.poll_fds(sources);
+        }
+        sources.push(PollFd::new(&self.socket, PollFlags::IN));
+        sources.push(PollFd::new(&self.display, PollFlags::IN));
+    }
+    pub fn dispatch(&mut self, desktop: &mut Desktop, sample: bool) -> Result<(), Error> {
+        #[cfg(feature = "gbm-backend")]
+        if let Some(dma) = &mut self.protocol.dma {
+            dma.retire()?;
+        }
+        #[cfg(feature = "gbm-backend")]
+        let sample = sample && !self.gpu_busy();
+        self.sampled = sample;
+        for _ in 0..12 {
+            let Some(stream) = self.socket.accept()? else {
+                break;
+            };
+            self.display
+                .handle()
+                .insert_client(stream, Arc::new(Connection::default()))?;
+        }
+        let mode = Mode {
+            size: (desktop.output.w, desktop.output.h).into(),
+            refresh: i32::from(desktop.refresh_hz) * 1000,
+        };
+        let output = &self.protocol.output;
+        if mode.refresh > 0 && output.current_mode() != Some(mode) {
+            output.set_preferred(mode);
+            output.change_current_state(Some(mode), None, None, None);
+        }
+        self.protocol.work = desktop.popup_area();
+        self.display.dispatch_clients(&mut self.protocol)?;
+        desktop.traffic.wayland_commits += std::mem::take(&mut self.protocol.commits);
+        desktop.traffic.superseded += std::mem::take(&mut self.protocol.superseded);
+        self.protocol.views.retain(|v| v.top.alive());
+        for v in &self.protocol.views {
+            let mut state = v.state.borrow_mut();
+
+            if state.ready && !state.registered {
+                if desktop.add_peer(Peer::wayland(v.clone())) {
+                    state.registered = true;
+                    self.protocol.output.enter(v.top.wl_surface());
+                } else {
+                    v.top.send_close();
+                    state.ready = false;
+                }
+            }
+            Self::prepare(
+                &mut state,
+                v.top.wl_surface(),
+                sample,
+                desktop,
+                #[cfg(feature = "gbm-backend")]
+                &mut self.protocol.dma,
+            );
+            drop(state);
+            v.popups.update(
+                desktop,
+                sample,
+                #[cfg(feature = "gbm-backend")]
+                &mut self.protocol.dma,
+            );
+        }
+        Ok(())
+    }
+    fn prepare(
+        state: &mut Pending,
+        surface: &WlSurface,
+        sample: bool,
+        desktop: &mut Desktop,
+        #[cfg(feature = "gbm-backend")] dma: &mut Option<dma::Dma>,
+    ) {
+        #[cfg(not(feature = "gbm-backend"))]
+        let _ = surface;
+        #[cfg(feature = "gbm-backend")]
+        if let Some(dma) = dma {
+            state.blocked = match &state.pending_dma {
+                Some(lease) => match dma.available(lease) {
+                    Ok(ready) => !ready,
+                    Err(_) => {
+                        surface.post_error(0u32, "failed acquire fence");
+                        true
+                    }
+                },
+                None => false,
+            };
+            if sample && !state.blocked && state.pending_dma.is_some() {
+                desktop.traffic.dma_frames += 1;
+            }
+        }
+        state.sample = sample;
+        desktop.redraw |= state.registered
+            && !state.blocked
+            && (state.buffer.is_some()
+                || (state.target.is_some() && state.resizing.is_none())
+                || (state.mapped && !state.callbacks.is_empty()));
+    }
+    pub fn flush(&mut self, painted: bool) -> Result<(), Error> {
+        let time = self.start.elapsed().as_millis() as u32;
+        let p = &mut self.protocol;
+        let events = std::mem::take(&mut *p.events.borrow_mut());
+        let keyboard = p.seat.get_keyboard().unwrap();
+        if let Some(pointer) = p.seat.get_pointer() {
+            for (surface, input) in events {
+                let event = match input {
+                    Input::Focus(active) => {
+                        if !active {
+                            if keyboard.current_focus() != Some(surface.clone()) {
+                                continue;
+                            }
+                            for key in keyboard.pressed_keys() {
+                                keyboard.input::<(), _>(
+                                    p,
+                                    key,
+                                    KeyState::Released,
+                                    SERIAL_COUNTER.next_serial(),
+                                    time,
+                                    |_, _, _| FilterResult::Forward,
+                                );
+                            }
+                        }
+                        keyboard.set_focus(
+                            p,
+                            active.then_some(surface),
+                            SERIAL_COUNTER.next_serial(),
+                        );
+                        continue;
+                    }
+                    Input::Key(code, pressed) => {
+                        let code = u32::from(code).into();
+                        if keyboard.current_focus().as_ref() == Some(&surface)
+                            && keyboard.pressed_keys().contains(&code) != pressed
+                        {
+                            let serial = SERIAL_COUNTER.next_serial();
+                            if pressed {
+                                p.last_press = Some((surface, serial));
+                            }
+                            keyboard.input::<(), _>(
+                                p,
+                                code,
+                                if pressed {
+                                    KeyState::Pressed
+                                } else {
+                                    KeyState::Released
+                                },
+                                serial,
+                                time,
+                                |_, _, _| FilterResult::Forward,
+                            );
+                        }
+                        continue;
+                    }
+                    Input::Pointer(event) => event,
+                };
+                match event {
+                    Event::Motion { x, y }
+                    | Event::Button { x, y, .. }
+                    | Event::ContextMenu { x, y } => {
+                        pointer.motion(
+                            p,
+                            (x >= 0 && y >= 0).then_some((surface.clone(), (0., 0.).into())),
+                            &MotionEvent {
+                                location: (x as f64, y as f64).into(),
+                                serial: SERIAL_COUNTER.next_serial(),
+                                time,
+                            },
+                        );
+                        let mut send_button = |button, pressed| {
+                            let serial = SERIAL_COUNTER.next_serial();
+                            if pressed {
+                                p.last_press = Some((surface.clone(), serial));
+                            }
+                            pointer.button(
+                                p,
+                                &ButtonEvent {
+                                    button,
+                                    state: if pressed {
+                                        ButtonState::Pressed
+                                    } else {
+                                        ButtonState::Released
+                                    },
+                                    serial,
+                                    time,
+                                },
+                            );
+                        };
+                        match event {
+                            Event::ContextMenu { .. } => {
+                                send_button(0x111, true);
+                                send_button(0x111, false);
+                            }
+                            Event::Button { pressed, .. } => send_button(0x110, pressed),
+                            _ => {}
+                        }
+                    }
+                    Event::Scroll { lines } => pointer.axis(
+                        p,
+                        AxisFrame::new(time).value(
+                            smithay::backend::input::Axis::Vertical,
+                            f64::from(lines) * 15.0,
+                        ),
+                    ),
+                    _ => {}
+                }
+                pointer.frame(p);
+            }
+        }
+        if painted {
+            #[cfg(feature = "gbm-backend")]
+            if let Some(dma) = &mut p.dma {
+                let mut leases = Vec::new();
+                for v in &p.views {
+                    leases.extend(v.state.borrow().active_dma.clone());
+                    v.popups.leases(&mut leases);
+                }
+                dma.submitted(leases)?;
+            }
+            for v in &p.views {
+                v.popups.finish(time);
+                let mut state = v.state.borrow_mut();
+                if state.resizing.is_none() {
+                    if let Some(size) = state.target.take() {
+                        v.top.with_pending_state(|s| s.size = Some(size.into()));
+                        state.resizing = if std::mem::take(&mut state.respond_to_mode) {
+                            Some(v.top.send_configure())
+                        } else {
+                            v.top.send_pending_configure()
+                        };
+                    }
+                }
+                if !state.mapped || state.blocked {
+                    continue;
+                }
+                for callback in state.callbacks.drain(..) {
+                    callback.done(time);
+                }
+            }
+        }
+        Ok(self.display.flush_clients()?)
+    }
+    pub fn popup_count(&self) -> usize {
+        self.protocol
+            .views
+            .iter()
+            .map(|view| view.popups.mapped())
+            .sum()
+    }
+    pub fn collect_bytes(&self) -> u64 {
+        self.protocol
+            .views
+            .iter()
+            .map(|v| std::mem::take(&mut v.state.borrow_mut().copied) + v.popups.collect_bytes())
+            .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests;

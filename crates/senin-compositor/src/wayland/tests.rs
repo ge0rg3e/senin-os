@@ -1,0 +1,558 @@
+use super::Server;
+use crate::{
+    backend::{Backend, Headless},
+    render::Canvas,
+    state::Desktop,
+};
+use std::{
+    io::Write,
+    os::{
+        fd::AsFd,
+        unix::net::{UnixListener, UnixStream},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use wayland_client::{
+    delegate_noop,
+    globals::{registry_queue_init, GlobalListContents},
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    },
+    Connection, Dispatch, QueueHandle,
+};
+use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+#[derive(Default)]
+struct Client {
+    configured: bool,
+    frames: usize,
+    releases: usize,
+}
+delegate_noop!(Client: ignore wl_compositor::WlCompositor);
+delegate_noop!(Client: ignore wl_surface::WlSurface);
+delegate_noop!(Client: ignore wl_shm::WlShm);
+delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(Client: ignore xdg_wm_base::XdgWmBase);
+delegate_noop!(Client: ignore xdg_toplevel::XdgToplevel);
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Client {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+impl Dispatch<xdg_surface::XdgSurface, ()> for Client {
+    fn event(
+        s: &mut Self,
+        x: &xdg_surface::XdgSurface,
+        e: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = e {
+            x.ack_configure(serial);
+            s.configured = true;
+        }
+    }
+}
+impl Dispatch<wl_buffer::WlBuffer, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &wl_buffer::WlBuffer,
+        _: wl_buffer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        s.releases += 1;
+    }
+}
+impl Dispatch<wl_callback::WlCallback, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        s.frames += 1;
+    }
+}
+
+#[test]
+fn mixed_scene_without_x11() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("wayland");
+    let listener =
+        smithay::reexports::wayland_server::ListeningSocket::bind_absolute(socket.clone()).unwrap();
+    let mut output = Headless::new(None, None).unwrap();
+    let mut server = Server::bind("test".into(), listener, output.size(), 60).unwrap();
+    let path = dir.path().join("native");
+    let native = UnixListener::bind(&path).unwrap();
+    native.set_nonblocking(true).unwrap();
+    let mut desktop = Desktop::new(path.clone(), None, output.size()).unwrap();
+    let mut scene = Canvas::new(Default::default());
+    let client = thread::spawn(move || {
+        let mut stream = UnixStream::connect(path).unwrap();
+        senin_display::hello(&mut stream).unwrap();
+        let senin_display::Event::Configure(c) =
+            senin_display::Event::read_from(&mut stream).unwrap()
+        else {
+            panic!()
+        };
+        senin_display::present(
+            &mut stream,
+            c,
+            &[0x11, 0x22, 0x33, 255].repeat((c.width * c.height) as usize),
+        )
+        .unwrap();
+        let conn = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let q = &queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
+        let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
+        let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
+        let surface = compositor.create_surface(q, ());
+        let shell = base.get_xdg_surface(&surface, q, ());
+        let top = shell.get_toplevel(q, ());
+        top.set_title("Wayland fixture".into());
+        let mut file = tempfile::tempfile().unwrap();
+        // Nonzero pool offset and row padding must never reach the scene.
+        file.write_all(&[0; 4]).unwrap();
+        for _ in 0..128 {
+            file.write_all(&[0x66, 0x55, 0x44, 0xff].repeat(128))
+                .unwrap();
+            file.write_all(&[0; 4]).unwrap();
+        }
+        let pool = shm.create_pool(file.as_fd(), 4 + 516 * 128, q, ());
+        let buffer = pool.create_buffer(4, 128, 128, 516, wl_shm::Format::Xrgb8888, q, ());
+        let older = pool.create_buffer(4, 128, 128, 516, wl_shm::Format::Argb8888, q, ());
+        let mut state = Client::default();
+        for i in 1..=2 {
+            top.set_min_size(470, 0);
+            top.set_max_size(940, 0);
+            surface.commit();
+            while !state.configured {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+            shell.set_window_geometry(4, 4, 120, 120);
+            surface.attach(Some(&older), 0, 0);
+            surface.commit();
+            queue.roundtrip(&mut state).unwrap();
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage(0, 0, 128, 128);
+            surface.frame(q, ());
+            surface.commit();
+            while state.frames < i * 2 - 1 {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+            assert_eq!(state.releases, i * 3 - 1);
+            // Only these six pixels changed. The stride includes padding.
+            use std::os::unix::fs::FileExt;
+            for y in 9..11 {
+                file.write_all_at(&[0x99, 0x88, 0x77, 0xff].repeat(3), 4 + y * 516 + 4 * 7)
+                    .unwrap();
+            }
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(7, 9, 3, 2);
+            surface.frame(q, ());
+            surface.commit();
+            while state.frames < i * 2 {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+            assert_eq!(state.releases, i * 3);
+            surface.attach(None, 0, 0);
+            surface.commit();
+            queue.roundtrip(&mut state).unwrap();
+            state.configured = false;
+        }
+    });
+    let start = Instant::now();
+    let mut mixed = false;
+    let mut copied = 0;
+    let mut expecting_patch = false;
+    while !client.is_finished() {
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "timeout after {} commits",
+            desktop.traffic.wayland_commits
+        );
+        // Hold the fake refresh until both commits have arrived, even when
+        // the client roundtrips between them.
+        let sample = server
+            .protocol
+            .views
+            .iter()
+            .any(|view| !view.state.borrow().callbacks.is_empty());
+        server.dispatch(&mut desktop, sample).unwrap();
+        desktop.poll(&native).unwrap();
+        let paint = sample && desktop.needs_frame();
+        if paint && !expecting_patch {
+            // The client is blocked waiting on its callback. Drag the right
+            // border twice before it can possibly acknowledge another size.
+            let id = desktop.focused_client().unwrap();
+            let original = desktop.native_regions(id)[0];
+            let x = original.loc.x + original.size.w - 2;
+            let y = original.loc.y + original.size.h / 2;
+            desktop.motion((x, y).into());
+            desktop.button(true);
+            for delta in [-40, -80, 600, -700, -80] {
+                desktop.motion((x + delta, y).into());
+                assert_eq!(
+                    desktop.native_regions(id)[0].size.w,
+                    (original.size.w + delta).clamp(470, 940)
+                );
+            }
+            desktop.button(false);
+            output.paint(&mut desktop, &mut scene, None).unwrap();
+            // All four corners belong to the client, including the area
+            // previously occupied by the compositor title and buttons.
+            let bounds = desktop.native_regions(id)[0];
+            for x in [bounds.loc.x, bounds.loc.x + bounds.size.w - 1] {
+                for y in [bounds.loc.y, bounds.loc.y + bounds.size.h - 1] {
+                    assert_eq!(scene.pixels[(y * scene.size.w + x) as usize], 0x445566);
+                }
+            }
+            mixed |= scene.pixels.contains(&0x112233) && scene.pixels.contains(&0x445566);
+        } else if paint {
+            output.paint(&mut desktop, &mut scene, None).unwrap();
+            assert!(scene.pixels.contains(&0x778899));
+        }
+        let bytes = server.collect_bytes();
+        if paint {
+            assert_eq!(
+                bytes,
+                if expecting_patch {
+                    6 * 4
+                } else {
+                    128 * 128 * 4
+                }
+            );
+            expecting_patch = !expecting_patch;
+        }
+        copied += bytes;
+        server.flush(paint).unwrap();
+        thread::sleep(Duration::from_millis(1));
+    }
+    client.join().unwrap();
+    assert_eq!(desktop.traffic.superseded, 2);
+    assert_eq!(copied, 2 * (128 * 128 + 6) * 4);
+    assert!(desktop.traffic.native_bytes > 0);
+    assert!(mixed, "both protocols must contribute pixels to one frame");
+}
+
+#[cfg(feature = "gbm-backend")]
+mod gpu {
+    use super::*;
+    use crate::{geometry::Rectangle, gpu::GbmOutput, render::Scene};
+    use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+        zwp_linux_buffer_params_v1 as params, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    };
+
+    delegate_noop!(Client: ignore ZwpLinuxDmabufV1);
+    delegate_noop!(Client: ignore params::ZwpLinuxBufferParamsV1);
+
+    #[test]
+    #[ignore = "requires a hardware DRM render node with DMA-BUF import and export"]
+    fn dma_roundtrip() {
+        check_dma(false, false);
+    }
+
+    #[test]
+    #[ignore = "requires GBM scanout allocation and EGL render-node discovery"]
+    fn dma_roundtrip_scanout() {
+        check_dma(true, false);
+    }
+
+    #[test]
+    #[ignore = "requires hardware DMA-BUF import and export"]
+    fn dma_roundtrip_popup() {
+        check_dma(false, true);
+    }
+
+    fn check_dma(scanout: bool, as_popup: bool) {
+        let node =
+            std::env::var_os("SENIN_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(node)
+            .unwrap();
+        let size = (640, 480).into();
+        let mut output = GbmOutput::new(file, size, scanout).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native");
+        let native = UnixListener::bind(&path).unwrap();
+        native.set_nonblocking(true).unwrap();
+        let mut desktop = Desktop::new(path, None, size).unwrap();
+        let socket = dir.path().join("wayland");
+        let listener =
+            smithay::reexports::wayland_server::ListeningSocket::bind_absolute(socket.clone())
+                .unwrap();
+        let mut server = Server::bind("test".into(), listener, size, 60).unwrap();
+        if scanout {
+            output.enable_scanout_dma(&mut server).unwrap();
+        } else {
+            output.enable_dma(&mut server).unwrap();
+        }
+        output.probe();
+        let bo = output
+            .paint(&mut desktop, |scene| {
+                scene.fill(Rectangle::from_size(size), 0x2266bb)
+            })
+            .unwrap();
+        assert_eq!(output.probe().unwrap()[..3], [0x22, 0x66, 0xbb]);
+        let modifier = u64::from(bo.modifier());
+        let planes = (0..bo.plane_count() as i32)
+            .map(|i| {
+                (
+                    bo.fd_for_plane(i).unwrap(),
+                    bo.offset(i),
+                    bo.stride_for_plane(i),
+                )
+            })
+            .collect::<Vec<_>>();
+        let client = thread::spawn(move || {
+            let conn = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+            let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+            let q = &queue.handle();
+            let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
+            let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
+            let dma: ZwpLinuxDmabufV1 = globals.bind(q, 3..=3, ()).unwrap();
+            let surface = compositor.create_surface(q, ());
+            let shell = base.get_xdg_surface(&surface, q, ());
+            let _top = shell.get_toplevel(q, ());
+            let params = dma.create_params(q, ());
+            for (i, (fd, offset, stride)) in planes.iter().enumerate() {
+                params.add(
+                    fd.as_fd(),
+                    i as u32,
+                    *offset,
+                    *stride,
+                    (modifier >> 32) as u32,
+                    modifier as u32,
+                );
+            }
+            let buffer = params.create_immed(
+                size.w,
+                size.h,
+                gbm::Format::Xrgb8888 as u32,
+                params::Flags::empty(),
+                q,
+                (),
+            );
+            params.destroy();
+            let mut state = Client::default();
+            surface.commit();
+            while !state.configured {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+            let target = if as_popup {
+                // A contrasting 1px SHM parent ensures the sampled GPU pixel
+                // can come only from the popup, even after clipping.
+                let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
+                let mut file = tempfile::tempfile().unwrap();
+                file.write_all(&[0x33, 0x22, 0x11, 0xff]).unwrap();
+                let pool = shm.create_pool(file.as_fd(), 4, q, ());
+                let bg = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Xrgb8888, q, ());
+                surface.attach(Some(&bg), 0, 0);
+                surface.frame(q, ());
+                surface.commit();
+                while state.frames == 0 {
+                    queue.blocking_dispatch(&mut state).unwrap();
+                }
+                assert_eq!(state.releases, 1);
+                let child = compositor.create_surface(q, ());
+                let menu = base.get_xdg_surface(&child, q, ());
+                let pos = base.create_positioner(q, ());
+                pos.set_size(size.w, size.h);
+                pos.set_anchor_rect(0, 0, 1, 1);
+                pos.set_anchor(xdg_positioner::Anchor::TopLeft);
+                pos.set_gravity(xdg_positioner::Gravity::BottomRight);
+                let _popup = menu.get_popup(Some(&shell), &pos, q, ());
+                pos.destroy();
+                state.configured = false;
+                child.commit();
+                while !state.configured {
+                    queue.blocking_dispatch(&mut state).unwrap();
+                }
+                child
+            } else {
+                surface.clone()
+            };
+            let releases = state.releases;
+            let frames = state.frames;
+            target.attach(Some(&buffer), 0, 0);
+            target.frame(q, ());
+            target.commit();
+            while state.frames == frames {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+            assert_eq!(state.releases, releases);
+            target.attach(None, 0, 0);
+            target.commit();
+            while state.releases == releases {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+            assert_eq!(state.releases, releases + 1);
+            buffer.destroy();
+            queue.roundtrip(&mut state).unwrap();
+        });
+        let start = Instant::now();
+        let mut verified = false;
+        while !client.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(8));
+            server.dispatch(&mut desktop, true).unwrap();
+            desktop.poll(&native).unwrap();
+            let paint = server.sampled && desktop.needs_frame();
+            if paint {
+                let _frame = output.paint(&mut desktop, |_| {}).unwrap();
+                if desktop.focused_client().is_some()
+                    && desktop.traffic.dma_frames == 1
+                    && !verified
+                {
+                    assert_eq!(output.probe().unwrap()[..3], [0x22, 0x66, 0xbb]);
+                    verified = true;
+                }
+            }
+            server.flush(paint).unwrap();
+            thread::sleep(Duration::from_millis(1));
+        }
+        client.join().unwrap();
+        assert!(verified);
+        assert_eq!(desktop.traffic.dma_frames, 1);
+        assert_eq!(server.collect_bytes(), if as_popup { 4 } else { 0 });
+        assert!(server.protocol.dma.as_ref().unwrap().textures.is_empty());
+    }
+}
+
+use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner};
+delegate_noop!(Client: ignore xdg_positioner::XdgPositioner);
+delegate_noop!(Client: ignore xdg_popup::XdgPopup);
+
+#[test]
+fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("wayland");
+    let listener =
+        smithay::reexports::wayland_server::ListeningSocket::bind_absolute(socket.clone()).unwrap();
+    let mut output = Headless::new(None, None).unwrap();
+    let mut server = Server::bind("test".into(), listener, output.size(), 60).unwrap();
+    let path = dir.path().join("native");
+    let native = UnixListener::bind(&path).unwrap();
+    native.set_nonblocking(true).unwrap();
+    let mut desktop = Desktop::new(path, None, output.size()).unwrap();
+    let mut scene = Canvas::new(Default::default());
+    let client = thread::spawn(move || {
+        let conn = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let q = &queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
+        let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
+        let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        for color in [0x112233u32, 0xabcdef] {
+            file.write_all(&color.to_ne_bytes().repeat(64 * 64))
+                .unwrap();
+        }
+        let pool = shm.create_pool(file.as_fd(), 2 * 64 * 64 * 4, q, ());
+        let mut state = Client::default();
+        let root = compositor.create_surface(q, ());
+        let shell = base.get_xdg_surface(&root, q, ());
+        let _top = shell.get_toplevel(q, ());
+        let menu = compositor.create_surface(q, ());
+        let menu_shell = base.get_xdg_surface(&menu, q, ());
+        let mut popup = None;
+        for (index, surface) in [&root, &menu].into_iter().enumerate() {
+            if index == 1 {
+                let positioner = base.create_positioner(q, ());
+                positioner.set_size(60, 60);
+                positioner.set_anchor_rect(890, 20, 1, 1);
+                positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+                positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+                popup = Some(menu_shell.get_popup(Some(&shell), &positioner, q, ()));
+                positioner.destroy();
+            }
+            state.configured = false;
+            surface.commit();
+            while !state.configured {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+            let buffer = pool.create_buffer(
+                index as i32 * 64 * 64 * 4,
+                64,
+                64,
+                256,
+                wl_shm::Format::Xrgb8888,
+                q,
+                (),
+            );
+            if index == 1 {
+                menu_shell.set_window_geometry(2, 2, 60, 60);
+            }
+            surface.attach(Some(&buffer), 0, 0);
+            surface.frame(q, ());
+            surface.commit();
+            while state.frames <= index {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+        }
+        popup.unwrap().destroy();
+        menu_shell.destroy();
+        menu.destroy();
+        root.frame(q, ());
+        root.commit();
+        while state.frames < 3 {
+            queue.blocking_dispatch(&mut state).unwrap();
+        }
+    });
+    let start = Instant::now();
+    let mut shown = false;
+    let mut removed = false;
+    while !client.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(8));
+        server.dispatch(&mut desktop, true).unwrap();
+        desktop.poll(&native).unwrap();
+        let paint = desktop.needs_frame();
+        if paint {
+            output.paint(&mut desktop, &mut scene, None).unwrap();
+            if let Some(parent) = desktop.focused_wayland_bounds() {
+                let pos = parent.loc + (910, 34).into();
+                let color = scene.pixels[(pos.y * scene.size.w + pos.x) as usize];
+                assert_eq!(server.protocol.views.len(), 1);
+                if color == 0xabcdef && !shown {
+                    assert!(!parent.contains(pos));
+                    desktop.motion(pos);
+                    desktop.button(true);
+                    desktop.button(false);
+                    let events = server.protocol.events.borrow();
+                    assert!(events.iter().any(|(s, event)| s
+                        != server.protocol.views[0].top.wl_surface()
+                        && matches!(
+                            event,
+                            super::Input::Pointer(senin_display::Event::Button {
+                                x: 22,
+                                y: 16,
+                                pressed: true,
+                                ..
+                            })
+                        )));
+                    shown = true;
+                } else if shown && color != 0xabcdef {
+                    removed = true;
+                }
+            }
+        }
+        server.flush(paint).unwrap();
+        thread::sleep(Duration::from_millis(1));
+    }
+    client.join().unwrap();
+    assert!(shown && removed);
+}

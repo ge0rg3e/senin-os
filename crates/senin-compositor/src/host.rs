@@ -501,6 +501,14 @@ impl Host {
         Ok(())
     }
 
+    #[cfg(feature = "gbm-backend")]
+    pub fn enable_dma(&self, server: &mut crate::wayland::Server) -> Result<(), Error> {
+        self.gpu
+            .as_ref()
+            .ok_or("DMA-BUF requires hardware EGL")?
+            .enable_dma(server)
+    }
+
     pub fn renderer_name(&self) -> &str {
         self.gpu
             .as_ref()
@@ -965,6 +973,8 @@ impl Host {
                     desktop.button(false);
                 }
                 Event::KeyRelease(event) => {
+                    #[cfg(feature = "wayland-backend")]
+                    desktop.raw_key(event.detail, false);
                     self.last_release = Some((event.detail, event.time));
                     // X11 can omit raw releases during our shortcut grabs. The
                     // tracker consumes each release once even if both events arrive.
@@ -989,7 +999,10 @@ impl Host {
                         continue;
                     }
                     if let Some((key, modifiers)) = self.key(event) {
-                        desktop.key(key, modifiers);
+                        desktop.key_with_code(key, modifiers, Some(event.detail));
+                    } else {
+                        #[cfg(feature = "wayland-backend")]
+                        desktop.raw_key(event.detail, true);
                     }
                 }
                 Event::XinputHierarchy(event) => {

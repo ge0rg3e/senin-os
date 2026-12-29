@@ -275,6 +275,11 @@ impl Renderer {
         self.capture.take()
     }
 
+    #[cfg(feature = "gbm-backend")]
+    pub fn enable_dma(&self, server: &mut crate::wayland::Server) -> Result<(), Error> {
+        server.enable_dma(import::Importer::new(self)?, self.egl.render_node()?)
+    }
+
     pub fn present(
         &mut self,
         desktop: &mut Desktop,

@@ -44,13 +44,25 @@ fn dimensions(p: &[u8]) -> Option<(u32, u32)> {
     let h = u32::from_be_bytes(p.get(20..24)?.try_into().ok()?);
     (w > 0 && h > 0).then_some((w, h))
 }
-struct Item {
+pub(crate) struct Item {
     clip: Clip,
     pinned: bool,
     label: String,
     thumb: Option<tiny_skia::Pixmap>,
 }
 impl Item {
+    #[cfg(feature = "wayland-backend")]
+    pub(crate) fn external_png(bytes: Vec<u8>) -> Option<Self> {
+        let clip = Clip::Image(bytes);
+        if !clip.valid() {
+            return None;
+        }
+        // Only accept images we successfully decoded within the thumbnail budget.
+        let item = Self::new(clip, false);
+        item.thumb.as_ref()?;
+        Some(item)
+    }
+
     fn new(clip: Clip, pinned: bool) -> Self {
         let mut thumb = None;
         let label = match &clip {
@@ -212,6 +224,16 @@ impl History {
         } else {
             Item::new(clip, false)
         };
+        self.insert(item);
+    }
+    #[cfg(feature = "wayland-backend")]
+    pub(crate) fn record_image(&mut self, mut item: Item) {
+        if let Some(i) = self.items.iter().position(|v| v.clip == item.clip) {
+            item.pinned = self.items.remove(i).pinned;
+        }
+        self.insert(item);
+    }
+    fn insert(&mut self, item: Item) {
         self.items.insert(0, item);
         while self.items.len() > LIMIT
             || self

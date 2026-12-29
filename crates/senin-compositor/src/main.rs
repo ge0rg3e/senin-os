@@ -13,6 +13,8 @@ mod render;
 mod shell;
 mod state;
 mod super_tap;
+#[cfg(feature = "wayland-backend")]
+mod wayland;
 mod windows;
 
 // Keep the Linux compositor runnable on Debian guests whose glibc predates the
@@ -158,8 +160,18 @@ fn main() -> Result<(), Error> {
     if args.next_if(|flag| flag == "--open-folder").is_some() {
         return portal::open_folder(&PathBuf::from(args.next().ok_or("missing folder")?));
     }
+    let headless = args.next_if(|f| f == "--headless").is_some();
+    let preview = headless || args.next_if(|f| f == "--wayland").is_some();
+    #[cfg(not(feature = "wayland-backend"))]
+    if preview {
+        return Err("preview requires the wayland-backend feature".into());
+    }
+    let dma = preview && args.next_if(|f| f == "--dmabuf").is_some();
     let direct = args.next_if(|flag| flag == "--drm").is_some();
     let session = args.next_if(|flag| flag == "--session").is_some();
+    if (preview && session && !direct) || (headless && direct) {
+        return Err("Wayland sessions require direct DRM and cannot use headless output".into());
+    }
     let greeter = args.next_if(|flag| flag == "--greeter").is_some();
     let reveal = !greeter && args.next_if(|flag| flag == "--login-transition").is_some();
     let wallpaper = if args.next_if(|flag| flag == "--desktop").is_some() {
@@ -180,7 +192,7 @@ fn main() -> Result<(), Error> {
         Some(flag) if flag == "--" => Some(args.next().ok_or("missing client program after --")?),
         None => None,
         _ => return Err(
-            "usage: senin-compositor [--drm] [--session] [--greeter|--login-transition] [--desktop [WALLPAPER]] [-- PROGRAM [ARG ...]]"
+            "usage: senin-compositor [--wayland [--dmabuf] [--drm]|--headless [--dmabuf]|--drm] [--session] [--greeter|--login-transition] [--desktop [WALLPAPER]] [-- PROGRAM [ARG ...]]"
                 .into(),
         ),
     };
@@ -194,13 +206,17 @@ fn main() -> Result<(), Error> {
     } else {
         std::env::remove_var("SENIN_SESSION");
     }
-    if direct && (greeter || reveal) {
-        return Err("start the direct display backend from an authenticated Linux VT".into());
+    if greeter && preview {
+        return Err("the greeter must not accept Wayland clients".into());
     }
-    if direct {
+    if direct && session && !greeter && (!preview || wallpaper.is_none() || child.is_some() || dma)
+    {
+        return Err("direct sessions require --wayland --drm --session --desktop without a client or preview flags".into());
+    }
+    if direct || preview {
         std::env::remove_var("SENIN_X11_APPS");
     }
-    let mut startup = (session && !direct).then(|| {
+    let mut startup = session.then(|| {
         let (ready, receiver) = std::sync::mpsc::channel::<()>();
         thread::spawn(move || {
             if matches!(
@@ -213,13 +229,51 @@ fn main() -> Result<(), Error> {
         });
         ready
     });
+    let mut welcome_sound = session && !greeter;
+    let socket = DisplaySocket::open()?;
+    #[cfg(not(feature = "wayland-backend"))]
+    let mut host = backend::open(direct, session)?;
+    #[cfg(feature = "wayland-backend")]
+    // Declare the host before the server and desktop so all imported textures
+    // are released while the owning EGL context is still current.
+    let mut host: Box<dyn backend::Backend> = if headless {
+        Box::new(backend::Headless::new(
+            std::env::var("SENIN_HEADLESS_DRAG").ok().as_deref(),
+            std::env::var_os("SENIN_RENDER_NODE"),
+        )?)
+    } else {
+        backend::open(direct, session)?
+    };
+    #[cfg(feature = "wayland-backend")]
+    let mut server = preview
+        .then(|| wayland::Server::new(host.size(), host.refresh_hz()))
+        .transpose()?;
+    #[cfg(feature = "gbm-backend")]
+    if session && direct && !greeter && host.uses_egl() {
+        if let Err(error) = host.enable_dma(server.as_mut().unwrap()) {
+            tracing::warn!(%error, "using shared memory for Wayland clients");
+        }
+    }
+    if dma {
+        #[cfg(feature = "gbm-backend")]
+        host.enable_dma(server.as_mut().unwrap())?;
+        #[cfg(not(feature = "gbm-backend"))]
+        return Err("DMA-BUF preview requires gbm-backend".into());
+    }
+    #[cfg(feature = "wayland-backend")]
+    if let Some(server) = &server {
+        shell::WAYLAND_DISPLAY
+            .set(server.name.clone())
+            .map_err(|_| "duplicate Wayland display")?;
+    }
+    if direct && session && !greeter {
+        let _ = shell::WAYLAND_SESSION.set(());
+    }
     let mut shell = wallpaper
         .as_deref()
         .map(|path| Shell::new(path, session && !greeter))
         .transpose()?;
-    let mut welcome_sound = session && !greeter;
-    let socket = DisplaySocket::open()?;
-    let mut host = backend::open(direct, session)?;
+    let mut trace = frame_trace::Trace::from_env();
     if !direct
         && session
         && !greeter
@@ -245,13 +299,18 @@ fn main() -> Result<(), Error> {
     let mut scene = Canvas::new(Default::default());
     if !greeter {
         println!("{DISPLAY_ENV}={}", socket.path.display());
+        #[cfg(feature = "wayland-backend")]
+        if let Some(s) = &server {
+            println!("WAYLAND_DISPLAY={}", s.name);
+        }
         io::stdout().flush()?;
     }
 
     let child_exited = Arc::new(AtomicBool::new(false));
     if let Some(program) = child {
         let mut command = Command::new(program);
-        let mut child = native_client(command.args(args), socket.path.as_os_str()).spawn()?;
+        native_client(command.args(args), socket.path.as_os_str());
+        let mut child = command.spawn()?;
         let exited = Arc::clone(&child_exited);
         thread::spawn(move || {
             if let Err(error) = child.wait() {
@@ -261,13 +320,32 @@ fn main() -> Result<(), Error> {
         });
     }
     let mut next_frame = Instant::now();
-    while desktop.running && !((session || direct) && child_exited.load(Ordering::Acquire)) {
+    while desktop.running
+        && !((session || direct || preview) && child_exited.load(Ordering::Acquire))
+    {
         let host_drained = host.poll(&mut desktop)?;
         if !desktop.running {
             break;
         }
         desktop.refresh_hz = host.refresh_hz();
+        #[cfg(feature = "wayland-backend")]
+        if let Some(s) = &mut server {
+            s.dispatch(
+                &mut desktop,
+                host.can_present() && Instant::now() >= next_frame,
+            )
+            .inspect_err(|error| {
+                tracing::error!(%error, "Wayland dispatch failed");
+            })?;
+        }
         let clipboard = desktop.poll(&socket.listener)?;
+        #[cfg(feature = "wayland-backend")]
+        if let Some(s) = &mut server {
+            s.update_clipboard(&mut desktop, clipboard);
+        } else {
+            host.update_clipboard(&mut desktop, clipboard);
+        }
+        #[cfg(not(feature = "wayland-backend"))]
         host.update_clipboard(&mut desktop, clipboard);
         if !desktop.running {
             if greeter && std::env::var_os("SENIN_LOGIN_DISPLAY").is_some() {
@@ -283,10 +361,26 @@ fn main() -> Result<(), Error> {
         // client changed its window state under a stationary pointer.
         host.update_cursor(&mut desktop)?;
         let frame_start = Instant::now();
-        if host.can_present() && desktop.needs_frame() && frame_start >= next_frame {
+        let paint = host.can_present() && desktop.needs_frame() && frame_start >= next_frame;
+        #[cfg(feature = "wayland-backend")]
+        let paint = paint && server.as_ref().is_none_or(|s| s.sampled);
+        if paint {
             let damage = desktop.advance_shell(frame_start);
             let used_egl = host.uses_egl();
             host.paint(&mut desktop, &mut scene, damage)?;
+            if let Some(trace) = &mut trace {
+                #[cfg(feature = "wayland-backend")]
+                if let Some(s) = &server {
+                    desktop.traffic.shm_bytes = s.collect_bytes();
+                    desktop.traffic.popups = s.popup_count();
+                }
+                trace.record(
+                    frame_start,
+                    desktop.focused_bounds().unwrap_or_default(),
+                    host.renderer_name(),
+                    std::mem::take(&mut desktop.traffic),
+                );
+            }
             if welcome_sound {
                 desktop.play_sound(shell::Sound::Welcome);
                 welcome_sound = false;
@@ -314,6 +408,9 @@ fn main() -> Result<(), Error> {
                 );
             }
             if used_egl && !host.uses_egl() {
+                if dma {
+                    return Err("lost EGL context during DMA-BUF preview".into());
+                }
                 socket.report_renderer(host.renderer_name());
             }
             let interval = host.frame_interval();
@@ -326,6 +423,12 @@ fn main() -> Result<(), Error> {
             };
             next_frame = phase + interval;
         }
+        #[cfg(feature = "wayland-backend")]
+        if let Some(s) = &mut server {
+            s.flush(paint).inspect_err(|error| {
+                tracing::error!(%error, "Wayland flush failed");
+            })?;
+        }
         if host_drained {
             let mut timeout = if desktop
                 .greeter
@@ -337,7 +440,10 @@ fn main() -> Result<(), Error> {
             } else {
                 Duration::from_millis(100)
             };
-            if host.can_present() && desktop.needs_frame() {
+            let ready = host.can_present();
+            #[cfg(feature = "gbm-backend")]
+            let ready = ready && !server.as_ref().is_some_and(|s| s.gpu_busy());
+            if ready && desktop.needs_frame() {
                 timeout = timeout.min(next_frame.saturating_duration_since(Instant::now()));
             }
             timeout = timeout.min(host.wait_timeout());
@@ -347,6 +453,10 @@ fn main() -> Result<(), Error> {
             };
             let mut sources = Vec::with_capacity(14);
             host.poll_fds(&mut sources);
+            #[cfg(feature = "wayland-backend")]
+            if let Some(s) = &server {
+                s.poll_fds(&mut sources);
+            }
             if !greeter {
                 sources.push(PollFd::new(&socket.listener, PollFlags::IN));
             }

@@ -22,6 +22,8 @@ const MAX_PENDING_EVENTS: usize = 8192 + MAX_DROP_BYTES + MAX_CLIPBOARD_BYTES;
 const READ_BUDGET: usize = 1024 * 1024;
 
 pub(crate) enum Action {
+    #[cfg(feature = "wayland-backend")]
+    Resize(crate::windows::Edges),
     Window(WindowAction),
     CopyText(String),
     PasteText,
@@ -30,8 +32,14 @@ pub(crate) enum Action {
     Display(DisplayAction),
 }
 
+enum Transport {
+    Native(UnixStream),
+    #[cfg(feature = "wayland-backend")]
+    Wayland(crate::wayland::View),
+}
+
 pub(crate) struct Peer {
-    stream: UnixStream,
+    transport: Transport,
     reader: RequestReader,
     connected: Instant,
     events: Vec<u8>,
@@ -63,15 +71,20 @@ pub(crate) struct Peer {
     pub damage: Option<Rectangle>,
     pub config: Option<Configure>,
     pub frame: Option<Surface>,
+    pub native_bytes: u64,
 }
 
 impl Peer {
-    pub fn poll_fd(&self) -> PollFd<'_> {
+    pub fn poll_fd(&self) -> Option<PollFd<'_>> {
         let mut flags = PollFlags::IN;
         if self.sent < self.events.len() {
             flags |= PollFlags::OUT;
         }
-        PollFd::new(&self.stream, flags)
+        match &self.transport {
+            Transport::Native(stream) => Some(PollFd::new(stream, flags)),
+            #[cfg(feature = "wayland-backend")]
+            Transport::Wayland(_) => None,
+        }
     }
 
     pub fn new(stream: UnixStream) -> io::Result<Self> {
@@ -91,8 +104,29 @@ impl Peer {
             .filter(|_| app.is_none())
             .and_then(|n| n.to_str())
             .map(|n| n.strip_suffix(" (deleted)").unwrap_or(n).to_owned());
-        Ok(Self {
-            stream,
+        Ok(Self::from_transport(
+            Transport::Native(stream),
+            app,
+            class,
+            portal_picker,
+        ))
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    pub fn wayland(view: crate::wayland::View) -> Self {
+        let mut peer = Self::from_transport(Transport::Wayland(view), None, None, false);
+        peer.context_input = true;
+        peer
+    }
+
+    fn from_transport(
+        transport: Transport,
+        app: Option<App>,
+        class: Option<String>,
+        portal_picker: bool,
+    ) -> Self {
+        Self {
+            transport,
             reader: RequestReader::default(),
             connected: Instant::now(),
             events: Vec::new(),
@@ -124,12 +158,27 @@ impl Peer {
             damage: None,
             config: None,
             frame: None,
-        })
+            native_bytes: 0,
+        }
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    pub fn raw_key(&self, code: u8, pressed: bool) -> bool {
+        if let Transport::Wayland(view) = &self.transport {
+            view.key(code, pressed);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn send(&mut self, event: Event) {
         if matches!(event, Event::Focus(false)) {
             self.focus_label.clear();
+        }
+        #[cfg(feature = "wayland-backend")]
+        if let Transport::Wayland(view) = &self.transport {
+            return view.send(event);
         }
         let legacy_button = !self.pointer_modifiers && matches!(event, Event::Button { .. });
         let mut bytes = event.encode();
@@ -143,6 +192,18 @@ impl Peer {
         } else {
             self.events.extend(bytes);
         }
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    pub fn wayland_view(&self) -> Option<&crate::wayland::View> {
+        match &self.transport {
+            Transport::Wayland(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn is_wayland(&self) -> bool {
+        !matches!(self.transport, Transport::Native(_))
     }
 
     pub fn has_current_frame(&self) -> bool {
@@ -211,6 +272,16 @@ impl Peer {
     }
 
     pub fn poll(&mut self, size: Size, client_size: Size) -> io::Result<(bool, Option<Action>)> {
+        #[cfg(feature = "wayland-backend")]
+        if let Transport::Wayland(view) = &self.transport {
+            let view = view.clone();
+            if self.config.is_none() {
+                self.configure(size);
+            }
+            let changed = view.update(&mut self.frame, &mut self.title, &mut self.class)?;
+            self.app = self.class.as_deref().and_then(App::from_wayland_id);
+            return Ok((changed, view.take_action()));
+        }
         if self.dropped
             || (self.config.is_none() && self.connected.elapsed() > Duration::from_secs(5))
         {
@@ -221,7 +292,12 @@ impl Peer {
         let mut action = None;
         let mut budget = READ_BUDGET;
         for _ in 0..64 {
-            if !self.reader.receive(&mut self.stream, &mut budget)? {
+            let stream = match &mut self.transport {
+                Transport::Native(stream) => stream,
+                #[cfg(feature = "wayland-backend")]
+                Transport::Wayland(_) => unreachable!(),
+            };
+            if !self.reader.receive(stream, &mut budget)? {
                 break;
             }
             match (self.config, self.reader.request()?) {
@@ -283,6 +359,7 @@ impl Peer {
                     }
                     let frame = self.frame.get_or_insert_with(Default::default);
                     frame.size = (config.width as i32, config.height as i32).into();
+                    self.native_bytes += pixels.len() as u64;
                     frame.revision = frame.revision.wrapping_add(1);
                     frame.patch = None;
                     frame.pixels.clear();
@@ -321,6 +398,7 @@ impl Peer {
                             *pixel = rgb(p[0], p[1], p[2]);
                         }
                     }
+                    self.native_bytes += pixels.len() as u64;
                     frame.revision = frame.revision.wrapping_add(1);
                     let damage = Rectangle::new(
                         (i32::from(region.x), i32::from(region.y)).into(),
@@ -399,7 +477,12 @@ impl Peer {
 
     fn flush(&mut self) -> io::Result<()> {
         while self.sent < self.events.len() {
-            match self.stream.write(&self.events[self.sent..]) {
+            let stream = match &mut self.transport {
+                Transport::Native(stream) => stream,
+                #[cfg(feature = "wayland-backend")]
+                Transport::Wayland(_) => unreachable!(),
+            };
+            match stream.write(&self.events[self.sent..]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => self.sent += n,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,

@@ -592,6 +592,36 @@ impl Window {
         self.corners().contains(self.bounds, point)
     }
 
+    #[cfg(feature = "wayland-backend")]
+    pub fn apply_mode_request(
+        &mut self,
+        request: crate::wayland::ModeRequest,
+        output: Size,
+        work: Rectangle,
+        immediate: bool,
+    ) {
+        let from = self.bounds;
+        let fullscreen = request.fullscreen.unwrap_or(self.mode == Mode::Fullscreen);
+        let previous = if self.mode == Mode::Fullscreen {
+            self.fullscreen_from
+        } else {
+            self.mode
+        };
+        // Maximize requests during fullscreen change the eventual restore mode.
+        self.fullscreen_from = match request.maximized {
+            Some(true) => Mode::Maximized,
+            Some(false) if previous == Mode::Maximized => Mode::Floating,
+            _ => previous,
+        };
+        self.mode = if fullscreen {
+            Mode::Fullscreen
+        } else {
+            self.fullscreen_from
+        };
+        self.fit_output(output, work);
+        self.transition(from, Default::default(), immediate);
+    }
+
     pub fn fit_output(&mut self, output: Size, work: Rectangle) {
         self.arrange(output, work);
         // Keep the requested floating position so reverting a preview restores it.
@@ -611,7 +641,9 @@ impl Window {
 
     fn request_resize(&mut self) {
         self.peer.configure(self.content_at(self.floating).size);
-        if self.peer.has_current_frame() {
+        // Wayland clients can choose a different buffer size. Keep geometry
+        // responsive and draw the last complete frame until another arrives.
+        if self.peer.is_wayland() || self.peer.has_current_frame() {
             self.bounds = self.floating;
         } else {
             self.pending_resize = Some(self.floating);
@@ -653,6 +685,10 @@ impl Window {
             }
             mode => mode.placement(output, work),
         };
+        #[cfg(feature = "wayland-backend")]
+        if let Some(view) = self.peer.wayland_view() {
+            view.set_mode(self.mode, self.bounds.size);
+        }
         if self.peer.config.is_some() {
             self.peer.configure(self.content().size);
         }
@@ -663,7 +699,7 @@ impl Window {
     }
 
     fn content_at(&self, bounds: Rectangle) -> Rectangle {
-        if self.mode == Mode::Fullscreen || self.peer.decorated {
+        if self.mode == Mode::Fullscreen || self.peer.decorated || self.peer.is_wayland() {
             return bounds;
         }
         Rectangle::new(
@@ -686,7 +722,7 @@ impl Window {
                 return Hit::Resize(edges);
             }
         }
-        if !self.peer.decorated && local.y < TITLE_HEIGHT {
+        if !self.peer.decorated && !self.peer.is_wayland() && local.y < TITLE_HEIGHT {
             if let Some((control, _)) =
                 Self::controls(self.bounds).find(|(_, bounds)| bounds.contains(point))
             {
@@ -697,17 +733,43 @@ impl Window {
         Hit::Contents
     }
 
+    // xdg window geometry excludes client-side shadows. Use the same
+    // transform for clipping the buffer and forwarding pointer coordinates.
+    fn surface_bounds(&self, bounds: Rectangle) -> Rectangle {
+        #[cfg(feature = "wayland-backend")]
+        if let (Some(view), Some(frame)) = (self.peer.wayland_view(), &self.peer.frame) {
+            if let Some(g) = view.geometry(frame.size) {
+                let sx =
+                    |x: i32| (i64::from(x) * i64::from(bounds.size.w) / i64::from(g.size.w)) as i32;
+                let sy =
+                    |y: i32| (i64::from(y) * i64::from(bounds.size.h) / i64::from(g.size.h)) as i32;
+                return Rectangle::new(
+                    bounds.loc - (sx(g.loc.x), sy(g.loc.y)).into(),
+                    (sx(frame.size.w), sy(frame.size.h)).into(),
+                );
+            }
+        }
+        bounds
+    }
+
+    pub fn client_point(&self, point: Point) -> Point {
+        let content = self.surface_bounds(self.content());
+        let local = point - content.loc;
+        let size = self.peer.frame.as_ref().map_or(content.size, |f| f.size);
+        (
+            (local.x * size.w).div_euclid(content.size.w.max(1)),
+            (local.y * size.h).div_euclid(content.size.h.max(1)),
+        )
+            .into()
+    }
+
     pub fn point_event(
         &mut self,
         point: Point,
         pressed: Option<bool>,
         modifiers: senin_display::Modifiers,
     ) {
-        let content = self.content();
-        let local = point - content.loc;
-        let size = self.peer.frame.as_ref().map_or(content.size, |f| f.size);
-        let x = (local.x * size.w).div_euclid(content.size.w.max(1));
-        let y = (local.y * size.h).div_euclid(content.size.h.max(1));
+        let Point { x, y } = self.client_point(point);
         self.peer.send(match pressed {
             Some(pressed) => Event::Button {
                 x,
@@ -776,6 +838,17 @@ impl Window {
         bounds: Rectangle,
         resizing: bool,
     ) {
+        // Wayland clients own all chrome, including their outermost pixels.
+        if self.peer.is_wayland() {
+            if let Some(surface) = &self.peer.frame {
+                canvas.surface(self.id, self.surface_bounds(bounds), surface, bounds, 255);
+                #[cfg(feature = "wayland-backend")]
+                if let Some(view) = self.peer.wayland_view() {
+                    view.draw_popups(canvas, bounds.loc);
+                }
+            }
+            return;
+        }
         if self.peer.decorated && self.mode == Mode::Maximized {
             if let Some(surface) = &self.peer.frame {
                 if resizing && surface.size != bounds.size {
@@ -1055,6 +1128,39 @@ mod tests {
         assert_eq!(fit_position(bounds, work), (124, 0).into());
         let original = Rectangle::from_size((1280, 800).into());
         assert_eq!(fit_position(bounds, original), bounds.loc);
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    #[test]
+    fn fullscreen_restores_prior_mode_and_respects_maximize_requests() {
+        use crate::wayland::ModeRequest;
+        let (server, _client) = std::os::unix::net::UnixStream::pair().unwrap();
+        let work = Rectangle::from_size((1200, 676).into());
+        let output = (1200, 720).into();
+        let mut window = Window::new(1, Peer::new(server).unwrap(), work);
+        let floating = window.bounds;
+        let mut apply = |fullscreen, maximized| {
+            window.apply_mode_request(
+                ModeRequest {
+                    fullscreen,
+                    maximized,
+                },
+                output,
+                work,
+                true,
+            );
+            (window.mode, window.bounds)
+        };
+        let full = (Mode::Fullscreen, Rectangle::from_size(output));
+        assert_eq!(apply(Some(true), None), full);
+        assert_eq!(apply(Some(true), None), full);
+        assert_eq!(apply(Some(false), None), (Mode::Floating, floating));
+        assert_eq!(apply(None, Some(true)), (Mode::Maximized, work));
+        assert_eq!(apply(Some(true), None), full);
+        assert_eq!(apply(Some(false), None), (Mode::Maximized, work));
+        assert_eq!(apply(Some(true), None), full);
+        assert_eq!(apply(None, Some(false)), full);
+        assert_eq!(apply(Some(false), None), (Mode::Floating, floating));
     }
 
     #[test]

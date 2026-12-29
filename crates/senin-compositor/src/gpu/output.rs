@@ -46,6 +46,19 @@ impl GbmOutput {
         Ok(surface)
     }
 
+    pub fn enable_dma(&self, server: &mut crate::wayland::Server) -> Result<(), Error> {
+        server.enable_dma(
+            super::import::Importer::new(&self.renderer)?,
+            self.device.as_fd().try_clone_to_owned()?,
+        )
+    }
+
+    // A seat opens a primary KMS node. Advertise the render node belonging
+    // to this EGL display, never the privileged card descriptor.
+    pub fn enable_scanout_dma(&self, server: &mut crate::wayland::Server) -> Result<(), Error> {
+        self.renderer.enable_dma(server)
+    }
+
     pub fn take_capture(&mut self) -> Option<crate::render::Canvas> {
         self.renderer.take_capture()
     }
