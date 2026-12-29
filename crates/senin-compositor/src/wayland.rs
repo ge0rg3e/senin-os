@@ -60,6 +60,7 @@ mod clipboard;
 mod dma;
 mod file_drop;
 mod popup;
+mod receive;
 pub(crate) use popup::PointerAction;
 
 #[derive(Default)]
@@ -429,6 +430,9 @@ struct Protocol {
     cursor: Option<&'static str>,
     clipboard: clipboard::Clipboard,
     drops: file_drop::Drops,
+    dragging: bool,
+    destination: Option<receive::Target>,
+    dropped: Option<receive::Target>,
     #[cfg(feature = "gbm-backend")]
     dma: Option<dma::Dma>,
     compositor: CompositorState,
@@ -701,7 +705,23 @@ impl DataDeviceHandler for Protocol {
         &self.data
     }
 }
-impl ClientDndGrabHandler for Protocol {}
+impl ClientDndGrabHandler for Protocol {
+    fn started(
+        &mut self,
+        source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        _: Option<WlSurface>,
+        _: Seat<Self>,
+    ) {
+        self.dragging = source.is_some();
+        self.destination = None;
+    }
+    fn dropped(&mut self, _: Option<WlSurface>, validated: bool, _: Seat<Self>) {
+        if self.dragging && validated {
+            self.dropped = self.destination.take();
+        }
+        self.dragging = false;
+    }
+}
 impl ServerDndGrabHandler for Protocol {
     fn send(&mut self, _: String, _: std::os::fd::OwnedFd, _: Seat<Self>) {}
 }
@@ -758,6 +778,7 @@ pub(crate) struct Server {
     socket: ListeningSocket,
     display: Display<Protocol>,
     protocol: Protocol,
+    receiver: receive::Receiver,
     start: Instant,
 }
 impl Server {
@@ -767,7 +788,7 @@ impl Server {
         Self::bind(name, socket, size, hz)
     }
     fn bind(name: String, socket: ListeningSocket, size: Size, hz: u16) -> Result<Self, Error> {
-        let display = Display::new()?;
+        let mut display = Display::new()?;
         let dh = display.handle();
         let mut seats = SeatState::new();
         let mut seat = seats.new_wl_seat(&dh, "seat0");
@@ -790,10 +811,13 @@ impl Server {
         output.set_preferred(mode);
         output.create_global::<Protocol>(&dh);
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Protocol>(&dh);
-        let protocol = Protocol {
+        let mut protocol = Protocol {
             cursor: Some("default"),
             clipboard: Default::default(),
             drops: Default::default(),
+            dragging: false,
+            destination: None,
+            dropped: None,
             #[cfg(feature = "gbm-backend")]
             dma: None,
             compositor: CompositorState::new::<Protocol>(&dh),
@@ -812,7 +836,9 @@ impl Server {
             commits: 0,
             superseded: 0,
         };
+        let receiver = receive::Receiver::new(&mut display, &mut protocol)?;
         Ok(Self {
+            receiver,
             name,
             sampled: false,
             socket,
@@ -822,6 +848,7 @@ impl Server {
         })
     }
     pub fn poll_fds<'a>(&'a self, sources: &mut Vec<PollFd<'a>>) {
+        self.receiver.poll_fds(sources);
         self.protocol.clipboard.poll_fds(sources);
         #[cfg(feature = "gbm-backend")]
         if let Some(dma) = &self.protocol.dma {
@@ -857,6 +884,8 @@ impl Server {
             output.change_current_state(Some(mode), None, None, None);
         }
         self.protocol.work = desktop.popup_area();
+        self.receiver
+            .dispatch(desktop, self.protocol.dropped.take())?;
         self.display.dispatch_clients(&mut self.protocol)?;
         let cursor = if self
             .protocol
@@ -970,6 +999,20 @@ impl Server {
                         continue;
                     }
                     Input::Key(code, pressed) => {
+                        // XKB Escape is evdev KEY_ESC plus eight.
+                        if p.dragging && code == 9 && pressed {
+                            p.dragging = false;
+                            p.destination = None;
+                            pointer.motion(
+                                p,
+                                None,
+                                &MotionEvent {
+                                    location: pointer.current_location(),
+                                    serial: SERIAL_COUNTER.next_serial(),
+                                    time,
+                                },
+                            );
+                        }
                         let code = u32::from(code).into();
                         if keyboard.current_focus().as_ref() == Some(&surface)
                             && keyboard.pressed_keys().contains(&code) != pressed
@@ -1021,9 +1064,14 @@ impl Server {
                     | Event::Button { x, y, .. }
                     | Event::MiddleClick { x, y }
                     | Event::ContextMenu { x, y } => {
+                        let focus = if p.dragging && p.destination.is_some() {
+                            Some((self.receiver.surface.clone(), (0., 0.).into()))
+                        } else {
+                            (x >= 0 && y >= 0).then_some((surface.clone(), (0., 0.).into()))
+                        };
                         pointer.motion(
                             p,
-                            (x >= 0 && y >= 0).then_some((surface.clone(), (0., 0.).into())),
+                            focus,
                             &MotionEvent {
                                 location: (x as f64, y as f64).into(),
                                 serial: SERIAL_COUNTER.next_serial(),

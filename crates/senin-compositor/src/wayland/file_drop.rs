@@ -171,10 +171,14 @@ impl Drops {
 
 impl Server {
     pub(crate) fn negotiating_drop(&self) -> bool {
-        self.protocol.drops.released.is_some()
+        self.protocol.drops.released.is_some() || self.receiver.pending()
     }
 
     pub(crate) fn update_file_drag(&mut self, desktop: &mut Desktop) {
+        let released = desktop.released_over_files.take();
+        if self.protocol.dragging {
+            self.protocol.destination = released.or_else(|| desktop.files_target());
+        }
         let drops = &mut self.protocol.drops;
         drops
             .completed

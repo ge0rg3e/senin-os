@@ -104,6 +104,8 @@ pub(crate) struct Desktop {
     hover: Option<WindowId>,
     grab: Option<Grab>,
     #[cfg(feature = "wayland-backend")]
+    pub(crate) released_over_files: Option<(WindowId, Point)>,
+    #[cfg(feature = "wayland-backend")]
     pub(crate) wayland_drop: Option<(crate::wayland::View, Point, Vec<Vec<u8>>)>,
     last_title_click: Option<(WindowId, Point, Instant)>,
     external_tasks: Vec<Task>,
@@ -161,6 +163,8 @@ impl Desktop {
             modifiers: Modifiers::default(),
             hover: None,
             grab: None,
+            #[cfg(feature = "wayland-backend")]
+            released_over_files: None,
             #[cfg(feature = "wayland-backend")]
             wayland_drop: None,
             last_title_click: None,
@@ -462,6 +466,46 @@ impl Desktop {
                 .shell
                 .as_ref()
                 .is_some_and(|shell| shell.desktop_files.dragging())
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    pub(crate) fn files_target(&self) -> Option<(WindowId, Point)> {
+        if self.greeter.is_some()
+            || self.switching()
+            || self.history_open()
+            || self
+                .shell
+                .as_ref()
+                .is_some_and(|s| s.pointer_over(self.output, self.pointer.to_f64()))
+        {
+            return None;
+        }
+        let w = self.hit(self.pointer)?;
+        (w.peer.app == Some(App::Files)
+            && w.peer.copy_drop
+            && !w.peer.picker
+            && w.content().contains(self.pointer))
+        .then(|| (w.id, w.client_point(self.pointer)))
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    pub(crate) fn receive_files(
+        &mut self,
+        (id, point): (WindowId, Point),
+        paths: Vec<Vec<u8>>,
+    ) -> bool {
+        let Some(w) = self.window_mut(id).filter(|w| {
+            w.visible() && w.peer.copy_drop && w.peer.app == Some(App::Files) && !w.peer.picker
+        }) else {
+            return false;
+        };
+        w.peer.send(Event::FileDrop {
+            x: point.x,
+            y: point.y,
+            paths,
+            copy_only: true,
+        });
+        true
     }
 
     #[cfg(feature = "wayland-backend")]
@@ -2506,6 +2550,10 @@ impl Desktop {
                     return;
                 }
                 Some(Grab::Client(id, _)) => {
+                    #[cfg(feature = "wayland-backend")]
+                    {
+                        self.released_over_files = self.files_target();
+                    }
                     let modifiers = self.modifiers;
                     if let Some(window) = self.window_mut(id) {
                         window.point_event(point, Some(false), modifiers);

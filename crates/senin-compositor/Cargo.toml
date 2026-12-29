@@ -6,10 +6,11 @@ publish = false
 
 [features]
 gbm-backend = ["wayland-backend", "drm-backend", "dep:gbm", "smithay/backend_drm"]
-wayland-backend = ["dep:smithay"]
+wayland-backend = ["dep:smithay", "dep:wayland-client"]
 drm-backend = ["dep:drm", "dep:input", "dep:libseat", "dep:signal-hook", "dep:xkbcommon", "dep:xcursor"]
 
 [dependencies]
+wayland-client = { version = "=0.31.15", optional = true }
 gbm = { version = "=0.18.0", default-features = false, optional = true }
 smithay = { version = "=0.7.1", default-features = false, features = ["wayland_frontend"], optional = true }
 senin-audio = { path = "../senin-audio" }
@@ -47,5 +48,4 @@ tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", 
 
 [dev-dependencies]
 tempfile = "=3.27.0"
-wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client"] }
