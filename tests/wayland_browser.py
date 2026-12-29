@@ -262,11 +262,21 @@ def run(args, root):
                     field = "width" if args.mode == "resize" else "x"
                     if len({f[field] for f in frames}) < 10:
                         raise RuntimeError(f"window did not {args.mode}")
+                # Movement can repaint a stale client texture at full refresh.
+                # Measure the gaps between actual client buffer updates separately.
+                updates = [int(f["start_us"]) for f in frames
+                           if int(f["shm_bytes"]) or int(f.get("dma_frames", 0))]
+                gaps = sorted((b - a) / 1000 for a, b in zip(updates, updates[1:]))
+                if not gaps:
+                    raise RuntimeError("no consecutive client updates during sample")
+                p95 = gaps[(95 * len(gaps) - 1) // 100]
                 paint = [int(f["paint_us"]) / 1000 for f in frames]
                 uploads = sum(int(f["upload_bytes"]) for f in frames)
                 print(f"{frames[0]['renderer']} {args.mode} {elapsed:.2f}s, {len(frames)} paints, {len(copies)} with SHM updates, {imported} DMA-BUF updates, "
                       f"{sum(copies)/elapsed/1e6:.1f} MB/s copied, {uploads/elapsed/1e6:.1f} MB/s uploaded, "
                       f"median paint {statistics.median(paint):.2f} ms, "
+                      f"client gaps p95 {p95:.2f} ms, max {gaps[-1]:.2f} ms, "
+                      f"{sum(gap > 25 for gap in gaps)} over 25 ms, "
                       f"Senin CPU {100*(after-before)/elapsed:.1f}%, PSS {pss/1024:.1f} MiB, "
                       f"browser CPU {100*browser_cpu/elapsed:.1f}%, PSS {browser_pss/1024:.1f} MiB")
             finally:
