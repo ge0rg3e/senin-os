@@ -9,6 +9,8 @@ pub mod fallback;
 mod input;
 pub use input::{InputLayout, TextInput, WrappedInputLayout, WrappedLine};
 mod mark;
+mod navigation;
+pub use navigation::{navigation_direction, Navigation};
 mod picker;
 pub use picker::{FilePicker, Pick, Selection};
 mod symbols;
