@@ -175,6 +175,20 @@ impl View {
             .geometry?
             .intersection(Rectangle::from_size(size))
     }
+    pub fn settled_size(&self, buffer: Size) -> Option<Size> {
+        let state = self.state.borrow();
+        // An older frame can still be visible while the client is handling
+        // a compositor resize. Never use that frame to undo the resize.
+        if state.interactive || state.resizing.is_some() || state.target.is_some() {
+            return None;
+        }
+        // A one-pixel backing surface can be a placeholder for a popup.
+        if buffer.w == 1 && buffer.h == 1 && state.geometry.is_none() {
+            return None;
+        }
+        Some(self.geometry(buffer).map_or(buffer, |g| g.size))
+    }
+
     pub fn take_mode_request(&self) -> Option<ModeRequest> {
         let mut state = self.state.borrow_mut();
         if state.mode.fullscreen.is_none() && state.mode.maximized.is_none() {

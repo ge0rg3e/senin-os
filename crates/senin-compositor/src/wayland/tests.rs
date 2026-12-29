@@ -764,3 +764,67 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
     client.join().unwrap();
     assert!(shown && removed);
 }
+
+#[test]
+fn compact_client_keeps_its_committed_size_when_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("wayland");
+    let listener =
+        smithay::reexports::wayland_server::ListeningSocket::bind_absolute(socket.clone()).unwrap();
+    let output = Headless::new(None, None).unwrap();
+    let mut server = Server::bind("test".into(), listener, output.size(), 60).unwrap();
+    let path = dir.path().join("native");
+    let native = UnixListener::bind(&path).unwrap();
+    native.set_nonblocking(true).unwrap();
+    let mut desktop = Desktop::new(path, None, output.size()).unwrap();
+    let client = thread::spawn(move || {
+        let conn = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let q = &queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
+        let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
+        let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
+        let root = compositor.create_surface(q, ());
+        let shell = base.get_xdg_surface(&root, q, ());
+        let _top = shell.get_toplevel(q, ());
+        let mut state = Client::default();
+        root.commit();
+        while !state.configured {
+            queue.blocking_dispatch(&mut state).unwrap();
+        }
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(360 * 292 * 4).unwrap();
+        let pool = shm.create_pool(file.as_fd(), 360 * 292 * 4, q, ());
+        let buffer = pool.create_buffer(0, 360, 292, 1440, wl_shm::Format::Argb8888, q, ());
+        shell.set_window_geometry(5, 5, 350, 282);
+        root.attach(Some(&buffer), 0, 0);
+        root.frame(q, ());
+        root.commit();
+        while state.frames == 0 {
+            queue.blocking_dispatch(&mut state).unwrap();
+        }
+    });
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        server.dispatch(&mut desktop, true).unwrap();
+        desktop.poll(&native).unwrap();
+        if let Some(bounds) = desktop.focused_wayland_bounds() {
+            assert_eq!(bounds.size, (350, 282).into());
+            let anchor = bounds.loc + (100, 30).into();
+            desktop.motion(anchor);
+            desktop.begin_test_move(anchor);
+            desktop.motion(anchor + (60, 50).into());
+            desktop.button(false);
+            let moved = desktop.focused_wayland_bounds().unwrap();
+            assert_eq!(moved.loc, bounds.loc + (60, 50).into());
+            assert_eq!(moved.size, bounds.size);
+            server.begin_frame().unwrap();
+            server.flush(true).unwrap();
+            break;
+        }
+        server.flush(false).unwrap();
+        thread::sleep(Duration::from_millis(1));
+    }
+    client.join().unwrap();
+}

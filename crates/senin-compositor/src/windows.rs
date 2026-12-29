@@ -658,9 +658,9 @@ impl Window {
         let Some(view) = self.peer.wayland_view() else {
             return;
         };
-        if self.peer.frame.is_none() {
+        let Some(frame) = &self.peer.frame else {
             return;
-        }
+        };
         // GTK can commit the final dialog limits with its first buffer,
         // after we already sent the default size.
         let (min, max) = view.limits();
@@ -674,9 +674,16 @@ impl Window {
             current.clamp(min.clamp(1, upper), upper)
         };
         let old = self.floating.size;
+        // A floating configure suggests a size. Compact clients may choose
+        // less space without setting fixed limits. Keep that geometry for
+        // subsequent moves as well as for painting and hit testing.
+        let preferred = view
+            .settled_size(frame.size)
+            .filter(|s| s.w <= old.w && s.h <= old.h && s.w >= min.w && s.h >= min.h)
+            .unwrap_or(old);
         let size: Size = (
-            axis(old.w, min.w, max.w, self.work.size.w),
-            axis(old.h, min.h, max.h, self.work.size.h),
+            axis(preferred.w, min.w, max.w, self.work.size.w),
+            axis(preferred.h, min.h, max.h, self.work.size.h),
         )
             .into();
         if old == size {
