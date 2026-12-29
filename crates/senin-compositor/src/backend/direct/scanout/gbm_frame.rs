@@ -1,16 +1,18 @@
 use super::Card;
+use crate::gpu::Registration;
 use drm::{
     buffer::{self, DrmFourcc, DrmModifier, PlanarBuffer},
     control::{framebuffer, Device, FbCmd2Flags},
 };
 use gbm::BufferObject;
+use std::os::fd::AsFd;
 use std::{io, num::NonZeroU32};
 
 /// A GBM front buffer stays locked from EGL swap through completion of the
 /// *following* KMS flip. It cannot be reused while the display reads it.
 pub(super) struct GbmFrame {
     pub framebuffer: framebuffer::Handle,
-    _buffer: BufferObject<()>,
+    _buffer: BufferObject<Registration>,
 }
 
 struct Planes {
@@ -43,7 +45,13 @@ impl PlanarBuffer for Planes {
 }
 
 impl GbmFrame {
-    pub fn new(card: &Card, bo: BufferObject<()>) -> io::Result<Self> {
+    pub fn new(card: &Card, mut bo: BufferObject<Registration>) -> io::Result<Self> {
+        if let Some(registration) = bo.userdata() {
+            return Ok(Self {
+                framebuffer: registration.framebuffer,
+                _buffer: bo,
+            });
+        }
         let count = bo.plane_count();
         if !(1..=4).contains(&count) || bo.format() != DrmFourcc::Xrgb8888 {
             return Err(io::Error::other("unexpected GBM framebuffer layout"));
@@ -75,7 +83,12 @@ impl GbmFrame {
         } else {
             FbCmd2Flags::empty()
         };
+        let fd = card.as_fd().try_clone_to_owned()?;
         let framebuffer = card.add_planar_framebuffer(&layout, flags)?;
+        bo.set_userdata(Registration {
+            card: fd,
+            framebuffer,
+        });
         Ok(Self {
             framebuffer,
             _buffer: bo,

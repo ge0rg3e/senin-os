@@ -6,7 +6,7 @@ pub(crate) mod import;
 #[cfg(feature = "gbm-backend")]
 mod output;
 #[cfg(feature = "gbm-backend")]
-pub(crate) use output::GbmOutput;
+pub(crate) use output::{GbmOutput, Registration};
 mod plan;
 use fontdue::Font;
 use glow::{HasContext, NativeTexture, NativeUniformLocation};

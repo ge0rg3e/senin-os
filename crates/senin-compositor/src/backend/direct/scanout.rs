@@ -278,7 +278,7 @@ impl Scanout {
                     break;
                 };
                 if let Some(old) = self.front.replace(next) {
-                    self.release(old);
+                    drop(old);
                 }
                 #[cfg(feature = "gbm-backend")]
                 self.retiring.take();
@@ -319,13 +319,13 @@ impl Scanout {
             Some(self.mode),
         )?;
         if let Some(retry) = self.retry.take() {
-            self.release(retry.frame);
+            drop(retry.frame);
         }
         if let Some((frame, _)) = self.flip.take() {
-            self.release(frame);
+            drop(frame);
         }
         if let Some(front) = self.front.take() {
-            self.release(front);
+            drop(front);
         }
         let old = std::mem::replace(
             &mut self.buffers[0],
@@ -421,16 +421,6 @@ impl Scanout {
         Ok(true)
     }
 
-    fn release(&self, frame: Frame) {
-        match frame {
-            Frame::Cpu(_) => {}
-            #[cfg(feature = "gbm-backend")]
-            Frame::Gpu(frame) => {
-                let _ = self.card.destroy_framebuffer(frame.framebuffer);
-            }
-        }
-    }
-
     fn submit(&mut self, frame: Frame) -> io::Result<()> {
         self.try_submit(frame, 0)
     }
@@ -469,7 +459,7 @@ impl Scanout {
                 }
             };
             tracing::error!(initial, attempts, %error, "KMS submission failed");
-            self.release(frame);
+            drop(frame);
             return Err(error);
         }
         if initial {
@@ -499,13 +489,13 @@ impl Drop for Scanout {
             );
         }
         if let Some(retry) = self.retry.take() {
-            self.release(retry.frame);
+            drop(retry.frame);
         }
         if let Some((frame, _)) = self.flip.take() {
-            self.release(frame);
+            drop(frame);
         }
         if let Some(frame) = self.front.take() {
-            self.release(frame);
+            drop(frame);
         }
         for slot in self.buffers.drain(..) {
             let _ = self.card.destroy_framebuffer(slot.framebuffer);

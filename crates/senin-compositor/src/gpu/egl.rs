@@ -119,7 +119,7 @@ impl WindowContext {
     #[cfg(feature = "gbm-backend")]
     pub fn gbm(
         device: &gbm::Device<std::os::fd::OwnedFd>,
-        surface: &gbm::Surface<()>,
+        surface: &gbm::Surface<super::Registration>,
     ) -> Result<Self, Error> {
         use gbm::AsRaw;
         let api = Egl::open("libEGL.so.1")?;
@@ -154,7 +154,7 @@ impl WindowContext {
     #[cfg(feature = "gbm-backend")]
     pub fn replace_gbm(
         &mut self,
-        surface: &gbm::Surface<()>,
+        surface: &gbm::Surface<super::Registration>,
         size: Size,
         commit: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {

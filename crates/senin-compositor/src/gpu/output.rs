@@ -3,10 +3,31 @@ use crate::{geometry::Size, state::Desktop, Error};
 use gbm::{BufferObject, BufferObjectFlags, Device, Format, Surface};
 use std::os::fd::{AsFd, OwnedFd};
 
+/// GBM keeps this registration on the buffer across front-buffer locks.
+/// The cloned fd shares the DRM file and stays valid during surface teardown.
+pub(crate) struct Registration {
+    pub card: OwnedFd,
+    pub framebuffer: drm::control::framebuffer::Handle,
+}
+
+impl AsFd for Registration {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.card.as_fd()
+    }
+}
+impl drm::Device for Registration {}
+impl drm::control::Device for Registration {}
+impl Drop for Registration {
+    fn drop(&mut self) {
+        use drm::control::Device;
+        let _ = self.destroy_framebuffer(self.framebuffer);
+    }
+}
+
 /// EGL must be torn down before the native surface, device and DRM file.
 pub(crate) struct GbmOutput {
     renderer: Renderer,
-    surface: Surface<()>,
+    surface: Surface<Registration>,
     device: Device<OwnedFd>,
     scanout: bool,
 }
@@ -28,7 +49,11 @@ impl GbmOutput {
         })
     }
 
-    fn surface(device: &Device<OwnedFd>, size: Size, scanout: bool) -> Result<Surface<()>, Error> {
+    fn surface(
+        device: &Device<OwnedFd>,
+        size: Size,
+        scanout: bool,
+    ) -> Result<Surface<Registration>, Error> {
         let mut usage = BufferObjectFlags::RENDERING;
         if scanout {
             usage |= BufferObjectFlags::SCANOUT;
@@ -83,7 +108,7 @@ impl GbmOutput {
         &mut self,
         desktop: &mut Desktop,
         overlay: impl FnOnce(&mut Renderer),
-    ) -> Result<BufferObject<()>, Error> {
+    ) -> Result<BufferObject<Registration>, Error> {
         if self.renderer.presented > 0 && !self.surface.has_free_buffers() {
             return Err("no free GBM back buffer".into());
         }

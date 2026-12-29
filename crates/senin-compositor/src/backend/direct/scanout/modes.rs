@@ -214,14 +214,7 @@ impl Scanout {
             )?;
             // The new CRTC now owns a temporary black framebuffer. NVIDIA
             // requires releasing the old BO before destroying its EGL surface.
-            if let Some(old) = self.front.take() {
-                #[cfg(feature = "gbm-backend")]
-                if let Frame::Gpu(frame) = old {
-                    let _ = self.card.destroy_framebuffer(frame.framebuffer);
-                }
-                #[cfg(not(feature = "gbm-backend"))]
-                drop(old);
-            }
+            drop(self.front.take());
             Ok(())
         };
         #[cfg(feature = "gbm-backend")]
