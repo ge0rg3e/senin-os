@@ -274,17 +274,12 @@ impl View {
             });
             changed = frame.is_some();
         }
-        Ok(state.apply(self.top.wl_surface(), frame, false)? || changed)
+        Ok(state.apply(self.top.wl_surface(), frame)? || changed)
     }
 }
 
 impl Pending {
-    fn apply(
-        &mut self,
-        wl_surface: &WlSurface,
-        frame: &mut Option<Surface>,
-        overlay: bool,
-    ) -> io::Result<bool> {
+    fn apply(&mut self, wl_surface: &WlSurface, frame: &mut Option<Surface>) -> io::Result<bool> {
         let mut changed = false;
         if !self.sample || self.blocked {
             return Ok(false);
@@ -305,7 +300,7 @@ impl Pending {
                 self.active_dma = self.pending_dma.take();
                 if let Some(lease) = &self.active_dma {
                     let surface = frame.get_or_insert_with(Default::default);
-                    surface.premultiplied = overlay && lease.texture.has_alpha();
+                    surface.premultiplied = lease.texture.has_alpha();
                     surface.size = lease.texture.size;
                     surface.imported = Some(lease.texture.clone());
                     surface.pixels = Vec::new();
@@ -322,7 +317,6 @@ impl Pending {
                 &buffer,
                 frame.get_or_insert_with(Default::default),
                 self.damage.take(),
-                overlay,
             );
             buffer.release();
             let Some(bytes) = result else {
@@ -337,12 +331,7 @@ impl Pending {
     }
 }
 
-fn copy_buffer(
-    buffer: &WlBuffer,
-    frame: &mut Surface,
-    damage: Option<Rectangle>,
-    overlay: bool,
-) -> Option<u64> {
+fn copy_buffer(buffer: &WlBuffer, frame: &mut Surface, damage: Option<Rectangle>) -> Option<u64> {
     with_buffer_contents(buffer, |ptr, len, b| {
         if !matches!(b.format, Format::Xrgb8888 | Format::Argb8888)
             || b.offset < 0
@@ -371,7 +360,7 @@ fn copy_buffer(
         }
         let size = (b.width, b.height).into();
         let full = Rectangle::from_size(size);
-        let premultiplied = overlay && b.format == Format::Argb8888;
+        let premultiplied = b.format == Format::Argb8888;
         let area = damage
             .filter(|_| frame.size == size && frame.premultiplied == premultiplied)
             .and_then(|rect| rect.intersection(full))

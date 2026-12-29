@@ -33,7 +33,7 @@ impl Image {
 
 #[derive(Default)]
 pub(crate) struct Surface {
-    // Wayland popup and subsurface buffers can contain premultiplied ARGB.
+    // Wayland ARGB buffers carry premultiplied color, including toplevels.
     pub premultiplied: bool,
     #[cfg(feature = "gbm-backend")]
     pub imported: Option<std::rc::Rc<crate::gpu::import::Texture>>,
@@ -321,8 +321,12 @@ impl Canvas {
         if opacity == 0 {
             return;
         }
-        // GPU overlays scale the original texture directly. On software outputs
-        // filter all four premultiplied channels, including rounded corners.
+        let (left, top, right, bottom) = self.clip(region);
+        if left >= right || top >= bottom {
+            return;
+        }
+        // Rounded windows draw in strips. Scale only the visible strip so
+        // resizing an ARGB window never resamples the whole client per strip.
         let scaled;
         let pixels = if bounds.size != size {
             use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, PixmapRef, Transform};
@@ -333,7 +337,7 @@ impl Canvas {
             if w <= 0 || h <= 0 {
                 return;
             }
-            let Some(mut target) = Pixmap::new(w as u32, h as u32) else {
+            let Some(mut target) = Pixmap::new((right - left) as u32, (bottom - top) as u32) else {
                 return;
             };
             target.draw_pixmap(
@@ -344,7 +348,8 @@ impl Canvas {
                     quality: FilterQuality::Bilinear,
                     ..Default::default()
                 },
-                Transform::from_scale(w as f32 / size.w as f32, h as f32 / size.h as f32),
+                Transform::from_scale(w as f32 / size.w as f32, h as f32 / size.h as f32)
+                    .post_translate((bounds.loc.x - left) as f32, (bounds.loc.y - top) as f32),
                 None,
             );
             scaled = target;
@@ -352,7 +357,11 @@ impl Canvas {
         } else {
             bgra
         };
-        let (left, top, right, bottom) = self.clip(region);
+        let bounds = if bounds.size != size {
+            Rectangle::new((left, top).into(), (right - left, bottom - top).into())
+        } else {
+            bounds
+        };
         let opacity = u32::from(opacity);
         for y in top..bottom {
             for x in left..right {

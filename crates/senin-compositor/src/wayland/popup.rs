@@ -190,7 +190,7 @@ impl Tree {
                 );
                 desktop.redraw |= std::mem::take(&mut state.metadata);
                 if sample && !state.blocked {
-                    match state.apply(surface, frame, true) {
+                    match state.apply(surface, frame) {
                         Ok(changed) => desktop.redraw |= changed,
                         Err(_) => {
                             desktop.redraw = true;

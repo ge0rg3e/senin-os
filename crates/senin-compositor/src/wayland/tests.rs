@@ -631,7 +631,11 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
         let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
         let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
         let mut file = tempfile::tempfile().unwrap();
-        file.write_all(&0x112233u32.to_ne_bytes().repeat(64 * 64))
+        let mut parent_pixels = vec![0xff112233u32; 64 * 64];
+        // An explicitly transparent strip in the toplevel must reveal the
+        // desktop. XRGB would instead force these pixels to opaque black.
+        parent_pixels[24 * 64..40 * 64].fill(0);
+        file.write_all(bytemuck::cast_slice(&parent_pixels))
             .unwrap();
         let mut menu_pixels = vec![0xffabcdefu32; 64 * 64];
         // First pixels inside the menu geometry overlap the parent window.
@@ -666,11 +670,7 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
                 64,
                 64,
                 256,
-                if index == 1 {
-                    wl_shm::Format::Argb8888
-                } else {
-                    wl_shm::Format::Xrgb8888
-                },
+                wl_shm::Format::Argb8888,
                 q,
                 (),
             );
@@ -710,6 +710,12 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
                 assert_eq!(server.protocol.views.len(), 1);
                 if color == 0xabcdef && !shown {
                     assert!(!parent.contains(pos));
+                    let y = parent.loc.y + parent.size.h / 2;
+                    let x = parent.loc.x + parent.size.w / 2;
+                    assert_eq!(
+                        scene.pixels[(y * scene.size.w + x) as usize],
+                        scene.pixels[(y * scene.size.w) as usize]
+                    );
                     let corner = parent.loc + (890, 20).into();
                     let i = (corner.y * scene.size.w + corner.x) as usize;
                     assert_eq!(&scene.pixels[i..i + 2], &[0x112233, 0x881019]);
