@@ -2457,7 +2457,7 @@ impl Desktop {
         if self
             .shell
             .as_mut()
-            .is_some_and(|shell| shell.desktop_files.drag_name(point))
+            .is_some_and(|shell| shell.desktop_files.drag_name(self.output, point))
         {
             self.redraw = true;
             return;
@@ -2581,7 +2581,7 @@ impl Desktop {
         }
         if let Some(shell) = &mut self.shell {
             if if pressed {
-                shell.desktop_files.name_press(self.pointer)
+                shell.desktop_files.name_press(self.output, self.pointer)
             } else {
                 shell.desktop_files.release_name()
             } {

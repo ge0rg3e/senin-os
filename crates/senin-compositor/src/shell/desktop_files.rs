@@ -22,8 +22,7 @@ use senin_files::{icons::IconSize as FileSize, thumbnails};
 mod labels;
 use labels::{LINE, WIDTH};
 const ART_TOP: i32 = 3;
-const INSET: i32 = 20;
-const GRID_ORIGIN: Point = Point { x: INSET, y: 50 };
+
 type GridCell = (usize, usize);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,21 +90,66 @@ impl IconSize {
         (WIDTH + 8, self.pixels() + ART_TOP + 2 * LINE + 2).into()
     }
 
-    fn origin(self, origin: Point, index: usize, rows: usize) -> Point {
+    fn grid(self, size: Size) -> Grid {
+        // Spread unused space across the gaps, keeping the outer margins
+        // balanced even when the work area is not a multiple of the tile.
+        fn axis(length: i32, tile: i32) -> (usize, i32, i32) {
+            let count = ((length - 32) / tile).max(i32::from(length >= tile));
+            let spare = length - count * tile;
+            let gap = if count > 1 {
+                (spare - 32) / (count - 1)
+            } else {
+                0
+            };
+            (count as usize, (spare - gap * (count - 1)) / 2, tile + gap)
+        }
+        let area = Shell::work_area(size);
         let tile = self.tile();
-        origin
-            + (
-                (index / rows) as i32 * tile.w,
-                (index % rows) as i32 * tile.h,
-            )
-                .into()
+        let (columns, x, dx) = axis(area.size.w, tile.w);
+        let (rows, y, dy) = axis(area.size.h, tile.h);
+        Grid {
+            origin: area.loc + (x, y).into(),
+            stride: (dx, dy).into(),
+            tile,
+            rows,
+            columns,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Grid {
+    origin: Point,
+    stride: Size,
+    tile: Size,
+    rows: usize,
+    columns: usize,
+}
+
+impl Grid {
+    fn offset(self, index: usize) -> Point {
+        (
+            (index / self.rows) as i32 * self.stride.w,
+            (index % self.rows) as i32 * self.stride.h,
+        )
+            .into()
     }
 
-    fn entry_bounds(self, origin: Point, index: usize, rows: usize) -> Rectangle {
-        let tile = self.tile();
+    fn entry_bounds(self, index: usize) -> Rectangle {
         Rectangle::new(
-            self.origin(origin, index, rows) + (2, 1).into(),
-            (tile.w - 4, tile.h - 2).into(),
+            self.origin + self.offset(index) + (2, 1).into(),
+            (self.tile.w - 4, self.tile.h - 2).into(),
+        )
+    }
+
+    fn cell(self, point: Point) -> GridCell {
+        let local = point - self.origin;
+        let nearest = |p: i32, step: i32, tile: i32, count: usize| {
+            ((p + (step - tile) / 2) / step).clamp(0, count as i32 - 1) as usize
+        };
+        (
+            nearest(local.x, self.stride.w, self.tile.w, self.columns),
+            nearest(local.y, self.stride.h, self.tile.h, self.rows),
         )
     }
 }
@@ -452,7 +496,8 @@ impl DesktopFiles {
         }
         if let (Some((path, (column, row))), Some((anchor, image))) = (&self.incoming, preview) {
             let tile = self.icon_size.tile();
-            let cell = GRID_ORIGIN + (*column as i32 * tile.w, *row as i32 * tile.h).into();
+            let grid = self.icon_size.grid(size);
+            let cell = grid.origin + grid.offset(*column * grid.rows + *row);
             // Align the preview label with the desktop label before the handoff.
             let height = image.size.h * tile.h / IconSize::default().tile().h;
             let width = image.size.w * tile.h / IconSize::default().tile().h;
@@ -528,14 +573,11 @@ impl DesktopFiles {
     }
 
     fn free_cell(&self, size: Size, point: Point) -> Option<GridCell> {
-        let (rows, columns) = self.grid(size);
+        let Grid { rows, columns, .. } = self.icon_size.grid(size);
         if rows == 0 || columns == 0 || !Shell::work_area(size).contains(point) {
             return None;
         }
-        let tile = self.icon_size.tile();
-        let local = point - GRID_ORIGIN;
-        let column = (local.x / tile.w).clamp(0, columns as i32 - 1) as usize;
-        let row = (local.y / tile.h).clamp(0, rows as i32 - 1) as usize;
+        let (column, row) = self.icon_size.grid(size).cell(point);
         if let Some((_, _, slots)) = self.layout(size) {
             if slots.get(column * rows + row).is_some_and(Option::is_some) {
                 return None;
@@ -602,11 +644,12 @@ impl DesktopFiles {
         Some((&mut edit.field, &mut edit.text))
     }
 
-    pub fn name_press(&mut self, point: Point) -> bool {
+    pub fn name_press(&mut self, size: Size, point: Point) -> bool {
+        let origin = self.icon_size.grid(size).origin;
         let Some(edit) = self.name.as_mut() else {
             return false;
         };
-        let p = point - GRID_ORIGIN;
+        let p = point - origin;
         if !edit.field.contains(p.x as f32, p.y as f32) {
             return false;
         }
@@ -615,12 +658,11 @@ impl DesktopFiles {
         true
     }
 
-    pub fn drag_name(&mut self, point: Point) -> bool {
+    pub fn drag_name(&mut self, size: Size, point: Point) -> bool {
+        let origin = self.icon_size.grid(size).origin;
         if self.name.as_mut().is_some_and(|e| {
-            e.field.drag_at(
-                (point.x - GRID_ORIGIN.x) as f32,
-                (point.y - GRID_ORIGIN.y) as f32,
-            )
+            e.field
+                .drag_at((point.x - origin.x) as f32, (point.y - origin.y) as f32)
         }) {
             self.image = None;
             return true;
@@ -880,19 +922,11 @@ impl DesktopFiles {
         })
     }
 
-    fn grid(&self, size: Size) -> (usize, usize) {
-        let tile = self.icon_size.tile();
-        let area = Shell::work_area(size);
-        let rows = ((area.loc.y + area.size.h - GRID_ORIGIN.y) / tile.h).max(0) as usize;
-        let columns = ((area.loc.x + area.size.w - GRID_ORIGIN.x) / tile.w).max(0) as usize;
-        (rows, columns)
-    }
-
     fn settle_positions(&mut self, size: Size) {
         if !self.positions_dirty || !self.visible || self.busy {
             return;
         }
-        let (rows, columns) = self.grid(size);
+        let Grid { rows, columns, .. } = self.icon_size.grid(size);
         if rows == 0 || columns == 0 {
             return;
         }
@@ -908,8 +942,13 @@ impl DesktopFiles {
     }
 
     fn layout(&self, size: Size) -> Option<(Rectangle, usize, Vec<Option<usize>>)> {
-        let (rows, columns) = self.grid(size);
-        let tile = self.icon_size.tile();
+        let Grid {
+            origin,
+            stride,
+            rows,
+            columns,
+            tile,
+        } = self.icon_size.grid(size);
         let capacity = rows * columns;
         if !self.visible || capacity == 0 || self.entries.is_empty() {
             return None;
@@ -946,8 +985,12 @@ impl DesktopFiles {
             .map(|(index, _)| index % rows + 1)
             .max()? as i32;
         let bounds = Rectangle::new(
-            GRID_ORIGIN,
-            (used_columns * tile.w, used_rows * tile.h).into(),
+            origin,
+            (
+                (used_columns - 1) * stride.w + tile.w,
+                (used_rows - 1) * stride.h + tile.h,
+            )
+                .into(),
         );
         Some((bounds, rows, slots))
     }
@@ -973,14 +1016,10 @@ impl DesktopFiles {
         if !bounds.contains(point) {
             return None;
         }
-        let tile = self.icon_size.tile();
-        let local = point - bounds.loc;
-        let index = (local.x / tile.w) as usize * rows + (local.y / tile.h) as usize;
-        if !self
-            .icon_size
-            .entry_bounds(bounds.loc, index, rows)
-            .contains(point)
-        {
+        let grid = self.icon_size.grid(size);
+        let (column, row) = grid.cell(point);
+        let index = column * rows + row;
+        if !grid.entry_bounds(index).contains(point) {
             return None;
         }
         Some(self.entries[(*slots.get(index)?)?].path.as_path())
@@ -1004,13 +1043,9 @@ impl DesktopFiles {
             return None;
         }
         let (_, rows, slots) = self.layout(size)?;
-        let (_, columns) = self.grid(size);
-        let tile = self.icon_size.tile();
-        let local = point - GRID_ORIGIN;
-        let (column, row) = (
-            (local.x / tile.w).clamp(0, columns as i32 - 1),
-            (local.y / tile.h).clamp(0, rows as i32 - 1),
-        );
+        let columns = self.icon_size.grid(size).columns;
+        let (column, row) = self.icon_size.grid(size).cell(point);
+        let (column, row) = (column as i32, row as i32);
         let anchor = slots
             .iter()
             .position(|slot| slot.is_some_and(|index| self.entries[index].path == path))?;
@@ -1127,16 +1162,15 @@ impl DesktopFiles {
         );
         self.selection_box = box_bounds.intersection(Shell::work_area(size));
         let mut selected = Vec::new();
-        if let (Some(selection), Some((bounds, rows, slots))) =
-            (self.selection_box, self.layout(size))
-        {
+        if let (Some(selection), Some((_, _, slots))) = (self.selection_box, self.layout(size)) {
             selected.extend(
                 slots
                     .into_iter()
                     .enumerate()
                     .filter(|(index, _)| {
                         self.icon_size
-                            .entry_bounds(bounds.loc, *index, rows)
+                            .grid(size)
+                            .entry_bounds(*index)
                             .intersection(selection)
                             .is_some()
                     })
@@ -1168,7 +1202,7 @@ impl DesktopFiles {
         if !bounds.contains(point) {
             return false;
         }
-        let (_, columns) = self.grid(size);
+        let columns = self.icon_size.grid(size).columns;
         let last = self.entries.len().saturating_sub(rows * columns);
         let step = (lines.unsigned_abs() as usize).div_ceil(3) * rows;
         let next = if lines < 0 {
@@ -1335,7 +1369,7 @@ impl Shell {
     }
 
     pub(crate) fn begin_desktop_drag(&mut self, size: Size) -> bool {
-        let Some((bounds, rows, slots)) = self.desktop_files.layout(size) else {
+        let Some((bounds, _, slots)) = self.desktop_files.layout(size) else {
             return false;
         };
         let tile = self.desktop_files.icon_size.tile();
@@ -1348,7 +1382,7 @@ impl Shell {
                     return None;
                 }
                 let at = Rectangle::new(
-                    self.desktop_files.icon_size.origin(bounds.loc, slot, rows),
+                    bounds.loc + self.desktop_files.icon_size.grid(size).offset(slot),
                     tile,
                 );
                 Some((at, self.drag_icon(entry)))
@@ -1449,7 +1483,7 @@ impl Shell {
 
     pub(crate) fn desktop_items(&mut self, size: Size) -> Option<Panel<'_>> {
         self.desktop_files.settle_positions(size);
-        let Some((bounds, rows, slots)) = self.desktop_files.layout(size) else {
+        let Some((bounds, _, slots)) = self.desktop_files.layout(size) else {
             self.desktop_files.clipped.clear();
             self.desktop_files.expanded = None;
             return None;
@@ -1492,17 +1526,13 @@ impl Shell {
                 if self.draw_desktop_entry(
                     &mut bgra,
                     width,
-                    self.desktop_files
-                        .icon_size
-                        .origin(Point::default(), index, rows),
+                    self.desktop_files.icon_size.grid(size).offset(index),
                     entry,
                     edit,
                     selected,
                 ) {
                     clipped.push((
-                        self.desktop_files
-                            .icon_size
-                            .entry_bounds(bounds.loc, index, rows),
+                        self.desktop_files.icon_size.grid(size).entry_bounds(index),
                         entry.path.clone(),
                     ));
                 }
@@ -1695,9 +1725,11 @@ fn desktop_sizes_keep_artwork_inside_the_correct_hit_target() {
         let tile = size.tile();
         let (w, h) = thumbnails::dimensions(size.artwork());
         let preview = Size::from((w as i32, h as i32));
-        let origin = size.origin(GRID_ORIGIN, 7, 5);
-        assert_eq!(origin, GRID_ORIGIN + (tile.w, 2 * tile.h).into());
-        let target = size.entry_bounds(GRID_ORIGIN, 7, 5);
+        let grid = size.grid((1920, 1080).into());
+        let index = grid.rows + 2;
+        let origin = grid.origin + grid.offset(index);
+        assert_eq!(grid.cell(origin), (1, 2));
+        let target = grid.entry_bounds(index);
         let x = (tile.w - preview.w) / 2;
         assert!(target.contains(origin + (x, 8).into()));
         assert!(target.contains(origin + (x + preview.w - 1, 7 + preview.h).into()));
@@ -1728,5 +1760,29 @@ fn desktop_size_menu_keeps_active_choice_and_all_rows_at_screen_edge() {
             }
         }
         assert_eq!(choices, IconSize::ALL);
+    }
+}
+
+#[test]
+fn desktop_grid_balances_margins_and_round_trips_drop_targets() {
+    for size in [(1920, 1080), (1366, 768), (640, 480), (2560, 1440)] {
+        let area = Shell::work_area(size.into());
+        for icon in IconSize::ALL {
+            let grid = icon.grid(size.into());
+            let last = grid.offset(grid.rows * grid.columns - 1);
+            let right = area.size.w - grid.origin.x - last.x - grid.tile.w;
+            let bottom = area.size.h - grid.origin.y - last.y - grid.tile.h;
+            assert!((right - grid.origin.x).abs() <= 1 && right >= 16);
+            assert!((bottom - grid.origin.y).abs() <= 1 && bottom >= 16);
+            for index in 0..grid.rows * grid.columns {
+                let target = grid.entry_bounds(index);
+                for p in [
+                    target.loc,
+                    target.loc + (target.size.w - 1, target.size.h - 1).into(),
+                ] {
+                    assert_eq!(grid.cell(p), (index / grid.rows, index % grid.rows));
+                }
+            }
+        }
     }
 }
