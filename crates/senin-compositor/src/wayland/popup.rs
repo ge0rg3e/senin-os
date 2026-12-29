@@ -10,6 +10,17 @@ pub(super) struct Tree {
     dirty: Cell<bool>,
     pressed: Cell<bool>,
     items: RefCell<Vec<Popup>>,
+    children: RefCell<Vec<Child>>,
+}
+
+// Chromium draws its fullscreen security notice on a wl_subsurface.
+// It needs its own buffer lifetime and a frame callback after presentation.
+struct Child {
+    surface: WlSurface,
+    state: Rc<RefCell<Pending>>,
+    frame: Option<Surface>,
+    offset: Point,
+    id: u64,
 }
 
 struct Popup {
@@ -99,6 +110,26 @@ impl Protocol {
 }
 
 impl Tree {
+    pub(super) fn child(&self, surface: &WlSurface) -> Option<Rc<RefCell<Pending>>> {
+        let mut children = self.children.borrow_mut();
+        if let Some(child) = children.iter().find(|c| c.surface == *surface) {
+            return Some(child.state.clone());
+        }
+        if children.len() >= 32 {
+            return None;
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 62);
+        let state = Rc::new(RefCell::new(Pending::default()));
+        children.push(Child {
+            surface: surface.clone(),
+            state: state.clone(),
+            frame: None,
+            offset: Point::default(),
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        });
+        Some(state)
+    }
+
     pub(super) fn lookup(
         &self,
         surface: &WlSurface,
@@ -176,11 +207,31 @@ impl Tree {
                 p.role.alive() && p.parent.is_alive(),
             )
         });
+        self.children.borrow_mut().retain_mut(|child| {
+            use smithay::wayland::compositor::{get_parent, SubsurfaceCachedState};
+            let alive = child.surface.is_alive() && get_parent(&child.surface).is_some();
+            let mut state = child.state.borrow_mut();
+            if alive {
+                let pos = with_states(&child.surface, |s| {
+                    s.cached_state
+                        .get::<SubsurfaceCachedState>()
+                        .current()
+                        .location
+                });
+                let offset = (pos.x, pos.y).into();
+                state.metadata |= child.offset != offset;
+                child.offset = offset;
+            }
+            update(&child.surface, &mut state, &mut child.frame, alive)
+        });
     }
 
     fn each_state(&self, mut f: impl FnMut(&mut Pending)) {
         for item in self.items.borrow().iter() {
             f(&mut item.state.borrow_mut());
+        }
+        for child in self.children.borrow().iter() {
+            f(&mut child.state.borrow_mut());
         }
     }
     #[cfg(feature = "gbm-backend")]
@@ -218,6 +269,17 @@ pub(crate) enum PointerAction {
 }
 
 impl View {
+    pub fn draw_children(&self, scene: &mut impl Scene, origin: Point, clip: Rectangle) {
+        for child in self.popups.children.borrow().iter() {
+            if let Some(frame) = &child.frame {
+                let bounds = Rectangle::new(origin + child.offset, frame.size);
+                if let Some(visible) = clip.intersection(bounds) {
+                    scene.surface(child.id, bounds, frame, visible, 255);
+                }
+            }
+        }
+    }
+
     pub fn draw_popups(&self, scene: &mut impl Scene, origin: Point) {
         self.popups.origin.set(origin);
         for p in self.popups.items.borrow().iter() {

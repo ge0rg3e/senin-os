@@ -488,6 +488,11 @@ impl CompositorHandler for Protocol {
                 state,
                 !matches!(buffer, Some(BufferAssignment::NewBuffer(_))) || role.ensure_configured(),
             )
+        } else if let Some(state) = smithay::wayland::compositor::get_parent(surface)
+            .and_then(|parent| self.views.iter().find(|v| v.top.wl_surface() == &parent))
+            .and_then(|view| view.popups.child(surface))
+        {
+            (state, true)
         } else {
             if let Some(BufferAssignment::NewBuffer(b)) = buffer {
                 release_unused(b);

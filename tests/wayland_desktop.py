@@ -86,7 +86,14 @@ def smoke(root):
             # F11 must reach Brave so the browser can request the complete
             # output and restore its previous geometry on the next press.
             run("xdotool", "key", "F11")
-            wait_width(1200, 720)
+            def check_fullscreen():
+                wait_width(1200, 720)
+                for _ in range(32):
+                    time.sleep(.25)
+                    current = samples(trace)[-1]
+                    assert (current["width"], current["height"]) == ("1200", "720"), current
+
+            check_fullscreen()
             run("xdotool", "key", "F11")
             wait_width(900, 620)
             # The rightmost task is Brave. Minimize and restore it from Senin.
@@ -120,6 +127,24 @@ def smoke(root):
                 result = reader.event(25)
                 assert result == text + b"x", result
             wait_width(900)
+            video = root / "fullscreen.html"
+            video.write_text("""<!doctype html><video muted autoplay></video>
+                <script>
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext("2d");
+                setInterval(() => { ctx.fillStyle = "blue"; ctx.fillRect(0,0,300,150); }, 80);
+                const player = document.querySelector("video");
+                player.srcObject = canvas.captureStream();
+                document.onclick = () => player.requestFullscreen();
+                </script>""")
+            run("xdotool", "key", "ctrl+l")
+            run("xdotool", "type", "--delay", "10", video.as_uri())
+            run("xdotool", "key", "Return")
+            time.sleep(.8)
+            mouse(window, 715, 352, "click", "1")
+            check_fullscreen()
+            run("xdotool", "key", "Escape")
+            wait_width(900, 620)
             # Real page selection, without a JS clipboard handler.
             article = root / "article.html"
             article.write_text("""<!doctype html>

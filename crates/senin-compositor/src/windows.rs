@@ -844,6 +844,7 @@ impl Window {
                 canvas.surface(self.id, self.surface_bounds(bounds), surface, bounds, 255);
                 #[cfg(feature = "wayland-backend")]
                 if let Some(view) = self.peer.wayland_view() {
+                    view.draw_children(canvas, self.surface_bounds(bounds).loc, bounds);
                     view.draw_popups(canvas, bounds.loc);
                 }
             }
