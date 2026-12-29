@@ -1,4 +1,5 @@
 use crate::shell::history::Clip;
+mod cursor;
 mod keyboard;
 mod scanout;
 mod seat;
@@ -27,7 +28,7 @@ use rustix::event::{PollFd, PollFlags};
 
 use crate::{
     geometry::{Point, Rectangle, Size},
-    render::{Canvas, Image},
+    render::{Canvas, Image, Scene},
     state::{
         capture::{Selection, Shortcut},
         ClipboardRequest, Desktop,
@@ -49,7 +50,10 @@ struct Active {
 
 impl Active {
     fn open(seat: &SharedSeat) -> Result<Self, Error> {
-        let display = Scanout::open(seat)?;
+        Self::with_display(seat, Scanout::open(seat)?)
+    }
+
+    fn with_display(seat: &SharedSeat, display: Scanout) -> Result<Self, Error> {
         let name = seat.borrow_mut().name().to_owned();
         let mut input = Libinput::new_with_udev(InputDevices::new(seat));
         input
@@ -66,6 +70,10 @@ impl Active {
 
 pub(super) struct Direct {
     active: Option<Active>,
+    paused: Option<Scanout>,
+    dma_enabled: bool,
+    disable_on_exit: bool,
+    switch_on_exit: Option<i32>,
     seat: SharedSeat,
     tty: Option<Console>,
     seat_fd: OwnedFd,
@@ -76,6 +84,7 @@ pub(super) struct Direct {
     scroll: f64,
     clipboard: String,
     selection: Option<Selection>,
+    pending_capture: Option<Shortcut>,
     stopping: Arc<AtomicBool>,
 }
 
@@ -108,6 +117,10 @@ impl Direct {
         let size = active.display.size();
         Ok(Self {
             active: Some(active),
+            paused: None,
+            dma_enabled: false,
+            disable_on_exit: false,
+            switch_on_exit: None,
             seat,
             tty: Console::open().ok(),
             seat_fd,
@@ -118,6 +131,7 @@ impl Direct {
             resize_cursor: None,
             clipboard: String::new(),
             selection: None,
+            pending_capture: None,
             stopping,
         })
     }
@@ -173,6 +187,14 @@ impl Direct {
                         if !pressed && matches!(event.key(), 56 | 100) {
                             desktop.finish_switch(true);
                         }
+                        // libinput reports evdev codes. Smithay and XKB use an offset of 8.
+                        let code = u8::try_from(event.key() + 8).ok();
+                        #[cfg(feature = "wayland-backend")]
+                        if !pressed {
+                            if let Some(code) = code {
+                                desktop.raw_key(code, false);
+                            }
+                        }
                         match active.keyboard.key(event.key(), pressed) {
                             Some(Action::Key(
                                 senin_display::Key::Named(senin_display::NamedKey::Escape),
@@ -181,10 +203,28 @@ impl Direct {
                                 self.selection = None;
                                 desktop.redraw = true;
                             }
+                            Some(Action::SwitchVt(vt))
+                                if self.dma_enabled
+                                    && crate::shell::WAYLAND_SESSION.get().is_none() =>
+                            {
+                                // No further GL or KMS work after a preview VT request.
+                                // Release all client textures and scanout before switching.
+                                if std::fs::read_to_string("/sys/class/tty/tty0/active")
+                                    .is_ok_and(|name| name.trim() == format!("tty{vt}"))
+                                {
+                                    continue;
+                                }
+                                self.switch_on_exit = Some(vt);
+                                desktop.running = false;
+                                return Ok(true);
+                            }
                             Some(Action::SwitchVt(vt)) => self.switch_vt(vt),
                             _ if self.selection.is_some() => {}
                             Some(Action::Capture(action)) => {
-                                if desktop.can_capture() {
+                                if self.dma_enabled && desktop.can_capture() {
+                                    self.pending_capture = Some(action);
+                                    desktop.redraw = true;
+                                } else if desktop.can_capture() {
                                     let mut frame = Canvas::new(self.size);
                                     desktop.render(&mut frame, None);
                                     match action {
@@ -204,9 +244,17 @@ impl Direct {
                                     shell.media_key(key);
                                 }
                             }
-                            Some(Action::Key(key, mods)) => desktop.key(key, mods),
+                            Some(Action::Key(key, mods)) => desktop.key_with_code(key, mods, code),
                             Some(Action::ToggleStart) => desktop.toggle_start(),
-                            None => {}
+                            None =>
+                            {
+                                #[cfg(feature = "wayland-backend")]
+                                if pressed {
+                                    if let Some(code) = code {
+                                        desktop.raw_key(code, true);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -298,44 +346,66 @@ impl Direct {
         }
     }
 
-    fn draw_cursor(&self, canvas: &mut Canvas) {
-        let point = self.point();
-        for (row, (left, right)) in [
-            (0, 0),
-            (0, 1),
-            (0, 2),
-            (0, 3),
-            (0, 4),
-            (0, 5),
-            (0, 6),
-            (0, 7),
-            (0, 8),
-            (0, 9),
-            (0, 10),
-            (0, 7),
-            (0, 6),
-            (0, 6),
-            (0, 7),
-            (0, 7),
-            (5, 8),
-            (6, 8),
-            (6, 7),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let y = point.y + row as i32;
-            canvas.fill(
-                Rectangle::new((point.x + left, y).into(), (right - left + 1, 1).into()),
-                0x080c14,
+    fn cursor(&mut self, _desktop: &Desktop) -> Option<cursor::Cursor> {
+        Some(fallback_cursor())
+    }
+
+    fn draw_cursor(canvas: &mut impl Scene, point: Point, cursor: Option<&cursor::Cursor>) {
+        if let Some(cursor) = cursor {
+            canvas.overlay(
+                Rectangle::new(point - cursor.hotspot, cursor.image.size),
+                &cursor.image,
+                255,
             );
-            if right - left > 1 && row != 10 {
-                canvas.fill(
-                    Rectangle::new((point.x + left + 1, y).into(), (right - left - 1, 1).into()),
-                    0xf8fafc,
-                );
-            }
         }
+    }
+}
+
+fn fallback_cursor() -> cursor::Cursor {
+    use tiny_skia::{FillRule, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+    static ARROW: std::sync::OnceLock<Image> = std::sync::OnceLock::new();
+    let image = ARROW.get_or_init(|| {
+        let mut path = PathBuilder::new();
+        path.move_to(3., 2.);
+        for (x, y) in [
+            (3., 18.),
+            (7., 14.),
+            (10.5, 21.),
+            (14., 19.5),
+            (10.5, 12.5),
+            (16., 12.5),
+        ] {
+            path.line_to(x, y);
+        }
+        path.close();
+        let path = path.finish().unwrap();
+        let mut pixels = Pixmap::new(24, 24).unwrap();
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(255, 255, 255, 255);
+        pixels.stroke_path(
+            &path,
+            &paint,
+            &Stroke {
+                width: 2.5,
+                line_join: LineJoin::Round,
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
+        paint.set_color_rgba8(24, 24, 24, 255);
+        pixels.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        Image::new((24, 24).into(), pixels.take())
+    });
+    cursor::Cursor {
+        image: image.clone(),
+        hotspot: (3, 2).into(),
     }
 }
 
@@ -385,7 +455,33 @@ fn resize_pointer(shape: ResizeCursor) -> &'static Image {
     })
 }
 
+impl Drop for Direct {
+    fn drop(&mut self) {
+        if let Some(vt) = self.switch_on_exit.take() {
+            self.active.take();
+            tracing::info!(vt, "released direct preview devices before VT switch");
+            self.switch_vt(vt);
+        } else if self.disable_on_exit {
+            self.active.take();
+            if let Err(error) = self.seat.borrow_mut().disable() {
+                tracing::warn!(%error, "could not acknowledge seat disable");
+            }
+        }
+    }
+}
+
 impl Backend for Direct {
+    #[cfg(feature = "gbm-backend")]
+    fn enable_dma(&mut self, server: &mut crate::wayland::Server) -> Result<(), Error> {
+        self.active
+            .as_ref()
+            .ok_or("inactive DRM seat")?
+            .display
+            .enable_dma(server)?;
+        self.dma_enabled = true;
+        Ok(())
+    }
+
     fn size(&self) -> Size {
         self.size
     }
@@ -402,7 +498,15 @@ impl Backend for Direct {
     }
 
     fn renderer_name(&self) -> &str {
-        "CPU/DRM/KMS"
+        self.active
+            .as_ref()
+            .map_or("inactive", |a| a.display.renderer_name())
+    }
+
+    fn uses_egl(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.display.accelerated())
     }
 
     fn can_present(&self) -> bool {
@@ -420,9 +524,9 @@ impl Backend for Direct {
     }
 
     fn wait_timeout(&self) -> Duration {
-        self.active
-            .as_ref()
-            .map_or(Duration::MAX, |active| active.keyboard.timeout())
+        self.active.as_ref().map_or(Duration::MAX, |active| {
+            active.keyboard.timeout().min(active.display.wait_timeout())
+        })
     }
 
     fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
@@ -430,11 +534,18 @@ impl Backend for Direct {
             desktop.running = false;
             return Ok(true);
         }
-        self.seat.borrow_mut().dispatch(0)?;
+        self.seat.borrow_mut().dispatch(0).inspect_err(|error| {
+            tracing::error!(%error, "seat dispatch failed");
+        })?;
         while let Ok(event) = self.events.try_recv() {
             match event {
                 SeatEvent::Enable if self.active.is_none() => {
-                    let active = Active::open(&self.seat)?;
+                    let active = if let Some(display) = self.paused.as_mut() {
+                        display.resume_locked()?;
+                        Active::with_display(&self.seat, self.paused.take().unwrap())?
+                    } else {
+                        Active::open(&self.seat)?
+                    };
                     self.size = active.display.size();
                     desktop.resize(self.size);
                     desktop.speech_active(true);
@@ -444,6 +555,18 @@ impl Backend for Direct {
                 }
                 SeatEvent::Disable => {
                     desktop.speech_active(false);
+                    if crate::shell::WAYLAND_SESSION.get().is_some() {
+                        if let Some(active) = self.active.take() {
+                            self.paused = Some(active.display);
+                        }
+                    } else if self.dma_enabled {
+                        // Imported textures cannot cross an EGL context change.
+                        // Let main drop clients before releasing the seat in Drop.
+                        self.disable_on_exit = true;
+                        desktop.running = false;
+                        tracing::info!("ending direct DMA-BUF preview on seat disable");
+                        return Ok(true);
+                    }
                     self.active.take();
                     self.selection = None;
                     desktop.stop_recording();
@@ -455,9 +578,17 @@ impl Backend for Direct {
             }
         }
         if let Some(active) = &mut self.active {
-            active.display.dispatch()?;
+            active.display.dispatch().inspect_err(|error| {
+                tracing::error!(%error, "KMS event dispatch failed");
+            })?;
         }
-        self.input(desktop)
+        if !desktop.running {
+            return Ok(true);
+        }
+        let drained = self.input(desktop).inspect_err(|error| {
+            tracing::error!(%error, "direct input dispatch failed");
+        })?;
+        Ok(drained)
     }
 
     fn update_cursor(&mut self, desktop: &mut Desktop) -> Result<(), Error> {
@@ -475,6 +606,40 @@ impl Backend for Direct {
         canvas: &mut Canvas,
         _: Option<Rectangle>,
     ) -> Result<(), Error> {
+        let point = self.point();
+        let cursor = self.cursor(desktop);
+        #[cfg(feature = "gbm-backend")]
+        if self.selection.is_none() && desktop.greeter.is_none() {
+            if let Some(active) = &mut self.active {
+                let capture = self
+                    .pending_capture
+                    .take()
+                    .filter(|_| desktop.can_capture());
+                if active
+                    .display
+                    .paint_gpu(desktop, self.dma_enabled, |scene| {
+                        if capture.is_some() {
+                            scene.request_capture();
+                        } else {
+                            Self::draw_cursor(scene, point, cursor.as_ref())
+                        }
+                    })?
+                {
+                    if let Some(action) = capture {
+                        if let Some(frame) = active.display.take_capture() {
+                            match action {
+                                Shortcut::Screen => {
+                                    desktop.save_screenshot(frame, Rectangle::from_size(self.size))
+                                }
+                                Shortcut::Region => self.selection = Some(Selection::new(frame)),
+                            }
+                        }
+                        desktop.redraw = true;
+                    }
+                    return Ok(());
+                }
+            }
+        }
         if canvas.size != self.size {
             *canvas = Canvas::new(self.size);
         }
@@ -484,13 +649,7 @@ impl Backend for Direct {
         } else {
             desktop.render(canvas, None);
         }
-        if let Some(shape) = self.resize_cursor {
-            let arrow = resize_pointer(shape);
-            let origin = self.point() - (arrow.size.w / 2, arrow.size.h / 2).into();
-            canvas.overlay(Rectangle::new(origin, arrow.size), arrow, 255);
-        } else {
-            self.draw_cursor(canvas);
-        }
+        Self::draw_cursor(canvas, point, cursor.as_ref());
         if let Some(active) = &mut self.active {
             active.display.paint(canvas)?;
         }

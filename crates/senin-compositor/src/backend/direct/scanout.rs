@@ -18,6 +18,34 @@ use crate::{geometry::Size, render::Canvas, Error};
 
 use super::seat::{OpenedDevice, SharedSeat};
 
+#[cfg(feature = "gbm-backend")]
+mod gbm_frame;
+
+enum Frame {
+    Cpu(usize),
+    #[cfg(feature = "gbm-backend")]
+    Gpu(gbm_frame::GbmFrame),
+}
+
+// Keep a rejected back buffer locked while the driver finishes a previous
+// update. Only a successful submission may consume a page-flip event.
+struct Retry<T> {
+    frame: T,
+    due: Instant,
+    attempts: u8,
+}
+
+fn retry_busy<T>(frame: T, error: &io::Error, attempts: u8, now: Instant) -> Result<Retry<T>, T> {
+    if error.raw_os_error() != Some(libc::EBUSY) || attempts >= 5 {
+        return Err(frame);
+    }
+    Ok(Retry {
+        frame,
+        due: now + Duration::from_millis(1 << attempts),
+        attempts: attempts + 1,
+    })
+}
+
 struct Card(OpenedDevice);
 
 impl AsFd for Card {
@@ -35,14 +63,20 @@ struct BufferSlot {
 }
 
 pub(super) struct Scanout {
-    card: Card,
     connector: connector::Handle,
     previous: crtc::Info,
     previous_connectors: Vec<connector::Handle>,
     mode: Mode,
     buffers: Vec<BufferSlot>,
-    front: Option<usize>,
-    flip: Option<(usize, Instant)>,
+    front: Option<Frame>,
+    flip: Option<(Frame, Instant)>,
+    retry: Option<Retry<Frame>>,
+    #[cfg(feature = "gbm-backend")]
+    gpu: Option<crate::gpu::GbmOutput>,
+    // Keep the device FD valid until the last locked buffer retires.
+    #[cfg(feature = "gbm-backend")]
+    retiring: Option<crate::gpu::GbmOutput>,
+    card: Card,
 }
 
 impl Scanout {
@@ -133,24 +167,22 @@ impl Scanout {
             buffers: Vec::with_capacity(2),
             front: None,
             flip: None,
+            retry: None,
+            #[cfg(feature = "gbm-backend")]
+            gpu: None,
+            #[cfg(feature = "gbm-backend")]
+            retiring: None,
         };
         let (w, h) = mode.size();
-        for _ in 0..2 {
-            let pixels = scanout.card.create_dumb_buffer(
-                (u32::from(w), u32::from(h)),
-                DrmFourcc::Xrgb8888,
-                32,
-            )?;
-            match scanout.card.add_framebuffer(&pixels, 24, 32) {
-                Ok(framebuffer) => scanout.buffers.push(BufferSlot {
-                    pixels,
-                    framebuffer,
-                }),
-                Err(error) => {
-                    let _ = scanout.card.destroy_dumb_buffer(pixels);
-                    return Err(error.into());
-                }
+        #[cfg(feature = "gbm-backend")]
+        if std::env::var("SENIN_RENDERER").as_deref() != Ok("software") {
+            match crate::gpu::GbmOutput::new(&scanout.card, scanout.size(), true) {
+                Ok(gpu) => scanout.gpu = Some(gpu),
+                Err(error) => tracing::warn!(%error,"GBM unavailable, using CPU scanout"),
             }
+        }
+        if !scanout.accelerated() {
+            scanout.ensure_cpu_buffers()?;
         }
         tracing::info!(
             width = w,
@@ -161,21 +193,71 @@ impl Scanout {
         Ok(scanout)
     }
 
+    pub fn accelerated(&self) -> bool {
+        #[cfg(feature = "gbm-backend")]
+        {
+            self.gpu.is_some()
+        }
+        #[cfg(not(feature = "gbm-backend"))]
+        {
+            false
+        }
+    }
+
+    pub fn renderer_name(&self) -> &str {
+        #[cfg(feature = "gbm-backend")]
+        if let Some(gpu) = &self.gpu {
+            return gpu.name();
+        }
+        "CPU/DRM/KMS"
+    }
+
+    fn ensure_cpu_buffers(&mut self) -> io::Result<()> {
+        let (w, h) = self.mode.size();
+        while self.buffers.len() < 2 {
+            let pixels = self.card.create_dumb_buffer(
+                (u32::from(w), u32::from(h)),
+                DrmFourcc::Xrgb8888,
+                32,
+            )?;
+            match self.card.add_framebuffer(&pixels, 24, 32) {
+                Ok(framebuffer) => self.buffers.push(BufferSlot {
+                    pixels,
+                    framebuffer,
+                }),
+                Err(error) => {
+                    let _ = self.card.destroy_dumb_buffer(pixels);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn size(&self) -> Size {
         let (w, h) = self.mode.size();
         (i32::from(w), i32::from(h)).into()
     }
 
     pub fn refresh_hz(&self) -> u16 {
-        u16::try_from(self.mode.vrefresh()).unwrap_or(u16::MAX)
+        self.mode.vrefresh() as u16
     }
 
     pub fn can_present(&self) -> bool {
-        self.flip.is_none()
+        self.flip.is_none() && self.retry.is_none()
+    }
+
+    pub fn wait_timeout(&self) -> Duration {
+        self.retry.as_ref().map_or(Duration::MAX, |r| {
+            r.due.saturating_duration_since(Instant::now())
+        })
     }
 
     pub fn dispatch(&mut self) -> io::Result<()> {
-        let Some((next, started)) = self.flip else {
+        if let Some(retry) = self.retry.take_if(|r| Instant::now() >= r.due) {
+            return self.try_submit(retry.frame, retry.attempts);
+        }
+        let Some(started) = self.flip.as_ref().map(|(_, started)| *started) else {
             return Ok(());
         };
         if poll(
@@ -184,10 +266,26 @@ impl Scanout {
         )? != 0
         {
             for event in self.card.receive_events()? {
-                if matches!(event, Event::PageFlip(event) if event.crtc == self.previous.handle()) {
-                    self.front = Some(next);
-                    self.flip = None;
+                let Event::PageFlip(event) = event else {
+                    continue;
+                };
+                if event.crtc != self.previous.handle() {
+                    continue;
                 }
+                let Some((next, _)) = self.flip.take() else {
+                    break;
+                };
+                if let Some(old) = self.front.replace(next) {
+                    self.release(old);
+                }
+                #[cfg(feature = "gbm-backend")]
+                self.retiring.take();
+                tracing::trace!(
+                    sequence = event.frame,
+                    kms_us = event.duration.as_micros() as u64,
+                    wait_us = started.elapsed().as_micros() as u64,
+                    "KMS page flip completed"
+                );
             }
         }
         if self.flip.is_some() && started.elapsed() > Duration::from_secs(2) {
@@ -199,8 +297,63 @@ impl Scanout {
         Ok(())
     }
 
+    // logind preserves the open DRM file across a pause. Keep the GBM device
+    // and EGL imports attached to it. Never show the old desktop on re-entry.
+    pub fn resume_locked(&mut self) -> io::Result<()> {
+        self.ensure_cpu_buffers()?;
+        // A synchronous modeset retires any flip left in flight on the old VT.
+        let mut blank = self.card.create_dumb_buffer(
+            (self.size().w as u32, self.size().h as u32),
+            DrmFourcc::Xrgb8888,
+            32,
+        )?;
+        self.card.map_dumb_buffer(&mut blank)?.fill(0);
+        let fb = self.card.add_framebuffer(&blank, 24, 32)?;
+        self.card.set_crtc(
+            self.previous.handle(),
+            Some(fb),
+            (0, 0),
+            &[self.connector],
+            Some(self.mode),
+        )?;
+        if let Some(retry) = self.retry.take() {
+            self.release(retry.frame);
+        }
+        if let Some((frame, _)) = self.flip.take() {
+            self.release(frame);
+        }
+        if let Some(front) = self.front.take() {
+            self.release(front);
+        }
+        let old = std::mem::replace(
+            &mut self.buffers[0],
+            BufferSlot {
+                pixels: blank,
+                framebuffer: fb,
+            },
+        );
+        self.front = Some(Frame::Cpu(0));
+        self.card.destroy_framebuffer(old.framebuffer)?;
+        self.card.destroy_dumb_buffer(old.pixels)?;
+        // A page-flip event from before the modeset must not retire the first
+        // new frame before it reaches the screen.
+        while poll(
+            &mut [PollFd::new(&self.card, PollFlags::IN)],
+            Some(&Timespec::default()),
+        )? != 0
+        {
+            self.card.receive_events()?.for_each(drop);
+        }
+        Ok(())
+    }
+
     pub fn paint(&mut self, canvas: &Canvas) -> io::Result<()> {
-        let back = self.front.map_or(0, |index| 1 - index);
+        self.ensure_cpu_buffers()?;
+        let back = if matches!(self.front, Some(Frame::Cpu(0))) {
+            1
+        } else {
+            0
+        };
         let slot = &mut self.buffers[back];
         let stride = slot.pixels.pitch() as usize;
         let width = canvas.size.w as usize * 4;
@@ -214,23 +367,113 @@ impl Scanout {
                 dest[..width].copy_from_slice(source);
             }
         }
-        if self.front.is_none() {
+        self.submit(Frame::Cpu(back))
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    pub fn enable_dma(&self, server: &mut crate::wayland::Server) -> Result<(), Error> {
+        self.gpu
+            .as_ref()
+            .ok_or("direct DMA-BUF requires accelerated GBM scanout")?
+            .enable_scanout_dma(server)
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    pub fn take_capture(&mut self) -> Option<Canvas> {
+        self.gpu.as_mut()?.take_capture()
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    pub fn paint_gpu(
+        &mut self,
+        desktop: &mut crate::state::Desktop,
+        require_gpu: bool,
+        overlay: impl FnOnce(&mut crate::gpu::Renderer),
+    ) -> Result<bool, Error> {
+        let Some(gpu) = &mut self.gpu else {
+            return if require_gpu {
+                Err("lost GBM scanout".into())
+            } else {
+                Ok(false)
+            };
+        };
+        let result = gpu.paint(desktop, overlay).and_then(|bo| {
+            let frame = gbm_frame::GbmFrame::new(&self.card, bo)?;
+            Ok(self.submit(Frame::Gpu(frame))?)
+        });
+        if let Err(error) = result {
+            // Imported surfaces have no CPU pixels. Keep EGL alive until the
+            // server and desktop have dropped their imports on unwind.
+            if require_gpu {
+                tracing::error!(%error, "direct GPU frame failed");
+                return Err(error);
+            }
+            tracing::warn!(%error,"GBM presentation failed, switching to CPU scanout");
+            let gpu = self.gpu.take();
+            if matches!(self.front, Some(Frame::Gpu(_))) {
+                self.retiring = gpu;
+            }
+            desktop.redraw = true;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn release(&self, frame: Frame) {
+        match frame {
+            Frame::Cpu(_) => {}
+            #[cfg(feature = "gbm-backend")]
+            Frame::Gpu(frame) => {
+                let _ = self.card.destroy_framebuffer(frame.framebuffer);
+            }
+        }
+    }
+
+    fn submit(&mut self, frame: Frame) -> io::Result<()> {
+        self.try_submit(frame, 0)
+    }
+
+    fn try_submit(&mut self, frame: Frame, attempts: u8) -> io::Result<()> {
+        debug_assert!(self.can_present());
+        let fb = match &frame {
+            Frame::Cpu(index) => self.buffers[*index].framebuffer,
+            #[cfg(feature = "gbm-backend")]
+            Frame::Gpu(frame) => frame.framebuffer,
+        };
+        let initial = self.front.is_none();
+        let result = if initial {
             self.card.set_crtc(
                 self.previous.handle(),
-                Some(slot.framebuffer),
+                Some(fb),
                 (0, 0),
                 &[self.connector],
                 Some(self.mode),
-            )?;
-            self.front = Some(back);
+            )
         } else {
-            self.card.page_flip(
-                self.previous.handle(),
-                slot.framebuffer,
-                PageFlipFlags::EVENT,
-                None,
-            )?;
-            self.flip = Some((back, Instant::now()));
+            self.card
+                .page_flip(self.previous.handle(), fb, PageFlipFlags::EVENT, None)
+        };
+        if let Err(error) = result {
+            let frame = if initial {
+                frame
+            } else {
+                match retry_busy(frame, &error, attempts, Instant::now()) {
+                    Ok(retry) => {
+                        tracing::debug!(attempt = retry.attempts, "deferring busy KMS page flip");
+                        self.retry = Some(retry);
+                        return Ok(());
+                    }
+                    Err(frame) => frame,
+                }
+            };
+            tracing::error!(initial, attempts, %error, "KMS submission failed");
+            self.release(frame);
+            return Err(error);
+        }
+        if initial {
+            self.front = Some(frame);
+        } else {
+            self.flip = Some((frame, Instant::now()));
         }
         Ok(())
     }
@@ -253,9 +496,51 @@ impl Drop for Scanout {
                 self.previous.mode(),
             );
         }
+        if let Some(retry) = self.retry.take() {
+            self.release(retry.frame);
+        }
+        if let Some((frame, _)) = self.flip.take() {
+            self.release(frame);
+        }
+        if let Some(frame) = self.front.take() {
+            self.release(frame);
+        }
         for slot in self.buffers.drain(..) {
             let _ = self.card.destroy_framebuffer(slot.framebuffer);
             let _ = self.card.destroy_dumb_buffer(slot.pixels);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_flip_keeps_one_buffer_and_bounds_backoff() {
+        let busy = io::Error::from_raw_os_error(libc::EBUSY);
+        let start = Instant::now();
+        let mut now = start;
+        let mut buffer = Box::new(42);
+        let address = std::ptr::from_ref(&*buffer);
+        for n in 0..5 {
+            let retry = retry_busy(buffer, &busy, n, now).unwrap();
+            assert_eq!(retry.attempts, n + 1);
+            assert!(retry.due > now);
+            now = retry.due;
+            buffer = retry.frame;
+        }
+        assert_eq!(now - start, Duration::from_millis(31));
+        let buffer = retry_busy(buffer, &busy, 5, now).err().unwrap();
+        assert_eq!(std::ptr::from_ref(&*buffer), address);
+    }
+
+    #[test]
+    fn lost_device_and_permission_failures_are_never_retried() {
+        for code in [libc::ENODEV, libc::EACCES, libc::EINVAL, libc::EIO] {
+            assert!(
+                retry_busy(42, &io::Error::from_raw_os_error(code), 0, Instant::now()).is_err()
+            );
         }
     }
 }
