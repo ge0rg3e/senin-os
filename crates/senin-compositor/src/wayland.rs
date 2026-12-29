@@ -675,6 +675,17 @@ impl ServerDndGrabHandler for Protocol {
 delegate_data_device!(Protocol);
 impl smithay::wayland::tablet_manager::TabletSeatHandler for Protocol {}
 smithay::delegate_cursor_shape!(Protocol);
+// Senin uses positive steps for up. Wayland vertical axes increase downwards.
+fn wayland_scroll(lines: i32) -> f64 {
+    -f64::from(lines) * 15.0
+}
+
+#[test]
+fn wheel_direction_matches_native_clients() {
+    assert_eq!(wayland_scroll(1), -15.);
+    assert_eq!(wayland_scroll(-2), 30.);
+}
+
 impl SeatHandler for Protocol {
     fn cursor_image(&mut self, _: &Seat<Self>, image: smithay::input::pointer::CursorImageStatus) {
         use smithay::input::pointer::CursorImageStatus;
@@ -985,7 +996,7 @@ impl Server {
                         p,
                         AxisFrame::new(time).value(
                             smithay::backend::input::Axis::Vertical,
-                            f64::from(lines) * 15.0,
+                            wayland_scroll(lines),
                         ),
                     ),
                     _ => {}

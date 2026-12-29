@@ -1,0 +1,187 @@
+"""Run the release desktop under a private Xvfb host and drive Senin's launcher."""
+import os
+from pathlib import Path
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+from nested import Client, mouse, run, until
+from wayland_browser import samples
+
+
+def smoke(root):
+    trace = root / "desktop.trace"
+    with subprocess.Popen([sys.executable, "tests/wayland_browser.py", "--desktop",
+                           "--trace", str(trace)], stdout=subprocess.PIPE, text=True) as preview:
+        try:
+            window = until(lambda: run("xdotool", "search", "--onlyvisible", "--name",
+                                       "^Senin Desktop$").decode().split()[0], "desktop")
+            run("xdotool", "windowfocus", window)
+
+            def wait_width(width, height=None):
+                def ready():
+                    if preview.poll() is not None:
+                        raise AssertionError(trace.read_text()[-1500:])
+                    rows = samples(trace)
+                    return (rows and int(rows[-1]["width"]) == width
+                            and (height is None or int(rows[-1]["height"]) == height))
+                until(ready, f"focused window width {width}")
+                time.sleep(.35)
+
+            def launch(name):
+                run("xdotool", "key", "Super_L")
+                time.sleep(.35)
+                run("xdotool", "type", "--delay", "60", name)
+                run("xdotool", "key", "Return")
+
+            wait_width(0)
+            run("xdotool", "windowfocus", window)
+            launch("files")
+            wait_width(849)
+            launch("brave")
+            wait_width(900)
+            assert any(int(row["native_bytes"]) for row in samples(trace))
+            assert any(int(row["shm_bytes"]) for row in samples(trace))
+            def wait_popup(count):
+                until(lambda: int(samples(trace)[-1]["popups"]) == count,
+                      f"{count} mapped Wayland popups", timeout=6)
+                assert int(samples(trace)[-1]["width"]) == 900
+
+            # Open Brave's application menu and choose New Tab. Escape closes
+            # the page context menu. Neither menu should replace the toplevel.
+            mouse(window, 1084, 102, "click", "1")
+            wait_popup(1)
+            mouse(window, 790, 140, "click", "1")
+            wait_popup(0)
+            time.sleep(.4)
+            mouse(window, 715, 352, "click", "3")
+            wait_popup(1)
+            run("xdotool", "key", "Escape")
+            wait_popup(0)
+            # F11 must reach Brave so the browser can request the complete
+            # output and restore its previous geometry on the next press.
+            run("xdotool", "key", "F11")
+            wait_width(1200, 720)
+            run("xdotool", "key", "F11")
+            wait_width(900, 620)
+            # The rightmost task is Brave. Minimize and restore it from Senin.
+            for width in [849, 900]:
+                mouse(window, 688, 698, "click", "1")
+                wait_width(width)
+            for width in [849, 900]:
+                run("xdotool", "key", "alt+Tab")
+                wait_width(width)
+            address = Path(preview.stdout.readline().strip().removeprefix("SENIN_DISPLAY="))
+            assert address.is_socket()
+            text = "Bună Senin 🚀".encode()
+            with Client(address) as sender:
+                sender.send(1, struct.pack("<I", 5))
+                sender.frame(bytes([92, 163, 72, 255]))
+                assert sender.event(17) == b"\x01"
+                sender.send(5, text)
+                sender.send(6, b"")
+                assert sender.event(25) == text
+            wait_width(900)
+            # Edit the pasted text so a stale native selection cannot pass.
+            # Keep the query in the address bar without navigating.
+            for key in ["ctrl+l", "ctrl+v", "End", "x", "ctrl+a", "ctrl+c"]:
+                run("xdotool", "key", key)
+                time.sleep(.2)
+            with Client(address) as reader:
+                reader.send(1, struct.pack("<I", 5))
+                reader.frame(bytes([92, 163, 72, 255]))
+                assert reader.event(17) == b"\x01"
+                reader.send(6, b"")
+                result = reader.event(25)
+                assert result == text + b"x", result
+            wait_width(900)
+            # A local page supplies known pixels with a real user gesture.
+            page = root / "clipboard.html"
+            page.write_text("""<!doctype html><canvas width="37" height="23"></canvas>
+                <script>
+                const canvas = document.querySelector("canvas");
+                const ctx = canvas.getContext("2d");
+                ctx.fillStyle = "#123456";
+                ctx.fillRect(0, 0, 37, 23);
+                document.onclick = () => canvas.toBlob(blob =>
+                    navigator.clipboard.write([new ClipboardItem({"image/png": blob})]));
+                let result = "paste missing";
+                document.onwheel = e => { result = e.deltaY > 0 ? "down" : "up"; };
+                document.onpaste = async e => {
+                    const image = await createImageBitmap(e.clipboardData.files[0]);
+                    ctx.clearRect(0, 0, 37, 23);
+                    ctx.drawImage(image, 0, 0);
+                    result = [image.width, image.height, ...ctx.getImageData(1,1,1,1).data].join(",");
+                };
+                document.oncopy = e => {
+                    e.preventDefault();
+                    e.clipboardData.setData("text/plain", result);
+                };
+                </script>""")
+            run("xdotool", "key", "ctrl+l")
+            run("xdotool", "type", "--delay", "15", page.as_uri())
+            run("xdotool", "key", "Return")
+            time.sleep(.8)
+            mouse(window, 715, 352, "click", "1")
+            time.sleep(.5)
+            run("xdotool", "key", "Super_L+v")
+            time.sleep(.7)
+            run("xdotool", "key", "Return")
+            png = address.with_suffix(".png")
+            until(lambda: address.with_suffix(".files-clipboard").exists(), "image file selection", timeout=4)
+            assert struct.unpack(">II", png.read_bytes()[16:24]) == (37, 23)
+            time.sleep(.3)
+            run("xdotool", "key", "alt+Tab")
+            wait_width(849)
+            run("xdotool", "key", "ctrl+v")
+            pasted = address.parent / "home" / png.name
+            until(lambda: pasted.is_file() and pasted.read_bytes() == png.read_bytes(),
+                  "Files paste of the selected PNG", timeout=5)
+            run("xdotool", "key", "alt+Tab")
+            wait_width(900)
+            for key in ["ctrl+v", "ctrl+c"]:
+                run("xdotool", "key", key)
+                time.sleep(.4)
+            with Client(address) as reader:
+                reader.send(1, struct.pack("<I", 5))
+                reader.frame(bytes([92, 163, 72, 255]))
+                assert reader.event(17) == b"\x01"
+                reader.send(6, b"")
+                result = reader.event(25)
+                assert result == b"37,23,18,52,86,255", result
+                assert not address.with_suffix(".files-clipboard").exists()
+                run("xdotool", "key", "Super_L+v")
+                time.sleep(.5)
+                run("xdotool", "key", "Return")
+                assert reader.event(25) == result
+            for button, expected in [("5", b"down"), ("4", b"up")]:
+                wait_width(900)
+                mouse(window, 715, 352, "click", button)
+                time.sleep(.3)
+                run("xdotool", "key", "ctrl+c")
+                time.sleep(.3)
+                with Client(address) as reader:
+                    reader.send(1, struct.pack("<I", 5))
+                    reader.frame(bytes([92, 163, 72, 255]))
+                    assert reader.event(17) == b"\x01"
+                    reader.send(6, b"")
+                    result = reader.event(25)
+                    assert result == expected, (expected, result)
+            wait_width(900)
+            print("Files and Wayland Brave passed launcher, popup, fullscreen, taskbar, Alt+Tab, scrolling and clipboard checks")
+        finally:
+            if preview.poll() is None:
+                preview.send_signal(signal.SIGINT)
+                preview.wait(timeout=12)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
+                        sys.executable, __file__, "--inside-xvfb"], check=True)
+    elif sys.argv[1:] == ["--inside-xvfb"]:
+        with tempfile.TemporaryDirectory() as directory:
+            smoke(Path(directory))
