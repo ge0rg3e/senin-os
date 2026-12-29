@@ -94,6 +94,7 @@ struct Pending {
     damage: Option<Rectangle>,
     callbacks: Vec<WlCallback>,
     metadata: bool,
+    limits: (Size, Size),
     // At most one size request awaiting acknowledgement and one latest target.
     interactive: bool,
     resizing: Option<Serial>,
@@ -132,6 +133,10 @@ pub(crate) struct View {
 }
 impl View {
     pub fn limits(&self) -> (Size, Size) {
+        self.state.borrow().limits
+    }
+
+    fn committed_limits(&self) -> (Size, Size) {
         with_states(self.top.wl_surface(), |states| {
             let mut cached = states
                 .cached_state
@@ -485,6 +490,12 @@ impl CompositorHandler for Protocol {
         let (pending, configured) = if let Some(view) = top {
             let configured = !matches!(buffer, Some(BufferAssignment::NewBuffer(_)))
                 || view.top.ensure_configured();
+            let limits = view.committed_limits();
+            if limits != view.limits() {
+                let mut state = view.state.borrow_mut();
+                state.limits = limits;
+                state.metadata = true;
+            }
             let pending = view.state.clone();
             if matches!(buffer, Some(BufferAssignment::Removed)) {
                 view.popups.dismiss();

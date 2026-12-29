@@ -786,6 +786,10 @@ impl Desktop {
                 Ok((changed, action)) => {
                     self.traffic.native_bytes += std::mem::take(&mut window.peer.native_bytes);
                     window.commit_resize();
+                    #[cfg(feature = "wayland-backend")]
+                    if changed {
+                        window.constrain_client_size(!had_frame);
+                    }
                     self.redraw |= changed;
                     if let Some(mut damage) = window.peer.damage.take().filter(|_| window.visible())
                     {

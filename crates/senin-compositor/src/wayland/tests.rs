@@ -646,7 +646,7 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
         let mut state = Client::default();
         let root = compositor.create_surface(q, ());
         let shell = base.get_xdg_surface(&root, q, ());
-        let _top = shell.get_toplevel(q, ());
+        let top = shell.get_toplevel(q, ());
         let menu = compositor.create_surface(q, ());
         let menu_shell = base.get_xdg_surface(&menu, q, ());
         let mut popup = None;
@@ -654,7 +654,7 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
             if index == 1 {
                 let positioner = base.create_positioner(q, ());
                 positioner.set_size(60, 60);
-                positioner.set_anchor_rect(890, 20, 1, 1);
+                positioner.set_anchor_rect(362, 20, 1, 1);
                 positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
                 positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
                 popup = Some(menu_shell.get_popup(Some(&shell), &positioner, q, ()));
@@ -676,6 +676,9 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
             );
             if index == 1 {
                 menu_shell.set_window_geometry(2, 2, 60, 60);
+            } else {
+                top.set_min_size(372, 299);
+                top.set_max_size(372, 299);
             }
             surface.attach(Some(&buffer), 0, 0);
             surface.frame(q, ());
@@ -705,7 +708,8 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
             server.begin_frame().unwrap();
             output.paint(&mut desktop, &mut scene, None).unwrap();
             if let Some(parent) = desktop.focused_wayland_bounds() {
-                let pos = parent.loc + (910, 34).into();
+                assert_eq!(parent.size, (372, 299).into());
+                let pos = parent.loc + (382, 34).into();
                 let color = scene.pixels[(pos.y * scene.size.w + pos.x) as usize];
                 assert_eq!(server.protocol.views.len(), 1);
                 if color == 0xabcdef && !shown {
@@ -716,7 +720,7 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
                         scene.pixels[(y * scene.size.w + x) as usize],
                         scene.pixels[(y * scene.size.w) as usize]
                     );
-                    let corner = parent.loc + (890, 20).into();
+                    let corner = parent.loc + (362, 20).into();
                     let i = (corner.y * scene.size.w + corner.x) as usize;
                     assert_eq!(&scene.pixels[i..i + 2], &[0x112233, 0x881019]);
                     desktop.motion(pos);

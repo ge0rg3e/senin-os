@@ -650,6 +650,47 @@ impl Window {
         }
     }
 
+    #[cfg(feature = "wayland-backend")]
+    pub fn constrain_client_size(&mut self, first_frame: bool) {
+        if self.mode != Mode::Floating || self.transitioning() {
+            return;
+        }
+        let Some(view) = self.peer.wayland_view() else {
+            return;
+        };
+        if self.peer.frame.is_none() {
+            return;
+        }
+        // GTK can commit the final dialog limits with its first buffer,
+        // after we already sent the default size.
+        let (min, max) = view.limits();
+        let axis = |current: i32, min: i32, max: i32, available: i32| {
+            let upper = if max > 0 {
+                max.min(available)
+            } else {
+                available
+            }
+            .max(1);
+            current.clamp(min.clamp(1, upper), upper)
+        };
+        let old = self.floating.size;
+        let size: Size = (
+            axis(old.w, min.w, max.w, self.work.size.w),
+            axis(old.h, min.h, max.h, self.work.size.h),
+        )
+            .into();
+        if old == size {
+            return;
+        }
+        let mut bounds = self.floating;
+        bounds.size = size;
+        if first_frame {
+            bounds.loc = bounds.loc + ((old.w - size.w) / 2, (old.h - size.h) / 2).into();
+        }
+        bounds.loc = fit_position(bounds, self.work);
+        self.resize_floating(bounds);
+    }
+
     pub fn commit_resize(&mut self) {
         if let Some(bounds) = self.pending_resize {
             if self.peer.has_current_frame() {
@@ -719,6 +760,24 @@ impl Window {
         let local = point - self.bounds.loc;
         if self.mode == Mode::Floating {
             if let Some(edges) = Edges::at(local, self.bounds.size) {
+                #[cfg(feature = "wayland-backend")]
+                let edges = if let Some(view) = self.peer.wayland_view() {
+                    let (min, max) = view.limits();
+                    let horizontal = min.w == 0 || min.w != max.w;
+                    let vertical = min.h == 0 || min.h != max.h;
+                    let allowed = Edges {
+                        left: edges.left && horizontal,
+                        right: edges.right && horizontal,
+                        top: edges.top && vertical,
+                        bottom: edges.bottom && vertical,
+                    };
+                    if !(allowed.left || allowed.right || allowed.top || allowed.bottom) {
+                        return Hit::Contents;
+                    }
+                    allowed
+                } else {
+                    edges
+                };
                 return Hit::Resize(edges);
             }
         }
