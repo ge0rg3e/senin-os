@@ -1,6 +1,8 @@
 use crate::shell::history::Clip;
 mod cursor;
 mod keyboard;
+mod lock;
+mod logind;
 mod scanout;
 mod seat;
 
@@ -86,6 +88,8 @@ pub(super) struct Direct {
     selection: Option<Selection>,
     pending_capture: Option<Shortcut>,
     stopping: Arc<AtomicBool>,
+    last_input: Instant,
+    monitor: Option<logind::Monitor>,
 }
 
 impl Direct {
@@ -133,6 +137,8 @@ impl Direct {
             selection: None,
             pending_capture: None,
             stopping,
+            last_input: Instant::now(),
+            monitor: None,
         })
     }
 
@@ -176,10 +182,16 @@ impl Direct {
             let Some(active) = &mut self.active else {
                 break;
             };
+            if desktop.input_shell().is_some_and(|s| s.lock_requested) {
+                return Ok(false);
+            }
             let Some(event) = active.input.next() else {
                 break;
             };
             drained = index < 255;
+            if matches!(event, Event::Keyboard(_) | Event::Pointer(_)) {
+                self.last_input = Instant::now();
+            }
             match event {
                 Event::Keyboard(KeyboardEvent::Key(event)) => {
                     let pressed = event.key_state() == KeyState::Pressed;
@@ -219,6 +231,13 @@ impl Direct {
                                 return Ok(true);
                             }
                             Some(Action::SwitchVt(vt)) => self.switch_vt(vt),
+                            Some(Action::Key(senin_display::Key::Text('l' | 'L'), mods))
+                                if mods.logo
+                                    && desktop.input_shell().is_some_and(|s| s.direct_lock) =>
+                            {
+                                desktop.input_shell().unwrap().lock();
+                                return Ok(false);
+                            }
                             _ if self.selection.is_some() => {}
                             Some(Action::Capture(action)) => {
                                 if self.dma_enabled && desktop.can_capture() {
@@ -555,6 +574,9 @@ impl Backend for Direct {
                 }
                 SeatEvent::Disable => {
                     desktop.speech_active(false);
+                    if let Some(shell) = desktop.input_shell().filter(|s| s.direct_lock) {
+                        shell.lock();
+                    }
                     if crate::shell::WAYLAND_SESSION.get().is_some() {
                         if let Some(active) = self.active.take() {
                             self.paused = Some(active.display);
@@ -582,12 +604,14 @@ impl Backend for Direct {
                 tracing::error!(%error, "KMS event dispatch failed");
             })?;
         }
+        self.check_lock(desktop)?;
         if !desktop.running {
             return Ok(true);
         }
         let drained = self.input(desktop).inspect_err(|error| {
             tracing::error!(%error, "direct input dispatch failed");
         })?;
+        self.check_lock(desktop)?;
         Ok(drained)
     }
 

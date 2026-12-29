@@ -237,7 +237,7 @@ impl Shell {
             return vec![
                 (
                     Action::Power(power),
-                    if power == Power::Suspend && self.locker.is_none() {
+                    if power == Power::Suspend && self.locker.is_none() && !self.direct_lock {
                         "Suspend without locking?".into()
                     } else {
                         format!("Confirm {}", power.label().to_lowercase())

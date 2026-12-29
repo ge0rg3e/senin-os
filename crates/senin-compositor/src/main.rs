@@ -278,6 +278,11 @@ fn main() -> Result<(), Error> {
         .as_deref()
         .map(|path| Shell::new(path, session && !greeter))
         .transpose()?;
+    if direct && session && !greeter {
+        if let Some(shell) = &mut shell {
+            shell.direct_lock = true;
+        }
+    }
     let mut trace = frame_trace::Trace::from_env();
     if !direct
         && session

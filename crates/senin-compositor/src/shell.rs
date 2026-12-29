@@ -437,6 +437,9 @@ pub struct Shell {
     pressed: Option<Action>,
     captures_button: bool,
     locker: Option<locker::Locker>,
+    pub(crate) direct_lock: bool,
+    pub(crate) lock_requested: bool,
+    pub(crate) suspend_after_lock: bool,
     quick: quick::Quick,
     media_keys: Option<quick::MediaKeys>,
     quick_image: Option<Image>,
@@ -561,6 +564,9 @@ impl Shell {
             pressed: None,
             captures_button: false,
             locker: None,
+            direct_lock: false,
+            lock_requested: false,
+            suspend_after_lock: false,
             quick: quick::Quick::new(session),
             media_keys: session.then(quick::MediaKeys::start),
             quick_image: None,
@@ -1253,6 +1259,11 @@ impl Shell {
     }
 
     pub fn lock(&mut self) {
+        if self.direct_lock {
+            self.close_panels();
+            self.lock_requested = true;
+            return;
+        }
         if let Some(locker) = &self.locker {
             if let Err(error) = locker.lock_now() {
                 tracing::warn!(%error, "could not lock the screen");
@@ -1412,14 +1423,14 @@ impl Shell {
 
     pub fn settings(&self) -> senin_display::Settings {
         let mut settings = self.preferences.settings();
-        if self.locker.is_none() {
+        if self.locker.is_none() && !self.direct_lock {
             settings.idle = None;
         }
         settings
     }
 
     pub fn change_setting(&mut self, setting: senin_display::Setting, value: u8) {
-        if setting.idle_index().is_some() && self.locker.is_none() {
+        if setting.idle_index().is_some() && self.locker.is_none() && !self.direct_lock {
             return;
         }
         if setting == senin_display::Setting::ScreenReader && value != 0 && !speech::available() {
@@ -1471,7 +1482,23 @@ impl Shell {
             .collect()
     }
 
+    #[cfg(feature = "drm-backend")]
+    pub(crate) fn idle_minutes(&self) -> (u8, u8) {
+        let prefs = &self.preferences.current;
+        (prefs.lock_minutes, prefs.sleep_minutes)
+    }
+
+    #[cfg(feature = "drm-backend")]
+    pub(crate) fn suspend_locked(&mut self) {
+        self.power.run(Power::Suspend, self.sounds.clone());
+    }
+
     pub fn request_power(&mut self, action: Power) {
+        if self.direct_lock && action == Power::Suspend {
+            self.suspend_after_lock = true;
+            self.lock();
+            return;
+        }
         self.power.run(action, self.sounds.clone());
     }
 
@@ -1504,7 +1531,7 @@ impl Shell {
                 ),
                 label: if self.power.confirmation.is_some() {
                     match action {
-                        Power::Suspend if self.locker.is_none() => {
+                        Power::Suspend if self.locker.is_none() && !self.direct_lock => {
                             "Suspend without locking?".into()
                         }
                         _ => format!("Confirm {}", action.label().to_lowercase()),
