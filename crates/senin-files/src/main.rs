@@ -1,3 +1,5 @@
+mod activity;
+use activity::Activity;
 mod details;
 mod disk;
 mod mount_dialog;
@@ -142,6 +144,7 @@ enum Action {
     CopyPropertyPath,
     OpenTrash,
     EmptyTrash,
+    DismissActivity,
     ConfirmDeletion,
     CancelDeletion,
 }
@@ -212,6 +215,7 @@ struct Files {
     menu: Option<(ContextMenu<MenuAction>, Vec<PathBuf>)>,
     socket: PathBuf,
     busy: bool,
+    activity: Option<Activity>,
     drag: Option<DragStart>,
     directory_watch: Option<disk::DirectoryWatch>,
     next_directory_check: Instant,
@@ -328,6 +332,7 @@ impl Files {
             menu_started: None,
             socket,
             busy: false,
+            activity: None,
             drag: None,
             directory_watch: None,
             next_directory_check: Instant::now(),
@@ -775,6 +780,7 @@ impl Files {
                 self.input = Some(Input::Path(self.directory().to_string_lossy().into()))
             }
 
+            Action::DismissActivity => self.activity = None,
             Action::OpenTrash => self.open_trash(),
             Action::EmptyTrash => self.file_command(FileCommand::EmptyTrash, Vec::new()),
             Action::CancelDeletion => self.deletion = None,
@@ -1166,6 +1172,11 @@ impl Files {
             return;
         }
         self.busy = true;
+        let tracker = Activity::start(&operation).map(|activity| {
+            let tracker = activity.tracker();
+            self.activity = Some(activity);
+            tracker
+        });
         if retry.is_some() {
             self.input = retry.clone();
         }
@@ -1174,7 +1185,12 @@ impl Files {
         let updates = self.updates.clone();
         let socket = self.socket.clone();
         thread::spawn(move || {
-            let result = operation.run(&socket);
+            let result = match tracker {
+                Some(tracker) => {
+                    operation.run_with_progress(&socket, |event| tracker.record(event))
+                }
+                None => operation.run(&socket),
+            };
             let _ = updates.send(Message::Operation {
                 origin,
                 refresh,
@@ -1429,7 +1445,11 @@ impl Files {
         } else {
             109.
         };
-        let footer = if self.picker.active() { 52. } else { 37. };
+        let footer = if self.picker.active() {
+            52.
+        } else {
+            self.activity.as_ref().map_or(32., Activity::height) + 5.
+        };
         self.visible_rows = ((height - content_top - footer) / tile_height)
             .floor()
             .max(1.0) as usize;
@@ -1839,6 +1859,30 @@ impl Files {
         }
         if self.picker.active() {
             self.paint_picker(view, side, w, h);
+            return;
+        }
+        let trash = self.showing_trash();
+        if let Some(activity) = &self.activity {
+            let height = activity.height();
+            let reserve = if trash && !self.busy && w - side > 410. {
+                120.
+            } else {
+                0.
+            };
+            activity.paint(
+                view,
+                Area::new(side, h - height, w - side - reserve, height),
+                self.settings.get(senin_display::Setting::ReducedMotion) != 0,
+            );
+            if reserve > 0. {
+                view.button(
+                    Area::new(w - 123., h - 31., 111., 28.),
+                    "Empty Trash",
+                    Action::EmptyTrash,
+                    false,
+                    true,
+                );
+            }
             return;
         }
         c.fill(Area::new(side, h - 33., w - side, 1.), 0., LINE);
@@ -2350,6 +2394,11 @@ impl Files {
                 result,
             } => {
                 self.busy = false;
+                let tracked = self.activity.as_mut().filter(|a| a.running());
+                let reporting = tracked.is_some();
+                if let Some(activity) = tracked {
+                    activity.finish(&result);
+                }
                 if self.directory() == &origin {
                     match result {
                         Ok(_) => {
@@ -2363,7 +2412,12 @@ impl Files {
                             self.status = None;
                         }
                         Err(error) => {
-                            self.status = Some(error.to_string());
+                            if !reporting {
+                                self.status = Some(error.to_string());
+                            }
+                            if refresh && reporting {
+                                self.request(origin, Visit::Refresh);
+                            }
                             if self.input.is_none() {
                                 self.input = retry;
                             }
@@ -2702,6 +2756,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let wait = files
             .next_directory_check
             .saturating_duration_since(Instant::now());
+        let wait = if files.activity.as_ref().is_some_and(Activity::running) {
+            Duration::from_millis(120)
+        } else {
+            wait
+        };
         let first = match receiver.recv_timeout(if animating || files.thumbnails.pending() {
             Duration::from_millis(16)
         } else if wait.is_zero() {
@@ -2714,6 +2773,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(mpsc::RecvTimeoutError::Timeout) => None,
         };
         let mut redraw = files.thumbnails.poll() || animating || files.poll_external_directory();
+        redraw |= Activity::tick(&mut files.activity, Instant::now());
         for message in first.into_iter().chain(receiver.try_iter().take(127)) {
             if let Message::Display(Ok(event)) = &message {
                 speech.event(event);
