@@ -1,4 +1,5 @@
 mod backend;
+mod frame_trace;
 mod geometry;
 mod gpu;
 use senin_gio as gio;

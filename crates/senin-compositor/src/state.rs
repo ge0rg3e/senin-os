@@ -73,6 +73,7 @@ enum Grab {
 pub(crate) struct Desktop {
     pub output: Size,
     pub redraw: bool,
+    pub traffic: crate::frame_trace::Traffic,
     pub drag_moved: bool,
     pub running: bool,
     pub greeter: Option<Greeter>,
@@ -126,6 +127,7 @@ impl Desktop {
         Ok(Self {
             output,
             redraw: true,
+            traffic: Default::default(),
             drag_moved: false,
             running: true,
             greeter: None,
