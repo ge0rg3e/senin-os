@@ -54,10 +54,20 @@ pub(crate) struct Entry {
 }
 
 pub(crate) fn document_command(path: &Path) -> io::Result<Command> {
-    command_for(path, std::env::var_os("SENIN_X11_DISPLAY"))
+    let display = std::env::var_os("WAYLAND_DISPLAY")
+        .filter(|s| !s.is_empty())
+        .map(Display::Wayland)
+        .or_else(|| std::env::var_os("SENIN_X11_DISPLAY").map(Display::X11));
+    command_for(path, display)
 }
 
-fn command_for(path: &Path, display: Option<std::ffi::OsString>) -> io::Result<Command> {
+#[derive(Clone)]
+enum Display {
+    X11(std::ffi::OsString),
+    Wayland(std::ffi::OsString),
+}
+
+fn command_for(path: &Path, display: Option<Display>) -> io::Result<Command> {
     let native = |program| {
         let mut command = Command::new(super::bundled_program(program));
         command.arg(path);
@@ -105,9 +115,19 @@ fn command_for(path: &Path, display: Option<std::ffi::OsString>) -> io::Result<C
     command
         .args(["open", "--"])
         .arg(path)
-        .env("DISPLAY", display)
         .env_remove(senin_display::DISPLAY_ENV)
         .env_remove("SENIN_X11_DISPLAY");
+    match display {
+        Display::X11(name) => {
+            command.env("DISPLAY", name).env_remove("WAYLAND_DISPLAY");
+        }
+        Display::Wayland(name) => {
+            command
+                .env("WAYLAND_DISPLAY", name)
+                .env_remove("DISPLAY")
+                .env_remove("WAYLAND_SOCKET");
+        }
+    }
     Ok(command)
 }
 
@@ -193,7 +213,7 @@ fn is_jpeg(path: &Path) -> bool {
 fn documents_open_in_their_associated_app() -> io::Result<()> {
     let dir = std::env::temp_dir().join(format!("senin-open-{}", std::process::id()));
     fs::create_dir(&dir)?;
-    let display = Some(":1".into());
+    let display = Some(Display::X11(":1".into()));
     let note = dir.join("notes with spaces");
     for content in [
         Vec::new(),
@@ -216,6 +236,14 @@ fn documents_open_in_their_associated_app() -> io::Result<()> {
     let page = dir.join("page.HTML");
     fs::write(&page, "<p>Example</p>")?;
     assert_eq!(command_for(&page, display)?.get_program(), "/usr/bin/gio");
+    let cmd = command_for(&page, Some(Display::Wayland("wayland-senin".into())))?;
+    assert_eq!(cmd.get_program(), "/usr/bin/gio");
+    let env = cmd.get_envs().collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(
+        env[std::ffi::OsStr::new("WAYLAND_DISPLAY")],
+        Some(std::ffi::OsStr::new("wayland-senin"))
+    );
+    assert_eq!(env[std::ffi::OsStr::new("DISPLAY")], None);
     assert!(
         Path::new(command_for(&dir.join("video.mkv"), None)?.get_program())
             .ends_with("senin-media")
