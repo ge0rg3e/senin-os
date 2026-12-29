@@ -12,6 +12,51 @@ from nested import Client, capture, mouse, run, until
 from wayland_browser import samples
 
 
+def check_incoming_drop(window, root, address, wait_width):
+    """Use a GTK drag source without accessing the user's desktop or bus."""
+    home = address.parent / "home"
+    src = root / "example #%ä.txt"
+    src.write_bytes(b"test data")
+    dest = home / src.name
+    env = dict(os.environ, HOME=str(home), WAYLAND_DISPLAY="wayland-" + address.stem,
+               XDG_RUNTIME_DIR=str(address.parent), GDK_BACKEND="wayland",
+               DBUS_SESSION_BUS_ADDRESS="unix:path=" + str(address.parent / "bus"))
+    env.pop("WAYLAND_SOCKET", None)
+    with subprocess.Popen([sys.executable, "tests/wayland_drop_source.py", str(src)],
+                          env=env, stdout=subprocess.PIPE) as gtk:
+        try:
+            wait_width(900)
+            # Resize from the left to expose the Home directory underneath.
+            mouse(window, 206, 290, "mousedown", "1")
+            time.sleep(.2)
+            mouse(window, 600, 290)
+            time.sleep(.25)
+            run("xdotool", "mouseup", "1")
+            wait_width(506)
+            for cancel in (True, False):
+                mouse(window, 780, 250, "mousedown", "1")
+                time.sleep(.15)
+                for i in range(1, 21):
+                    mouse(window, 780 - i * 13, 250 + i * 12)
+                    time.sleep(.05)
+                time.sleep(.3)
+                assert not dest.exists()
+                if cancel:
+                    run("xdotool", "key", "Escape")
+                    time.sleep(.15)
+                run("xdotool", "mouseup", "1")
+                if cancel:
+                    time.sleep(.5)
+                    assert not dest.exists()
+            until(dest.exists, "GTK drop into Senin Files", timeout=5)
+            assert src.read_bytes() == dest.read_bytes() == b"test data"
+        finally:
+            gtk.terminate()
+            output, _ = gtk.communicate(timeout=5)
+        assert output == b"sent\n", output
+    wait_width(849)
+
+
 def check_file_drops(window, root, address, trace, wait_width):
     # A local drop zone reads the exact filename and bytes. Never upload.
     original = address.parent / "home" / "Desktop" / "Senin #1%.txt"
@@ -138,6 +183,10 @@ def smoke(root):
             run("xdotool", "windowfocus", window)
             launch("files")
             wait_width(849)
+            address = Path(preview.stdout.readline().strip().removeprefix("SENIN_DISPLAY="))
+            assert address.is_socket()
+            if os.environ.get("SENIN_TEST_GTK"):
+                check_incoming_drop(window, root, address, wait_width)
             launch("brave")
             wait_width(900)
             assert any(int(row["native_bytes"]) for row in samples(trace))
@@ -178,8 +227,6 @@ def smoke(root):
             for width in [849, 900]:
                 run("xdotool", "key", "alt+Tab")
                 wait_width(width)
-            address = Path(preview.stdout.readline().strip().removeprefix("SENIN_DISPLAY="))
-            assert address.is_socket()
             text = "Bună Senin 🚀".encode()
             with Client(address) as sender:
                 sender.send(1, struct.pack("<I", 5))
