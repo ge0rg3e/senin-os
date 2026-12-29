@@ -5,6 +5,13 @@ set -eu
 export PATH=/usr/bin:/usr/sbin
 # The live ISO uses its own vt7 configuration and startx autologin.
 if /usr/bin/grep -Eq '(^| )boot=live( |$)' /proc/cmdline; then exit 0; fi
+# The direct greeter and desktop acquire their own seat through logind.
+if /usr/bin/grep -Fxq 'command = "/usr/local/libexec/senin-wayland-session --greeter"' /etc/greetd/config.toml; then
+    if [ "$PAM_TYPE:$PAM_USER" = open_session:_greetd ] && [ -x /usr/bin/plymouth ]; then
+        /usr/bin/plymouth quit || true
+    fi
+    exit 0
+fi
 service() {
     /usr/bin/env -i PATH=/usr/bin:/usr/sbin /usr/bin/systemctl "$1" senin-display.service
 }

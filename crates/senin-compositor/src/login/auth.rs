@@ -71,13 +71,15 @@ fn run(
 
         let status = match prompt(&mut socket, reply)? {
             Response::Success if submitted => {
+                let (launcher, kind) = if std::env::var_os("SENIN_DIRECT_LOGIN").is_some() {
+                    ("/usr/local/libexec/senin-wayland-session", "wayland")
+                } else {
+                    ("/usr/local/bin/senin-session", "x11")
+                };
                 let start = Request::StartSession {
-                    cmd: vec![
-                        "/usr/local/bin/senin-session".into(),
-                        "--login-transition".into(),
-                    ],
+                    cmd: vec![launcher.into(), "--login-transition".into()],
                     env: vec![
-                        "XDG_SESSION_TYPE=x11".into(),
+                        format!("XDG_SESSION_TYPE={kind}"),
                         "XDG_CURRENT_DESKTOP=Senin:GNOME".into(),
                     ],
                 };
