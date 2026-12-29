@@ -58,6 +58,7 @@ use std::{cell::RefCell, io, rc::Rc, sync::Arc, time::Instant};
 mod clipboard;
 #[cfg(feature = "gbm-backend")]
 mod dma;
+mod file_drop;
 mod popup;
 pub(crate) use popup::PointerAction;
 
@@ -427,6 +428,7 @@ fn damage_bounds(damage: &[Damage]) -> Option<Rectangle> {
 struct Protocol {
     cursor: Option<&'static str>,
     clipboard: clipboard::Clipboard,
+    drops: file_drop::Drops,
     #[cfg(feature = "gbm-backend")]
     dma: Option<dma::Dma>,
     compositor: CompositorState,
@@ -791,6 +793,7 @@ impl Server {
         let protocol = Protocol {
             cursor: Some("default"),
             clipboard: Default::default(),
+            drops: Default::default(),
             #[cfg(feature = "gbm-backend")]
             dma: None,
             compositor: CompositorState::new::<Protocol>(&dh),

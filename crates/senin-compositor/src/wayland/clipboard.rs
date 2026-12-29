@@ -98,24 +98,40 @@ impl SelectionHandler for Protocol {
         _: Seat<Self>,
         clip: &Arc<Clip>,
     ) {
-        if !matches!(ty, SelectionTarget::Clipboard) || self.clipboard.outgoing.len() >= 8 {
+        if !matches!(ty, SelectionTarget::Clipboard) {
             return;
         }
         let supported = match clip.as_ref() {
             Clip::Text(_) => TEXT.contains(&mime.as_str()),
             Clip::Image(_) => mime == "image/png",
         };
+        if supported {
+            self.clipboard.send(fd, clip.clone());
+        }
+    }
+}
+
+impl Clipboard {
+    pub(super) fn sending(&self, clip: &Arc<Clip>) -> bool {
+        self.outgoing
+            .iter()
+            .any(|send| Arc::ptr_eq(&send.clip, clip))
+    }
+
+    pub(super) fn send(&mut self, fd: OwnedFd, clip: Arc<Clip>) {
+        if self.outgoing.len() >= 8 {
+            return;
+        }
         let file = File::from(fd);
         // O_NONBLOCK doesn't prevent disk I/O on regular files.
-        if supported
-            && file
-                .metadata()
-                .is_ok_and(|m| m.file_type().is_fifo() || m.file_type().is_socket())
+        if file
+            .metadata()
+            .is_ok_and(|m| m.file_type().is_fifo() || m.file_type().is_socket())
             && rustix::io::ioctl_fionbio(&file, true).is_ok()
         {
-            self.clipboard.outgoing.push(SendClip {
+            self.outgoing.push(SendClip {
                 file,
-                clip: clip.clone(),
+                clip,
                 offset: 0,
                 deadline: Instant::now() + TIMEOUT,
             });

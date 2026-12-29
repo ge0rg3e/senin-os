@@ -103,6 +103,8 @@ pub(crate) struct Desktop {
     pub(crate) modifiers: Modifiers,
     hover: Option<WindowId>,
     grab: Option<Grab>,
+    #[cfg(feature = "wayland-backend")]
+    pub(crate) wayland_drop: Option<(crate::wayland::View, Point, Vec<Vec<u8>>)>,
     last_title_click: Option<(WindowId, Point, Instant)>,
     external_tasks: Vec<Task>,
     external_windows: Vec<Rectangle>,
@@ -159,6 +161,8 @@ impl Desktop {
             modifiers: Modifiers::default(),
             hover: None,
             grab: None,
+            #[cfg(feature = "wayland-backend")]
+            wayland_drop: None,
             last_title_click: None,
             external_tasks: Vec::new(),
             external_windows: Vec::new(),
@@ -458,6 +462,27 @@ impl Desktop {
                 .shell
                 .as_ref()
                 .is_some_and(|shell| shell.desktop_files.dragging())
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    pub(crate) fn file_drag_target(&self) -> Option<(crate::wayland::View, Point)> {
+        if !self.dragging_files()
+            || self.greeter.is_some()
+            || self.switching()
+            || self.history_open()
+            || (self.shell_visible()
+                && self
+                    .shell
+                    .as_ref()
+                    .is_some_and(|s| s.pointer_over(self.output, self.pointer.to_f64())))
+        {
+            return None;
+        }
+        let w = self.hit(self.pointer)?;
+        if !w.content().contains(self.pointer) {
+            return None;
+        }
+        Some((w.peer.wayland_view()?.clone(), w.client_point(self.pointer)))
     }
 
     pub fn file_drag_panel(&self) -> Option<Panel<'_>> {
@@ -2447,6 +2472,31 @@ impl Desktop {
             return;
         }
         if !pressed {
+            #[cfg(feature = "wayland-backend")]
+            if let Some((view, local)) = self.file_drag_target() {
+                let paths = match self.grab.take() {
+                    Some(Grab::Files(id, paths, _)) => {
+                        self.release_drag_source(id);
+                        paths
+                    }
+                    Some(Grab::DesktopEntry(..)) => {
+                        let items = &mut self.shell.as_mut().unwrap().desktop_files;
+                        items.end_drag();
+                        items
+                            .selection()
+                            .iter()
+                            .map(|p| p.as_os_str().as_bytes().to_vec())
+                            .collect()
+                    }
+                    other => {
+                        self.grab = other;
+                        return;
+                    }
+                };
+                self.wayland_drop = Some((view, local, paths));
+                self.redraw = true;
+                return;
+            }
             match self.grab.take() {
                 Some(Grab::Files(id, paths, preview)) => {
                     self.drop_paths_into_files(point, paths, preview);

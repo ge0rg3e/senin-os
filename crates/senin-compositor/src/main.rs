@@ -352,6 +352,7 @@ fn main() -> Result<(), Error> {
         let clipboard = desktop.poll(&socket.listener)?;
         #[cfg(feature = "wayland-backend")]
         if let Some(s) = &mut server {
+            s.update_file_drag(&mut desktop);
             s.update_clipboard(&mut desktop, clipboard);
         } else {
             host.update_clipboard(&mut desktop, clipboard);
@@ -456,6 +457,10 @@ fn main() -> Result<(), Error> {
             let ready = ready && !server.as_ref().is_some_and(|s| s.gpu_busy());
             if ready && desktop.needs_frame() {
                 timeout = timeout.min(next_frame.saturating_duration_since(Instant::now()));
+            }
+            #[cfg(feature = "wayland-backend")]
+            if server.as_ref().is_some_and(|s| s.negotiating_drop()) {
+                timeout = timeout.min(Duration::from_millis(16));
             }
             timeout = timeout.min(host.wait_timeout());
             let timeout = Timespec {
