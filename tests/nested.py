@@ -1011,7 +1011,7 @@ def test_x11_clipboard(runtime):
                        env=dict(os.environ, SENIN_DISPLAY=str(address)), check=True, timeout=60)
 
 
-def test_spotify_frame(runtime):
+def test_external_titlebar(runtime):
     # Exercise the X11 decorations without installing Spotify or using an account.
     home = runtime / "spotify-frame"
     home.mkdir()
@@ -1039,9 +1039,18 @@ def test_spotify_frame(runtime):
 
             def close_hover():
                 width, height, pixels = capture(frame)
-                return width >= 650 and height >= 400 and pixels[8 * width + width - 10] == 0xE81123
+                return width >= 650 and height >= 400 and pixels[14 * width + width - 36] == 0xB64056
 
             kind("NORMAL")
+            # A normal server-decorated window gets the same rounded hover
+            # tiles as native windows. The glyph itself occupies the center.
+            for offset in (98, 63, 28):
+                point(offset)
+                def hover_tile():
+                    width, _, pixels = capture(frame)
+                    color = 0xB64056 if offset == 28 else 0x323335
+                    return pixels[14 * width + width - offset - 8] == color
+                until(hover_tile, f"native hover at {offset}")
             run("xdotool", "set_window", "--class", "Spotify", window)
             point(23)
             until(close_hover, "Spotify close button")
@@ -1054,7 +1063,7 @@ def test_spotify_frame(runtime):
             until(lambda: capture(frame)[0] > 660, "maximized controls repositioned")
             point(69, "click", "1")
             until(lambda: not state("MAXIMIZED_VERT") and capture(frame)[0] < 660, "restore player")
-            point(115, "click", "1")
+            point(98, "click", "1")
             until(lambda: state("HIDDEN") and b"IsUnMapped" in run("xwininfo", "-id", frame),
                   "minimize player")
             run("xdotool", "windowactivate", "--sync", window)
@@ -1069,7 +1078,7 @@ def test_spotify_frame(runtime):
         finally:
             client.terminate()
             client.wait(timeout=5)
-    print("PASS: Spotify frame, dialog fallback, maximize, restore, minimize and close")
+    print("PASS: native title controls, Spotify frame, dialog fallback, maximize, restore, minimize and close")
 
 
 def test_x11_window_move(runtime):
@@ -1895,7 +1904,7 @@ if __name__ == "__main__":
         test_dock_menu(runtime)
         test_quick_settings(runtime)
         test_start_power(runtime)
-        test_spotify_frame(runtime)
+        test_external_titlebar(runtime)
         test_x11_window_move(runtime)
         test_terminal_links(runtime)
         test_terminal_pairs(runtime)

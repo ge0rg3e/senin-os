@@ -46,10 +46,11 @@ use crate::{
 };
 
 // A client that draws its own tabs or controls needs more room at the corners.
-fn frame_radius(extents: &[u32]) -> i32 {
-    match extents {
-        [_, _, top, _] if *top >= 28 => 12,
-        _ => 8,
+fn frame_radius(top: u32) -> i32 {
+    if top >= 28 {
+        12
+    } else {
+        8
     }
 }
 
@@ -61,6 +62,8 @@ struct Atoms {
     dialog: Atom,
     state: Atom,
     fullscreen: Atom,
+    allowed: Atom,
+    buttons: [Atom; 4],
     max_h: Atom,
     max_v: Atom,
     moveresize: Atom,
@@ -76,10 +79,10 @@ struct Atoms {
 
 mod animation;
 pub(super) mod placement;
-mod spotify;
+mod titlebar;
 
 struct Client {
-    bar: Option<spotify::Bar>,
+    bar: Option<titlebar::Bar>,
     window: Window,
     frame: Window,
     applied: Option<(u16, u16, i32)>,
@@ -193,6 +196,13 @@ fn monitor(
         dialog: atom(b"_NET_WM_WINDOW_TYPE_DIALOG")?,
         state: atom(b"_NET_WM_STATE")?,
         fullscreen: atom(b"_NET_WM_STATE_FULLSCREEN")?,
+        allowed: atom(b"_NET_WM_ALLOWED_ACTIONS")?,
+        buttons: [
+            atom(b"_NET_WM_ACTION_CLOSE")?,
+            atom(b"_NET_WM_ACTION_MINIMIZE")?,
+            atom(b"_NET_WM_ACTION_MAXIMIZE_HORZ")?,
+            atom(b"_NET_WM_ACTION_MAXIMIZE_VERT")?,
+        ],
         max_h: atom(b"_NET_WM_STATE_MAXIMIZED_HORZ")?,
         max_v: atom(b"_NET_WM_STATE_MAXIMIZED_VERT")?,
         moveresize: atom(b"_NET_WM_MOVERESIZE")?,
@@ -243,15 +253,18 @@ fn monitor(
     'monitor: loop {
         let immediate = reduced.load(Ordering::Relaxed);
         animation.update(&connection, &clients, immediate)?;
+        for client in &mut clients {
+            let focused = active == Some(client.window);
+            if client.task.active != focused {
+                client.task.active = focused;
+                let _ = titlebar::redraw(&connection, client);
+            }
+        }
         let mut current = Windows {
             tasks: clients
                 .iter()
                 .filter(|client| !client.skip)
-                .map(|client| {
-                    let mut task = client.task.clone();
-                    task.active = active == Some(client.window);
-                    task
-                })
+                .map(|client| client.task.clone())
                 .collect(),
             fullscreen: clients
                 .iter()
@@ -326,8 +339,8 @@ fn monitor(
         if let Event::UnmapNotify(unmap) = &event {
             animation.unmapped(&connection, unmap.window, reduced.load(Ordering::Relaxed));
         }
-        if let Err(error) = spotify::handle(&connection, &atoms, root, &mut clients, &event) {
-            tracing::debug!(%error, "Spotify window control failed");
+        if let Err(error) = titlebar::handle(&connection, &atoms, root, &mut clients, &event) {
+            tracing::debug!(%error, "X11 window control failed");
         }
         if let Err(error) = placement::handle(
             &connection,
@@ -383,6 +396,7 @@ fn monitor(
                     } else {
                         client.task.title = title(&connection, &atoms, event.window);
                     }
+                    let _ = titlebar::redraw(&connection, client);
                 }
             }
             Event::PropertyNotify(event) if event.atom == Atom::from(AtomEnum::WM_CLASS) => {
@@ -391,11 +405,12 @@ fn monitor(
                     .find(|client| client.window == event.window)
                 {
                     client.task.class = window_class(&connection, event.window);
-                    let _ = apply(&connection, &atoms, client);
+                    let _ = titlebar::redraw(&connection, client);
                 }
             }
             Event::PropertyNotify(event)
                 if event.atom == atoms.state
+                    || event.atom == atoms.allowed
                     || event.atom == atoms.extents
                     || event.atom == atoms.kind =>
             {
@@ -722,7 +737,7 @@ pub(super) fn close(
     )
 }
 
-fn window_request(
+pub(super) fn window_request(
     connection: &RustConnection,
     root: Window,
     window: Window,
@@ -753,7 +768,7 @@ fn top_level(connection: &RustConnection, root: Window, mut child: Window) -> Op
     None
 }
 
-fn property(
+pub(super) fn property(
     connection: &RustConnection,
     window: Window,
     atom: Atom,
@@ -772,8 +787,8 @@ fn apply(connection: &RustConnection, atoms: &Atoms, client: &mut Client) -> Res
     client.fullscreen = state.contains(&atoms.fullscreen);
     let expanded =
         client.fullscreen || (state.contains(&atoms.max_h) && state.contains(&atoms.max_v));
-    if let Err(error) = spotify::sync(connection, atoms, client, expanded) {
-        tracing::debug!(%error, "could not style Spotify frame");
+    if let Err(error) = titlebar::sync(connection, atoms, client, expanded) {
+        tracing::debug!(%error, "could not style X11 frame");
     }
     if expanded {
         client.opening = None;
@@ -786,7 +801,7 @@ fn apply(connection: &RustConnection, atoms: &Atoms, client: &mut Client) -> Res
     }
     let geometry = connection.get_geometry(client.frame)?.reply()?;
     let extents = property(connection, client.window, atoms.extents, AtomEnum::CARDINAL)?;
-    let radius = frame_radius(&extents);
+    let radius = frame_radius(extents.get(2).copied().unwrap_or_default());
     let size = (geometry.width, geometry.height, radius);
     if client.applied == Some(size) {
         return Ok(());

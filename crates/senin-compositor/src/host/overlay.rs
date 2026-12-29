@@ -612,7 +612,7 @@ impl Host {
     }
 }
 
-fn xrect(r: Rectangle) -> XRect {
+pub(super) fn xrect(r: Rectangle) -> XRect {
     XRect {
         x: r.loc.x as i16,
         y: r.loc.y as i16,
@@ -658,7 +658,7 @@ fn panel_shape(panel: &Panel<'_>, size: Size) -> Vec<Rectangle> {
     strips
 }
 
-fn subtract(regions: &mut Vec<Rectangle>, cut: Rectangle) {
+pub(super) fn subtract(regions: &mut Vec<Rectangle>, cut: Rectangle) {
     for i in (0..regions.len()).rev() {
         let r = regions[i];
         let Some(hole) = r.intersection(cut) else {
