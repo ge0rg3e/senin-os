@@ -118,6 +118,10 @@ pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("WAYLAND_SOCKET")
+        .env(
+            "SENIN_DISPLAY_VERSION",
+            senin_display::COPY_DROP_VERSION.to_string(),
+        )
         .env(DISPLAY_ENV, socket);
     if let Some(display) = shell::WAYLAND_DISPLAY.get() {
         wayland_client_env(command, display);

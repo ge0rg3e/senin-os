@@ -2633,8 +2633,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut stream = UnixStream::connect(&address)?;
     if picking {
         senin_display::hello_picker(&mut stream)?;
-    } else {
+    } else if env::var("SENIN_DISPLAY_VERSION")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|version| version >= senin_display::COPY_DROP_VERSION)
+    {
         senin_display::hello_copy_drop(&mut stream)?;
+    } else {
+        // A running session may still use the compositor from before an update.
+        senin_display::hello_pointer_modifiers(&mut stream)?;
     }
     let mut speech = senin_display::FocusLabel::default();
     senin_display::title(&mut stream, "Senin Files")?;
