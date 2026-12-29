@@ -73,6 +73,7 @@ impl Active {
 pub(super) struct Direct {
     active: Option<Active>,
     paused: Option<Scanout>,
+    modes: scanout::Modes,
     dma_enabled: bool,
     disable_on_exit: bool,
     switch_on_exit: Option<i32>,
@@ -123,6 +124,7 @@ impl Direct {
         Ok(Self {
             active: Some(active),
             paused: None,
+            modes: Default::default(),
             dma_enabled: false,
             disable_on_exit: false,
             switch_on_exit: None,
@@ -630,6 +632,18 @@ impl Backend for Direct {
             active.display.dispatch().inspect_err(|error| {
                 tracing::error!(%error, "KMS event dispatch failed");
             })?;
+        }
+        if let Some(active) = &mut self.active {
+            if desktop.greeter.is_none()
+                && active.display.can_present()
+                && self.selection.is_none()
+                && self.modes.poll(&mut active.display, desktop)
+            {
+                self.size = active.display.size();
+                desktop.resize(self.size);
+                self.position(desktop, self.pointer.x, self.pointer.y);
+                desktop.redraw = true;
+            }
         }
         self.check_lock(desktop)?;
         if !desktop.running {

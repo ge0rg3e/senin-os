@@ -20,6 +20,8 @@ use super::seat::{OpenedDevice, SharedSeat};
 
 #[cfg(feature = "gbm-backend")]
 mod gbm_frame;
+mod modes;
+pub(super) use modes::Modes;
 
 enum Frame {
     Cpu(usize),
@@ -240,7 +242,7 @@ impl Scanout {
     }
 
     pub fn refresh_hz(&self) -> u16 {
-        self.mode.vrefresh() as u16
+        modes::hz(self.mode)
     }
 
     pub fn can_present(&self) -> bool {

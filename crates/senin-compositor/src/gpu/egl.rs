@@ -150,6 +150,49 @@ impl WindowContext {
         Ok(egl)
     }
 
+    // Retain the EGL context and all client imports across output changes.
+    #[cfg(feature = "gbm-backend")]
+    pub fn replace_gbm(
+        &mut self,
+        surface: &gbm::Surface<()>,
+        size: Size,
+        commit: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        use gbm::AsRaw;
+        let config = self.config(gbm::Format::Xrgb8888 as u32)?;
+        let api = &self.api;
+        unsafe {
+            let new = (api.eglCreateWindowSurface)(
+                self.display,
+                config,
+                surface.as_raw_mut() as c_ulong,
+                ptr::null(),
+            );
+            self.check(!new.is_null(), "create resized EGL surface")?;
+            if (api.eglMakeCurrent)(self.display, new, new, self.context) == 0 {
+                (api.eglDestroySurface)(self.display, new);
+                return Err("cannot bind resized EGL surface".into());
+            }
+            let old = std::mem::replace(&mut self.surface, new);
+            (api.eglSwapInterval)(self.display, 0);
+            let result = self.size().and_then(|actual| {
+                if actual != size {
+                    return Err("resized EGL output size mismatch".into());
+                }
+                commit()
+            });
+            if result.is_err() {
+                self.surface = old;
+                let restored = (api.eglMakeCurrent)(self.display, old, old, self.context);
+                (api.eglDestroySurface)(self.display, new);
+                self.check(restored != 0, "restore EGL surface")?;
+            } else {
+                (api.eglDestroySurface)(self.display, old);
+            }
+            result
+        }
+    }
+
     fn initialize(&mut self, window: c_ulong, visual: u32) -> Result<(), Error> {
         let api = &self.api;
         // All EGL calls run on the presentation thread. Attribute arrays end in EGL_NONE.

@@ -46,6 +46,18 @@ impl GbmOutput {
         Ok(surface)
     }
 
+    pub fn resize(
+        &mut self,
+        size: Size,
+        commit: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let surface = Self::surface(&self.device, size, self.scanout)?;
+        self.renderer.egl.replace_gbm(&surface, size, commit)?;
+        self.surface = surface;
+        self.renderer.presented = 0;
+        Ok(())
+    }
+
     pub fn enable_dma(&self, server: &mut crate::wayland::Server) -> Result<(), Error> {
         server.enable_dma(
             super::import::Importer::new(&self.renderer)?,
@@ -143,5 +155,44 @@ fn retained_window_across_gbm_swaps() {
 impl GbmOutput {
     pub fn probe(&mut self) -> Option<[u8; 4]> {
         self.renderer.probe.replace([0; 4])
+    }
+}
+
+#[test]
+#[ignore = "requires a hardware DRM render node with GBM/EGL"]
+fn resize_preserves_context_and_rolls_back_rejections() {
+    let node =
+        std::env::var_os("SENIN_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+        .unwrap();
+    let size = (640, 480).into();
+    let mut output = GbmOutput::new(file, size, true).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::new(dir.path().join("test"), None, size).unwrap();
+    let mut front = Some(output.paint(&mut desktop, |_| {}).unwrap());
+    assert!(output
+        .resize((1280, 720).into(), || Err("rejected".into()))
+        .is_err());
+    assert_eq!(output.renderer.egl.size().unwrap(), size);
+    for dims in [(640, 480), (1920, 1080), (1360, 768), (640, 480)] {
+        let target = dims.into();
+        if target != desktop.output {
+            output
+                .resize(target, || {
+                    drop(front.take());
+                    Ok(())
+                })
+                .unwrap();
+            desktop.resize(target);
+        }
+        let next = output.paint(&mut desktop, |_| {}).unwrap();
+        assert_eq!(
+            (next.width(), next.height()),
+            (dims.0 as u32, dims.1 as u32)
+        );
+        front = Some(next);
     }
 }
