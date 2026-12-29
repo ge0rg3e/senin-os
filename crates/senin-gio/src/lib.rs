@@ -44,6 +44,8 @@ bindings! {
     g_dbus_node_info_new_for_xml: unsafe extern "C" fn(Str,Ptr)->Ptr,
     g_dbus_node_info_lookup_interface: unsafe extern "C" fn(Ptr,Str)->Ptr,
     g_dbus_connection_register_object: unsafe extern "C" fn(Ptr,Str,Ptr,*const Methods,Ptr,Ptr,Ptr)->u32,
+    g_dbus_connection_signal_unsubscribe: unsafe extern "C" fn(Ptr,u32),
+    g_dbus_connection_call_with_unix_fd_list_sync: unsafe extern "C" fn(Ptr,Str,Str,Str,Str,Ptr,Str,u32,i32,Ptr,*mut Ptr,Ptr,Ptr)->Ptr,
     g_dbus_connection_signal_subscribe: unsafe extern "C" fn(Ptr,Str,Str,Str,Str,Str,u32,Signal,Ptr,Ptr)->u32,
     g_dbus_connection_call_sync: unsafe extern "C" fn(Ptr,Str,Str,Str,Str,Ptr,Str,u32,i32,Ptr,Ptr)->Ptr,
     g_dbus_connection_emit_signal: unsafe extern "C" fn(Ptr,Str,Str,Str,Str,Ptr,Ptr)->i32,
