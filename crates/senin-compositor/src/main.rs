@@ -89,6 +89,7 @@ impl Drop for DisplaySocket {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(self.path.with_extension("renderer"));
+        let _ = std::fs::remove_file(self.path.with_extension("stalls"));
         let _ = std::fs::remove_file(self.path.with_extension("modes"));
         let _ = std::fs::remove_file(self.path.with_extension("png"));
         senin_files::clear_clipboard(&self.path);
@@ -335,14 +336,19 @@ fn main() -> Result<(), Error> {
             exited.store(true, Ordering::Release);
         });
     }
-    let mut latency = (direct && session && !greeter).then(|| {
-        latency::prepare();
-        latency::Monitor::new()
-    });
+    let mut latency = (direct && session && !greeter)
+        .then(|| {
+            latency::prepare();
+            latency::Monitor::new(&socket.path)
+        })
+        .flatten();
     let mut next_frame = Instant::now();
     while desktop.running
         && !((session || direct || preview) && child_exited.load(Ordering::Acquire))
     {
+        if let Some(monitor) = &mut latency {
+            monitor.begin();
+        }
         let started = Instant::now();
         let host_drained = host.poll(&mut desktop)?;
         let input_done = Instant::now();

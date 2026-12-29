@@ -68,49 +68,95 @@ fn keep_code() -> io::Result<()> {
     Ok(())
 }
 
-pub struct Monitor {
-    last: Instant,
+#[derive(Default, Clone, Copy)]
+struct Usage {
     faults: libc::c_long,
+    cpu_us: i64,
 }
 
-fn faults() -> libc::c_long {
+fn usage() -> Usage {
     // SAFETY: getrusage writes a single rusage and reads no input fields.
     unsafe {
         let mut stats = std::mem::zeroed();
-        if libc::getrusage(libc::RUSAGE_THREAD, &mut stats) == 0 {
-            stats.ru_majflt
-        } else {
-            0
+        if libc::getrusage(libc::RUSAGE_THREAD, &mut stats) != 0 {
+            return Usage::default();
+        }
+        let micros = |t: libc::timeval| t.tv_sec as i64 * 1_000_000 + t.tv_usec as i64;
+        Usage {
+            faults: stats.ru_majflt,
+            cpu_us: micros(stats.ru_utime) + micros(stats.ru_stime),
         }
     }
 }
 
+pub struct Monitor {
+    last: Instant,
+    before: Usage,
+    sender: std::sync::mpsc::SyncSender<String>,
+}
+
 impl Monitor {
-    pub fn new() -> Self {
-        Self {
+    pub fn new(socket: &std::path::Path) -> Option<Self> {
+        use std::{
+            fs::OpenOptions,
+            io::{Seek, Write},
+            os::unix::fs::OpenOptionsExt,
+        };
+        // The direct session's stderr is the VT. Keep a bounded, user-only
+        // record in the runtime directory without writing from the frame loop.
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(socket.with_extension("stalls"))
+            .ok()?;
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<String>(4);
+        std::thread::Builder::new()
+            .name("frame-stats".into())
+            .spawn(move || {
+                let mut rows = 0;
+                for line in receiver {
+                    if rows == 128 {
+                        if file.rewind().and_then(|_| file.set_len(0)).is_err() {
+                            break;
+                        }
+                        rows = 0;
+                    }
+                    if writeln!(file, "{line}").is_err() {
+                        break;
+                    }
+                    rows += 1;
+                }
+            })
+            .ok()?;
+        Some(Self {
             last: Instant::now(),
-            faults: faults(),
-        }
+            before: Usage::default(),
+            sender,
+        })
+    }
+
+    pub fn begin(&mut self) {
+        self.before = usage();
     }
 
     pub fn observe(&mut self, start: Instant, input: Instant, render: Instant, paint: bool) {
         let end = Instant::now();
         // Exclude the intentional poll sleep. Rate-limit logs during stalls.
         if end.duration_since(start) < Duration::from_millis(40)
-            || end.duration_since(self.last) < Duration::from_secs(5)
+            || end.duration_since(self.last) < Duration::from_secs(1)
         {
             return;
         }
-        let current = faults();
-        tracing::warn!(
-            input_us = input.duration_since(start).as_micros() as u64,
-            clients_us = render.duration_since(input).as_micros() as u64,
-            present_us = end.duration_since(render).as_micros() as u64,
-            major_faults_since_report = current.saturating_sub(self.faults),
-            paint,
-            "slow Wayland event loop"
-        );
-        self.faults = current;
+        let current = usage();
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let _=self.sender.try_send(format!(
+            "unix_ms={timestamp} input_us={} clients_us={} present_us={} cpu_us={} major_faults={} paint={paint}",
+            input.duration_since(start).as_micros(),render.duration_since(input).as_micros(),
+            end.duration_since(render).as_micros(),current.cpu_us-self.before.cpu_us,current.faults-self.before.faults));
         self.last = end;
     }
 }
@@ -118,6 +164,31 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stall_report_excludes_poll_sleep_and_limits_repeated_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("test.sock");
+        let mut monitor = Monitor::new(&socket).unwrap();
+        let now = Instant::now();
+        monitor.last = now - Duration::from_secs(3);
+        monitor.begin();
+        monitor.observe(now, now, now, false);
+        let start = now - Duration::from_millis(80);
+        monitor.observe(start, start, now, true);
+        monitor.observe(start, start, now, true);
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            let text = std::fs::read_to_string(socket.with_extension("stalls")).unwrap();
+            if text.ends_with('\n') {
+                assert!(text.contains("clients_us=80000") && text.contains("paint=true"));
+                assert_eq!(text.lines().count(), 1);
+                break;
+            }
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     #[ignore = "requires Linux 6.12 fair scheduling and a memlock allowance"]
     fn verify_session_hints() {
