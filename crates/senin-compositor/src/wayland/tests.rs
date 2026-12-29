@@ -285,6 +285,8 @@ fn mixed_scene_without_x11() {
             desktop.scroll_input(0, Some(30));
             desktop.scroll_input(-1, Some(90));
             desktop.scroll(1);
+            server.flush_input().unwrap();
+            assert!(server.protocol.events.borrow().is_empty());
             output.paint(&mut desktop, &mut scene, None).unwrap();
             // Free corners are clipped. At screen edges the client keeps
             // every pixel, including the first row of its own title bar.

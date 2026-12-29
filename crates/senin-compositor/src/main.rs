@@ -357,6 +357,7 @@ fn main() -> Result<(), Error> {
         #[cfg(feature = "wayland-backend")]
         if let Some(s) = &mut server {
             s.update_file_drag(&mut desktop);
+            s.flush_input()?;
             s.update_clipboard(&mut desktop, clipboard);
         } else {
             host.update_clipboard(&mut desktop, clipboard);

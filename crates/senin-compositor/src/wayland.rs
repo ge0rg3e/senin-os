@@ -966,7 +966,17 @@ impl Server {
                 || (state.target.is_some() && state.resizing.is_none())
                 || (state.mapped && !state.callbacks.is_empty()));
     }
-    pub fn flush(&mut self, painted: bool) -> Result<(), Error> {
+    // Give clients a chance to process input while this frame is drawn.
+    // Buffer retirement and frame callbacks still belong after submission.
+    pub fn flush_input(&mut self) -> Result<(), Error> {
+        if !self.protocol.events.borrow().is_empty() {
+            self.send_input();
+            self.display.flush_clients()?;
+        }
+        Ok(())
+    }
+
+    fn send_input(&mut self) {
         let time = self.start.elapsed().as_millis() as u32;
         let p = &mut self.protocol;
         let events = std::mem::take(&mut *p.events.borrow_mut());
@@ -1121,6 +1131,14 @@ impl Server {
                 pointer.frame(p);
             }
         }
+    }
+
+    pub fn flush(&mut self, painted: bool) -> Result<(), Error> {
+        if !self.protocol.events.borrow().is_empty() {
+            self.send_input();
+        }
+        let time = self.start.elapsed().as_millis() as u32;
+        let p = &mut self.protocol;
         if painted {
             #[cfg(feature = "gbm-backend")]
             if let Some(dma) = &mut p.dma {
