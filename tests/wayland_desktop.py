@@ -22,7 +22,8 @@ def check_site_info(window):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write(b"<body style='background:#57849b'>Site info</body>")
+            color = "815b94" if self.path == "/next" else "57849b"
+            self.wfile.write(f"<body style='background:#{color}'>Site info</body>".encode())
 
         def log_message(self, *args):
             pass
@@ -34,9 +35,9 @@ def check_site_info(window):
             run("xdotool", "type", "http://127.0.0.1:" + str(server.server_port) + "/")
             run("xdotool", "key", "Return")
 
-            def page_visible(y):
+            def page_visible(y, color=0x57849b):
                 width, _, pixels = capture(window)
-                return pixels[width * y + 604] == 0x57849b
+                return pixels[width * y + 604] == color
 
             until(lambda: page_visible(364), "site info test page")
             mouse(window, 388, 102, "click", "1")
@@ -49,6 +50,14 @@ def check_site_info(window):
             time.sleep(.4)
             mouse(window, 673, 153, "click", "1")
             until(lambda: page_visible(235), "site info close button")
+            run("xdotool", "key", "ctrl+l")
+            run("xdotool", "type", f"http://127.0.0.1:{server.server_port}/next")
+            run("xdotool", "key", "Return")
+            until(lambda: page_visible(364, 0x815b94), "second browser page")
+            mouse(window, 604, 364, "click", "8")
+            until(lambda: page_visible(364), "Brave mouse back")
+            mouse(window, 604, 364, "click", "9")
+            until(lambda: page_visible(364, 0x815b94), "Brave mouse forward")
         finally:
             server.shutdown()
 
