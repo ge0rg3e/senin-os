@@ -108,14 +108,14 @@ struct AppInfo<'a> {
 }
 
 impl AppInfo<'_> {
-    fn installed(&self, x11: bool) -> Option<Installed> {
+    fn installed(&self, external: bool) -> Option<Installed> {
         // GIO owns these strings until the AppInfo reference is released.
         unsafe {
             if (self.gio.visible)(self.value) == 0 {
                 return None;
             }
             let native = (self.gio.boolean)(self.value, c"X-Senin-Native".as_ptr()) != 0;
-            if !native && !x11 {
+            if !native && !external {
                 return None;
             }
             let id = (self.gio.id)(self.value);
@@ -167,7 +167,8 @@ impl Drop for AppInfo<'_> {
 
 pub(super) fn installed() -> Vec<Installed> {
     let mut apps = Vec::new();
-    let x11 = std::env::var_os("SENIN_X11_APPS").is_some();
+    let external =
+        super::WAYLAND_SESSION.get().is_some() || std::env::var_os("SENIN_X11_APPS").is_some();
     let Some(gio) = Gio::get() else {
         return apps;
     };
@@ -180,7 +181,7 @@ pub(super) fn installed() -> Vec<Installed> {
                 value: (*node).data,
                 gio,
             };
-            if let Some(app) = info.installed(x11) {
+            if let Some(app) = info.installed(external) {
                 apps.push(app);
             }
             node = (*node).next;
@@ -229,6 +230,23 @@ pub(crate) fn launch(app: App, id: &CStr, socket: &OsStr) {
     let Some(info) = Gio::get().and_then(|gio| gio.info(app)) else {
         return;
     };
+    if app == App::Browser && super::WAYLAND_DISPLAY.get().is_some() {
+        if info.ids().any(|entry| entry == id) {
+            match id.to_bytes() {
+                b"new-window" => app.launch_with(socket, ["--new-window"]),
+                b"new-private-window" => app.launch_with(
+                    socket,
+                    [if super::BROWSER.executable == "/usr/bin/firefox-esr" {
+                        "--private-window"
+                    } else {
+                        "--incognito"
+                    }],
+                ),
+                _ => {}
+            }
+        }
+        return;
+    }
     launch_info(info, id, socket, app == App::Browser);
 }
 
@@ -262,6 +280,13 @@ fn launch_info(info: AppInfo<'_>, id: &CStr, socket: &OsStr, browser: bool) {
             } else {
                 (gio.unset_var)(context, c"SENIN_DISPLAY".as_ptr());
             }
+        }
+        if let Some(display) = super::WAYLAND_DISPLAY.get() {
+            let display = CString::new(display.as_str()).unwrap();
+            (gio.set_var)(context, c"WAYLAND_DISPLAY".as_ptr(), display.as_ptr());
+            (gio.set_var)(context, c"XDG_SESSION_TYPE".as_ptr(), c"wayland".as_ptr());
+            (gio.unset_var)(context, c"SENIN_X11_DISPLAY".as_ptr());
+            (gio.unset_var)(context, c"DISPLAY".as_ptr());
         }
         (gio.activate)(info.value, id.as_ptr(), context);
         (gio.unref)(context);

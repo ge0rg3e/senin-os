@@ -99,6 +99,10 @@ pub(crate) struct Browser {
     pub(crate) process: &'static str,
 }
 
+// Set only from the server we bound, never from a parent compositor.
+pub(crate) static WAYLAND_SESSION: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+pub(crate) static WAYLAND_DISPLAY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 pub(crate) static BROWSER: std::sync::LazyLock<Browser> = std::sync::LazyLock::new(|| {
     if Path::new("/usr/bin/brave-origin").is_file() {
         Browser {
@@ -106,6 +110,13 @@ pub(crate) static BROWSER: std::sync::LazyLock<Browser> = std::sync::LazyLock::n
             name: "Brave Origin",
             desktop: c"brave-origin.desktop",
             process: "/opt/brave.com/brave-origin/brave",
+        }
+    } else if WAYLAND_DISPLAY.get().is_some() && Path::new("/usr/bin/brave-browser").is_file() {
+        Browser {
+            executable: "/usr/bin/brave-browser",
+            name: "Brave",
+            desktop: c"brave-browser.desktop",
+            process: "/opt/brave.com/brave/brave",
         }
     } else {
         Browser {
@@ -117,7 +128,64 @@ pub(crate) static BROWSER: std::sync::LazyLock<Browser> = std::sync::LazyLock::n
     }
 });
 
+impl Browser {
+    fn command(&self, display: Option<&str>, runtime: &Path) -> Command {
+        let mut command = Command::new(self.executable);
+        command.env_remove(senin_display::DISPLAY_ENV);
+        if let Some(display) = display {
+            crate::session_child(&mut command);
+            crate::wayland_client_env(&mut command, display);
+            if WAYLAND_SESSION.get().is_some() {
+                if self.executable == "/usr/bin/firefox-esr" {
+                    command.env("MOZ_ENABLE_WAYLAND", "1");
+                } else {
+                    command.arg("--ozone-platform=wayland");
+                }
+                return command;
+            }
+            // Separate the preview from an already running host browser.
+            let profile = runtime.join("senin-browser-preview");
+            if self.executable == "/usr/bin/firefox-esr" {
+                command
+                    .env("MOZ_ENABLE_WAYLAND", "1")
+                    .args(["--no-remote", "--profile"])
+                    .arg(profile);
+            } else {
+                let mut flag = std::ffi::OsString::from("--user-data-dir=");
+                flag.push(profile);
+                command.arg(flag).args([
+                    "--ozone-platform=wayland",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-sync",
+                ]);
+            }
+        } else if self.executable == "/usr/bin/brave-origin" {
+            command.arg("--ozone-platform=x11");
+        } else {
+            command.env("MOZ_ENABLE_WAYLAND", "0");
+        }
+        command
+    }
+}
+
 impl App {
+    #[cfg(feature = "wayland-backend")]
+    pub(crate) fn from_wayland_id(id: &str) -> Option<Self> {
+        [
+            "brave-browser",
+            "brave-browser-stable",
+            "brave-origin",
+            "com.brave.browser",
+            "firefox",
+            "firefox-esr",
+            "org.mozilla.firefox",
+        ]
+        .iter()
+        .any(|known| id.eq_ignore_ascii_case(known))
+        .then_some(Self::Browser)
+    }
+
     const ALL: [Self; 8] = [
         Self::Files,
         Self::Terminal,
@@ -185,14 +253,14 @@ impl App {
     ) {
         let executable = self.executable();
         let mut command = if self == Self::Browser {
-            let mut command = Command::new(executable);
-            if executable == "/usr/bin/brave-origin" {
-                command.arg("--ozone-platform=x11");
-            } else {
-                command.env("MOZ_ENABLE_WAYLAND", "0");
+            let runtime = Path::new(socket).parent().unwrap_or_else(|| Path::new("."));
+            if WAYLAND_DISPLAY.get().is_some() && WAYLAND_SESSION.get().is_none() {
+                if let Err(error) = std::fs::create_dir_all(runtime.join("senin-browser-preview")) {
+                    tracing::warn!(%error, "could not prepare browser preview profile");
+                    return;
+                }
             }
-            command.env_remove(senin_display::DISPLAY_ENV);
-            command
+            BROWSER.command(WAYLAND_DISPLAY.get().map(String::as_str), runtime)
         } else {
             let bundled = std::env::current_exe()
                 .ok()
@@ -420,8 +488,9 @@ impl Shell {
                 std::thread::sleep(std::time::Duration::from_millis(350));
             });
         }
-        let browser_available =
-            std::env::var_os("SENIN_X11_APPS").is_some() && Path::new(BROWSER.executable).is_file();
+        let browser_available = (WAYLAND_DISPLAY.get().is_some()
+            || std::env::var_os("SENIN_X11_APPS").is_some())
+            && Path::new(BROWSER.executable).is_file();
         let preferences = Store::open();
         let mut desktop_files = DesktopFiles::open();
         desktop_files.set_visible(
@@ -3004,6 +3073,45 @@ fn corner_coverage(radius: i32, dx: i32, dy: i32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_browser_uses_its_own_display_and_profile() {
+        let brave = Browser {
+            name: "Brave",
+            executable: "/usr/bin/brave-browser",
+            desktop: c"brave-browser.desktop",
+            process: "/opt/brave.com/brave/brave",
+        };
+        let command = brave.command(Some("test-wayland"), Path::new("/private runtime"));
+        let env: std::collections::HashMap<_, _> = command.get_envs().collect();
+        for name in [
+            "DISPLAY",
+            "SENIN_X11_DISPLAY",
+            "WAYLAND_SOCKET",
+            "SENIN_DISPLAY",
+        ] {
+            assert_eq!(env[OsStr::new(name)], None);
+        }
+        assert_eq!(
+            env[OsStr::new("WAYLAND_DISPLAY")],
+            Some(OsStr::new("test-wayland"))
+        );
+        assert!(command
+            .get_args()
+            .any(|arg| arg == "--ozone-platform=wayland"));
+        assert!(command
+            .get_args()
+            .any(|arg| arg == "--user-data-dir=/private runtime/senin-browser-preview"));
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    #[test]
+    fn wayland_desktop_ids_group_browser_windows_only() {
+        for id in ["brave-browser", "com.brave.Browser", "firefox-esr"] {
+            assert!(App::from_wayland_id(id) == Some(App::Browser));
+        }
+        assert!(App::from_wayland_id("not-brave-browser").is_none());
+    }
 
     #[test]
     #[ignore = "requires installed desktop fonts and wallpaper"]

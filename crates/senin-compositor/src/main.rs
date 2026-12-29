@@ -114,7 +114,21 @@ pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("WAYLAND_SOCKET")
-        .env(DISPLAY_ENV, socket)
+        .env(DISPLAY_ENV, socket);
+    if let Some(display) = shell::WAYLAND_DISPLAY.get() {
+        wayland_client_env(command, display);
+    }
+    command
+}
+
+// Configure children only. A nested compositor still needs its host DISPLAY.
+fn wayland_client_env(command: &mut Command, display: &str) {
+    command
+        .env_remove("DISPLAY")
+        .env_remove("SENIN_X11_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .env("WAYLAND_DISPLAY", display)
+        .env("XDG_SESSION_TYPE", "wayland");
 }
 
 fn main() -> Result<(), Error> {
