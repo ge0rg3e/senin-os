@@ -958,8 +958,12 @@ impl Host {
                         3 => desktop.context_menu(),
                         4 => desktop.scroll(1),
                         5 => desktop.scroll(-1),
+                        8 | 9 => desktop.navigation_button(event.detail == 9, true),
                         _ => {}
                     }
+                }
+                Event::ButtonRelease(event) if matches!(event.detail, 8 | 9) => {
+                    desktop.navigation_button(event.detail == 9, false);
                 }
                 Event::ButtonRelease(event) if event.detail == 1 => {
                     desktop.modifiers = screenshot::modifiers(event.state);

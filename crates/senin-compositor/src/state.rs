@@ -104,6 +104,8 @@ pub(crate) struct Desktop {
     hover: Option<WindowId>,
     grab: Option<Grab>,
     #[cfg(feature = "wayland-backend")]
+    navigation: [Option<crate::wayland::NavigationPress>; 2],
+    #[cfg(feature = "wayland-backend")]
     pub(crate) released_over_files: Option<(WindowId, Point)>,
     #[cfg(feature = "wayland-backend")]
     pub(crate) wayland_drop: Option<(crate::wayland::View, Point, Vec<Vec<u8>>)>,
@@ -163,6 +165,8 @@ impl Desktop {
             modifiers: Modifiers::default(),
             hover: None,
             grab: None,
+            #[cfg(feature = "wayland-backend")]
+            navigation: [None, None],
             #[cfg(feature = "wayland-backend")]
             released_over_files: None,
             #[cfg(feature = "wayland-backend")]
@@ -1916,11 +1920,7 @@ impl Desktop {
         }
     }
 
-    pub fn middle_click(&mut self) {
-        #[cfg(feature = "wayland-backend")]
-        if self.popup_pointer(crate::wayland::PointerAction::Middle) {
-            return;
-        }
+    fn auxiliary_target(&self) -> Option<&Window> {
         let point = self.pointer;
         if self.greeter.is_some()
             || self.grab.is_some()
@@ -1933,12 +1933,71 @@ impl Desktop {
                         || s.pointer_over(self.output, point.to_f64())
                 })
         {
+            return None;
+        }
+        self.hit(point).filter(|w| w.content().contains(point))
+    }
+
+    pub fn navigation_button(&mut self, forward: bool, pressed: bool) {
+        if !pressed {
+            #[cfg(feature = "wayland-backend")]
+            if let Some(press) = self.navigation[forward as usize].take() {
+                press.release();
+            }
             return;
         }
-        let Some(window) = self
-            .hit(point)
-            .filter(|w| w.peer.middle_click && w.content().contains(point))
-        else {
+        #[cfg(feature = "wayland-backend")]
+        {
+            if self.navigation[forward as usize].is_some() {
+                return;
+            }
+            // Route the motion first so an out-of-window popup can receive
+            // the click even when the pointer has been stationary.
+            if self.popup_pointer(crate::wayland::PointerAction::Motion) {
+                if let Some(window) = self.windows.iter().find(|w| Some(w.id) == self.focused) {
+                    self.navigation[forward as usize] = window
+                        .peer
+                        .wayland_view()
+                        .map(|view| view.navigation_press(forward));
+                }
+                return;
+            }
+        }
+        let Some(window) = self.auxiliary_target() else {
+            return;
+        };
+        #[cfg(feature = "wayland-backend")]
+        if let Some(view) = window.peer.wayland_view() {
+            let Point { x, y } = window.client_point(self.pointer);
+            view.send(Event::Motion { x, y });
+            self.navigation[forward as usize] = Some(view.navigation_press(forward));
+            return;
+        }
+        // Native clients already understand Alt+Left/Right. Deliver directly
+        // without changing keyboard focus or the physical modifier state.
+        let id = window.id;
+        if let Some(window) = self.window_mut(id) {
+            window.peer.send(Event::Key {
+                key: Key::Named(if forward {
+                    NamedKey::Right
+                } else {
+                    NamedKey::Left
+                }),
+                modifiers: Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+            });
+        }
+    }
+
+    pub fn middle_click(&mut self) {
+        #[cfg(feature = "wayland-backend")]
+        if self.popup_pointer(crate::wayland::PointerAction::Middle) {
+            return;
+        }
+        let point = self.pointer;
+        let Some(window) = self.auxiliary_target().filter(|w| w.peer.middle_click) else {
             return;
         };
         let local = window.client_point(point);

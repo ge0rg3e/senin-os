@@ -316,6 +316,11 @@ impl Direct {
                     desktop.motion(point);
                     match event.button() {
                         0x110 => desktop.button(event.button_state() == ButtonState::Pressed),
+                        // BTN_SIDE / BTN_EXTRA and mice reporting BTN_BACK / BTN_FORWARD.
+                        button @ 0x113..=0x116 => desktop.navigation_button(
+                            matches!(button, 0x114 | 0x115),
+                            event.button_state() == ButtonState::Pressed,
+                        ),
                         0x112 if event.button_state() == ButtonState::Pressed => {
                             desktop.middle_click()
                         }

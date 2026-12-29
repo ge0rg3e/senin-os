@@ -49,6 +49,27 @@ fn check_wheel_events(client: &Client) {
     use wayland_client::WEnum;
     use wl_pointer::Event::*;
     for (index, events) in client.wheel.iter().enumerate() {
+        let buttons: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Button {
+                    button,
+                    state: WEnum::Value(state),
+                    ..
+                } => Some((*button, *state)),
+                _ => None,
+            })
+            .collect();
+        use wl_pointer::ButtonState::{Pressed, Released};
+        assert_eq!(
+            buttons,
+            [
+                (0x113, Pressed),
+                (0x113, Released),
+                (0x114, Pressed),
+                (0x114, Released)
+            ]
+        );
         let frames: Vec<_> = events
             .split(|e| matches!(e, Frame))
             .filter(|f| f.iter().any(|e| matches!(e, Axis { .. })))
@@ -290,6 +311,12 @@ fn mixed_scene_without_x11() {
             }
             desktop.button(false);
             desktop.motion(original.loc + (100, 100).into());
+            for forward in [false, true] {
+                desktop.navigation_button(forward, true);
+                desktop.motion((0, 0).into());
+                desktop.navigation_button(forward, false);
+                desktop.motion(original.loc + (100, 100).into());
+            }
             desktop.scroll_input(0, Some(30));
             desktop.scroll_input(-1, Some(90));
             desktop.scroll(1);

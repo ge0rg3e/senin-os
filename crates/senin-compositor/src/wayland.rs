@@ -119,11 +119,23 @@ impl Drop for Pending {
 
 enum Input {
     Pointer(Event),
+    Navigation(u32, bool),
     Wheel { x: i32, y: i32, v120: i32 },
     Focus(bool),
     Key(u8, bool),
 }
 type Events = Rc<RefCell<Vec<(WlSurface, Input)>>>;
+// Retain only the event queue and a surface handle while a side button
+// is held. Smithay owns the implicit pointer grab until release.
+pub(crate) struct NavigationPress(Events, WlSurface, u32);
+impl NavigationPress {
+    pub fn release(self) {
+        self.0
+            .borrow_mut()
+            .push((self.1, Input::Navigation(self.2, false)));
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct View {
     top: ToplevelSurface,
@@ -226,6 +238,15 @@ impl View {
         let surface = self.pointer_surface(&mut event);
         self.events.borrow_mut().push((surface, event));
     }
+    pub fn navigation_press(&self, forward: bool) -> NavigationPress {
+        let button = if forward { 0x114 } else { 0x113 };
+        let surface = self.top.wl_surface().clone();
+        self.events
+            .borrow_mut()
+            .push((surface.clone(), Input::Navigation(button, true)));
+        NavigationPress(self.events.clone(), surface, button)
+    }
+
     pub fn wheel(&self, point: crate::geometry::Point, v120: i32) {
         self.queue(Input::Wheel {
             x: point.x,
@@ -1077,6 +1098,23 @@ impl Server {
                             pointer.frame(p);
                         }
                         pointer.axis(p, wheel_frame(time, v120));
+                        pointer.frame(p);
+                        continue;
+                    }
+                    Input::Navigation(button, pressed) => {
+                        pointer.button(
+                            p,
+                            &ButtonEvent {
+                                button,
+                                state: if pressed {
+                                    ButtonState::Pressed
+                                } else {
+                                    ButtonState::Released
+                                },
+                                serial: SERIAL_COUNTER.next_serial(),
+                                time,
+                            },
+                        );
                         pointer.frame(p);
                         continue;
                     }
