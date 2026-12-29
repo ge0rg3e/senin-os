@@ -203,10 +203,9 @@ impl View {
             state.target = Some((size.w, size.h));
         }
     }
-    fn queue(&self, event: Input) {
-        self.events
-            .borrow_mut()
-            .push((self.top.wl_surface().clone(), event));
+    fn queue(&self, mut event: Input) {
+        let surface = self.pointer_surface(&mut event);
+        self.events.borrow_mut().push((surface, event));
     }
     pub fn wheel(&self, point: crate::geometry::Point, v120: i32) {
         self.queue(Input::Wheel {

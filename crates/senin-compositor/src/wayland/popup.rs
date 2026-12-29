@@ -9,6 +9,7 @@ pub(super) struct Tree {
     origin: Cell<Point>,
     dirty: Cell<bool>,
     pressed: Cell<bool>,
+    child_press: RefCell<Option<WlSurface>>,
     items: RefCell<Vec<Popup>>,
     children: RefCell<Vec<Child>>,
 }
@@ -271,6 +272,60 @@ pub(crate) enum PointerAction {
 }
 
 impl View {
+    // Coordinates here are already in the root surface's coordinate system,
+    // including the xdg geometry offset. Follow paint order and respect empty
+    // input regions on overlays such as Chromium's fullscreen notice.
+    pub(super) fn pointer_surface(&self, event: &mut Input) -> WlSurface {
+        let root = self.top.wl_surface();
+        let pressed = match event {
+            Input::Pointer(Event::Button { pressed, .. }) => Some(*pressed),
+            _ => None,
+        };
+        let (x, y) = match event {
+            Input::Pointer(
+                Event::Motion { x, y }
+                | Event::Button { x, y, .. }
+                | Event::MiddleClick { x, y }
+                | Event::ContextMenu { x, y },
+            )
+            | Input::Wheel { x, y, .. } => (x, y),
+            _ => return root.clone(),
+        };
+        let point = Point::from((*x, *y));
+        let mut grab = self.popups.child_press.borrow_mut();
+        let children = self.popups.children.borrow();
+        let child = children.iter().rev().find(|child| {
+            if let Some(owner) = grab.as_ref() {
+                return owner == &child.surface && owner.is_alive();
+            }
+            let local = point - child.offset;
+            child
+                .frame
+                .as_ref()
+                .is_some_and(|frame| Rectangle::from_size(frame.size).contains(local))
+                && child.surface.is_alive()
+                && with_states(&child.surface, |s| {
+                    s.cached_state
+                        .get::<SurfaceAttributes>()
+                        .current()
+                        .input_region
+                        .as_ref()
+                        .is_none_or(|region| region.contains((local.x, local.y)))
+                })
+        });
+        let surface = if let Some(child) = child {
+            *x -= child.offset.x;
+            *y -= child.offset.y;
+            &child.surface
+        } else {
+            root
+        };
+        if let Some(down) = pressed {
+            *grab = down.then(|| surface.clone());
+        }
+        surface.clone()
+    }
+
     pub fn draw_children(&self, scene: &mut impl Scene, origin: Point, clip: Rectangle) {
         for child in self.popups.children.borrow().iter() {
             if let Some(frame) = &child.frame {

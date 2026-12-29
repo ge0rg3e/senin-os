@@ -12,6 +12,47 @@ from nested import Client, capture, mouse, run, until
 from wayland_browser import samples
 
 
+def check_site_info(window):
+    """Brave places this panel on a wl_subsurface, outside xdg_popup handling."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<body style='background:#57849b'>Site info</body>")
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Page) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            run("xdotool", "key", "ctrl+l")
+            run("xdotool", "type", "http://127.0.0.1:" + str(server.server_port) + "/")
+            run("xdotool", "key", "Return")
+
+            def page_visible(y):
+                width, _, pixels = capture(window)
+                return pixels[width * y + 604] == 0x57849b
+
+            until(lambda: page_visible(364), "site info test page")
+            mouse(window, 388, 102, "click", "1")
+            until(lambda: not page_visible(364), "site info panel")
+            time.sleep(.45)
+            # Cookies and site data opens a shorter panel. A click delivered
+            # to the underlying page would close both panels.
+            mouse(window, 480, 369, "click", "1")
+            until(lambda: page_visible(364) and not page_visible(235), "site data submenu")
+            time.sleep(.4)
+            mouse(window, 673, 153, "click", "1")
+            until(lambda: page_visible(235), "site info close button")
+        finally:
+            server.shutdown()
+
+
 def check_incoming_drop(window, root, address, wait_width):
     """Use a GTK drag source without accessing the user's desktop or bus."""
     home = address.parent / "home"
@@ -399,6 +440,7 @@ def smoke(root, gtk_only=False):
             time.sleep(.4)
             url = read_url()
             assert url.endswith(b"/link.html"), url
+            check_site_info(window)
             check_file_drops(window, root, address, trace, wait_width)
             print("Files and Wayland Brave passed launcher, popup, fullscreen, middle click, taskbar, Alt+Tab, scrolling, clipboard and file drop checks")
         finally:
