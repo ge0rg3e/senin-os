@@ -154,6 +154,17 @@ fn input(greeter: &mut Greeter, bytes: &[u8], pending: &mut Zeroizing<Vec<u8>>) 
     }
 }
 
+pub(crate) fn session_prompt() -> Result<Greeter, Error> {
+    let uid = rustix::process::getuid().as_raw();
+    let users = accounts(Some(uid));
+    if users.len() != 1 {
+        return Err("no unique session account".into());
+    }
+    let mut greeter = Greeter::with_auth(users, auth(), None);
+    greeter.status = Some(prompt());
+    Ok(greeter)
+}
+
 // XSecureLock owns both windows and the exclusive input grabs. It forwards UTF-8
 // keystrokes to the auth helper only. The idle helper never accepts credentials.
 pub(crate) fn run(interactive: bool) -> Result<(), Error> {
@@ -165,13 +176,7 @@ pub(crate) fn run(interactive: bool) -> Result<(), Error> {
     };
     let (connection, _) = x11rb::connect(None)?;
     let geometry = connection.get_geometry(window)?.reply()?;
-    let uid = rustix::process::getuid().as_raw();
-    let users = accounts(Some(uid));
-    if users.len() != 1 {
-        return Err("no unique session account".into());
-    }
-    let mut greeter = Greeter::with_auth(users, auth(), None);
-    greeter.status = Some(prompt());
+    let mut greeter = session_prompt()?;
     let font = fontdue::Font::from_bytes(
         std::fs::read(shell::FONT)?,
         fontdue::FontSettings::default(),
