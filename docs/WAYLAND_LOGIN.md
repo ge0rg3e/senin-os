@@ -55,6 +55,12 @@ wpctl status
 
 Confirm the headset is still the default output before running `wpctl set-volume @DEFAULT_AUDIO_SINK@ 25%`. Check the route count and mixer again. Resume playback at low volume and raise it gradually.
 
+## Drag files into Wayland apps
+
+Drag a file from the desktop or Senin Files onto a drop area in an app such as Brave. Press Escape before releasing the mouse to cancel. The compositor offers a copy and keeps the original file in place. It sends file paths only after release. The receiving app decides what to do with the files.
+
+The test in `tests/wayland_desktop.py` uses a local page in Brave to check cancellation, filenames, file contents and preservation of the original. Dragging from Wayland apps back into Senin Files remains unsupported.
+
 ## Terminal image paste
 
 Use Ctrl+V in Codex to attach a copied image. Ctrl+Shift+V requests plain text from Senin Terminal. Programs running inside the terminal have no Wayland surface of their own. The compositor exposes the ext and wlr data control protocols to same-user foreground jobs in Senin Terminal when they connect. These protocols allow reading and replacing the clipboard for the lifetime of the connection, even after focus changes.
