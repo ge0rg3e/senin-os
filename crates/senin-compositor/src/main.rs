@@ -352,6 +352,7 @@ fn main() -> Result<(), Error> {
         let started = Instant::now();
         let host_drained = host.poll(&mut desktop)?;
         let input_done = Instant::now();
+        crate::latency::mark("input");
         if !desktop.running {
             break;
         }
@@ -391,6 +392,7 @@ fn main() -> Result<(), Error> {
         // client changed its window state under a stationary pointer.
         host.update_cursor(&mut desktop)?;
         let frame_start = Instant::now();
+        crate::latency::mark("clients");
         let paint = host.can_present() && desktop.needs_frame() && frame_start >= next_frame;
         #[cfg(feature = "wayland-backend")]
         let paint = paint && server.as_ref().is_none_or(|s| s.sampled);
@@ -400,6 +402,7 @@ fn main() -> Result<(), Error> {
                 s.begin_frame()?;
             }
             let damage = desktop.advance_shell(frame_start);
+            crate::latency::mark("callbacks-shell");
             let used_egl = host.uses_egl();
             host.paint(&mut desktop, &mut scene, damage)?;
             if let Some(trace) = &mut trace {

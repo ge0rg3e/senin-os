@@ -119,7 +119,9 @@ impl GbmOutput {
         }
         // One lock per successful EGL swap. The caller retains the returned
         // object through scanout, then Drop makes it reusable by EGL.
-        Ok(unsafe { self.surface.lock_front_buffer() }?)
+        let buffer = unsafe { self.surface.lock_front_buffer() }?;
+        crate::latency::mark("gbm-lock");
+        Ok(buffer)
     }
 }
 

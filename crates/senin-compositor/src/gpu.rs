@@ -315,6 +315,7 @@ impl Renderer {
         }
         desktop.render_layers(self, omit);
         overlay(self);
+        crate::latency::mark("layout-upload");
         let mut commands = std::mem::take(&mut self.commands);
         let damage = self
             .plan
@@ -408,7 +409,9 @@ impl Renderer {
                 }
             }
         }
+        crate::latency::mark("gpu-draw");
         self.egl.swap(scissor)?;
+        crate::latency::mark("egl-swap");
         self.presented += 1;
         tracing::trace!(
             frame = self.presented,

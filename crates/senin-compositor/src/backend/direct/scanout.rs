@@ -401,7 +401,10 @@ impl Scanout {
         };
         let result = gpu.paint(desktop, overlay).and_then(|bo| {
             let frame = gbm_frame::GbmFrame::new(&self.card, bo)?;
-            Ok(self.submit(Frame::Gpu(frame))?)
+            crate::latency::mark("framebuffer");
+            self.submit(Frame::Gpu(frame))?;
+            crate::latency::mark("page-flip");
+            Ok(())
         });
         if let Err(error) = result {
             // Imported surfaces have no CPU pixels. Keep EGL alive until the

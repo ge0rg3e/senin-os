@@ -89,6 +89,25 @@ fn usage() -> Usage {
     }
 }
 
+// Keep only the longest stage in each loop. No per-frame allocations.
+thread_local! {
+    static STAGE: std::cell::Cell<Option<(Instant,&'static str,Duration)>> = const {std::cell::Cell::new(None)};
+}
+
+pub fn mark(label: &'static str) {
+    STAGE.with(|slot| {
+        if let Some((start, previous, longest)) = slot.get() {
+            let now = Instant::now();
+            let elapsed = now.duration_since(start);
+            slot.set(Some(if elapsed > longest {
+                (now, label, elapsed)
+            } else {
+                (now, previous, longest)
+            }));
+        }
+    });
+}
+
 pub struct Monitor {
     last: Instant,
     before: Usage,
@@ -138,9 +157,11 @@ impl Monitor {
 
     pub fn begin(&mut self) {
         self.before = usage();
+        STAGE.set(Some((Instant::now(), "other", Duration::ZERO)));
     }
 
     pub fn observe(&mut self, start: Instant, input: Instant, render: Instant, paint: bool) {
+        mark("flush");
         let end = Instant::now();
         // Exclude the intentional poll sleep. Rate-limit logs during stalls.
         if end.duration_since(start) < Duration::from_millis(40)
@@ -153,10 +174,11 @@ impl Monitor {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
+        let (_, stage, duration) = STAGE.get().unwrap_or((end, "unknown", Duration::ZERO));
         let _=self.sender.try_send(format!(
-            "unix_ms={timestamp} input_us={} clients_us={} present_us={} cpu_us={} major_faults={} paint={paint}",
+            "unix_ms={timestamp} input_us={} clients_us={} present_us={} cpu_us={} major_faults={} paint={paint} longest={stage} stage_us={}",
             input.duration_since(start).as_micros(),render.duration_since(input).as_micros(),
-            end.duration_since(render).as_micros(),current.cpu_us-self.before.cpu_us,current.faults-self.before.faults));
+            end.duration_since(render).as_micros(),current.cpu_us-self.before.cpu_us,current.faults-self.before.faults,duration.as_micros()));
         self.last = end;
     }
 }
