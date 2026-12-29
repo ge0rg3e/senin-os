@@ -49,7 +49,7 @@ pub(crate) use desktop_actions::{
     launch as launch_desktop_action, launch_external as launch_external_desktop_action,
 };
 use desktop_files::DesktopFiles;
-pub(crate) use dock_menu::DockCommand;
+pub(crate) use dock_menu::{DockCommand, FrameAction};
 use launcher::Launcher;
 use motion::Slide;
 pub(crate) use palette::{icon, Icon};
@@ -1071,8 +1071,12 @@ impl Shell {
                 .volume_motion
                 .active(self.hud.as_ref().is_some_and(|h| h.volume))
             || self.session_motion.active(self.power_popup_open())
-            || self.context_motion.active(self.desktop_files.has_menu())
-            || self.dock_menu_motion.active(self.dock_menu.is_some())
+            || self
+                .context_motion
+                .active(self.desktop_files.has_menu() || self.frame_menu_open())
+            || self
+                .dock_menu_motion
+                .active(self.dock_menu.is_some() && !self.frame_menu_open())
     }
 
     pub fn motion_active(&self) -> bool {
@@ -1129,10 +1133,16 @@ impl Shell {
         );
         self.session_motion
             .advance(self.power_popup_open(), now, instant);
-        self.context_motion
-            .advance(self.desktop_files.has_menu(), now, instant);
-        self.dock_menu_motion
-            .advance_taskbar(self.dock_menu.is_some(), now, instant);
+        self.context_motion.advance(
+            self.desktop_files.has_menu() || self.frame_menu_open(),
+            now,
+            instant,
+        );
+        self.dock_menu_motion.advance_taskbar(
+            self.dock_menu.is_some() && !self.frame_menu_open(),
+            now,
+            instant,
+        );
         let fade = self.hover_slide.active();
         if fade {
             self.hover_slide.advance(now, instant);
@@ -2169,6 +2179,7 @@ impl Shell {
     }
 
     pub fn panels(&mut self, size: Size<i32>) -> Vec<Panel<'_>> {
+        let frame_menu = self.frame_menu_open();
         if self.size != size {
             self.size = size;
             if self.quick_bounds(size).is_none() {
@@ -2264,6 +2275,12 @@ impl Shell {
             } else {
                 None
             };
+        // Window menus open at the pointer, like desktop context menus.
+        let (dock_context, frame_context) = if frame_menu {
+            (None, dock_context)
+        } else {
+            (dock_context, None)
+        };
         if let Some(panel) = self.dock_menu_motion.present_taskbar(dock_context, bar_y) {
             // Keep each child aligned to its parent while the root slides.
             for child in &mut submenus {
@@ -2282,7 +2299,7 @@ impl Shell {
             }
             None
         };
-        panels.extend(self.context_motion.present(context, 7));
+        panels.extend(self.context_motion.present(frame_context.or(context), 7));
         if let Some(drag) = &self.dock_drag {
             if let Some(image) = &drag.image {
                 let center = (

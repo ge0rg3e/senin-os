@@ -11,7 +11,21 @@ use crate::{
     render::Image,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) enum FrameAction {
+    Minimize,
+    Maximize(bool),
+    Move,
+    Resize,
+    Above(bool),
+    Below(bool),
+    Shade(bool),
+    Decorations(bool),
+    Close,
+}
+
 pub(crate) enum DockCommand {
+    Frame(u32, FrameAction),
     Activate(Action),
     CloseWindow(TaskId),
     CloseApp(App),
@@ -118,6 +132,45 @@ fn add_row_with_image(
 }
 
 impl Shell {
+    pub(crate) fn open_window_menu(&mut self, point: Point, id: u32, rows: Vec<FrameAction>) {
+        use FrameAction::*;
+        let mut items = Vec::new();
+        let mut commands = Vec::new();
+        let mut previous = None;
+        for action in rows {
+            let (label, icon, group) = match action {
+                Minimize => ("Minimize", "minus", 0),
+                Maximize(false) => ("Maximize", "max", 0),
+                Maximize(true) => ("Restore", "copy", 0),
+                Move => ("Move", "move", 0),
+                Resize => ("Resize", "expand", 0),
+                Above(on) => ("Always on top", if on { "tick" } else { "pin" }, 1),
+                Below(on) => ("Always below", if on { "tick" } else { "down" }, 1),
+                Shade(false) => ("Roll up", "chevup", 1),
+                Shade(true) => ("Roll down", "chevdown", 1),
+                Decorations(false) => ("Hide title bar", "eye-off", 1),
+                Decorations(true) => ("Show title bar", "eye", 1),
+                Close => ("Close window", "close", 2),
+            };
+            items.push(MenuItem {
+                action: commands.len(),
+                label: label.into(),
+                icon,
+                image: None,
+                shortcut: if matches!(action, Close) {
+                    "Alt+F4"
+                } else {
+                    ""
+                },
+                enabled: true,
+                starts_group: previous.is_some_and(|p| p != group),
+            });
+            commands.push(DockCommand::Frame(id, action));
+            previous = Some(group);
+        }
+        self.show_menu(point, items, commands);
+    }
+
     pub(crate) fn open_dock_menu(&mut self, size: Size, point: Point) -> bool {
         let mut items = Vec::new();
         let mut commands = Vec::new();
@@ -284,6 +337,11 @@ impl Shell {
             }
             _ => return false,
         }
+        self.show_menu(point, items, commands);
+        true
+    }
+
+    fn show_menu(&mut self, point: Point, items: Vec<MenuItem<usize>>, commands: Vec<DockCommand>) {
         self.close_app_panels();
         self.desktop_files.close_menu();
         let view = ContextMenu::new((point.x as f32, point.y as f32), items);
@@ -294,7 +352,6 @@ impl Shell {
             child: None,
             image: None,
         });
-        true
     }
 
     pub(super) fn dock_menu_viewport(&self, size: Size) -> Area {
@@ -414,6 +471,15 @@ impl Shell {
             }
             MenuInput::Updated | MenuInput::Ignored => None,
         }
+    }
+
+    pub(super) fn frame_menu_open(&self) -> bool {
+        matches!(
+            self.dock_menu
+                .as_ref()
+                .and_then(|menu| menu.commands.first()),
+            Some(DockCommand::Frame(..))
+        )
     }
 
     pub(crate) fn dock_menu_open(&self) -> bool {

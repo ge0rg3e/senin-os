@@ -31,6 +31,7 @@ mod modes;
 mod overlay;
 pub(crate) mod present;
 mod screenshot;
+pub(crate) mod window_menu;
 mod xdnd;
 use present::Presentation;
 
@@ -43,6 +44,7 @@ pub(crate) struct Host {
     root: u32,
     gc: u32,
     depth: u8,
+    menu_atom: Atom,
     protocols: Atom,
     delete: Atom,
     min_keycode: u8,
@@ -169,6 +171,7 @@ impl Host {
         let atom = |name| -> Result<Atom, Error> {
             Ok(connection.intern_atom(false, name)?.reply()?.atom)
         };
+        let menu_atom = atom(window_menu::MENU)?;
         let protocols = atom(b"WM_PROTOCOLS")?;
         let delete = atom(b"WM_DELETE_WINDOW")?;
         connection.change_property32(
@@ -263,6 +266,7 @@ impl Host {
             root,
             gc,
             depth,
+            menu_atom,
             protocols,
             delete,
             min_keycode,
@@ -312,6 +316,9 @@ impl Host {
         host.watch_outputs();
         host.refresh_output();
         if x11_apps {
+            host.connection
+                .set_selection_owner(window, menu_atom, x11rb::CURRENT_TIME)?
+                .check()?;
             host.reserve_taskbar()?;
             let (updates, requests) = compat::start(window, host.reduced_motion.clone())?;
             host.window_updates = Some(updates);
@@ -808,6 +815,16 @@ impl Host {
                 }
                 Event::RandrNotify(_) | Event::RandrScreenChangeNotify(_) => output_changed = true,
                 Event::ClientMessage(event)
+                    if event.type_ == self.menu_atom
+                        && event.format == 32
+                        && event.window == self.window =>
+                {
+                    let [x, y, ..] = event.data.as_data32();
+                    if let Err(error) = self.open_window_menu(desktop, x as i16, y as i16) {
+                        tracing::debug!(%error, "could not open window menu");
+                    }
+                }
+                Event::ClientMessage(event)
                     if event.type_ == self.protocols
                         && event.data.as_data32()[0] == self.delete =>
                 {
@@ -1121,6 +1138,7 @@ impl Host {
         }
         for command in desktop.external_commands() {
             let result = match command {
+                ExternalCommand::Frame(id, action) => self.window_action(id, action),
                 ExternalCommand::Focus(id) => compat::focus(&self.connection, self.root, id),
                 ExternalCommand::Minimize(id) => {
                     if self

@@ -588,6 +588,16 @@ impl Canvas<'_> {
                 p.move_to(15.0, 15.0);
                 p.line_to(21.0, 21.0);
             }
+            "move" => {
+                for (dx, dy) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
+                    p.move_to(12., 12.);
+                    p.line_to(12. + 9. * dx, 12. + 9. * dy);
+                    for s in [-3., 3.] {
+                        p.move_to(12. + 6. * dx + s * dy, 12. + 6. * dy + s * dx);
+                        p.line_to(12. + 9. * dx, 12. + 9. * dy);
+                    }
+                }
+            }
             "minus" => {
                 p.move_to(5.0, 12.0);
                 p.line_to(19.0, 12.0);

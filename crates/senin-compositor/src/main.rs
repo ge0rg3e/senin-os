@@ -136,6 +136,9 @@ fn main() -> Result<(), Error> {
         tracing_subscriber::fmt().with_writer(io::stderr).init();
     }
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|flag| flag == "--window-menu").is_some() {
+        return host::window_menu::request();
+    }
     if args.next_if(|flag| flag == "--open-folder").is_some() {
         return portal::open_folder(&PathBuf::from(args.next().ok_or("missing folder")?));
     }

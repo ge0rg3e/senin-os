@@ -46,6 +46,9 @@ sed -e '/<keybind key="Print">/,/<\/keybind>/d' \
     -e '/<keybind key="\(C-A-\|S-A-\)\(Left\|Right\|Up\|Down\)">/,/<\/keybind>/d' \
     -e '/<keybind key="W-F[1-4]">/,/<\/keybind>/d' \
     -e '/<action name="\(GoToDesktop\|SendToDesktop\)">/d' \
+    -e 's#<action name="ShowMenu"><menu>client-menu</menu></action>#<action name="Execute"><command>senin-compositor --window-menu</command></action>#' \
+    -e '/<keybind key="A-space">/i\
+  <keybind key="A-S-space"><action name="ShowMenu"><menu>client-menu</menu></action></keybind>' \
     -e 's/key="A-Escape"/key="W-Escape"/' \
     -e 's/key="A-F4"/key="C-W-F4"/' \
     -e 's#<animateIconify>yes</animateIconify>#<animateIconify>no</animateIconify>#' \
@@ -59,34 +62,33 @@ sed -e '/<keybind key="Print">/,/<\/keybind>/d' \
     }' \
     -e 's#<name>Clearlooks</name>#<name>Senin</name>#' \
     -e 's#<titleLayout>[^<]*</titleLayout>#<titleLayout>NLIMC</titleLayout>#' \
-    -e '/<font place="\(Active\|Inactive\)Window">/,/<\/font>/s#<name>[^<]*</name>#<name>DejaVu Sans</name>#' \
+    -e '/<font place="\(Active\|Inactive\)Window">/,/<\/font>/s#<name>[^<]*</name>#<name>Noto Sans</name>#' \
     -e '/<font place="\(Active\|Inactive\)Window">/,/<\/font>/s#<size>[^<]*</size>#<size>11</size>#' \
     "$root/etc/xdg/openbox/rc.xml" > "$root/etc/xdg/senin/openbox.xml"
 theme="$root/usr/share/themes/Senin/openbox-3"
 install -d "$theme"
 cat > "$theme/themerc" <<'EOF'
 border.width: 1
-padding.width: 18
+padding.width: 16
 padding.height: 11
 window.client.padding.width: 0
 window.client.padding.height: 0
 window.handle.width: 0
 window.label.text.justify: left
-window.active.border.color: #404143
-window.inactive.border.color: #3c3d3f
+window.active.border.color: #414246
+window.inactive.border.color: #303134
 window.*.title.bg: flat solid
-window.*.title.bg.color: #1c1d1f
+window.active.title.bg.color: #232426
+window.inactive.title.bg.color: #1c1d1f
 window.*.label.bg: parentrelative
-window.active.label.text.color: #f5f5f5
-window.inactive.label.text.color: #a2a2a2
+window.active.label.text.color: #f1f0eb
+window.inactive.label.text.color: #b3b4b6
 window.*.button.*.bg: parentrelative
-window.active.button.*.unpressed.image.color: #b5b5b5
-window.inactive.button.*.unpressed.image.color: #909090
-# Openbox paints the button background only within the small glyph box.
-# Tint the symbol itself to keep the title bar continuous on hover.
-window.*.button.*.hover.image.color: #ffffff
+window.active.button.*.unpressed.image.color: #dcdcdc
+window.inactive.button.*.unpressed.image.color: #b5b5b5
+window.*.button.*.hover.image.color: #f7bd65
 window.*.button.close.hover.image.color: #ff7889
-window.*.button.*.pressed.image.color: #f7bd65
+window.*.button.*.pressed.image.color: #ffffff
 window.*.button.close.pressed.image.color: #e8536c
 menu.items.bg: flat solid
 menu.items.bg.color: #1c1d1f
@@ -95,24 +97,39 @@ menu.items.active.bg: flat solid
 menu.items.active.bg.color: #323335
 menu.items.active.text.color: #ffffff
 EOF
-# Openbox centers these monochrome masks and supplies the state-dependent color.
-button_mask() {
-    cat > "$theme/$1.xbm" <<EOF
-#define ${1}_width 10
-#define ${1}_height 10
-static unsigned char ${1}_bits[] = {
-    $2
-};
-EOF
+# Openbox centers XBM masks and supplies the state color. At 96 dpi the
+# title frame is 44 px high and the controls are 35 px apart, like senin-ui.
+write_button_mask() {
+    local name=$1 size=$2 row
+    shift 2
+    {
+        echo "#define ${name}_width $size"
+        echo "#define ${name}_height $size"
+        echo "static unsigned char ${name}_bits[] = {"
+        for row in "$@"; do
+            printf '    0x%02x, 0x%02x,\n' "$((row & 255))" "$((row >> 8))"
+        done
+        echo '};'
+    } > "$theme/$name.xbm"
 }
-button_mask iconify '0x00,0x00, 0x00,0x00, 0x00,0x00, 0x00,0x00, 0x00,0x00,
-    0xff,0x03, 0x00,0x00, 0x00,0x00, 0x00,0x00, 0x00,0x00'
-button_mask max '0xff,0x03, 0x01,0x02, 0x01,0x02, 0x01,0x02, 0x01,0x02,
-    0x01,0x02, 0x01,0x02, 0x01,0x02, 0x01,0x02, 0xff,0x03'
-button_mask max_toggled '0xfc,0x03, 0x04,0x02, 0xff,0x02, 0x81,0x02, 0x81,0x02,
-    0x81,0x02, 0x81,0x02, 0x81,0x03, 0x81,0x00, 0xff,0x00'
-button_mask close '0x01,0x02, 0x02,0x01, 0x84,0x00, 0x48,0x00, 0x30,0x00,
-    0x30,0x00, 0x48,0x00, 0x84,0x00, 0x02,0x01, 0x01,0x02'
+
+# Cut each 10 px glyph out of a rounded 16 px tile on hover and press.
+button_masks() {
+    local name=$1 row
+    shift
+    local tile=(0x1ff8 0x7ffe 0x7ffe)
+    for row in "$@"; do
+        tile+=("$((0xffff ^ (row << 3)))")
+    done
+    tile+=(0x7ffe 0x7ffe 0x1ff8)
+    write_button_mask "$name" 10 "$@"
+    write_button_mask "${name}_hover" 16 "${tile[@]}"
+    write_button_mask "${name}_pressed" 16 "${tile[@]}"
+}
+button_masks iconify     0 0 0 0 0 0x3ff 0 0 0 0
+button_masks max         0x3ff 0x201 0x201 0x201 0x201 0x201 0x201 0x201 0x201 0x3ff
+button_masks max_toggled 0x3fc 0x204 0x2ff 0x281 0x281 0x281 0x281 0x381 0x081 0x0ff
+button_masks close       0x201 0x102 0x084 0x048 0x030 0x030 0x048 0x084 0x102 0x201
 
 cat > "$root/etc/xdg/gtk-3.0/settings.ini" <<'EOF'
 [Settings]

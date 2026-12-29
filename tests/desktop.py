@@ -320,6 +320,26 @@ def test_external_menus(runtime):
                 assert run("xdotool", "getactivewindow").decode().strip() == other
                 assert pixel(560, 320) == 0x229977, "native desktop raised over external app"
 
+            # The right side of the native 250 px menu reaches past Openbox's
+            # old client menu. It must leave the external client focused.
+            import time
+            time.sleep(1)  # Wait for the opening animation to release the frame.
+            mouse(root, 300, 137, "click", "3")
+            until(lambda: pixel(517, 229) == 0x232426, "Senin title bar menu")
+            check_front()
+            run("xdotool", "key", "Escape")
+            until(lambda: pixel(517, 229) == 0x229977, "window menu dismissed")
+            run("xdotool", "key", "alt+space")
+            until(lambda: pixel(517, 229) == 0x232426, "keyboard window menu")
+            run("xdotool", "key", "Down", "Down", "Return")
+            def maximized():
+                return b"MAXIMIZED_VERT" in run("xprop", "-id", other, "_NET_WM_STATE")
+            until(maximized, "maximize from window menu")
+            run("xdotool", "key", "alt+space")
+            until(lambda: pixel(517, 229) == 0x232426, "maximized window menu")
+            run("xdotool", "key", "Down", "Down", "Return")
+            until(lambda: not maximized() and pixel(517, 229) == 0x229977, "restore from menu")
+
             # Start, three default pins, native test window and external test window.
             start = width // 2 - 110
             bar = height - 22

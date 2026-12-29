@@ -33,6 +33,7 @@ mod lifecycle;
 const MAX_PEERS: usize = 12;
 
 pub(crate) enum ExternalCommand {
+    Frame(u32, crate::shell::FrameAction),
     Focus(u32),
     Minimize(u32),
     Close(u32),
@@ -1142,6 +1143,11 @@ impl Desktop {
 
     fn dock_command(&mut self, command: DockCommand) {
         match command {
+            DockCommand::Frame(id, action) => self.external_commands.push(match action {
+                crate::shell::FrameAction::Minimize => ExternalCommand::Minimize(id),
+                crate::shell::FrameAction::Close => ExternalCommand::Close(id),
+                _ => ExternalCommand::Frame(id, action),
+            }),
             DockCommand::Activate(action) => self.apply(action),
             DockCommand::CloseWindow(TaskId::Native(id)) => self.close(id),
             DockCommand::CloseWindow(TaskId::X11(id)) => {
