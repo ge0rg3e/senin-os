@@ -2,6 +2,11 @@
 //! are local to the session, optional, and require no elevated privileges.
 use std::{
     io,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::RecvTimeoutError,
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -122,7 +127,47 @@ pub fn report(event: std::fmt::Arguments<'_>) {
     }
 }
 
+// Zero means the loop is idle. Sample only once per long frame from the
+// existing writer thread so procfs reads never block the compositor.
+#[derive(Clone)]
+struct ActiveFrame {
+    epoch: Instant,
+    started: Arc<AtomicU64>,
+}
+
+impl ActiveFrame {
+    fn now(&self) -> u64 {
+        self.epoch.elapsed().as_micros() as u64 + 1
+    }
+
+    fn sample(&self, sampled: &mut u64) -> Option<String> {
+        let start = self.started.load(Ordering::Relaxed);
+        if start == 0 || start == *sampled {
+            return None;
+        }
+        let elapsed = self.now().saturating_sub(start);
+        if elapsed < 50_000 {
+            return None;
+        }
+        // /proc/self refers to the process leader, not this writer thread.
+        let channel = std::fs::read_to_string("/proc/self/wchan").ok()?;
+        if self.started.load(Ordering::Relaxed) != start {
+            return None;
+        }
+        *sampled = start;
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        Some(format!(
+            "unix_ms={timestamp} event=frame-wait elapsed_us={elapsed} wchan={}",
+            channel.trim()
+        ))
+    }
+}
+
 pub struct Monitor {
+    active: ActiveFrame,
     last: Instant,
     before: Usage,
     sender: std::sync::mpsc::SyncSender<String>,
@@ -144,11 +189,25 @@ impl Monitor {
             .open(socket.with_extension("stalls"))
             .ok()?;
         let (sender, receiver) = std::sync::mpsc::sync_channel::<String>(4);
+        let active = ActiveFrame {
+            epoch: Instant::now(),
+            started: Arc::default(),
+        };
+        let watch = active.clone();
         std::thread::Builder::new()
             .name("frame-stats".into())
             .spawn(move || {
                 let mut rows = 0;
-                for line in receiver {
+                let mut sampled = 0;
+                loop {
+                    let line = match receiver.recv_timeout(Duration::from_millis(100)) {
+                        Ok(line) => line,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) => match watch.sample(&mut sampled) {
+                            Some(line) => line,
+                            None => continue,
+                        },
+                    };
                     if rows == 128 {
                         if file.rewind().and_then(|_| file.set_len(0)).is_err() {
                             break;
@@ -163,6 +222,7 @@ impl Monitor {
             })
             .ok()?;
         Some(Self {
+            active,
             last: Instant::now(),
             before: Usage::default(),
             sender,
@@ -174,11 +234,15 @@ impl Monitor {
     }
 
     pub fn begin(&mut self) {
+        self.active
+            .started
+            .store(self.active.now(), Ordering::Relaxed);
         self.before = usage();
         STAGE.set(Some((Instant::now(), "other", Duration::ZERO)));
     }
 
     pub fn observe(&mut self, start: Instant, input: Instant, render: Instant, paint: bool) {
+        self.active.started.store(0, Ordering::Relaxed);
         mark("flush");
         let end = Instant::now();
         // Exclude the intentional poll sleep. Rate-limit logs during stalls.
@@ -204,6 +268,21 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sample_only_once_per_stalled_frame_and_never_while_idle() {
+        let frame = ActiveFrame {
+            epoch: Instant::now() - Duration::from_secs(2),
+            started: Arc::default(),
+        };
+        let mut sampled = 0;
+        assert!(frame.sample(&mut sampled).is_none());
+        frame.started.store(1, Ordering::Relaxed);
+        assert!(frame.sample(&mut sampled).unwrap().contains("wchan="));
+        assert!(frame.sample(&mut sampled).is_none());
+        frame.started.store(0, Ordering::Relaxed);
+        assert!(frame.sample(&mut sampled).is_none());
+    }
+
     #[test]
     fn stall_report_excludes_poll_sleep_and_limits_repeated_events() {
         let dir = tempfile::tempdir().unwrap();
