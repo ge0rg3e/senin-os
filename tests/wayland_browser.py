@@ -1,0 +1,312 @@
+"""Linux Wayland preview and headless benchmark using a disposable browser profile."""
+import argparse
+import contextlib
+import html
+import os
+import re
+from pathlib import Path
+import signal
+import statistics
+import subprocess
+import tempfile
+import time
+
+MOTION = """<!doctype html><meta charset=utf-8><title>Senin frame test</title>
+<style>
+body { margin: 0; overflow: hidden }
+div { width: 200vw; height: 100vh;
+  background: repeating-linear-gradient(45deg,#205688 0 24px,#fdbc51 24px 48px);
+  animation: slide 2s linear infinite alternate }
+@keyframes slide { to { transform: translateX(-50%) } }
+</style><div></div>"""
+
+
+def snapshot(pid):
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    memory = Path(f"/proc/{pid}/smaps_rollup").read_text().split("\nPss:")[1]
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"), int(memory.split()[0])
+
+
+def browser_sample(session):
+    result = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = stat.read_text().rsplit(")", 1)[1].split()
+            if fields[0] != "Z" and int(fields[3]) == session:
+                pid = int(stat.parent.name)
+                result[pid] = snapshot(pid)
+        except (OSError, IndexError, ValueError):
+            continue
+    return result
+
+
+def samples(log):
+    # The compositor and client share stderr. A live read can end halfway
+    # through a frame or include a client diagnostic between fields.
+    rows = []
+    with log.open(errors="replace") as stream:
+        for line in stream:
+            if not line.startswith("frame=") or not line.endswith("\n"):
+                continue
+            fields = line.split()
+            if any("=" not in field for field in fields):
+                continue
+            row = dict(field.split("=", 1) for field in fields)
+            if row.get("width", "").isdigit():
+                rows.append(row)
+    return rows
+
+
+def stop(process):
+    if process.poll() is None:
+        # Debian's Brave launcher is a shell that can exit before the browser.
+        # Each subprocess owns a new process group, isolated from the host session.
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+
+def check_console(env):
+    # Keep the controlling VT for libseat and Console. The compositor handles
+    # SIGTERM and restores the terminal when the preview times out.
+    if not os.isatty(0) or not re.fullmatch(r"/dev/tty[0-9]+", os.ttyname(0)):
+        raise SystemExit("Direct display requires an active Linux text console. "
+                         "For a windowed test, omit --drm.")
+    active = Path("/sys/class/tty/tty0/active").read_text().strip()
+    if os.ttyname(0) != "/dev/" + active or env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+        raise SystemExit("Use an active text console outside any graphical session.")
+
+
+def summarize_kms(path):
+    # The initial modeset has no page-flip event. Measure the kernel events
+    # independently from the compositor's optional, lossy frame trace.
+    waits = []
+    imports = copies = retries = 0
+    with path.open(errors="replace") as trace:
+        for line in trace:
+            if line.startswith("frame="):
+                fields = dict(pair.split("=", 1) for pair in line.split() if "=" in pair)
+                imports += int(fields.get("dma_frames", 0))
+                copies += int(fields.get("shm_bytes", 0))
+            elif "KMS page flip completed" in line:
+                if match := re.search(r"wait_us=(\d+)", line):
+                    waits.append(int(match[1]))
+            elif "deferring busy KMS page flip" in line:
+                retries += 1
+    print(f"{len(waits)} completed KMS flips, {retries} retries, "
+          f"{imports} DMA-BUF updates, {copies} SHM bytes")
+    if waits:
+        waits.sort()
+        p95 = waits[(95 * len(waits) - 1) // 100]
+        print(f"Flip submission to event processing, median {statistics.median(waits)/1000:.2f} ms, "
+              f"p95 {p95/1000:.2f} ms")
+
+
+def direct_preview(command, env, log, duration):
+    if log is not None:
+        env["RUST_LOG"] = "warn,senin_compositor::backend::direct=info,senin_compositor::backend::direct::scanout=trace"
+    with subprocess.Popen(command, env=env, stderr=log) as preview:
+        try:
+            if preview.wait(timeout=duration) != 0:
+                raise RuntimeError("direct preview failed, check the trace")
+        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+            preview.terminate()
+            preview.wait(timeout=10)
+
+
+def desktop_environment(command, env, root):
+    # Give the shell a temporary desktop and settings. Keep the parent
+    # Xauthority available to the nested host after changing HOME.
+    if env.get("DISPLAY"):
+        env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
+    home = root / "home"
+    for folder in ["Desktop", "Documents", "Downloads"]:
+        (home / folder).mkdir(parents=True)
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+               XDG_CACHE_HOME=str(home / ".cache"), XDG_DATA_HOME=str(home / ".local/share"),
+               XDG_STATE_HOME=str(home / ".local/state"))
+    for key in ["SENIN_X11_APPS", "SENIN_X11_DISPLAY", "WAYLAND_DISPLAY",
+                "WAYLAND_SOCKET", "SENIN_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"]:
+        env.pop(key, None)
+    # No session services in the standalone preview. Avoid auto-launching
+    # a host keyring or a second set of desktop portals on the X display.
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={root / 'bus'}"
+    wallpaper = Path("/usr/local/share/senin/wallpaper-session.jpg")
+    if not wallpaper.is_file():
+        wallpaper = Path("distro/common/background.png").resolve(strict=True)
+    command.extend(["--desktop", str(wallpaper)])
+
+
+def interactive(args, root):
+    if args.render_node or args.mode != "stationary" or args.video:
+        raise ValueError("the interactive preview picks the host GPU and uses manual input")
+    command = [args.compositor, "--wayland"]
+    if args.dmabuf:
+        command.append("--dmabuf")
+    if args.drm:
+        command.append("--drm")
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(root))
+    if args.desktop:
+        desktop_environment(command, env, root)
+    else:
+        command.extend(["--", args.browser, "--ozone-platform=wayland",
+                        f"--user-data-dir={root / 'profile'}", "--no-first-run",
+                        "--no-default-browser-check", "--disable-sync", "about:blank"])
+    if args.drm:
+        # Preserve the last real KMS trace on a failed console check.
+        check_console(env)
+    if args.trace:
+        env["SENIN_FRAME_TRACE"] = "1"
+    with args.trace.open("w") if args.trace else contextlib.nullcontext() as log:
+        if args.drm:
+            try:
+                return direct_preview(command, env, log, args.drm_timeout)
+            finally:
+                if args.trace:
+                    summarize_kms(args.trace)
+        preview = subprocess.Popen(command, env=env, stderr=log, start_new_session=True)
+        try:
+            if preview.wait() != 0:
+                raise RuntimeError("preview failed to start or exited with an error")
+        except KeyboardInterrupt:
+            pass
+        finally:
+            stop(preview)
+            for _ in range(100):
+                if not browser_sample(preview.pid):
+                    break
+                time.sleep(.05)
+
+
+def run(args, root):
+    fixture = root / "motion.html"
+    if args.video:
+        url = html.escape(args.video.resolve(strict=True).as_uri())
+        fixture.write_text(f'<video style="width:100%" autoplay muted loop src="{url}"></video>')
+    else:
+        fixture.write_text(MOTION)
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(root), SENIN_FRAME_TRACE="1", RUST_LOG="warn")
+    for key in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SENIN_DISPLAY"]:
+        env.pop(key, None)
+    if args.dmabuf and not args.render_node:
+        raise ValueError("headless --dmabuf requires --render-node")
+    if args.render_node:
+        env["SENIN_RENDER_NODE"] = str(args.render_node)
+    env.pop("SENIN_HEADLESS_DRAG", None)
+    if args.mode != "stationary":
+        env["SENIN_HEADLESS_DRAG"] = args.mode
+    log = root / "frames.log"
+    with log.open("w") as trace:
+        command = [args.compositor, "--headless"]
+        if args.dmabuf:
+            command.append("--dmabuf")
+        files = None
+        if args.with_files:
+            desktop_environment(command, env, root)
+        server = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL,
+                                  stderr=trace, text=True, start_new_session=True)
+        try:
+            env["WAYLAND_DISPLAY"] = f"wayland-senin-{server.pid}"
+            for _ in range(100):
+                if (root / env["WAYLAND_DISPLAY"]).is_socket():
+                    break
+                if server.poll() is not None:
+                    raise RuntimeError(log.read_text())
+                time.sleep(.05)
+            else:
+                raise RuntimeError("compositor did not create its socket")
+            if args.with_files:
+                native_env = dict(env, SENIN_DISPLAY=str(root / f"senin-{server.pid}.sock"))
+                files = subprocess.Popen([Path(args.compositor).with_name("senin-files")],
+                                         env=native_env, start_new_session=True)
+                for _ in range(160):
+                    if any(int(r["native_bytes"]) > 0 for r in samples(log)):
+                        break
+                    if files.poll() is not None or server.poll() is not None:
+                        raise RuntimeError("Files or the compositor exited during desktop startup")
+                    time.sleep(.05)
+                else:
+                    raise RuntimeError("Files did not present a native frame")
+            browser = subprocess.Popen([
+                args.browser, f"--user-data-dir={root / 'profile'}", "--no-first-run",
+                "--no-default-browser-check", "--disable-background-networking", "--disable-sync",
+                "--mute-audio", "--ozone-platform=wayland", f"--app={fixture.as_uri()}",
+            ], env=env, start_new_session=True)
+            try:
+                time.sleep(3)
+                initial = browser_sample(browser.pid)
+                start = time.monotonic()
+                before, _ = snapshot(server.pid)
+                first = len(samples(log))
+                time.sleep(args.seconds)
+                after, pss = snapshot(server.pid)
+                elapsed = time.monotonic() - start
+                frames = samples(log)[first:]
+                final = browser_sample(browser.pid)
+                browser_cpu = sum(final[p][0] - initial[p][0] for p in final.keys() & initial.keys())
+                browser_pss = sum(v[1] for v in final.values())
+                if browser.poll() is not None or server.poll() is not None:
+                    raise RuntimeError("browser or compositor exited during the sample")
+                if files is not None and files.poll() is not None:
+                    raise RuntimeError("Files exited during the browser sample")
+                copies = [int(f["shm_bytes"]) for f in frames if int(f["shm_bytes"])]
+                imported = sum(int(f.get("dma_frames", 0)) for f in frames)
+                if args.dmabuf and imported < 2:
+                    raise RuntimeError("no sustained DMA-BUF stream")
+                if len(copies) + imported < 2:
+                    raise RuntimeError("no sustained Wayland buffer stream")
+                if args.mode != "stationary":
+                    field = "width" if args.mode == "resize" else "x"
+                    if len({f[field] for f in frames}) < 10:
+                        raise RuntimeError(f"window did not {args.mode}")
+                paint = [int(f["paint_us"]) / 1000 for f in frames]
+                uploads = sum(int(f["upload_bytes"]) for f in frames)
+                print(f"{frames[0]['renderer']} {args.mode} {elapsed:.2f}s, {len(frames)} paints, {len(copies)} with SHM updates, {imported} DMA-BUF updates, "
+                      f"{sum(copies)/elapsed/1e6:.1f} MB/s copied, {uploads/elapsed/1e6:.1f} MB/s uploaded, "
+                      f"median paint {statistics.median(paint):.2f} ms, "
+                      f"Senin CPU {100*(after-before)/elapsed:.1f}%, PSS {pss/1024:.1f} MiB, "
+                      f"browser CPU {100*browser_cpu/elapsed:.1f}%, PSS {browser_pss/1024:.1f} MiB")
+            finally:
+                stop(browser)
+                for _ in range(100):
+                    if not browser_sample(browser.pid):
+                        break
+                    time.sleep(.05)
+        finally:
+            if files is not None:
+                stop(files)
+            stop(server)
+            if args.trace:
+                args.trace.write_bytes(log.read_bytes())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=["stationary", "move", "resize"], default="stationary")
+    parser.add_argument("--interactive", action="store_true", help="open Brave in a nested Senin window until closed")
+    parser.add_argument("--with-files", action="store_true", help="benchmark Brave over Files on the headless desktop")
+    parser.add_argument("--desktop", action="store_true", help="open the Senin desktop with a temporary home")
+    parser.add_argument("--drm", action="store_true", help="use a separate active Linux VT for interactive KMS output")
+    parser.add_argument("--drm-timeout", type=int, default=60, help="stop direct preview after this many seconds")
+    parser.add_argument("--dmabuf", action="store_true", help="enable and verify client GPU buffer imports")
+    parser.add_argument("--render-node", type=Path, help="use GBM/EGL on a DRM render node")
+    parser.add_argument("--browser", default="brave-browser")
+    parser.add_argument("--compositor", default="target/release/senin-compositor")
+    parser.add_argument("--video", type=Path, help="optional local clip instead of CSS motion")
+    parser.add_argument("--seconds", type=int, default=5)
+    parser.add_argument("--trace", type=Path)
+    args = parser.parse_args()
+    if args.desktop:
+        args.interactive = True
+    if args.with_files and args.interactive:
+        parser.error("--with-files is for headless benchmarks. Open Files from Start with --desktop.")
+    if args.drm and (not args.interactive or args.drm_timeout < 1):
+        parser.error("--drm requires --interactive and a positive timeout")
+    with tempfile.TemporaryDirectory(prefix="senin-wayland-") as directory:
+        if args.interactive:
+            interactive(args, Path(directory))
+        else:
+            run(args, Path(directory))
