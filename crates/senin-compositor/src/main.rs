@@ -1,3 +1,4 @@
+mod activation;
 mod backend;
 mod frame_trace;
 mod geometry;
@@ -269,6 +270,10 @@ fn main() -> Result<(), Error> {
     if direct && session && !greeter {
         let _ = shell::WAYLAND_SESSION.set(());
     }
+    let _activation = shell::WAYLAND_DISPLAY
+        .get()
+        .filter(|_| session && direct && std::env::var_os("SENIN_LOGIN_ACTIVATION").is_some())
+        .map(|name| activation::Activation::publish(name));
     let mut shell = wallpaper
         .as_deref()
         .map(|path| Shell::new(path, session && !greeter))
