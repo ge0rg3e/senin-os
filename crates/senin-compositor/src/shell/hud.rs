@@ -368,6 +368,7 @@ impl Shell {
                     .iter()
                     .find(|win| win.id == id)
                     .and_then(|win| win.peer.frame.as_ref())
+                    .filter(|frame| !frame.pixels.is_empty())
                     .map(|frame| Preview::fit(frame.size, &frame.pixels, area.size)),
                 TaskId::X11(_) => None,
             };

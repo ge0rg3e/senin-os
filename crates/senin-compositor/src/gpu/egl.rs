@@ -82,7 +82,7 @@ type SwapDamage = unsafe extern "C" fn(Handle, Handle, *const c_int, c_int) -> B
 pub(super) struct WindowContext {
     buffer_age: bool,
     swap_damage: Option<SwapDamage>,
-    xlib: Xlib,
+    xlib: Option<Xlib>,
     api: Egl,
     xdisplay: Handle,
     display: Handle,
@@ -101,7 +101,7 @@ impl WindowContext {
             return Err("could not open the X11 display for EGL".into());
         }
         let mut egl = Self {
-            xlib,
+            xlib: Some(xlib),
             api,
             xdisplay,
             display: ptr::null_mut(),
@@ -111,15 +111,49 @@ impl WindowContext {
             buffer_age: false,
             swap_damage: None,
         };
-        egl.initialize(window, visual)?;
+        egl.display = unsafe { (egl.api.eglGetDisplay)(xdisplay) };
+        egl.initialize(window.into(), visual)?;
         Ok(egl)
     }
 
-    fn initialize(&mut self, window: u32, visual: u32) -> Result<(), Error> {
+    #[cfg(feature = "gbm-backend")]
+    pub fn gbm(
+        device: &gbm::Device<std::os::fd::OwnedFd>,
+        surface: &gbm::Surface<()>,
+    ) -> Result<Self, Error> {
+        use gbm::AsRaw;
+        let api = Egl::open("libEGL.so.1")?;
+        // EGL_KHR_platform_gbm. Explicit platform selection keeps DISPLAY and
+        // EGL_PLATFORM from silently routing this path to an X11 driver.
+        type GetPlatform = unsafe extern "C" fn(u32, Handle, *const isize) -> Handle;
+        let display = unsafe {
+            let get = api
+                ._library
+                .get::<GetPlatform>(b"eglGetPlatformDisplay\0")?;
+            get(0x31d7, device.as_raw_mut().cast(), ptr::null())
+        };
+        let mut egl = Self {
+            xlib: None,
+            xdisplay: ptr::null_mut(),
+            api,
+            display,
+            context: ptr::null_mut(),
+            surface: ptr::null_mut(),
+            initialized: false,
+            buffer_age: false,
+            swap_damage: None,
+        };
+        egl.initialize(
+            surface.as_raw_mut() as c_ulong,
+            gbm::Format::Xrgb8888 as u32,
+        )?;
+        Ok(egl)
+    }
+
+    fn initialize(&mut self, window: c_ulong, visual: u32) -> Result<(), Error> {
         let api = &self.api;
         // All EGL calls run on the presentation thread. Attribute arrays end in EGL_NONE.
         unsafe {
-            self.display = (api.eglGetDisplay)(self.xdisplay);
             self.check(!self.display.is_null(), "eglGetDisplay")?;
             self.check(
                 (api.eglInitialize)(self.display, ptr::null_mut(), ptr::null_mut()) != 0,
@@ -145,15 +179,14 @@ impl WindowContext {
             self.context =
                 (api.eglCreateContext)(self.display, config, ptr::null_mut(), attributes.as_ptr());
             self.check(!self.context.is_null(), "eglCreateContext")?;
-            self.surface =
-                (api.eglCreateWindowSurface)(self.display, config, window.into(), ptr::null());
+            self.surface = (api.eglCreateWindowSurface)(self.display, config, window, ptr::null());
             self.check(!self.surface.is_null(), "eglCreateWindowSurface")?;
             self.check(
                 (api.eglMakeCurrent)(self.display, self.surface, self.surface, self.context) != 0,
                 "eglMakeCurrent",
             )?;
             // Some nested displays do not allow controlling the swap interval.
-            (api.eglSwapInterval)(self.display, 1);
+            (api.eglSwapInterval)(self.display, i32::from(self.xlib.is_some()));
         }
         Ok(())
     }
@@ -208,7 +241,54 @@ impl WindowContext {
                 }
             }
         }
-        Err("EGL has no OpenGL ES configuration for the X11 window visual".into())
+        Err("EGL has no OpenGL ES configuration for the native surface format".into())
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    pub(super) fn render_node(&self) -> Result<std::os::fd::OwnedFd, Error> {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        type QueryDisplay = unsafe extern "C" fn(Handle, c_int, *mut isize) -> u32;
+        type QueryDevice = unsafe extern "C" fn(Handle, c_int) -> *const c_char;
+        let display = self.proc_address(c"eglQueryDisplayAttribEXT");
+        let device = self.proc_address(c"eglQueryDeviceStringEXT");
+        if display.is_null() || device.is_null() {
+            return Err("EGL device discovery unavailable".into());
+        }
+        // Select the render node corresponding to the actual EGL display,
+        // including on hybrid systems where renderD128 may be the wrong GPU.
+        unsafe {
+            let query = std::mem::transmute::<*const c_void, QueryDisplay>(display);
+            let name = std::mem::transmute::<*const c_void, QueryDevice>(device);
+            let mut id = 0;
+            if query(self.display, 0x322c, &mut id) == 0 || id == 0 {
+                return Err("no EGL display device".into());
+            }
+            let path = name(id as Handle, 0x3377);
+            if path.is_null() {
+                return Err("EGL device has no DRM render node".into());
+            }
+            Ok(std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(OsStr::from_bytes(CStr::from_ptr(path).to_bytes()))?
+                .into())
+        }
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    pub(super) fn raw_display(&self) -> Handle {
+        self.display
+    }
+    #[cfg(feature = "gbm-backend")]
+    pub(super) fn supports(&self, extension: &str) -> bool {
+        unsafe {
+            let p = (self.api.eglQueryString)(self.display, 0x3055);
+            !p.is_null()
+                && CStr::from_ptr(p)
+                    .to_string_lossy()
+                    .split_ascii_whitespace()
+                    .any(|e| e == extension)
+        }
     }
 
     pub fn proc_address(&self, name: &CStr) -> *const c_void {
@@ -282,7 +362,9 @@ impl Drop for WindowContext {
                 }
                 (api.eglTerminate)(self.display);
             }
-            (self.xlib.XCloseDisplay)(self.xdisplay);
+            if let Some(xlib) = &self.xlib {
+                (xlib.XCloseDisplay)(self.xdisplay);
+            }
         }
     }
 }

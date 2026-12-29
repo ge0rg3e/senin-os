@@ -1,18 +1,24 @@
 use std::{collections::HashMap, ffi::CStr};
 
+mod egl;
+#[cfg(feature = "gbm-backend")]
+pub(crate) mod import;
+#[cfg(feature = "gbm-backend")]
+mod output;
+#[cfg(feature = "gbm-backend")]
+pub(crate) use output::GbmOutput;
 mod plan;
 use fontdue::Font;
 use glow::{HasContext, NativeTexture, NativeUniformLocation};
 use plan::{Command, Plan};
 
-mod egl;
-use egl::WindowContext;
 use crate::{
     geometry::{Rectangle, Size},
     render::{label_pixels, Image, Scene, Surface},
     state::Desktop,
     Error,
 };
+use egl::WindowContext;
 
 const VERTEX: &str = "
     attribute vec2 corner;
@@ -86,7 +92,7 @@ struct Texture {
 
 pub(super) struct Renderer {
     pub description: String,
-    gl: glow::Context,
+    gl: std::rc::Rc<glow::Context>,
     // Dropping the EGL context releases every GL allocation still owned by it.
     egl: WindowContext,
     destination: NativeUniformLocation,
@@ -112,6 +118,13 @@ pub(super) struct Renderer {
     output: Size,
     allocation_failed: bool,
     uploaded: u64,
+    upload_bytes: u64,
+    #[cfg(feature = "gbm-backend")]
+    imported: Vec<NativeTexture>,
+    #[cfg(all(test, feature = "gbm-backend"))]
+    probe: Option<[u8; 4]>,
+    #[cfg(feature = "gbm-backend")]
+    capture: Option<crate::render::Canvas>,
     presented: u64,
 }
 
@@ -121,6 +134,9 @@ impl Renderer {
             return Err("the EGL renderer requires little-endian client buffers".into());
         }
         let egl = WindowContext::new(window, visual)?;
+        Self::from_context(egl, allow_software)
+    }
+    fn from_context(egl: WindowContext, allow_software: bool) -> Result<Self, Error> {
         // The GL symbols are valid while the EGL context is current on this thread.
         let gl = unsafe {
             glow::Context::from_loader_function_cstr(|name: &CStr| egl.proc_address(name))
@@ -212,7 +228,7 @@ impl Renderer {
                     "EGL/OpenGL ES ({}) — {renderer}",
                     if software { "software" } else { "accelerated" }
                 ),
-                gl,
+                gl: std::rc::Rc::new(gl),
                 egl,
                 destination,
                 source,
@@ -237,9 +253,26 @@ impl Renderer {
                 output: Size::default(),
                 allocation_failed: false,
                 uploaded: 0,
+                upload_bytes: 0,
+                #[cfg(feature = "gbm-backend")]
+                imported: Vec::new(),
+                #[cfg(all(test, feature = "gbm-backend"))]
+                probe: None,
+                #[cfg(feature = "gbm-backend")]
+                capture: None,
                 presented: 0,
             })
         }
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    pub fn request_capture(&mut self) {
+        self.capture = Some(crate::render::Canvas::new(self.viewport));
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    pub fn take_capture(&mut self) -> Option<crate::render::Canvas> {
+        self.capture.take()
     }
 
     pub fn present(
@@ -247,9 +280,21 @@ impl Renderer {
         desktop: &mut Desktop,
         omit: Option<crate::windows::WindowId>,
     ) -> Result<(), Error> {
+        self.draw_scene(desktop, omit, |_| {})
+    }
+
+    fn draw_scene(
+        &mut self,
+        desktop: &mut Desktop,
+        omit: Option<crate::windows::WindowId>,
+        overlay: impl FnOnce(&mut Self),
+    ) -> Result<(), Error> {
         let reset = self.output != desktop.output;
         self.output = desktop.output;
         self.updates.clear();
+        #[cfg(feature = "gbm-backend")]
+        self.imported.clear();
+        self.upload_bytes = 0;
         self.frame += 1;
         let surface = self.egl.size()?;
         let reset = reset || self.viewport != surface;
@@ -264,6 +309,7 @@ impl Renderer {
             self.wallpaper(image);
         }
         desktop.render_layers(self, omit);
+        overlay(self);
         let mut commands = std::mem::take(&mut self.commands);
         let damage = self
             .plan
@@ -288,6 +334,7 @@ impl Renderer {
                 .clear_color(23.0 / 255.0, 28.0 / 255.0, 37.0 / 255.0, 1.0);
             self.gl.clear(glow::COLOR_BUFFER_BIT);
         }
+        desktop.traffic.upload_bytes += self.upload_bytes;
         self.execute(&commands)?;
         if scissor.is_some() {
             unsafe {
@@ -307,6 +354,54 @@ impl Renderer {
         let error = unsafe { self.gl.get_error() };
         if self.allocation_failed || error != glow::NO_ERROR {
             return Err(format!("OpenGL ES composition failed (GL error 0x{error:04x})").into());
+        }
+        #[cfg(all(test, feature = "gbm-backend"))]
+        if let Some(pixel) = &mut self.probe {
+            unsafe {
+                self.gl.read_pixels(
+                    surface.w / 2,
+                    surface.h / 2,
+                    1,
+                    1,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(pixel)),
+                );
+            }
+        }
+        #[cfg(feature = "gbm-backend")]
+        if let Some(frame) = &mut self.capture {
+            // Read only explicitly requested captures, before EGL swaps the
+            // completed GPU scene. GLES rows run from bottom to top.
+            if frame.size != surface {
+                return Err("capture output changed".into());
+            }
+            unsafe {
+                self.gl.read_pixels(
+                    0,
+                    0,
+                    surface.w,
+                    surface.h,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(bytemuck::cast_slice_mut(&mut frame.pixels))),
+                );
+            }
+            if unsafe { self.gl.get_error() } != glow::NO_ERROR {
+                tracing::warn!("GPU screenshot unavailable");
+                self.capture = None;
+            } else {
+                let w = surface.w as usize;
+                for y in 0..surface.h as usize / 2 {
+                    let (upper, lower) =
+                        frame.pixels.split_at_mut((surface.h as usize - y - 1) * w);
+                    upper[y * w..(y + 1) * w].swap_with_slice(&mut lower[..w]);
+                }
+                for pixel in &mut frame.pixels {
+                    let [r, g, b, _] = pixel.to_ne_bytes();
+                    *pixel = u32::from_be_bytes([0, r, g, b]);
+                }
+            }
         }
         self.egl.swap(scissor)?;
         self.presented += 1;
@@ -368,6 +463,7 @@ impl Renderer {
                         let stride = size.w as usize * 4;
                         let start = area.loc.y as usize * stride;
                         let rows = &bytes[start..start + area.size.h as usize * stride];
+                        self.upload_bytes += rows.len() as u64;
                         self.gl.tex_sub_image_2d(
                             glow::TEXTURE_2D,
                             0,
@@ -380,6 +476,7 @@ impl Renderer {
                             glow::PixelUnpackData::Slice(Some(rows)),
                         );
                     } else {
+                        self.upload_bytes += bytes.len() as u64;
                         upload(&self.gl, size, bytes, texture.size == size);
                     }
                 }
@@ -394,6 +491,7 @@ impl Renderer {
             self.allocation_failed = true;
             return None;
         };
+        self.upload_bytes += bytes.len() as u64;
         unsafe { upload(&self.gl, size, bytes, false) };
         self.textures.insert(
             key,
@@ -406,6 +504,28 @@ impl Renderer {
         );
         self.uploaded += 1;
         Some(name)
+    }
+
+    fn window_texture(
+        &mut self,
+        window: u64,
+        surface: &Surface,
+        bounds: Rectangle,
+    ) -> Option<NativeTexture> {
+        #[cfg(feature = "gbm-backend")]
+        if let Some(texture) = &surface.imported {
+            self.imported.push(texture.name);
+            self.updates.insert(texture.name, None);
+            return Some(texture.name);
+        }
+        self.texture(
+            Key::Window(window),
+            surface.size,
+            surface.revision,
+            bytemuck::cast_slice(&surface.pixels),
+            true,
+            surface.patch.map(|area| (area, bounds)),
+        )
     }
 
     fn quad(
@@ -453,7 +573,21 @@ impl Renderer {
                     uv,
                     color,
                     opaque,
-                } => self.draw(texture, bounds, uv, color, opaque),
+                } => {
+                    #[cfg(feature = "gbm-backend")]
+                    if self.imported.contains(&texture) {
+                        // EGL samples RGB directly. CPU-backed textures use the BGRA swizzle.
+                        unsafe {
+                            self.gl.uniform_1_i32(Some(&self.screen_copy), 1);
+                        }
+                        self.draw(texture, bounds, uv, color, opaque);
+                        unsafe {
+                            self.gl.uniform_1_i32(Some(&self.screen_copy), 0);
+                        }
+                        continue;
+                    }
+                    self.draw(texture, bounds, uv, color, opaque)
+                }
                 Command::Begin(bounds, style) => {
                     if bounds
                         .intersection(Rectangle::from_size(self.output))
@@ -644,14 +778,7 @@ impl Scene for Renderer {
         };
         let offset = region.loc - bounds.loc;
         let (w, h) = (bounds.size.w as f32, bounds.size.h as f32);
-        if let Some(texture) = self.texture(
-            Key::Window(window),
-            surface.size,
-            surface.revision,
-            bytemuck::cast_slice(&surface.pixels),
-            true,
-            surface.patch.map(|area| (area, bounds)),
-        ) {
+        if let Some(texture) = self.window_texture(window, surface, bounds) {
             self.quad(
                 texture,
                 region,
@@ -680,14 +807,7 @@ impl Scene for Renderer {
             return;
         };
         let offset = region.loc - bounds.loc;
-        if let Some(texture) = self.texture(
-            Key::Window(window),
-            surface.size,
-            surface.revision,
-            bytemuck::cast_slice(&surface.pixels),
-            true,
-            surface.patch.map(|area| (area, native)),
-        ) {
+        if let Some(texture) = self.window_texture(window, surface, native) {
             self.quad(
                 texture,
                 region,
@@ -709,6 +829,34 @@ impl Scene for Renderer {
         let Some(clip) = bounds.intersection(Rectangle::from_size(self.output)) else {
             return;
         };
+        // A translated label has the same mask until its clipping changes.
+        // Include layout and style, since command positions can be reused.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let key = Key::Label(self.commands.len());
+        let mut hash = DefaultHasher::new();
+        let delta = clip.loc - bounds.loc;
+        (
+            font.file_hash(),
+            text,
+            color,
+            size.to_bits(),
+            bounds.size.w,
+            bounds.size.h,
+            delta.x,
+            delta.y,
+        )
+            .hash(&mut hash);
+        let revision = hash.finish();
+        if let Some(texture) = self
+            .textures
+            .get_mut(&key)
+            .filter(|t| t.size == clip.size && t.revision == revision)
+        {
+            texture.touched = self.frame;
+            let name = texture.name;
+            self.quad(name, clip, [0., 0., 1., 1.], [1.; 4], false);
+            return;
+        }
         let mut mask = vec![0; (clip.size.w * clip.size.h * 4) as usize];
         label_pixels(
             font,
@@ -728,14 +876,7 @@ impl Scene for Renderer {
                 ]);
             },
         );
-        if let Some(texture) = self.texture(
-            Key::Label(self.commands.len()),
-            clip.size,
-            self.uploaded.wrapping_add(1),
-            &mask,
-            false,
-            None,
-        ) {
+        if let Some(texture) = self.texture(key, clip.size, revision, &mask, false, None) {
             self.quad(texture, clip, [0.0, 0.0, 1.0, 1.0], [1.0; 4], false);
         }
     }

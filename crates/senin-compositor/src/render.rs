@@ -27,6 +27,8 @@ impl Image {
 
 #[derive(Default)]
 pub(crate) struct Surface {
+    #[cfg(feature = "gbm-backend")]
+    pub imported: Option<std::rc::Rc<crate::gpu::import::Texture>>,
     pub size: Size,
     pub pixels: Vec<u32>,
     pub revision: u64,
@@ -129,6 +131,9 @@ impl Scene for Canvas {
         clip: Rectangle,
         opacity: u8,
     ) {
+        if surface.pixels.is_empty() {
+            return;
+        }
         if opacity == 255 && bounds.size == surface.size {
             self.surface_clipped(bounds, surface.size, &surface.pixels, clip);
         } else {
@@ -144,6 +149,9 @@ impl Scene for Canvas {
         clip: Rectangle,
         opacity: u8,
     ) {
+        if surface.pixels.is_empty() {
+            return;
+        }
         if opacity == 255 {
             self.surface_clipped(bounds, surface.size, &surface.pixels, clip);
         } else {
@@ -492,6 +500,8 @@ mod tests {
             pixels: vec![0x112233, 0x445566, 0x778899, 0xaabbcc],
             revision: 1,
             patch: None,
+            #[cfg(feature = "gbm-backend")]
+            imported: None,
         };
         let mut canvas = Canvas::new((4, 4).into());
         canvas.surface_native(

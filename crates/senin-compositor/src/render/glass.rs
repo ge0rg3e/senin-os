@@ -132,6 +132,8 @@ mod tests {
             pixels: vec![senin_ui::BG; scene.pixels.len()],
             revision: 1,
             patch: None,
+            #[cfg(feature = "gbm-backend")]
+            imported: None,
         };
         surface.pixels[0] = senin_ui::TEXT;
         surface.pixels[1] = senin_ui::TEAL;

@@ -1,0 +1,134 @@
+use super::{Renderer, WindowContext};
+use crate::{geometry::Size, state::Desktop, Error};
+use gbm::{BufferObject, BufferObjectFlags, Device, Format, Surface};
+use std::os::fd::{AsFd, OwnedFd};
+
+/// EGL must be torn down before the native surface, device and DRM file.
+pub(crate) struct GbmOutput {
+    renderer: Renderer,
+    surface: Surface<()>,
+    device: Device<OwnedFd>,
+    scanout: bool,
+}
+
+impl GbmOutput {
+    pub fn new(fd: impl AsFd, size: Size, scanout: bool) -> Result<Self, Error> {
+        let device = Device::new(fd.as_fd().try_clone_to_owned()?)?;
+        let surface = Self::surface(&device, size, scanout)?;
+        let egl = WindowContext::gbm(&device, &surface)?;
+        if egl.size()? != size {
+            return Err("GBM and EGL output sizes disagree".into());
+        }
+        let renderer = Renderer::from_context(egl, false)?;
+        Ok(Self {
+            renderer,
+            surface,
+            device,
+            scanout,
+        })
+    }
+
+    fn surface(device: &Device<OwnedFd>, size: Size, scanout: bool) -> Result<Surface<()>, Error> {
+        let mut usage = BufferObjectFlags::RENDERING;
+        if scanout {
+            usage |= BufferObjectFlags::SCANOUT;
+        }
+        let (w, h) = (size.w.try_into()?, size.h.try_into()?);
+        let create = |flags| device.create_surface(w, h, Format::Xrgb8888, flags);
+        let surface = match create(usage) {
+            // NVIDIA 550 rejects explicit usage flags. Let GBM choose the
+            // layout and validate it with DRM before any modeset or flip.
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                create(BufferObjectFlags::empty())?
+            }
+            result => result?,
+        };
+        Ok(surface)
+    }
+
+    pub fn take_capture(&mut self) -> Option<crate::render::Canvas> {
+        self.renderer.take_capture()
+    }
+
+    pub fn name(&self) -> &str {
+        &self.renderer.description
+    }
+
+    pub fn paint(
+        &mut self,
+        desktop: &mut Desktop,
+        overlay: impl FnOnce(&mut Renderer),
+    ) -> Result<BufferObject<()>, Error> {
+        if self.renderer.presented > 0 && !self.surface.has_free_buffers() {
+            return Err("no free GBM back buffer".into());
+        }
+        let before = self.renderer.presented;
+        self.renderer.draw_scene(desktop, None, overlay)?;
+        if before == self.renderer.presented {
+            return Err("GBM surface did not swap".into());
+        }
+        // One lock per successful EGL swap. The caller retains the returned
+        // object through scanout, then Drop makes it reusable by EGL.
+        Ok(unsafe { self.surface.lock_front_buffer() }?)
+    }
+}
+
+#[test]
+#[ignore = "requires a hardware DRM render node with GBM/EGL"]
+fn retained_window_across_gbm_swaps() {
+    use crate::{
+        geometry::Rectangle,
+        render::{Scene, Surface as Pixels},
+    };
+    let node =
+        std::env::var_os("SENIN_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+        .unwrap();
+    let size = (320, 240).into();
+    let mut output = GbmOutput::new(file, size, true).unwrap();
+    output.renderer.probe = Some([0; 4]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::new(dir.path().join("test"), None, size).unwrap();
+    let pixels = Pixels {
+        size: (100, 100).into(),
+        pixels: vec![0x3377aa; 10000],
+        revision: 1,
+        patch: None,
+        #[cfg(feature = "gbm-backend")]
+        imported: None,
+    };
+    let mut front = None;
+    for x in [100, 120, 0, 110] {
+        let bounds = Rectangle::new((x, 60).into(), pixels.size);
+        let back = output
+            .paint(&mut desktop, |scene| {
+                scene.request_capture();
+                scene.surface(7, bounds, &pixels, bounds, 255)
+            })
+            .unwrap();
+        assert_eq!(back.format(), Format::Xrgb8888);
+        let frame = output.take_capture().unwrap();
+        assert_eq!(frame.pixels[60 * 320 + x as usize], 0x3377aa);
+        assert_eq!(frame.pixels[179 * 320 + x as usize], 0x171c25);
+        assert!(output.take_capture().is_none());
+        assert_eq!(
+            output.renderer.probe.unwrap()[..3],
+            if x == 0 { [23, 28, 37] } else { [51, 119, 170] }
+        );
+        assert_eq!(
+            output.renderer.upload_bytes,
+            if front.is_none() { 40000 } else { 0 }
+        );
+        front = Some(back);
+    }
+}
+
+#[cfg(test)]
+impl GbmOutput {
+    pub fn probe(&mut self) -> Option<[u8; 4]> {
+        self.renderer.probe.replace([0; 4])
+    }
+}
