@@ -82,6 +82,7 @@ pub(super) struct Direct {
     events: mpsc::Receiver<SeatEvent>,
     size: Size,
     pointer: Point<f64>,
+    theme: cursor::Theme,
     resize_cursor: Option<ResizeCursor>,
     scroll: f64,
     clipboard: String,
@@ -132,6 +133,7 @@ impl Direct {
             size,
             pointer: (f64::from(size.w) / 2.0, f64::from(size.h) / 2.0).into(),
             scroll: 0.0,
+            theme: cursor::Theme::new(),
             resize_cursor: None,
             clipboard: String::new(),
             selection: None,
@@ -365,8 +367,33 @@ impl Direct {
         }
     }
 
-    fn cursor(&mut self, _desktop: &Desktop) -> Option<cursor::Cursor> {
-        Some(fallback_cursor())
+    fn cursor(&mut self, desktop: &Desktop) -> Option<cursor::Cursor> {
+        if let Some(shape) = self.resize_cursor {
+            let name = match shape {
+                ResizeCursor::Horizontal => "ew-resize",
+                ResizeCursor::Vertical => "ns-resize",
+                ResizeCursor::NwSe => "nwse-resize",
+                ResizeCursor::NeSw => "nesw-resize",
+            };
+            return self.theme.get(name).or_else(|| {
+                let image = resize_pointer(shape).clone();
+                Some(cursor::Cursor {
+                    hotspot: (image.size.w / 2, image.size.h / 2).into(),
+                    image,
+                })
+            });
+        }
+        let name = if self.selection.is_some() {
+            "crosshair"
+        } else if desktop.greeter.is_some() {
+            "default"
+        } else {
+            desktop.cursor_name?
+        };
+        self.theme
+            .get(name)
+            .or_else(|| self.theme.get("left_ptr"))
+            .or_else(|| Some(fallback_cursor()))
     }
 
     fn draw_cursor(canvas: &mut impl Scene, point: Point, cursor: Option<&cursor::Cursor>) {

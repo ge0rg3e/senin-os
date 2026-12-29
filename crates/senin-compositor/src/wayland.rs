@@ -400,6 +400,7 @@ fn damage_bounds(damage: &[Damage]) -> Option<Rectangle> {
 }
 
 struct Protocol {
+    cursor: Option<&'static str>,
     clipboard: clipboard::Clipboard,
     #[cfg(feature = "gbm-backend")]
     dma: Option<dma::Dma>,
@@ -672,7 +673,17 @@ impl ServerDndGrabHandler for Protocol {
     fn send(&mut self, _: String, _: std::os::fd::OwnedFd, _: Seat<Self>) {}
 }
 delegate_data_device!(Protocol);
+impl smithay::wayland::tablet_manager::TabletSeatHandler for Protocol {}
+smithay::delegate_cursor_shape!(Protocol);
 impl SeatHandler for Protocol {
+    fn cursor_image(&mut self, _: &Seat<Self>, image: smithay::input::pointer::CursorImageStatus) {
+        use smithay::input::pointer::CursorImageStatus;
+        self.cursor = match image {
+            CursorImageStatus::Hidden => None,
+            CursorImageStatus::Named(icon) => Some(icon.name()),
+            CursorImageStatus::Surface(_) => Some("default"),
+        };
+    }
     fn focus_changed(&mut self, seat: &Seat<Self>, focus: Option<&WlSurface>) {
         set_data_device_focus(&self.handle, seat, focus.and_then(Resource::client));
     }
@@ -726,7 +737,9 @@ impl Server {
         output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
         output.set_preferred(mode);
         output.create_global::<Protocol>(&dh);
+        smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Protocol>(&dh);
         let protocol = Protocol {
+            cursor: Some("default"),
             clipboard: Default::default(),
             #[cfg(feature = "gbm-backend")]
             dma: None,
@@ -790,6 +803,21 @@ impl Server {
         }
         self.protocol.work = desktop.popup_area();
         self.display.dispatch_clients(&mut self.protocol)?;
+        let cursor = if self
+            .protocol
+            .seat
+            .get_pointer()
+            .and_then(|p| p.current_focus())
+            .is_some()
+        {
+            self.protocol.cursor
+        } else {
+            Some("default")
+        };
+        if desktop.cursor_name != cursor {
+            desktop.cursor_name = cursor;
+            desktop.redraw = true;
+        }
         desktop.traffic.wayland_commits += std::mem::take(&mut self.protocol.commits);
         desktop.traffic.superseded += std::mem::take(&mut self.protocol.superseded);
         self.protocol.views.retain(|v| v.top.alive());

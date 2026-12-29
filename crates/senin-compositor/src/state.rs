@@ -78,6 +78,8 @@ pub(crate) struct Desktop {
     pub running: bool,
     pub greeter: Option<Greeter>,
     pub reveal: Option<Reveal>,
+    #[cfg(any(feature = "wayland-backend", feature = "drm-backend"))]
+    pub cursor_name: Option<&'static str>,
     pub refresh_hz: u16,
     pub physical_size: Option<(u16, u16)>,
     pub display_status: senin_display::DisplayStatus,
@@ -132,6 +134,8 @@ impl Desktop {
             running: true,
             greeter: None,
             reveal: None,
+            #[cfg(any(feature = "wayland-backend", feature = "drm-backend"))]
+            cursor_name: Some("default"),
             refresh_hz: 0,
             physical_size: None,
             display_status: Default::default(),
