@@ -1835,6 +1835,10 @@ impl Desktop {
     }
 
     pub fn middle_click(&mut self) {
+        #[cfg(feature = "wayland-backend")]
+        if self.popup_pointer(crate::wayland::PointerAction::Middle) {
+            return;
+        }
         let point = self.pointer;
         if self.greeter.is_some()
             || self.grab.is_some()
@@ -1855,7 +1859,7 @@ impl Desktop {
         else {
             return;
         };
-        let local = point - window.content().loc;
+        let local = window.client_point(point);
         let id = window.id;
         if let Some(window) = self.window_mut(id) {
             window.peer.send(Event::MiddleClick {

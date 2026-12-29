@@ -244,7 +244,39 @@ def smoke(root):
                     result = reader.event(25)
                     assert result == expected, (expected, result)
             wait_width(900)
-            print("Files and Wayland Brave passed launcher, popup, fullscreen, taskbar, Alt+Tab, scrolling and clipboard checks")
+            # Middle click should open a background tab and close it on the tab strip.
+            link = root / "link.html"
+            link.write_text('<a style="display:block;height:400px" href="article.html">Open</a>')
+            run("xdotool", "key", "ctrl+l")
+            run("xdotool", "type", "--delay", "10", link.as_uri())
+            run("xdotool", "key", "Return")
+            time.sleep(.8)
+            mouse(window, 715, 352, "click", "2")
+            time.sleep(.7)
+
+            def read_url():
+                run("xdotool", "key", "ctrl+l", "ctrl+c")
+                time.sleep(.25)
+                with Client(address) as reader:
+                    reader.send(1, struct.pack("<I", 5))
+                    reader.frame(bytes([92, 163, 72, 255]))
+                    assert reader.event(17) == b"\x01"
+                    reader.send(6, b"")
+                    url = reader.event(25)
+                wait_width(900)
+                return url
+
+            url = read_url()
+            assert url.endswith(b"/link.html"), url
+            run("xdotool", "key", "ctrl+9")
+            time.sleep(.4)
+            url = read_url()
+            assert url.endswith(b"/article.html"), url
+            mouse(window, 790, 65, "click", "2")
+            time.sleep(.4)
+            url = read_url()
+            assert url.endswith(b"/link.html"), url
+            print("Files and Wayland Brave passed launcher, popup, fullscreen, middle click, taskbar, Alt+Tab, scrolling and clipboard checks")
         finally:
             if preview.poll() is None:
                 preview.send_signal(signal.SIGINT)

@@ -116,6 +116,7 @@ impl Peer {
     pub fn wayland(view: crate::wayland::View) -> Self {
         let mut peer = Self::from_transport(Transport::Wayland(view), None, None, false);
         peer.context_input = true;
+        peer.middle_click = true;
         peer
     }
 

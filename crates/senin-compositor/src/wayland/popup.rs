@@ -266,6 +266,7 @@ pub(crate) enum PointerAction {
     Button(bool),
     Scroll(i32),
     Context,
+    Middle,
 }
 
 impl View {
@@ -309,7 +310,7 @@ impl View {
         let Some((surface, Point { x, y })) = hit else {
             if matches!(
                 action,
-                PointerAction::Button(true) | PointerAction::Context
+                PointerAction::Button(true) | PointerAction::Context | PointerAction::Middle
             ) {
                 let grabbed = items.iter().any(|p| p.grabbed);
                 drop(items);
@@ -329,6 +330,7 @@ impl View {
                 pressed,
                 modifiers: Default::default(),
             },
+            PointerAction::Middle => Event::MiddleClick { x, y },
             PointerAction::Context => Event::ContextMenu { x, y },
             PointerAction::Scroll(lines) => Event::Scroll { lines },
         };

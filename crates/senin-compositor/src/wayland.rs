@@ -237,6 +237,7 @@ impl View {
             Event::Motion { .. }
             | Event::Button { .. }
             | Event::Scroll { .. }
+            | Event::MiddleClick { .. }
             | Event::ContextMenu { .. } => self.queue(Input::Pointer(event)),
             _ => {}
         }
@@ -962,6 +963,7 @@ impl Server {
                 match event {
                     Event::Motion { x, y }
                     | Event::Button { x, y, .. }
+                    | Event::MiddleClick { x, y }
                     | Event::ContextMenu { x, y } => {
                         pointer.motion(
                             p,
@@ -992,6 +994,10 @@ impl Server {
                             );
                         };
                         match event {
+                            Event::MiddleClick { .. } => {
+                                send_button(0x112, true);
+                                send_button(0x112, false);
+                            }
                             Event::ContextMenu { .. } => {
                                 send_button(0x111, true);
                                 send_button(0x111, false);
