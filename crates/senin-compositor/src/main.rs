@@ -7,6 +7,7 @@ mod gpu;
 use senin_gio as gio;
 mod host;
 mod icon_image;
+mod latency;
 mod login;
 mod media_keys;
 mod peer;
@@ -334,11 +335,17 @@ fn main() -> Result<(), Error> {
             exited.store(true, Ordering::Release);
         });
     }
+    let mut latency = (direct && session && !greeter).then(|| {
+        latency::prepare();
+        latency::Monitor::new()
+    });
     let mut next_frame = Instant::now();
     while desktop.running
         && !((session || direct || preview) && child_exited.load(Ordering::Acquire))
     {
+        let started = Instant::now();
         let host_drained = host.poll(&mut desktop)?;
+        let input_done = Instant::now();
         if !desktop.running {
             break;
         }
@@ -449,6 +456,9 @@ fn main() -> Result<(), Error> {
             s.flush(paint).inspect_err(|error| {
                 tracing::error!(%error, "Wayland flush failed");
             })?;
+        }
+        if let Some(monitor) = &mut latency {
+            monitor.observe(started, input_done, frame_start, paint);
         }
         if host_drained {
             let mut timeout = if desktop
