@@ -45,18 +45,54 @@ impl Preview {
     pub fn new(size: Size, pixels: &[u32]) -> Self {
         Self::fit(size, pixels, PREVIEW)
     }
-    fn fit(size: Size, pixels: &[u32], limit: Size) -> Self {
+    fn fitted_size(size: Size, limit: Size) -> Size {
         let scale = (limit.w as f32 / size.w as f32)
             .min(limit.h as f32 / size.h as f32)
             .min(1.);
         let dim = |v: i32| ((v as f32 * scale).round() as i32).max(1);
-        let target = (dim(size.w), dim(size.h)).into();
+        (dim(size.w), dim(size.h)).into()
+    }
+    fn fit(size: Size, pixels: &[u32], limit: Size) -> Self {
+        let target = Self::fitted_size(size, limit);
         let bounds = Rectangle::from_size(target);
         let mut canvas = Canvas::new(target);
         canvas.resample(bounds, bounds, size, pixels, 255);
         Self {
             size: target,
             pixels: canvas.pixels,
+        }
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    pub(crate) fn draw_windows(
+        scene: &mut impl crate::render::Scene,
+        panel: &Panel<'_>,
+        windows: &[Window],
+    ) {
+        let Some(slots) = panel.image.previews.as_deref() else {
+            return;
+        };
+        for &(id, area) in slots {
+            let Some(window) = windows.iter().find(|w| w.id == id) else {
+                continue;
+            };
+            let Some(frame) = &window.peer.frame else {
+                continue;
+            };
+            let size = window
+                .peer
+                .wayland_view()
+                .and_then(|v| v.geometry(frame.size))
+                .map_or(frame.size, |g| g.size);
+            let target = Self::fitted_size(size, area.size);
+            let loc = panel.bounds.loc
+                + area.loc
+                + ((area.size.w - target.w) / 2, (area.size.h - target.h) / 2).into();
+            let bounds = Rectangle::new(loc, target);
+            let source = window.surface_bounds(bounds);
+            for clip in window_regions(bounds, 7) {
+                scene.surface(id, source, frame, clip, panel.opacity);
+            }
         }
     }
 
@@ -321,6 +357,8 @@ impl Shell {
             });
         let w = grid.size.w;
         let mut pixels = self.glass(grid.size);
+        #[cfg(feature = "gbm-backend")]
+        let mut previews = Vec::new();
         for (i, task) in tasks.iter().skip(grid.first).take(grid.count).enumerate() {
             let card = grid.card(i);
             let selected = selected == Some(task.window);
@@ -367,33 +405,39 @@ impl Shell {
                 TaskId::Native(id) => windows
                     .iter()
                     .find(|win| win.id == id)
-                    .and_then(|win| win.peer.frame.as_ref())
-                    .filter(|frame| !frame.pixels.is_empty())
-                    .map(|frame| Preview::fit(frame.size, &frame.pixels, area.size)),
+                    .and_then(|win| win.peer.frame.as_ref().map(|frame| (id, frame))),
                 TaskId::X11(_) => None,
             };
-            if let Some(preview) = native.as_ref().or(task.preview.as_deref()) {
-                if preview.size.w > area.size.w || preview.size.h > area.size.h {
-                    Preview::fit(preview.size, &preview.pixels, area.size).draw(
+            match (native, task.preview.as_deref()) {
+                #[cfg(feature = "gbm-backend")]
+                (Some((id, frame)), _) if frame.imported.is_some() => previews.push((id, area)),
+                (Some((_, frame)), _) if !frame.pixels.is_empty() => {
+                    Preview::fit(frame.size, &frame.pixels, area.size).draw(&mut pixels, w, area);
+                }
+                (_, Some(preview)) => {
+                    if preview.size.w > area.size.w || preview.size.h > area.size.h {
+                        Preview::fit(preview.size, &preview.pixels, area.size).draw(
+                            &mut pixels,
+                            w,
+                            area,
+                        );
+                    } else {
+                        preview.draw(&mut pixels, w, area);
+                    }
+                }
+                _ => {
+                    let (size, icon) = tile.map_or((assets::STATUS_SIZE, assets::LOGO), |image| {
+                        (assets::TILE_SIZE, image)
+                    });
+                    assets::draw(
                         &mut pixels,
                         w,
-                        area,
+                        x + (card.size.w - size) / 2,
+                        area.loc.y + (area.size.h - size) / 2,
+                        size,
+                        icon,
                     );
-                } else {
-                    preview.draw(&mut pixels, w, area);
                 }
-            } else {
-                let (size, icon) = tile.map_or((assets::STATUS_SIZE, assets::LOGO), |image| {
-                    (assets::TILE_SIZE, image)
-                });
-                assets::draw(
-                    &mut pixels,
-                    w,
-                    x + (card.size.w - size) / 2,
-                    area.loc.y + (area.size.h - size) / 2,
-                    size,
-                    icon,
-                );
             }
             let bottom = if group { y + 16 } else { y + CARD_H - 24 };
             let icon_x = if group { x + 5 } else { x + 12 };
@@ -452,9 +496,15 @@ impl Shell {
                 );
             }
         }
+        let image = Image::new(grid.size, pixels);
+        #[cfg(feature = "gbm-backend")]
+        let image = Image {
+            previews: (!previews.is_empty()).then(|| previews.into()),
+            ..image
+        };
         self.hud = Some(Hud {
             highlight: None,
-            image: Image::new(grid.size, pixels),
+            image,
             until: None,
             anchor,
             selection: selected,
@@ -512,7 +562,14 @@ impl Shell {
             if close {
                 draw_close(&mut pixels, stride, card, [255; 4], true);
             }
-            (action, Image::new(hud.image.size, pixels))
+            (
+                action,
+                Image {
+                    #[cfg(feature = "gbm-backend")]
+                    previews: hud.image.previews.clone(),
+                    ..Image::new(hud.image.size, pixels)
+                },
+            )
         });
         true
     }

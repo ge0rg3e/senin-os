@@ -575,13 +575,21 @@ impl Desktop {
     }
 
     pub fn panels(&mut self, area: Option<Rectangle>) -> Vec<Panel<'_>> {
+        self.panel_layers(area).0
+    }
+
+    fn panel_layers(&mut self, area: Option<Rectangle>) -> (Vec<Panel<'_>>, &[Window]) {
         if self.history_visible() && !self.shell_visible() {
             let shell = self.shell.as_mut().unwrap();
             shell.prepare_history(self.output);
-            return shell.history.panel(self.output).into_iter().collect();
+            return (
+                shell.history.panel(self.output).into_iter().collect(),
+                &self.windows,
+            );
         }
         let visible = self.shell_visible();
-        self.shell
+        let panels = self
+            .shell
             .as_mut()
             .filter(|shell| {
                 visible && area.is_none_or(|area| shell.panels_intersect(self.output, area))
@@ -590,7 +598,8 @@ impl Desktop {
                 // Animation and task updates can move a card under a stationary pointer.
                 shell.highlight_preview(self.output, self.pointer.to_f64());
                 shell.panels(self.output)
-            })
+            });
+        (panels, &self.windows)
     }
 
     pub(crate) fn usable(&self) -> Rectangle {
@@ -2947,7 +2956,8 @@ impl Desktop {
         // Drawing a second copy here would expose it as the overlay moves.
         if !self.has_external_frames {
             let output_height = self.output.h;
-            for panel in self.panels(None) {
+            let (panels, _windows) = self.panel_layers(None);
+            for panel in panels {
                 if shadows && panel.bounds.size.h >= 300 && panel.bounds.size.w < 600 {
                     let area = crate::windows::panel_shadow_area(panel.bounds);
                     let image = shadow
@@ -2973,6 +2983,8 @@ impl Desktop {
                 if glass.is_some() {
                     scene.end_glass();
                 }
+                #[cfg(feature = "gbm-backend")]
+                crate::shell::Preview::draw_windows(scene, &panel, _windows);
             }
         }
         self.panel_shadow = shadow;

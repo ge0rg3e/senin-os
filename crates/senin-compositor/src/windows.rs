@@ -735,7 +735,7 @@ impl Window {
 
     // xdg window geometry excludes client-side shadows. Use the same
     // transform for clipping the buffer and forwarding pointer coordinates.
-    fn surface_bounds(&self, bounds: Rectangle) -> Rectangle {
+    pub(crate) fn surface_bounds(&self, bounds: Rectangle) -> Rectangle {
         #[cfg(feature = "wayland-backend")]
         if let (Some(view), Some(frame)) = (self.peer.wayland_view(), &self.peer.frame) {
             if let Some(g) = view.geometry(frame.size) {

@@ -12,6 +12,10 @@ pub(crate) struct Image {
     pub size: Size,
     pub bgra: std::sync::Arc<Vec<u8>>,
     pub id: u64,
+    // Cards can outlive a client during a fade. Keep layout only, never
+    // retain a DMA-BUF after the compositor releases it to the client.
+    #[cfg(feature = "gbm-backend")]
+    pub previews: Option<std::sync::Arc<[(crate::windows::WindowId, Rectangle)]>>,
 }
 
 impl Image {
@@ -21,6 +25,8 @@ impl Image {
             size,
             bgra: std::sync::Arc::new(bgra),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
+            #[cfg(feature = "gbm-backend")]
+            previews: None,
         }
     }
 }

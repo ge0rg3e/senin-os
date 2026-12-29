@@ -360,22 +360,85 @@ mod gpu {
     #[test]
     #[ignore = "requires a hardware DRM render node with DMA-BUF import and export"]
     fn dma_roundtrip() {
-        check_dma(false, false);
+        check_dma(false, false, false);
     }
 
     #[test]
     #[ignore = "requires GBM scanout allocation and EGL render-node discovery"]
     fn dma_roundtrip_scanout() {
-        check_dma(true, false);
+        check_dma(true, false, false);
     }
 
     #[test]
     #[ignore = "requires hardware DMA-BUF import and export"]
     fn dma_roundtrip_popup() {
-        check_dma(false, true);
+        check_dma(false, true, false);
     }
 
-    fn check_dma(scanout: bool, as_popup: bool) {
+    #[test]
+    #[ignore = "requires GBM/EGL and installed desktop assets"]
+    fn dma_roundtrip_previews() {
+        check_dma(false, false, true);
+    }
+
+    fn check_previews(desktop: &mut Desktop, output: &mut GbmOutput) {
+        use senin_display::{Key, Modifiers, NamedKey};
+        // Minimize the source so none of its pixels can come from the desktop.
+        desktop.key(
+            Key::Named(NamedKey::Down),
+            Modifiers {
+                logo: true,
+                ..Default::default()
+            },
+        );
+        desktop.advance_shell(Instant::now() + Duration::from_secs(1));
+        assert!(desktop.focused_client().is_none());
+        desktop.key(
+            Key::Named(NamedKey::Tab),
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        assert!(desktop.switching());
+        for group in [false, true] {
+            if group {
+                desktop.finish_switch(false);
+                for x in (0..640).step_by(5) {
+                    desktop.motion((x, 460).into());
+                    if desktop.tracking_preview() {
+                        break;
+                    }
+                }
+                assert!(desktop.tracking_preview());
+                let now = Instant::now() + Duration::from_secs(2);
+                desktop.advance_shell(now);
+                desktop.input_shell().unwrap().advance_panel(now, true);
+            }
+            let panel = desktop
+                .panels(None)
+                .into_iter()
+                .find(|p| p.image.previews.is_some())
+                .expect("GPU preview card");
+            let slots = panel.image.previews.as_ref().unwrap();
+            assert_eq!(slots.len(), 1);
+            let area = slots[0].1;
+            let center = panel.bounds.loc + area.loc + (area.size.w / 2, area.size.h / 2).into();
+            let _frame = output
+                .paint(desktop, |scene| scene.request_capture())
+                .unwrap();
+            let capture = output.take_capture().unwrap();
+            for dx in [-42, 0, 42] {
+                assert_eq!(
+                    capture.pixels[(center.y * 640 + center.x + dx) as usize],
+                    0x2266bb,
+                    "group={group}"
+                );
+            }
+        }
+    }
+
+    fn check_dma(scanout: bool, as_popup: bool, previews: bool) {
         let node =
             std::env::var_os("SENIN_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
         let file = std::fs::OpenOptions::new()
@@ -389,7 +452,14 @@ mod gpu {
         let path = dir.path().join("native");
         let native = UnixListener::bind(&path).unwrap();
         native.set_nonblocking(true).unwrap();
-        let mut desktop = Desktop::new(path, None, size).unwrap();
+        let shell = previews.then(|| {
+            crate::shell::Shell::new(
+                std::path::Path::new("../../distro/common/background.png"),
+                false,
+            )
+            .unwrap()
+        });
+        let mut desktop = Desktop::new(path, shell, size).unwrap();
         let socket = dir.path().join("wayland");
         let listener =
             smithay::reexports::wayland_server::ListeningSocket::bind_absolute(socket.clone())
@@ -518,6 +588,10 @@ mod gpu {
                     && !verified
                 {
                     assert_eq!(output.probe().unwrap()[..3], [0x22, 0x66, 0xbb]);
+                    if previews {
+                        drop(_frame);
+                        check_previews(&mut desktop, &mut output);
+                    }
                     verified = true;
                 }
             }
