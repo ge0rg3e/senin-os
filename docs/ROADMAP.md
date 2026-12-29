@@ -37,6 +37,10 @@ Developers should be able to build, test and distribute a native SeninOS app fro
 - [ ] **Text size.** Extend Larger Text beyond Settings and shell panels. Check native app content, dialogs and buttons for clipping at the smallest supported window sizes.
 - [ ] **On-screen keyboard.** Follow the selected keyboard layout, including Romanian characters. Preserve focus and test typing in native apps.
 
+## Wayland migration
+
+Follow the [Wayland migration plan](WAYLAND_MIGRATION.md) to bring external windows into Senin’s compositor and retire the Xorg and Openbox session. Start with the [native rendering benchmarks](NATIVE_RENDERING.md) and the Brave resize regression. Require measured latency and resource results before switching sessions.
+
 ## Graphics on physical hardware
 
 The [display architecture](ARCHITECTURE.md) covers the native protocol and X11 session. The direct backend currently presents a CPU framebuffer on one DRM/KMS output.
