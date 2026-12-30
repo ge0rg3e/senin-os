@@ -34,13 +34,15 @@ impl Corners {
         }
     }
 
-    fn adaptive(bounds: Rectangle, work: Rectangle) -> Self {
+    fn adaptive(mode: Mode, bounds: Rectangle, work: Rectangle) -> Self {
+        // Snapped windows share straight seams, including the inner corners.
+        if mode != Mode::Floating {
+            return Self::default();
+        }
         let left = bounds.loc.x <= work.loc.x;
         let right = bounds.loc.x + bounds.size.w >= work.loc.x + work.size.w;
         let top = bounds.loc.y <= work.loc.y;
         let bottom = bounds.loc.y + bounds.size.h >= work.loc.y + work.size.h;
-        // A full-height half tile still has two free corners on its inner side.
-        // Apply the same rule vertically for a full-width strip.
         if left && right && top && bottom {
             return Self::default();
         }
@@ -67,13 +69,13 @@ impl Corners {
         }
     }
 
-    fn insets(self, size: Size, y: i32) -> [i32; 2] {
-        let opposite = size.h - 1 - y;
     pub fn radii(self, size: Size) -> [i32; 4] {
         let limit = size.w.min(size.h).max(0) / 2;
         [self.top[0], self.top[1], self.bottom[0], self.bottom[1]].map(|r| r.min(limit))
     }
 
+    fn insets(self, size: Size, y: i32) -> [i32; 2] {
+        let opposite = size.h - 1 - y;
         let radii = if y < opposite { self.top } else { self.bottom };
         let row = y.min(opposite);
         radii.map(|r| {
@@ -594,8 +596,8 @@ impl Window {
     }
 
     pub fn corners(&self) -> Corners {
-        if (self.peer.decorated || self.peer.is_wayland()) && self.mode != Mode::Fullscreen {
-            Corners::adaptive(self.bounds, self.work)
+        if self.peer.decorated || self.peer.is_wayland() {
+            Corners::adaptive(self.mode, self.bounds, self.work)
         } else {
             Corners::default()
         }
@@ -1092,36 +1094,37 @@ mod tests {
         let work = Rectangle::new((10, 20).into(), (1001, 701).into());
         let output = (1100, 800).into();
         let r = CLIENT_RADIUS;
-        for (right, row, top, bottom) in [
-            (false, Row::Full, [0, r], [0, r]),
-            (true, Row::Full, [r, 0], [r, 0]),
-            (false, Row::Top, [0, 0], [0, r]),
-            (true, Row::Top, [0, 0], [r, 0]),
-            (false, Row::Bottom, [0, r], [0, 0]),
-            (true, Row::Bottom, [r, 0], [0, 0]),
-        ] {
-            let bounds = Mode::Tiled { right, row }.placement(output, work);
-            assert_eq!(Corners::adaptive(bounds, work), Corners { top, bottom });
+        for right in [false, true] {
+            for row in [Row::Full, Row::Top, Row::Bottom] {
+                let mode = Mode::Tiled { right, row };
+                let bounds = mode.placement(output, work);
+                let corners = Corners::adaptive(mode, bounds, work);
+                assert_eq!(corners.regions(bounds), vec![bounds]);
+                assert_eq!(corners.radii(bounds.size), [0; 4]);
+            }
         }
         for mode in [Mode::Maximized, Mode::Fullscreen] {
             assert_eq!(
-                Corners::adaptive(mode.placement(output, work), work),
+                Corners::adaptive(mode, mode.placement(output, work), work),
                 Corners::default()
             );
         }
         let mut bounds = Rectangle::new((200, 20).into(), (400, 300).into());
         assert_eq!(
-            Corners::adaptive(bounds, work),
+            Corners::adaptive(Mode::Floating, bounds, work),
             Corners {
                 top: [0, 0],
                 bottom: [r, r]
             }
         );
         bounds.loc.y += 1;
-        assert_eq!(Corners::adaptive(bounds, work), Corners::uniform(r));
+        assert_eq!(
+            Corners::adaptive(Mode::Floating, bounds, work),
+            Corners::uniform(r)
+        );
         bounds.loc.x = 611;
         assert_eq!(
-            Corners::adaptive(bounds, work),
+            Corners::adaptive(Mode::Floating, bounds, work),
             Corners {
                 top: [r, 0],
                 bottom: [r, 0]
@@ -1135,7 +1138,7 @@ mod tests {
         for x in [0, 10, 79] {
             for y in [0, 10, 79] {
                 let b = Rectangle::new((x, y).into(), (41, 41).into());
-                let corners = Corners::adaptive(b, work);
+                let corners = Corners::adaptive(Mode::Floating, b, work);
                 let regions = corners.regions(b);
                 let inner = corners
                     .inner()
