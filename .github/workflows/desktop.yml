@@ -38,6 +38,7 @@ jobs:
             cargo build --locked --release --workspace
             cargo test --locked -p senin-update -p senin-software -p senin-compositor
             bash tests/recovery.sh
+            bash tests/blackshark-route.sh
             bash distro/common/package-desktop.sh target/release dist/desktop
             cd dist/desktop
             cut -d " " -f2- desktop.txt | sha256sum -c -

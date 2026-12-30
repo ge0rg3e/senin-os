@@ -25,6 +25,7 @@ image=(unsquashfs -offset "$((lba * 2048))")
     $NF == "squashfs-root/usr/share/desktop-directories" { directories = ($1 == "drwxr-xr-x" && $2 == "0/0") }
     $NF == "squashfs-root/usr/share/applications" { applications = ($1 == "drwxr-xr-x" && $2 == "0/0") }
     $NF == "squashfs-root/usr/share/icons/hicolor" { icons = ($1 == "drwxr-xr-x" && $2 == "0/0") }
+    $NF == "squashfs-root/usr/local/libexec/senin-blackshark-route" { audio_hook = ($1 == "-rwxr-xr-x" && $2 == "0/0") }
     $NF == "squashfs-root/usr/bin/xdg-desktop-menu" { menu = ($1 ~ /^-..x/) }
     $NF == "squashfs-root/usr/bin/fastfetch" { fastfetch = ($1 ~ /^-..x/ && $3+0 > 0) }
     $NF == "squashfs-root/usr/bin/file" { file_tool = ($1 ~ /^-..x/ && $3+0 > 0) }
@@ -49,11 +50,14 @@ image=(unsquashfs -offset "$((lba * 2048))")
         if (!symbols || !cjk || !powerline) print "Missing symbol, CJK or Powerline fonts" > "/dev/stderr"
         if (!root) print "Expected root-owned / mode 0755" > "/dev/stderr"
         if (!tmp) print "Expected root-owned /tmp mode 1777" > "/dev/stderr"
-        exit !(root && tmp && registration && fastfetch && file_tool && files_desktop && emoji && symbols && cjk && powerline && gpu_ids && lspci && keyboard && secrets)
+        if (!audio_hook) print "Missing or non-executable BlackShark route helper" > "/dev/stderr"
+        exit !(audio_hook && root && tmp && registration && fastfetch && file_tool && files_desktop && emoji && symbols && cjk && powerline && gpu_ids && lspci && keyboard && secrets)
     }'
 repo=$(dirname "$0")/..
 for file in usr/share/alsa-card-profile/mixer/profile-sets/senin-blackshark.conf \
-            etc/wireplumber/wireplumber.conf.d/60-senin-blackshark.conf; do
+            etc/wireplumber/wireplumber.conf.d/60-senin-blackshark.conf \
+            usr/local/libexec/senin-blackshark-route \
+            etc/systemd/user/wireplumber.service.d/60-senin-blackshark-route.conf; do
     "${image[@]}" -cat "$iso" "$file" | cmp "$repo/distro/common/audio/${file##*/}" -
 done
 "${image[@]}" -cat "$iso" etc/xdg/fastfetch/config.jsonc | cmp "$repo/distro/common/fastfetch.jsonc" -
