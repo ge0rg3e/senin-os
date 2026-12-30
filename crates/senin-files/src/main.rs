@@ -2101,7 +2101,7 @@ impl Files {
                 };
                 if let Some(place) = place {
                     c.photo(
-                        Area::new(12., y + 2., 24., 24.),
+                        Area::new(14., y + 4., 20., 20.),
                         place.image(IconSize::List).rgba(),
                     );
                 } else {

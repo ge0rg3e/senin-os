@@ -4,4 +4,4 @@ File type, folder and location artwork by **Moshiur Rahman Adib and the Conflux 
 
 SeninOS imports the SVG files and symbolic links in the upstream `mimes/scalable` and `places/scalable` directories into `mimes` and `places`. The source artwork is unchanged. The Files build script renders the icons with resvg at 24, 32, 40, 48 and 64 pixels. It uses DejaVu Sans for the live text on the PNG file badge. Multiple names for the same icon share the rendered artwork.
 
-Files and the compositor use the system shared-mime-info filename patterns to select icons. They keep thumbnails for media with a preview and use the default Conflux folder palette.
+Files and the compositor use the system shared-mime-info filename patterns to select icons. They keep thumbnails for media with a preview. At build time SeninOS deepens the default folder blues, softens the white paper strip and reduces near-white highlights on file icons.

@@ -289,7 +289,12 @@ def test_desktop_thumbnails(runtime):
         until(lambda: capture(window)[2][134 * width + 80] >> 16 > 240, "video thumbnail")
         until(lambda: capture(window)[2][225 * width + 80] & 0xff00 > 0xf000, "image thumbnail")
         photo("blue")
-        until(lambda: capture(window)[2][225 * width + 80] & 255 > 240, "image replaced")
+        # The temporary PNG icon also has bright blue pixels. Wait for the
+        # solid blue photo before closing the session and checking its cache.
+        def replaced():
+            pixel = capture(window)[2][225 * width + 80]
+            return pixel & 255 > 240 and pixel >> 8 < 10
+        until(replaced, "image replaced")
         pixels = capture(window)[2]
         assert pixels[(height-24)*width + 4] == pixels[(height-24)*width + width-4] == 0x151618
         run("xdotool", "key", "alt+F4")
@@ -753,11 +758,11 @@ def test_files_hidden(runtime):
 
             until(lambda: tiles()[1] == 0x1C1D1F, "empty directory view")
             toggle()
-            until(lambda: tiles() == (0x75BCE6, 0xE2E2E2), "hidden folder and file")
+            until(lambda: tiles() == (0x5398DC, 0xCACACA), "hidden folder and file")
             toggle()
             until(lambda: tiles()[1] == 0x1C1D1F, "hidden entries removed")
             run("xdotool", "key", "ctrl+h")
-            until(lambda: tiles() == (0x75BCE6, 0xE2E2E2), "Ctrl+H shares menu state")
+            until(lambda: tiles() == (0x5398DC, 0xCACACA), "Ctrl+H shares menu state")
             mouse(window, left + 822, top + 56, "click", "1")
             def list_sizes():
                 pixels = capture(window)[2]
@@ -783,13 +788,13 @@ def test_files_hidden(runtime):
             run("xdotool", "key", "ctrl+h")
             until(list_sizes, "list view restored after reopening Files")
             mouse(window, left + 790, top + 56, "click", "1")
-            until(lambda: tiles() == (0x75BCE6, 0xE2E2E2), "grid restored")
+            until(lambda: tiles() == (0x5398DC, 0xCACACA), "grid restored")
             run("xdotool", "key", "ctrl+h")
             until(lambda: tiles()[1] == 0x1C1D1F, "hidden entries turned off")
             reopen()
             until(lambda: tiles()[1] == 0x1C1D1F, "hidden entries stay off after restart")
             run("xdotool", "key", "ctrl+h")
-            until(lambda: tiles() == (0x75BCE6, 0xE2E2E2), "grid view persisted after restart")
+            until(lambda: tiles() == (0x5398DC, 0xCACACA), "grid view persisted after restart")
         finally:
             files.terminate()
             files.wait(timeout=8)
@@ -820,9 +825,9 @@ def test_files_home_guard(runtime):
             def first_icon():
                 return capture(window)[2][y * width + x]
 
-            until(lambda: first_icon() == 0xE2E2E2, "old show-hidden flag ignored")
+            until(lambda: first_icon() == 0xCACACA, "old show-hidden flag ignored")
             run("xdotool", "key", "ctrl+h")
-            until(lambda: first_icon() == 0x75BCE6, "hidden folders visible")
+            until(lambda: first_icon() == 0x5398DC, "hidden folders visible")
             run("xdotool", "key", "ctrl+a", "Delete")
             until(lambda: (data / "Trash/files/note.txt").exists(), "only visible file trashed")
             assert config.is_dir()
@@ -836,7 +841,7 @@ def test_files_home_guard(runtime):
             confirm = until(lambda: bounds(window, 0xC53440), "explicit confirmation required")
             mouse(window, (confirm[0] + confirm[2]) // 2, (confirm[1] + confirm[3]) // 2, "click", "1")
             until(lambda: (data / "Trash/files/.backup").is_dir(), "confirmed move to Trash")
-            until(lambda: first_icon() == 0x75BCE6, "config remains visible")
+            until(lambda: first_icon() == 0x5398DC, "config remains visible")
             mouse(window, x, y, "click", "1")
             run("xdotool", "key", "Delete")
             time.sleep(0.25)

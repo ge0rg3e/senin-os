@@ -51,6 +51,16 @@ fn main() {
         let next = ids.len();
         let id = *ids.entry(path.clone()).or_insert_with(|| {
             let mut svg = fs::read_to_string(&path).unwrap();
+            // Keep the original SVGs intact. Tone down the cyan folder gradient
+            // and its white paper strip, especially visible in dense lists.
+            if name.starts_with("places/") && svg.contains("#88ccf2") {
+                svg = svg
+                    .replace("#88ccf2", "#68aff0")
+                    .replace("#67b1de", "#4588ce")
+                    .replace("#7cc1ea", "#5193d5")
+                    .replace("#56a1d3", "#326eaf")
+                    .replace("fill=\"#fff\"", "fill=\"#b8d7f4\"");
+            }
             if svg.contains("<text ") {
                 svg = svg.replace("'Droid Sans'", "DejaVu Sans");
             }
@@ -73,6 +83,16 @@ fn main() {
                     "empty icon {}",
                     path.display()
                 );
+                // Compress near-white paper highlights without dimming saturated badges.
+                if name.starts_with("mimes/") {
+                    for pixel in pixmap.data_mut().chunks_exact_mut(4) {
+                        let neutral = pixel[0].min(pixel[1]).min(pixel[2]);
+                        let reduction = neutral.saturating_sub(pixel[3] / 2) / 4;
+                        for channel in &mut pixel[..3] {
+                            *channel -= reduction;
+                        }
+                    }
+                }
                 let file = format!("{next}-{side}.png");
                 pixmap.save_png(out.join(&file)).unwrap();
                 images.push_str(&format!("include_bytes!({file:?}),"));
