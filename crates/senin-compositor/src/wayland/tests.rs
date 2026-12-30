@@ -825,6 +825,15 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
 
 #[test]
 fn compact_client_keeps_its_committed_size_when_moved() {
+    check_floating_geometry("compact", 282);
+}
+
+#[test]
+fn steam_keeps_a_tall_narrow_friends_window() {
+    check_floating_geometry("steam", 650);
+}
+
+fn check_floating_geometry(app_id: &'static str, height: i32) {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("wayland");
     let listener =
@@ -844,17 +853,19 @@ fn compact_client_keeps_its_committed_size_when_moved() {
         let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
         let root = compositor.create_surface(q, ());
         let shell = base.get_xdg_surface(&root, q, ());
-        let _top = shell.get_toplevel(q, ());
+        let top = shell.get_toplevel(q, ());
+        top.set_app_id(app_id.into());
         let mut state = Client::default();
         root.commit();
         while !state.configured {
             queue.blocking_dispatch(&mut state).unwrap();
         }
         let file = tempfile::tempfile().unwrap();
-        file.set_len(360 * 292 * 4).unwrap();
-        let pool = shm.create_pool(file.as_fd(), 360 * 292 * 4, q, ());
-        let buffer = pool.create_buffer(0, 360, 292, 1440, wl_shm::Format::Argb8888, q, ());
-        shell.set_window_geometry(5, 5, 350, 282);
+        let bytes = 360 * (height + 10) * 4;
+        file.set_len(bytes as u64).unwrap();
+        let pool = shm.create_pool(file.as_fd(), bytes, q, ());
+        let buffer = pool.create_buffer(0, 360, height + 10, 1440, wl_shm::Format::Argb8888, q, ());
+        shell.set_window_geometry(5, 5, 350, height);
         root.attach(Some(&buffer), 0, 0);
         root.frame(q, ());
         root.commit();
@@ -868,7 +879,7 @@ fn compact_client_keeps_its_committed_size_when_moved() {
         server.dispatch(&mut desktop, true).unwrap();
         desktop.poll(&native).unwrap();
         if let Some(bounds) = desktop.focused_wayland_bounds() {
-            assert_eq!(bounds.size, (350, 282).into());
+            assert_eq!(bounds.size, (350, height).into());
             let anchor = bounds.loc + (100, 30).into();
             desktop.motion(anchor);
             desktop.begin_test_move(anchor);

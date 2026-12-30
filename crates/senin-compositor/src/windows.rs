@@ -685,9 +685,19 @@ impl Window {
         // A floating configure suggests a size. Compact clients may choose
         // less space without setting fixed limits. Keep that geometry for
         // subsequent moves as well as for painting and hit testing.
+        // A Steam Friends window can be narrower but taller than the
+        // initial suggestion. Respect both axes before the first resize.
+        let steam_initial = first_frame
+            && self
+                .peer
+                .class
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case("steam"));
         let preferred = view
             .settled_size(frame.size)
-            .filter(|s| s.w <= old.w && s.h <= old.h && s.w >= min.w && s.h >= min.h)
+            .filter(|s| {
+                (steam_initial || (s.w <= old.w && s.h <= old.h)) && s.w >= min.w && s.h >= min.h
+            })
             .unwrap_or(old);
         let size: Size = (
             axis(preferred.w, min.w, max.w, self.work.size.w),
