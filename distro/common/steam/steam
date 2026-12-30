@@ -1,0 +1,44 @@
+#!/bin/bash
+# Keep the X server private to Steam and its games.
+set -eu
+client=/usr/bin/steam
+if [[ ! -x $client ]]; then client=/usr/games/steam; fi
+if [[ ! -x $client ]]; then
+    echo 'Install Steam first (steam-installer or steam-launcher).' >&2
+    exit 127
+fi
+if [[ -n ${DISPLAY:-} || -z ${WAYLAND_DISPLAY:-} ]]; then
+    exec "$client" "$@"
+fi
+
+runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?}/senin-steam.XXXXXXXX")
+cleanup() {
+    if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null || true; fi
+    rm -f "$runtime"/authority*
+    rmdir "$runtime"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+export XAUTHORITY=$runtime/authority
+touch "$XAUTHORITY"
+# Require a successful authenticated connection before starting the client.
+export DISPLAY=:$((100 + RANDOM % 900))
+printf 'add %s . %s\n' "$DISPLAY" "$(mcookie)" | xauth -q
+bridge=$(dirname "$0")/../lib/senin-steam
+PATH="$bridge:$PATH" "$bridge/xwayland-satellite" "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp &
+server=$!
+for ((i=0; i<150; i++)); do
+    kill -0 "$server" 2>/dev/null || break
+    if xdpyinfo >/dev/null 2>&1; then
+        # Keep game acceleration intact on NVIDIA while avoiding the
+        # embedded Chromium renderer's GBM presentation path.
+        if [[ -e /proc/driver/nvidia/version && ${SENIN_STEAM_CEF_GPU:-0} != 1 ]]; then
+            set -- -cef-disable-gpu "$@"
+        fi
+        "$client" "$@"
+        exit $?
+    fi
+    sleep 0.1
+done
+echo 'Steam could not start Xwayland.' >&2
+exit 1

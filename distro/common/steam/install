@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+root=${1:?pass the image root}
+release=${2:?pass the release directory}
+src=$(dirname "$0")
+dest=$root/usr/local/lib/senin-steam
+install -Dm755 "$release/xwayland-satellite" "$dest/xwayland-satellite"
+install -m644 "$release/xwayland-satellite.LICENSE" "$dest/LICENSE"
+install -m644 "$src/satellite.patch" "$src/build" "$dest/"
+install -Dm755 "$src/steam" "$root/usr/local/bin/steam"
+install -m755 "$src/desktop" "$dest/"
+install -d "$root/usr/local/share/applications" "$root/etc/apt/apt.conf.d"
+echo 'DPkg::Post-Invoke { "/usr/local/lib/senin-steam/desktop || true"; };' > "$root/etc/apt/apt.conf.d/90senin-steam"
+if [[ $root == / ]]; then
+    "$src/dependencies"
+    "$dest/desktop"
+else
+    install -Dm755 "$src/dependencies" "$root/tmp/senin-steam-dependencies"
+fi

@@ -1,0 +1,13 @@
+#!/bin/bash
+# Build outside the privileged image build. Senin uses 1:1 surface pixels
+# and doesn't advertise wp_viewporter.
+set -euo pipefail
+out=${1:?pass the release directory}
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+git clone --depth 1 --branch v0.8.3 https://github.com/Supreeeme/xwayland-satellite.git "$work"
+test "$(git -C "$work" rev-parse HEAD)" = b83eab900644e4c7c77982ce3d44cb490f0c5e1d
+git -C "$work" apply "$(realpath "$(dirname "$0")/satellite.patch")"
+cargo build --manifest-path "$work/Cargo.toml" --locked --release --target-dir "$work/target"
+install -Dm755 "$work/target/release/xwayland-satellite" "$out/xwayland-satellite"
+install -m644 "$work/LICENSE" "$out/xwayland-satellite.LICENSE"
