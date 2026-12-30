@@ -93,6 +93,7 @@ struct Pending {
     geometry: Option<Rectangle>,
     ready: bool,
     sample: bool,
+    minimized_at: Option<Instant>,
     mapped: bool,
     copied: u64,
     registered: bool,
@@ -167,6 +168,14 @@ impl View {
             "event=wayland-close pid={pid} reason={reason}"
         ));
         self.top.send_close();
+    }
+
+    pub fn set_minimized(&self, minimized: bool) {
+        let mut state = self.state.borrow_mut();
+        state.minimized_at = minimized.then(Instant::now);
+        if minimized {
+            state.sample = false;
+        }
     }
 
     pub fn limits(&self) -> (Size, Size) {
@@ -982,6 +991,16 @@ impl Server {
                     state.ready = false;
                 }
             }
+            // Keep at most one fresh preview per second. Protocol dispatch,
+            // close requests and superseded buffer release continue normally.
+            // Throttle the entire surface tree, including video subsurfaces.
+            if state
+                .minimized_at
+                .is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(1))
+            {
+                state.sample = false;
+                continue;
+            }
             Self::prepare(
                 &mut state,
                 v.top.wl_surface(),
@@ -1224,8 +1243,14 @@ impl Server {
         let time = self.start.elapsed().as_millis() as u32;
         let p = &mut self.protocol;
         for v in &p.views {
-            v.popups.send_frame_callbacks(time);
             let mut state = v.state.borrow_mut();
+            if !state.sample {
+                continue;
+            }
+            if let Some(last) = &mut state.minimized_at {
+                *last = Instant::now();
+            }
+            v.popups.send_frame_callbacks(time);
             if state.resizing.is_none() {
                 if let Some(size) = state.target.take() {
                     v.top.with_pending_state(|s| s.size = Some(size.into()));

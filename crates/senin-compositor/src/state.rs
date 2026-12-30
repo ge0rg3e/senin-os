@@ -1154,7 +1154,7 @@ impl Desktop {
                 return;
             };
             let mut active = self.windows.remove(index);
-            active.minimized = false;
+            active.set_minimized(false);
             self.windows.push(active);
             self.raise(TaskId::Native(id));
         }
@@ -1208,7 +1208,7 @@ impl Desktop {
         }
         if let Some(window) = self.window_mut(id) {
             window.end_transition();
-            window.minimized = true;
+            window.set_minimized(true);
         }
         if self.focused == Some(id) {
             self.focus_next();
@@ -1437,7 +1437,7 @@ impl Desktop {
                 match task {
                     TaskId::Native(id) => {
                         if let Some(window) = self.window_mut(id) {
-                            window.minimized = false;
+                            window.set_minimized(false);
                             native_focus = Some(id);
                         }
                     }
@@ -1483,7 +1483,7 @@ impl Desktop {
                 TaskId::Native(id) => {
                     if let Some(window) = self.window_mut(id) {
                         window.end_transition();
-                        window.minimized = true;
+                        window.set_minimized(true);
                     }
                 }
                 TaskId::X11(id) => self.external_commands.push(ExternalCommand::Minimize(id)),

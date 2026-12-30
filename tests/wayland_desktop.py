@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from nested import Client, capture, mouse, run, until
-from wayland_browser import samples
+from wayland_browser import MOTION, samples
 
 
 def check_site_info(window):
@@ -271,10 +271,31 @@ def smoke(root, gtk_only=False):
             check_fullscreen()
             run("xdotool", "key", "F11")
             wait_width(900, 620)
-            # The rightmost task is Brave. Minimize and restore it from Senin.
-            for width in [849, 900]:
-                mouse(window, 688, 698, "click", "1")
-                wait_width(width)
+            # A hidden animated tab should only refresh its preview, even
+            # while other windows continue to produce frames.
+            animation = root / "minimize.html"
+            animation.write_text(MOTION)
+            run("xdotool", "key", "ctrl+l")
+            run("xdotool", "type", "--delay", "10", animation.as_uri())
+            run("xdotool", "key", "Return")
+
+            def browser_updates(start):
+                return sum(int(row["shm_bytes"]) > 0 for row in samples(trace)[start:])
+
+            start = len(samples(trace))
+            until(lambda: browser_updates(start) >= 15, "animated Brave tab")
+            mouse(window, 688, 698, "click", "1")
+            mouse(window, 5, 6)
+            wait_width(849)
+            start = len(samples(trace))
+            time.sleep(2)
+            hidden = browser_updates(start)
+            assert hidden <= 3, f"minimized Brave produced {hidden} buffers in two seconds"
+            mouse(window, 688, 698, "click", "1")
+            mouse(window, 5, 6)
+            wait_width(900)
+            start = len(samples(trace))
+            until(lambda: browser_updates(start) >= 15, "restored Brave animation", timeout=4)
             for width in [849, 900]:
                 run("xdotool", "key", "alt+Tab")
                 wait_width(width)

@@ -576,6 +576,14 @@ impl Window {
         }
     }
 
+    pub fn set_minimized(&mut self, minimized: bool) {
+        self.minimized = minimized;
+        #[cfg(feature = "wayland-backend")]
+        if let Some(view) = self.peer.wayland_view() {
+            view.set_minimized(minimized);
+        }
+    }
+
     pub fn visible(&self) -> bool {
         self.peer.frame.is_some() && !self.minimized
     }
