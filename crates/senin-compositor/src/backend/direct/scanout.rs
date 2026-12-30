@@ -29,22 +29,35 @@ enum Frame {
     Gpu(gbm_frame::GbmFrame),
 }
 
+const FLIP_TIMEOUT: Duration = Duration::from_secs(2);
+
 // Keep a rejected back buffer locked while the driver finishes a previous
 // update. Only a successful submission may consume a page-flip event.
 struct Retry<T> {
     frame: T,
     due: Instant,
+    started: Instant,
     attempts: u8,
 }
 
-fn retry_busy<T>(frame: T, error: &io::Error, attempts: u8, now: Instant) -> Result<Retry<T>, T> {
-    if error.raw_os_error() != Some(libc::EBUSY) || attempts >= 5 {
+fn retry_busy<T>(
+    frame: T,
+    error: &io::Error,
+    attempts: u8,
+    started: Instant,
+    now: Instant,
+) -> Result<Retry<T>, T> {
+    let deadline = started + FLIP_TIMEOUT;
+    if error.raw_os_error() != Some(libc::EBUSY) || now >= deadline {
         return Err(frame);
     }
     Ok(Retry {
         frame,
-        due: now + Duration::from_millis(1 << attempts),
-        attempts: attempts + 1,
+        // Yield to the input loop between retries. Cap the delay at a
+        // 60 Hz frame even when contention lasts hundreds of milliseconds.
+        due: (now + Duration::from_millis(1 << attempts.min(4))).min(deadline),
+        started,
+        attempts: attempts.saturating_add(1),
     })
 }
 
@@ -330,7 +343,7 @@ impl Scanout {
 
     pub fn dispatch(&mut self) -> io::Result<()> {
         if let Some(retry) = self.retry.take_if(|r| Instant::now() >= r.due) {
-            return self.try_submit(retry.frame, retry.attempts);
+            return self.try_submit(retry.frame, retry.attempts, Some(retry.started));
         }
         let Some(started) = self.flip.as_ref().map(|(_, started)| *started) else {
             return Ok(());
@@ -363,7 +376,7 @@ impl Scanout {
                 );
             }
         }
-        if self.flip.is_some() && started.elapsed() > Duration::from_secs(2) {
+        if self.flip.is_some() && started.elapsed() > FLIP_TIMEOUT {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "DRM page flip did not complete",
@@ -541,10 +554,15 @@ impl Scanout {
     }
 
     fn submit(&mut self, frame: Frame) -> io::Result<()> {
-        self.try_submit(frame, 0)
+        self.try_submit(frame, 0, None)
     }
 
-    fn try_submit(&mut self, frame: Frame, attempts: u8) -> io::Result<()> {
+    fn try_submit(
+        &mut self,
+        frame: Frame,
+        attempts: u8,
+        busy_since: Option<Instant>,
+    ) -> io::Result<()> {
         debug_assert!(self.can_present());
         let fb = match &frame {
             Frame::Cpu(index) => self.buffers[*index].framebuffer,
@@ -599,8 +617,15 @@ impl Scanout {
             let frame = if initial {
                 frame
             } else {
-                match retry_busy(frame, &error, attempts, Instant::now()) {
+                let now = Instant::now();
+                match retry_busy(frame, &error, attempts, busy_since.unwrap_or(now), now) {
                     Ok(retry) => {
+                        if retry.attempts == 6 {
+                            crate::latency::report(format_args!(
+                                "event=kms-busy wait_us={}",
+                                now.duration_since(retry.started).as_micros()
+                            ));
+                        }
                         tracing::debug!(attempt = retry.attempts, "deferring busy KMS page flip");
                         self.retry = Some(retry);
                         return Ok(());
@@ -608,9 +633,18 @@ impl Scanout {
                     Err(frame) => frame,
                 }
             };
+            crate::latency::report(format_args!(
+                "event=kms-failed initial={initial} attempts={attempts} error={error}"
+            ));
             tracing::error!(initial, attempts, %error, "KMS submission failed");
             drop(frame);
             return Err(error);
+        }
+        if let Some(started) = busy_since.filter(|_| attempts >= 6) {
+            crate::latency::report(format_args!(
+                "event=kms-recovered attempts={attempts} wait_us={}",
+                started.elapsed().as_micros()
+            ));
         }
         if initial {
             self.front = Some(frame);
@@ -724,23 +758,42 @@ mod tests {
         let mut buffer = Box::new(42);
         let address = std::ptr::from_ref(&*buffer);
         for n in 0..5 {
-            let retry = retry_busy(buffer, &busy, n, now).unwrap();
+            let retry = retry_busy(buffer, &busy, n, start, now).unwrap();
             assert_eq!(retry.attempts, n + 1);
             assert!(retry.due > now);
             now = retry.due;
             buffer = retry.frame;
         }
         assert_eq!(now - start, Duration::from_millis(31));
-        let buffer = retry_busy(buffer, &busy, 5, now).err().unwrap();
+        // A temporary stall beyond the original 31 ms retry window
+        // must not disconnect the session or queue extra frames.
+        let mut attempts = 5;
+        while now < start + FLIP_TIMEOUT {
+            let retry = retry_busy(buffer, &busy, attempts, start, now).unwrap();
+            assert!(retry.due > now && retry.due <= now + Duration::from_millis(16));
+            assert_eq!(retry.started, start);
+            attempts = retry.attempts;
+            now = retry.due;
+            buffer = retry.frame;
+        }
+        assert_eq!(now, start + FLIP_TIMEOUT);
+        let buffer = retry_busy(buffer, &busy, attempts, start, now)
+            .err()
+            .unwrap();
         assert_eq!(std::ptr::from_ref(&*buffer), address);
     }
 
     #[test]
     fn lost_device_and_permission_failures_are_never_retried() {
         for code in [libc::ENODEV, libc::EACCES, libc::EINVAL, libc::EIO] {
-            assert!(
-                retry_busy(42, &io::Error::from_raw_os_error(code), 0, Instant::now()).is_err()
-            );
+            assert!(retry_busy(
+                42,
+                &io::Error::from_raw_os_error(code),
+                0,
+                Instant::now(),
+                Instant::now()
+            )
+            .is_err());
         }
     }
 }
