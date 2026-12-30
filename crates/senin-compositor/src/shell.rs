@@ -505,7 +505,7 @@ impl Shell {
         let browser_available = (WAYLAND_DISPLAY.get().is_some()
             || std::env::var_os("SENIN_X11_APPS").is_some())
             && Path::new(BROWSER.executable).is_file();
-        let preferences = Store::open();
+        let preferences = Store::open(session && WAYLAND_SESSION.get().is_some());
         let mut desktop_files = DesktopFiles::open();
         desktop_files.set_visible(
             preferences

@@ -415,7 +415,7 @@ impl Store {
         true
     }
 
-    pub fn open() -> Self {
+    pub fn open(publish_theme: bool) -> Self {
         let (reports, results) = mpsc::channel();
         let safe = env::var_os("SENIN_SAFE_MODE").is_some();
         let Some(path) = config_path().filter(|_| !safe) else {
@@ -438,10 +438,27 @@ impl Store {
             }
         };
         let (sender, updates) = mpsc::channel::<Preferences>();
+        let initial_light = current.light_theme;
         let worker = thread::spawn(move || {
+            // The GTK settings portal forwards this preference to Wayland
+            // clients. Keep D-Bus and process startup off the display thread.
+            let mut published = None;
+            let mut sync_theme = |light| {
+                if publish_theme && published != Some(light) {
+                    match theme_command(light).status() {
+                        Ok(status) if status.success() => published = Some(light),
+                        Ok(status) => {
+                            tracing::warn!(%status, "could not publish desktop color scheme")
+                        }
+                        Err(error) => tracing::warn!(%error, "could not run gsettings"),
+                    }
+                }
+            };
+            sync_theme(initial_light);
             let mut sequence = 0u64;
             while let Ok(settings) = updates.recv() {
                 let settings = updates.try_iter().last().unwrap_or(settings);
+                sync_theme(settings.light_theme);
                 sequence += 1;
                 let result = save(&path, settings, sequence);
                 if let Err(error) = &result {
@@ -492,6 +509,44 @@ impl Drop for Store {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+fn theme_command(light: bool) -> std::process::Command {
+    let mut command = std::process::Command::new("/usr/bin/gsettings");
+    command.args([
+        "set",
+        "org.gnome.desktop.interface",
+        "color-scheme",
+        if light { "prefer-light" } else { "prefer-dark" },
+    ]);
+    command
+}
+
+#[test]
+#[ignore = "requires gsettings and the desktop interface schema"]
+fn desktop_theme_round_trips_without_changing_user_settings() {
+    let config = tempfile::tempdir().unwrap();
+    let isolated = |command: &mut std::process::Command| {
+        command
+            .env("GSETTINGS_BACKEND", "keyfile")
+            .env("XDG_CONFIG_HOME", config.path())
+            .output()
+            .unwrap()
+    };
+    for (light, expected) in [
+        (false, "'prefer-dark'"),
+        (true, "'prefer-light'"),
+        (false, "'prefer-dark'"),
+    ] {
+        assert!(isolated(&mut theme_command(light)).status.success());
+        let read = isolated(std::process::Command::new("/usr/bin/gsettings").args([
+            "get",
+            "org.gnome.desktop.interface",
+            "color-scheme",
+        ]));
+        assert!(read.status.success());
+        assert_eq!(String::from_utf8(read.stdout).unwrap().trim(), expected);
     }
 }
 
