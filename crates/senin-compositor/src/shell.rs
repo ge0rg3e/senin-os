@@ -1598,6 +1598,20 @@ impl Shell {
         .any(|panel| panel.intersection(area).is_some())
     }
 
+    #[cfg(feature = "drm-backend")]
+    pub fn panel_cursor(&mut self, size: Size, point: Point<f64>) -> &'static str {
+        if self
+            .panel_input(size, point)
+            .is_some_and(|(field, x, y)| field.contains(x, y))
+        {
+            "text"
+        } else if self.action_at(size, point).is_some() {
+            "pointer"
+        } else {
+            "default"
+        }
+    }
+
     fn action_at(&self, size: Size<i32>, point: Point<f64>) -> Option<Action> {
         if let Some(bounds) = self
             .keyboard

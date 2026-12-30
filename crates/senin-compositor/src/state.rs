@@ -35,6 +35,23 @@ mod lifecycle;
 const MAX_NATIVE_PEERS: usize = 12;
 const MAX_WAYLAND_TOPLEVELS: usize = 64;
 
+#[cfg(any(feature = "drm-backend", test))]
+fn text_window_cursor(client_y: i32) -> &'static str {
+    if client_y < senin_ui::HEADER_HEIGHT as i32 {
+        "default"
+    } else {
+        "text"
+    }
+}
+
+#[test]
+fn native_tabs_and_toolbar_use_the_arrow_above_the_text_area() {
+    let edge = senin_ui::HEADER_HEIGHT as i32;
+    assert_eq!(text_window_cursor(0), "default");
+    assert_eq!(text_window_cursor(edge - 1), "default");
+    assert_eq!(text_window_cursor(edge), "text");
+}
+
 pub(crate) enum ExternalCommand {
     Frame(u32, crate::shell::FrameAction),
     Focus(u32),
@@ -85,6 +102,8 @@ pub(crate) struct Desktop {
     pub reveal: Option<Reveal>,
     #[cfg(any(feature = "wayland-backend", feature = "drm-backend"))]
     pub cursor_name: Option<&'static str>,
+    #[cfg(feature = "wayland-backend")]
+    pub cursor_bitmap: Option<(Image, Point)>,
     pub refresh_hz: u16,
     pub physical_size: Option<(u16, u16)>,
     pub display_status: senin_display::DisplayStatus,
@@ -153,6 +172,8 @@ impl Desktop {
             reveal: None,
             #[cfg(any(feature = "wayland-backend", feature = "drm-backend"))]
             cursor_name: Some("default"),
+            #[cfg(feature = "wayland-backend")]
+            cursor_bitmap: None,
             refresh_hz: 0,
             physical_size: None,
             display_status: Default::default(),
@@ -358,6 +379,37 @@ impl Desktop {
     }
     pub fn resizing(&self) -> bool {
         matches!(self.grab, Some(Grab::Resize(..)))
+    }
+
+    #[cfg(feature = "drm-backend")]
+    pub fn shell_cursor(&mut self) -> Option<&'static str> {
+        // Keyboard overlays can take pointer input without a Wayland leave.
+        // Preserve the client's requested shape for when the overlay closes.
+        if self.greeter.is_some() || self.switching() || self.history_open() {
+            Some("default")
+        } else if matches!(
+            self.grab,
+            Some(Grab::Move(..) | Grab::Files(..) | Grab::DesktopEntry(..))
+        ) {
+            Some("grabbing")
+        } else {
+            if self.shell_visible() {
+                if let Some(shell) = &mut self.shell {
+                    let point = self.pointer.to_f64();
+                    if shell.pointer_over(self.output, point) {
+                        return Some(shell.panel_cursor(self.output, point));
+                    }
+                }
+            }
+            let window = self.hit(self.pointer)?;
+            match window.hit(self.pointer) {
+                Hit::Chrome(_) => Some("pointer"),
+                Hit::Contents if matches!(window.peer.app, Some(App::Editor | App::Terminal)) => {
+                    Some(text_window_cursor(window.client_point(self.pointer).y))
+                }
+                _ => None,
+            }
+        }
     }
 
     pub fn resize_cursor(&self) -> Option<ResizeCursor> {

@@ -206,7 +206,7 @@ fn mixed_scene_without_x11() {
         let old: wl_seat::WlSeat = globals.bind(q, 7..=7, ()).unwrap();
         let new: wl_seat::WlSeat = globals.bind(q, 9..=9, ()).unwrap();
         let _old_pointer = old.get_pointer(q, 0usize);
-        let _new_pointer = new.get_pointer(q, 1usize);
+        let new_pointer = new.get_pointer(q, 1usize);
         let surface = compositor.create_surface(q, ());
         let shell = base.get_xdg_surface(&surface, q, ());
         let top = shell.get_toplevel(q, ());
@@ -223,6 +223,7 @@ fn mixed_scene_without_x11() {
         let buffer = pool.create_buffer(4, 128, 128, 516, wl_shm::Format::Xrgb8888, q, ());
         let older = pool.create_buffer(4, 128, 128, 516, wl_shm::Format::Argb8888, q, ());
         let mut state = Client::default();
+        let mut enter = None;
         for i in 1..=2 {
             top.set_min_size(470, 0);
             top.set_max_size(940, 0);
@@ -242,8 +243,29 @@ fn mixed_scene_without_x11() {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
             check_wheel_events(&state);
+            enter = state.wheel[1]
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    wl_pointer::Event::Enter { serial, .. } => Some(*serial),
+                    _ => None,
+                })
+                .or(enter);
+            let serial = enter.expect("pointer enter");
             state.wheel = Default::default();
-            assert_eq!(state.releases, i * 3 - 1);
+            assert_eq!(state.releases, i * 4 - 2);
+            // Exercise both commit orders used by pointer clients.
+            let cursor = compositor.create_surface(q, ());
+            let icon = pool.create_buffer(4, 32, 32, 516, wl_shm::Format::Argb8888, q, ());
+            if i == 1 {
+                new_pointer.set_cursor(serial, Some(&cursor), 2, 3);
+            }
+            cursor.set_buffer_scale(2);
+            cursor.attach(Some(&icon), 0, 0);
+            cursor.commit();
+            if i == 2 {
+                new_pointer.set_cursor(serial, Some(&cursor), 2, 3);
+            }
             // Only these six pixels changed. The stride includes padding.
             use std::os::unix::fs::FileExt;
             let patch = if i == 1 { 0x778899_u32 } else { 0x8899aa };
@@ -263,7 +285,7 @@ fn mixed_scene_without_x11() {
             while state.frames < i * 2 {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
-            assert_eq!(state.releases, i * 3);
+            assert_eq!(state.releases, i * 4);
             surface.attach(None, 0, 0);
             surface.commit();
             queue.roundtrip(&mut state).unwrap();
@@ -351,6 +373,10 @@ fn mixed_scene_without_x11() {
             assert_eq!(scene.pixels[top as usize], 0x445566);
             mixed |= scene.pixels.contains(&0x112233) && scene.pixels.contains(&0x445566);
         } else if paint {
+            let (image, hotspot) = desktop.cursor_bitmap.as_ref().unwrap();
+            assert_eq!(image.size, (16, 16).into());
+            assert_eq!(*hotspot, (2, 3).into());
+            assert_eq!(&image.bgra[..4], &[0x66, 0x55, 0x44, 0xff]);
             server.begin_frame().unwrap();
             output.paint(&mut desktop, &mut scene, None).unwrap();
             assert!(scene.pixels.contains(&next_color));

@@ -168,7 +168,7 @@ impl Direct {
         if self.selection.is_some() || desktop.greeter.is_some() {
             desktop.redraw |= position != before;
         } else {
-            desktop.cursor_moved |= position != before && desktop.cursor_name.is_some();
+            desktop.cursor_moved |= position != before;
         }
     }
 
@@ -381,7 +381,7 @@ impl Direct {
         }
     }
 
-    fn cursor(&mut self, desktop: &Desktop) -> Option<cursor::Cursor> {
+    fn cursor(&mut self, desktop: &mut Desktop) -> Option<cursor::Cursor> {
         if let Some(shape) = self.resize_cursor {
             let name = match shape {
                 ResizeCursor::Horizontal => "ew-resize",
@@ -399,9 +399,16 @@ impl Direct {
         }
         let name = if self.selection.is_some() {
             "crosshair"
-        } else if desktop.greeter.is_some() {
-            "default"
+        } else if let Some(name) = desktop.shell_cursor() {
+            name
         } else {
+            #[cfg(feature = "wayland-backend")]
+            if let Some((image, hotspot)) = &desktop.cursor_bitmap {
+                return Some(cursor::Cursor {
+                    image: image.clone(),
+                    hotspot: *hotspot,
+                });
+            }
             desktop.cursor_name?
         };
         self.theme
@@ -819,4 +826,48 @@ fn resize_arrows_cross_the_hotspot_in_the_drag_direction() {
         assert!(alpha(dx, dy) > 0 && alpha(-dx, -dy) > 0);
         assert_eq!(alpha(-dy, dx), 0);
     }
+}
+
+#[test]
+#[ignore = "requires installed desktop fonts and wallpaper"]
+fn keyboard_overlays_override_hidden_client_cursor() {
+    use crate::shell::{Shell, Task, TaskId};
+    let size = (1280, 720).into();
+    let mut shell = Shell::new(
+        std::path::Path::new("../../distro/common/background.png"),
+        false,
+    )
+    .unwrap();
+    let id = TaskId::X11(1);
+    shell.update_tasks(
+        vec![Task {
+            window: id,
+            preview: None,
+            app: None,
+            title: "Test".into(),
+            class: None,
+            icon: None,
+            minimized: false,
+            active: true,
+        }],
+        &[],
+        size,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::new(dir.path().join("native"), Some(shell), size).unwrap();
+    desktop.cursor_name = None;
+    desktop.input_shell().unwrap().show_switcher(id, size, &[]);
+    assert_eq!(
+        desktop.shell_cursor().or(desktop.cursor_name),
+        Some("default")
+    );
+    desktop.finish_switch(false);
+    assert_eq!(desktop.shell_cursor().or(desktop.cursor_name), None);
+    desktop.toggle_clipboard();
+    assert_eq!(
+        desktop.shell_cursor().or(desktop.cursor_name),
+        Some("default")
+    );
+    desktop.toggle_clipboard();
+    assert_eq!(desktop.shell_cursor().or(desktop.cursor_name), None);
 }

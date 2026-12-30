@@ -397,6 +397,7 @@ impl Pending {
                 &buffer,
                 frame.get_or_insert_with(Default::default),
                 self.damage.take(),
+                8192,
             );
             buffer.release();
             let Some(bytes) = result else {
@@ -411,14 +412,19 @@ impl Pending {
     }
 }
 
-fn copy_buffer(buffer: &WlBuffer, frame: &mut Surface, damage: Option<Rectangle>) -> Option<u64> {
+fn copy_buffer(
+    buffer: &WlBuffer,
+    frame: &mut Surface,
+    damage: Option<Rectangle>,
+    limit: i32,
+) -> Option<u64> {
     with_buffer_contents(buffer, |ptr, len, b| {
         if !matches!(b.format, Format::Xrgb8888 | Format::Argb8888)
             || b.offset < 0
             || b.width <= 0
             || b.height <= 0
-            || b.width > 8192
-            || b.height > 8192
+            || b.width > limit
+            || b.height > limit
             || b.stride < b.width * 4
         {
             return None;
@@ -494,8 +500,58 @@ fn damage_bounds(damage: &[Damage]) -> Option<Rectangle> {
         .reduce(Rectangle::union)
 }
 
+// Cursor surfaces may be committed before wl_pointer.set_cursor. Cache the
+// bounded SHM image on its surface, and read the hotspot at selection time.
+type CursorPixels = std::sync::Mutex<Option<crate::render::Image>>;
+
+fn cursor_bitmap(surface: &WlSurface) -> Option<(crate::render::Image, crate::geometry::Point)> {
+    with_states(surface, |states| {
+        let hotspot = states
+            .data_map
+            .get::<smithay::input::pointer::CursorImageSurfaceData>()?
+            .lock()
+            .ok()?
+            .hotspot;
+        let image = states
+            .data_map
+            .get::<CursorPixels>()?
+            .lock()
+            .ok()?
+            .clone()?;
+        Some((
+            image,
+            (hotspot.x.clamp(-256, 256), hotspot.y.clamp(-256, 256)).into(),
+        ))
+    })
+}
+
+fn cursor_pixels(buffer: &WlBuffer, scale: i32) -> Option<crate::render::Image> {
+    let mut frame = Surface::default();
+    copy_buffer(buffer, &mut frame, None, 256)?;
+    let size = frame.size;
+    if scale < 1 || size.w % scale != 0 || size.h % scale != 0 {
+        return None;
+    }
+    let mut bgra = Vec::new();
+    for row in frame
+        .pixels
+        .chunks_exact(size.w as usize)
+        .step_by(scale as usize)
+    {
+        for &pixel in row.iter().step_by(scale as usize) {
+            let alpha = if frame.premultiplied { 0 } else { 0xff000000 };
+            bgra.extend_from_slice(&(pixel | alpha).to_le_bytes());
+        }
+    }
+    Some(crate::render::Image::new(
+        (size.w / scale, size.h / scale).into(),
+        bgra,
+    ))
+}
+
 struct Protocol {
-    cursor: Option<&'static str>,
+    cursor: smithay::input::pointer::CursorImageStatus,
+    cursor_callbacks: Vec<WlCallback>,
     clipboard: clipboard::Clipboard,
     drops: file_drop::Drops,
     dragging: bool,
@@ -601,6 +657,34 @@ impl CompositorHandler for Protocol {
         {
             (state, true)
         } else {
+            let role = smithay::wayland::compositor::get_role(surface);
+            if role == Some(smithay::wayland::seat::CURSOR_IMAGE_ROLE) || role.is_none() {
+                if let Some(assignment) = &buffer {
+                    let scale = with_states(surface, |states| {
+                        states
+                            .cached_state
+                            .get::<SurfaceAttributes>()
+                            .current()
+                            .buffer_scale
+                    });
+                    let pixels = match assignment {
+                        BufferAssignment::NewBuffer(b) => cursor_pixels(b, scale),
+                        BufferAssignment::Removed => None,
+                    };
+                    with_states(surface, |states| {
+                        states
+                            .data_map
+                            .insert_if_missing_threadsafe(CursorPixels::default);
+                        *states
+                            .data_map
+                            .get::<CursorPixels>()
+                            .unwrap()
+                            .lock()
+                            .unwrap() = pixels;
+                    });
+                }
+                self.cursor_callbacks.append(&mut callbacks);
+            }
             if let Some(BufferAssignment::NewBuffer(b)) = buffer {
                 release_unused(b);
             }
@@ -869,12 +953,7 @@ fn wheel_direction_matches_native_clients() {
 
 impl SeatHandler for Protocol {
     fn cursor_image(&mut self, _: &Seat<Self>, image: smithay::input::pointer::CursorImageStatus) {
-        use smithay::input::pointer::CursorImageStatus;
-        self.cursor = match image {
-            CursorImageStatus::Hidden => None,
-            CursorImageStatus::Named(icon) => Some(icon.name()),
-            CursorImageStatus::Surface(_) => Some("default"),
-        };
+        self.cursor = image;
     }
     fn focus_changed(&mut self, seat: &Seat<Self>, focus: Option<&WlSurface>) {
         set_data_device_focus(&self.handle, seat, focus.and_then(Resource::client));
@@ -932,7 +1011,8 @@ impl Server {
         output.create_global::<Protocol>(&dh);
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Protocol>(&dh);
         let mut protocol = Protocol {
-            cursor: Some("default"),
+            cursor: smithay::input::pointer::CursorImageStatus::default_named(),
+            cursor_callbacks: Vec::new(),
             clipboard: Default::default(),
             drops: Default::default(),
             dragging: false,
@@ -1015,19 +1095,30 @@ impl Server {
         if let Some(target) = self.protocol.activate.take() {
             desktop.activate_wayland(|view| view.top.wl_surface() == &target);
         }
-        let cursor = if self
+        use smithay::input::pointer::CursorImageStatus;
+        let focus = self
             .protocol
             .seat
             .get_pointer()
-            .and_then(|p| p.current_focus())
-            .is_some()
-        {
-            self.protocol.cursor
-        } else {
-            Some("default")
+            .and_then(|p| p.current_focus());
+        let mut bitmap = None;
+        let cursor = match (&self.protocol.cursor, focus) {
+            (_, None) => Some("default"),
+            (CursorImageStatus::Hidden, _) => None,
+            (CursorImageStatus::Named(icon), _) => Some(icon.name()),
+            (CursorImageStatus::Surface(surface), Some(target)) => {
+                if surface.is_alive() && surface.client() == target.client() {
+                    bitmap = cursor_bitmap(surface);
+                }
+                Some("default")
+            }
         };
-        if desktop.cursor_name != cursor {
+        let key = |bitmap: &Option<(crate::render::Image, crate::geometry::Point)>| {
+            bitmap.as_ref().map(|(image, hotspot)| (image.id, *hotspot))
+        };
+        if desktop.cursor_name != cursor || key(&desktop.cursor_bitmap) != key(&bitmap) {
             desktop.cursor_name = cursor;
+            desktop.cursor_bitmap = bitmap;
             desktop.redraw = true;
         }
         desktop.traffic.wayland_commits += std::mem::take(&mut self.protocol.commits);
@@ -1296,6 +1387,9 @@ impl Server {
         debug_assert!(self.sampled);
         let time = self.start.elapsed().as_millis() as u32;
         let p = &mut self.protocol;
+        for callback in p.cursor_callbacks.drain(..) {
+            callback.done(time);
+        }
         for v in &p.views {
             let mut state = v.state.borrow_mut();
             if !state.sample {
