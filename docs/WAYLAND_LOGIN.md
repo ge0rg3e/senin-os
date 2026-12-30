@@ -71,6 +71,22 @@ wpctl status
 
 Confirm the headset is still the default output before running `wpctl set-volume @DEFAULT_AUDIO_SINK@ 25%`. Check the route count and mixer again. Resume playback at low volume and raise it gradually.
 
+## Open links in an existing browser
+
+Install both the compositor and `senin-wayland-session`, then sign out and back in. Senin accepts one-use Wayland activation tokens from the focused client after recent input. For launchers that omit the token, the authenticated desktop also listens for GIO launch notifications. It matches the desktop file to an existing window after recent input. The listener checks the URI count without reading the links.
+
+1. Open a single Brave window as your default browser. Cover it with Senin Terminal.
+2. Run `printf '%s\n' https://example.org/` and click the printed link. Check that Brave comes forward with the new tab selected. Press Ctrl+L and type a few letters to verify keyboard focus. Press Escape.
+3. Minimize Brave and run `xdg-open https://example.org/` in Terminal. Verify that the existing window restores and receives focus.
+4. Repeat with a link in Discord. If Discord asks for confirmation, check focus after accepting.
+
+Run the protocol and launcher tests separately. The second test starts a private session bus and uses a temporary URL handler. It requires `dbus-run-session`, `gdbus`, `gio` and `xdg-open`.
+
+```sh
+cargo test --locked -p senin-compositor --features gbm-backend existing_toplevel_requires_a_recent_one_use_activation
+cargo test --locked -p senin-compositor --features gbm-backend link_launch_notification -- --ignored
+```
+
 ## Drag files into Wayland apps
 
 Drag a file from the desktop or Senin Files onto a drop area in an app such as Brave. Press Escape before releasing the mouse to cancel. The compositor offers a copy and keeps the original file in place. It sends file paths only after release. The receiving app decides what to do with the files.
