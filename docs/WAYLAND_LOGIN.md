@@ -34,6 +34,22 @@ Settings lists the active connector's supported progressive resolutions and refr
 
 The pointer uses the installed cursor theme at a nominal size of 24. Set `XCURSOR_THEME` and `XCURSOR_SIZE` in the session environment before the compositor starts to override these defaults.
 
+## Diagnosing pauses
+
+The direct Wayland desktop writes a small per-session log under the runtime directory. Inspect it before signing out.
+
+```sh
+tail -40 "${SENIN_DISPLAY%.sock}.stalls"
+```
+
+- A slow loop reports its longest stage, elapsed microseconds, CPU time and major faults. The intentional poll sleep is excluded.
+- `frame-wait` samples the kernel wait channel during a long loop. A value of zero is inconclusive.
+- `kms-busy` records repeated driver refusals before submission. `kms-recovered` marks a successful retry. The compositor holds one pending frame and continues processing input between retries for up to two seconds.
+- `kms-delay` measures submission to event processing when a display flip takes at least 50 ms. Where the kernel provides a usable timestamp, `present_us` estimates time until the display event and `delivery_us` measures the remaining time until the compositor handled it.
+- `login-display` records whether the desktop reused the active mode with a page flip or performed a modeset. A missing previous mode means the output was inactive when the new session opened it.
+
+See the [controlled load tests](benchmarks/wayland-pressure.md) for a separate offscreen check.
+
 ## Quiet USB headset
 
 If a Razer BlackShark V2 X USB stays quiet at maximum volume, check whether WirePlumber discovered its speaker route. With the headset selected as the default output, run the following commands.
