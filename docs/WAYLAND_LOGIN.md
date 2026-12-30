@@ -52,6 +52,10 @@ See the [controlled load tests](benchmarks/wayland-pressure.md) for a separate o
 
 ## Quiet USB headset
 
+The VM and ISO install a WirePlumber startup hook for USB ID `1532:0557`. It waits up to two seconds for the BlackShark playback and capture devices to become free before the initial probe. If the stereo sink reports zero routes after startup, the hook waits up to five seconds for both devices to be idle. It then asks WirePlumber to release and reacquire just that card once. The hook leaves saved levels and mute settings to WirePlumber.
+
+Run `bash tests/blackshark-route.sh` for the simulated startup cases. Inspect the current boot with `journalctl --user -b -u wireplumber.service | grep BlackShark`. A healthy route needs no retry and produces no recovery message. If the headset stays busy or another process owns the reservation, automatic recovery stops.
+
 If a Razer BlackShark V2 X USB stays quiet at maximum volume, check whether WirePlumber discovered its speaker route. With the headset selected as the default output, run the following commands.
 
 ```sh
