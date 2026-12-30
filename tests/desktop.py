@@ -144,7 +144,7 @@ def test_switcher(runtime):
                     return False
                 if (pixels[(h//2 - 99)*w + center] == 0xF7BD65) != (i == selected):
                     return False
-                caption = (pixels[row*w+col] for row in range(h//2+63, h//2+87)
+                caption = (pixels[row*w+col] for row in range(h//2-89, h//2-65)
                            for col in range(center-86, center+80))
                 if not any((color & 0xC0C0C0) == 0xC0C0C0 for color in caption):
                     return False
@@ -177,7 +177,20 @@ def test_switcher(runtime):
         until(lambda: cards(1), "hover before releasing Alt")
         run("xdotool", "keyup", "alt", "key", "k")
         assert struct.unpack("<IB", b.event(21)) == (ord("k"), 0)
-    print("PASS Start search and Alt+Tab keyboard, hover and click selection")
+        run("xdotool", "keydown", "alt", "key", "Tab")
+        until(lambda: cards(0), "switcher reopened for close")
+        close_x, close_y = w//2 + 137 + 110, h//2 - 77
+        mouse(window, close_x, close_y)
+        def red_button():
+            return capture(window)[2][(close_y - 6)*w + close_x] == 0xC4353D
+        until(red_button, "red close button on the second card")
+        run("xdotool", "mousedown", "1")
+        mouse(window, w//2 + 137, h//2, "mouseup", "1")
+        until(lambda: not red_button() and cards(1), "dragging off close cancels")
+        mouse(window, close_x, close_y, "click", "1")
+        assert b.event(22) == b""
+        run("xdotool", "keyup", "alt")
+    print("PASS Start search and Alt+Tab keyboard, hover, selection and close")
 
 
 def test_external_switch_order(runtime):

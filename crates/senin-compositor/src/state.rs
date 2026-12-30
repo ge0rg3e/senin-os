@@ -2596,6 +2596,7 @@ impl Desktop {
             return;
         }
         if let Some(shell) = self.shell.as_mut().filter(|s| s.selection().is_some()) {
+            self.redraw |= shell.highlight_preview(self.output, point.to_f64());
             if let Some(Action::Window(id)) = shell.hud_hit(self.output, point.to_f64()) {
                 if shell.selection() != Some(id) {
                     shell.show_switcher(id, self.output, &self.windows);
@@ -2726,18 +2727,12 @@ impl Desktop {
         if pressed && self.lifecycle.take().is_some() {
             self.redraw = true;
         }
-        if self.switching() {
-            if pressed {
-                // A keyboard step may have changed the selection under a still pointer.
-                let hit = self
-                    .shell
-                    .as_ref()
-                    .and_then(|shell| shell.hud_hit(self.output, self.pointer.to_f64()));
-                self.finish_switch(false);
-                if let Some(action) = hit {
-                    self.apply(action);
-                }
+        if let Some(shell) = self.shell.as_mut().filter(|s| s.selection().is_some()) {
+            if let Some(action) = shell.switcher_click(self.output, self.pointer.to_f64(), pressed)
+            {
+                self.apply(action);
             }
+            self.redraw = true;
             return;
         }
         if let Some(greeter) = &mut self.greeter {

@@ -12,7 +12,8 @@ pub(super) struct Hud {
     highlight: Option<(Action, Image)>,
     until: Option<Instant>,
     selection: Option<TaskId>,
-    // Card order is retained for taskbar hover clicks.
+    pressed_close: Option<TaskId>,
+    // Card order is retained for pointer hit testing.
     tasks: Vec<TaskId>,
     anchor: Option<i32>,
     pub(super) volume: bool,
@@ -120,8 +121,9 @@ impl Preview {
 }
 
 fn close_bounds(card: Rectangle) -> Rectangle {
+    let inset = if card.size.w == CARD_W { 8 } else { 2 };
     Rectangle::new(
-        (card.loc.x + card.size.w - 30, card.loc.y + 2).into(),
+        (card.loc.x + card.size.w - 28 - inset, card.loc.y + inset).into(),
         (28, 28).into(),
     )
 }
@@ -390,7 +392,7 @@ impl Shell {
                     (card.size.w - 10, card.size.h - 37).into(),
                 )
             } else {
-                Rectangle::new((x + 12, y + 12).into(), PREVIEW)
+                Rectangle::new((x + 12, y + 42).into(), PREVIEW)
             };
             let tile = self
                 .installed_for(task)
@@ -439,16 +441,16 @@ impl Shell {
                     );
                 }
             }
-            let bottom = if group { y + 16 } else { y + CARD_H - 24 };
+            let title_y = close_bounds(card).loc.y + 14;
             let icon_x = if group { x + 5 } else { x + 12 };
             if let Some(icon) = tile {
-                assets::task_icon(&mut pixels, w, icon_x, bottom - 13, icon);
+                assets::task_icon(&mut pixels, w, icon_x, title_y - 13, icon);
             } else {
                 assets::draw(
                     &mut pixels,
                     w,
                     icon_x + 3,
-                    bottom - 10,
+                    title_y - 10,
                     assets::STATUS_SIZE,
                     assets::start_logo(self.preferences.current.light_theme),
                 );
@@ -461,36 +463,30 @@ impl Shell {
             } else {
                 &task.title
             };
-            let reserve = if group {
-                30
-            } else if task.minimized {
-                32
-            } else {
-                12
-            };
+            let minimized = !group && task.minimized;
+            let title_end = close_bounds(card).loc.x - if minimized { 24 } else { 4 };
             self.draw_label(
                 &mut pixels,
                 w,
                 Rectangle::new(
-                    (icon_x + 32, bottom - 13).into(),
-                    (card.size.w - (icon_x - x) - 32 - reserve, 26).into(),
+                    (icon_x + 32, title_y - 13).into(),
+                    (title_end - icon_x - 32, 26).into(),
                 ),
                 title,
                 false,
             );
-            if group {
-                draw_close(
-                    &mut pixels,
-                    w,
-                    card,
-                    self.dock_ink([196, 198, 202, 255]),
-                    false,
-                );
-            } else if task.minimized {
+            draw_close(
+                &mut pixels,
+                w,
+                card,
+                self.dock_ink([196, 198, 202, 255]),
+                false,
+            );
+            if minimized {
                 rounded(
                     &mut pixels,
                     w,
-                    Rectangle::new((x + CARD_W - 25, bottom).into(), (12, 2).into()),
+                    Rectangle::new((title_end + 5, title_y).into(), (12, 2).into()),
                     1,
                     self.dock_ink([185, 186, 188, 255]),
                 );
@@ -504,6 +500,7 @@ impl Shell {
         };
         self.hud = Some(Hud {
             highlight: None,
+            pressed_close: None,
             image,
             until: None,
             anchor,
@@ -515,10 +512,13 @@ impl Shell {
     }
 
     pub(crate) fn highlight_preview(&mut self, size: Size, point: Point<f64>) -> bool {
-        if !self.group_open() {
+        let group = self.group_open();
+        if !group && self.selection().is_none() {
             return false;
         }
-        let hit = self.hud_target(size, point);
+        let hit = self
+            .hud_target(size, point)
+            .filter(|(action, _)| group || matches!(action, Action::CloseWindow(_)));
         let accent = self.accent();
         let [red, green, blue, _] = self.dock_material(PREVIEW_CARD);
         let hud = self.hud.as_mut().unwrap();
@@ -535,27 +535,29 @@ impl Shell {
             let close = matches!(action, Action::CloseWindow(_));
             let (w, h) = (card.size.w, card.size.h);
             let [r, g, b, _] = accent;
-            for y in 0..h {
-                for x in 0..w {
-                    let dx = 12 - x.min(w - 1 - x);
-                    let dy = 12 - y.min(h - 1 - y);
-                    let outer = super::corner_coverage(12, dx, dy);
-                    let inner = if dx >= 12 || dy >= 12 {
-                        0
-                    } else {
-                        super::corner_coverage(11, dx, dy)
-                    };
-                    let start = ((stride * (card.loc.y + y) + card.loc.x + x) * 4) as usize;
-                    // Tint the card material, leaving the title, icon and preview untouched.
-                    let fill = if pixels[start..start + 3] == [blue, green, red] {
-                        inner / 12
-                    } else {
-                        0
-                    };
-                    let alpha = (outer - inner) * 3 / 4 + fill;
-                    for (dst, src) in pixels[start..start + 3].iter_mut().zip([b, g, r]) {
-                        *dst = ((u16::from(*dst) * (255 - alpha) + u16::from(src) * alpha) / 255)
-                            as u8;
+            if group {
+                for y in 0..h {
+                    for x in 0..w {
+                        let dx = 12 - x.min(w - 1 - x);
+                        let dy = 12 - y.min(h - 1 - y);
+                        let outer = super::corner_coverage(12, dx, dy);
+                        let inner = if dx >= 12 || dy >= 12 {
+                            0
+                        } else {
+                            super::corner_coverage(11, dx, dy)
+                        };
+                        let start = ((stride * (card.loc.y + y) + card.loc.x + x) * 4) as usize;
+                        // Tint the card material, leaving the title, icon and preview untouched.
+                        let fill = if pixels[start..start + 3] == [blue, green, red] {
+                            inner / 12
+                        } else {
+                            0
+                        };
+                        let alpha = (outer - inner) * 3 / 4 + fill;
+                        for (dst, src) in pixels[start..start + 3].iter_mut().zip([b, g, r]) {
+                            *dst = ((u16::from(*dst) * (255 - alpha) + u16::from(src) * alpha)
+                                / 255) as u8;
+                        }
                     }
                 }
             }
@@ -572,6 +574,26 @@ impl Shell {
             )
         });
         true
+    }
+
+    pub(crate) fn switcher_click(
+        &mut self,
+        size: Size,
+        point: Point<f64>,
+        pressed: bool,
+    ) -> Option<Action> {
+        let hit = self.hud_hit(size, point);
+        let hud = self.hud.as_mut()?;
+        if pressed {
+            if let Some(Action::CloseWindow(id)) = hit {
+                hud.pressed_close = Some(id);
+                return None;
+            }
+            self.take_selection();
+            return hit;
+        }
+        let id = hud.pressed_close.take()?;
+        hit.filter(|action| *action == Action::CloseWindow(id))
     }
 
     pub(crate) fn hud_hit(&self, size: Size, point: Point<f64>) -> Option<Action> {
@@ -602,7 +624,7 @@ impl Shell {
             .map(|index| {
                 let id = hud.tasks[grid.first + index];
                 let card = grid.card(index);
-                let action = if hud.group && close_bounds(card).to_f64().contains(local) {
+                let action = if close_bounds(card).to_f64().contains(local) {
                     Action::CloseWindow(id)
                 } else {
                     Action::Window(id)
@@ -653,6 +675,7 @@ impl Shell {
         );
         self.hud = Some(Hud {
             highlight: None,
+            pressed_close: None,
             image: super::start::image(size, c),
             until: Some(Instant::now() + Duration::from_millis(1100)),
             selection: None,
