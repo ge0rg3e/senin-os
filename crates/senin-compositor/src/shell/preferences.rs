@@ -415,7 +415,7 @@ impl Store {
         true
     }
 
-    pub fn open(publish_theme: bool) -> Self {
+    pub fn open(publish_session: bool) -> Self {
         let (reports, results) = mpsc::channel();
         let safe = env::var_os("SENIN_SAFE_MODE").is_some();
         let Some(path) = config_path().filter(|_| !safe) else {
@@ -439,12 +439,13 @@ impl Store {
         };
         let (sender, updates) = mpsc::channel::<Preferences>();
         let initial_light = current.light_theme;
+        let initial_display = current.display;
         let worker = thread::spawn(move || {
             // The GTK settings portal forwards this preference to Wayland
             // clients. Keep D-Bus and process startup off the display thread.
             let mut published = None;
             let mut sync_theme = |light| {
-                if publish_theme && published != Some(light) {
+                if publish_session && published != Some(light) {
                     match theme_command(light).status() {
                         Ok(status) if status.success() => published = Some(light),
                         Ok(status) => {
@@ -455,10 +456,25 @@ impl Store {
                 }
             };
             sync_theme(initial_light);
+            let mut last_display = None;
+            let mut sync_display = |display| {
+                if publish_session && last_display != display {
+                    if let Some((w, h, hz, _)) = display {
+                        // Only the saved preference reaches this worker, never
+                        // the temporary mode under the confirmation countdown.
+                        match write_login_mode(Path::new(LOGIN_MODE), w, h, hz) {
+                            Ok(()) => last_display = display,
+                            Err(error) => tracing::warn!(%error, "could not save login resolution"),
+                        }
+                    }
+                }
+            };
+            sync_display(initial_display);
             let mut sequence = 0u64;
             while let Ok(settings) = updates.recv() {
                 let settings = updates.try_iter().last().unwrap_or(settings);
                 sync_theme(settings.light_theme);
+                sync_display(settings.display);
                 sequence += 1;
                 let result = save(&path, settings, sequence);
                 if let Err(error) = &result {
@@ -548,6 +564,51 @@ fn desktop_theme_round_trips_without_changing_user_settings() {
         assert!(read.status.success());
         assert_eq!(String::from_utf8(read.stdout).unwrap().trim(), expected);
     }
+}
+
+const LOGIN_MODE: &str = "/var/lib/senin-wayland/login-mode";
+
+fn write_login_mode(path: &Path, width: u16, height: u16, hz: u16) -> io::Result<()> {
+    use std::io::Write;
+    // The session hook provisions this file in a root-owned directory.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    writeln!(file, "display={width},{height},{hz},100")
+}
+
+#[cfg(feature = "drm-backend")]
+pub(crate) fn startup_display() -> Option<(u16, u16, u16)> {
+    if env::var_os("SENIN_SAFE_MODE").is_some() {
+        return None;
+    }
+    let path = if env::var_os("SENIN_DIRECT_LOGIN").is_some() {
+        PathBuf::from(LOGIN_MODE)
+    } else if env::var_os("SENIN_LOGIN_ACTIVATION").is_some() {
+        config_path()?
+    } else {
+        return None;
+    };
+    let (w, h, hz, _) = load(&path).ok()?.display?;
+    Some((w, h, hz))
+}
+
+#[test]
+fn login_mode_contains_only_the_saved_resolution_and_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("login-mode");
+    assert!(write_login_mode(&path, 1920, 1080, 60).is_err());
+    fs::write(&path, "old contents that should be replaced").unwrap();
+    write_login_mode(&path, 1920, 1080, 60).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "display=1920,1080,60,100\n"
+    );
+    assert_eq!(load(&path).unwrap().display, Some((1920, 1080, 60, 100)));
+    fs::write(&path, "display=1920,1080,0,100").unwrap();
+    assert_eq!(load(&path).unwrap().display, None);
 }
 
 fn config_path() -> Option<PathBuf> {

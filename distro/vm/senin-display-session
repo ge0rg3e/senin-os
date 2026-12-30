@@ -10,6 +10,16 @@ if /usr/bin/grep -Fxq 'command = "/usr/local/libexec/senin-wayland-session --gre
     if [ "$PAM_TYPE:$PAM_USER" = open_session:_greetd ] && [ -x /usr/bin/plymouth ]; then
         /usr/bin/plymouth quit || true
     fi
+    # Give the authenticated session a fresh file for its confirmed mode.
+    # The greeter can read it without accessing any user's home directory.
+    # A missing state directory must never prevent login.
+    if [ "$PAM_TYPE" = open_session ] && [ "$PAM_USER" != _greetd ]; then
+        state=/var/lib/senin-wayland
+        uid=$(/usr/bin/id -u -- "$PAM_USER") &&
+            /usr/bin/install -d -m 0755 "$state" &&
+            /usr/bin/install -o "$uid" -g _greetd -m 0640 /dev/null "$state/login-mode.new" &&
+            /usr/bin/mv -fT "$state/login-mode.new" "$state/login-mode" || :
+    fi
     exit 0
 fi
 service() {

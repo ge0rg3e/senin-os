@@ -34,6 +34,8 @@ mod notifications;
 mod palette;
 mod power;
 mod preferences;
+#[cfg(feature = "drm-backend")]
+pub(crate) use preferences::startup_display;
 mod quick;
 mod sounds;
 mod speech;
