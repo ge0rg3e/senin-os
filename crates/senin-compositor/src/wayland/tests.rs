@@ -28,6 +28,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 struct Client {
     activation: Option<String>,
     configured: bool,
+    awaiting: Option<xdg_surface::XdgSurface>,
     frames: usize,
     releases: usize,
     wheel: [Vec<wl_pointer::Event>; 2],
@@ -136,6 +137,9 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Client {
     ) {
         if let xdg_surface::Event::Configure { serial } = e {
             x.ack_configure(serial);
+            if s.awaiting.as_ref() == Some(x) {
+                s.awaiting = None;
+            }
             s.configured = true;
         }
     }
@@ -968,9 +972,9 @@ fn existing_toplevel_requires_a_recent_one_use_activation() {
                 }
                 .into(),
             );
-            state.configured = false;
+            state.awaiting = Some(shell.clone());
             surface.commit();
-            while !state.configured {
+            while state.awaiting.is_some() {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
             let buffer = pool.create_buffer(0, 400, 300, 1600, wl_shm::Format::Xrgb8888, q, ());
