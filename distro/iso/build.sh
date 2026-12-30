@@ -88,6 +88,7 @@ root=$work/config/includes.chroot
 chmod 0755 "$root"
 install -d -m 1777 "$root/tmp"
 bins=$root/usr/local/bin
+"$repo/distro/common/steam/install" "$root" "$binary_dir"
 bash "$repo/distro/common/desktop.sh" "$binary_dir" "$root" -s
 "$repo/distro/common/screencast/build" "$work/senin-screencast"
 "$repo/distro/common/screencast/install" "$root" "$work/senin-screencast"

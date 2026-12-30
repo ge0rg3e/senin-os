@@ -2,6 +2,8 @@
 set -euo pipefail
 chmod 755 /etc/grub.d/11_senin /usr/local/sbin/senin-check-nvidia
 
+/tmp/senin-steam-dependencies
+rm /tmp/senin-steam-dependencies
 bash /tmp/senin-configure-x11 /
 sh /tmp/senin-display/senin-install-display /
 rm /tmp/senin-display/senin-*
