@@ -102,6 +102,7 @@ pub(crate) struct Desktop {
     pub has_external_frames: bool,
     magnifier: bool,
     capture: capture::Capture,
+    pub(crate) share: crate::portal::stream::Renderer,
     next_id: WindowId,
     focused: Option<WindowId>,
     launches: Option<std::sync::mpsc::Receiver<crate::portal::Launch>>,
@@ -169,6 +170,7 @@ impl Desktop {
             has_external_frames: false,
             magnifier: false,
             capture: Default::default(),
+            share: Default::default(),
             next_id: 1,
             focused: None,
             launches: None,
@@ -781,6 +783,7 @@ impl Desktop {
             self.running &= !signed_in;
             return Ok(Vec::new());
         }
+        self.redraw |= self.share.poll();
         self.poll_launches();
         if self.shell.as_mut().is_some_and(Shell::poll_wallpaper) {
             self.wallpaper = None;
@@ -1129,6 +1132,7 @@ impl Desktop {
 
     pub fn resize(&mut self, size: Size) {
         if self.output != size {
+            self.share.stop(size);
             self.stop_recording();
         }
         if self.output == size {
@@ -1835,6 +1839,11 @@ impl Desktop {
             self.launch_input = Some(Instant::now());
         }
         self.modifiers = modifiers;
+        if modifiers.logo && modifiers.shift && matches!(key, Key::Text('6' | '^')) {
+            self.share.stop(self.output);
+            self.redraw = true;
+            return;
+        }
         if modifiers.logo && !modifiers.ctrl && !modifiers.alt && key == Key::Named(NamedKey::Tab) {
             return;
         }
@@ -3243,6 +3252,17 @@ impl Desktop {
                     0xdce9fe,
                 );
             }
+        }
+        if self.share.active() {
+            let x = (self.output.w - 248) / 2;
+            scene.fill(Rectangle::new((x, 0).into(), (248, 24).into()), 0x931c37);
+            scene.label(
+                &self.font,
+                Rectangle::new((x + 8, 0).into(), (232, 24).into()),
+                "Sharing screen   ·   Super+Shift+6 to stop",
+                0xffffff,
+                11.,
+            );
         }
         if self.recording() {
             scene.fill(Rectangle::new((12, 12).into(), (16, 16).into()), 0xffffff);

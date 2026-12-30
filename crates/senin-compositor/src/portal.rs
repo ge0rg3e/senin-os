@@ -1,5 +1,9 @@
-//! XDG FileChooser backend. The portal broker owns sandbox permissions and
+//! XDG FileChooser and ScreenCast backends. The portal broker owns sandbox permissions and
 //! delivers responses. All GIO objects stay on this worker's GLib context.
+mod cast;
+// Only the direct DRM backend consumes frames.
+#[cfg_attr(not(any(feature = "drm-backend", test)), allow(dead_code))]
+pub(crate) mod stream;
 use crate::gio::{Gio, Methods, Ptr, Str, Value};
 use std::{
     ffi::{CStr, CString, OsStr, OsString},
@@ -43,6 +47,7 @@ pub(crate) struct Launch {
 }
 
 struct Backend {
+    cast: Option<cast::Cast>,
     launches: Option<SyncSender<Launch>>,
     api: Gio,
     conn: Ptr,
@@ -51,9 +56,13 @@ struct Backend {
     pending: Option<Pending>,
 }
 
-pub fn start(socket: PathBuf, launches: Option<SyncSender<Launch>>) {
+pub fn start(
+    socket: PathBuf,
+    launches: Option<SyncSender<Launch>>,
+    output: Option<stream::Output>,
+) {
     thread::spawn(move || {
-        if let Err(error) = unsafe { run(socket, launches) } {
+        if let Err(error) = unsafe { run(socket, launches, output) } {
             tracing::warn!(%error,"File chooser portal unavailable");
         }
     });
@@ -217,14 +226,7 @@ impl Backend {
         (a.g_dbus_method_invocation_return_value)(invocation, value);
     }
 
-    unsafe fn launch(
-        &self,
-        sender: &CStr,
-        method: &CStr,
-        params: Ptr,
-        invocation: Ptr,
-        data: Ptr,
-    ) -> Option<Pending> {
+    unsafe fn is_broker(&self, sender: &CStr) -> bool {
         let a = &self.api;
         let dbus = c"org.freedesktop.DBus";
         let owner = a.request(
@@ -234,8 +236,20 @@ impl Backend {
             c"GetNameOwner",
             (a.g_variant_new)(c"(s)".as_ptr(), BROKER.as_ptr()),
             c"(s)",
-        )?;
-        if a.string(owner.1, 0).as_c_str() != sender || self.pending.is_some() {
+        );
+        owner.is_some_and(|o| a.string(o.1, 0).as_c_str() == sender)
+    }
+
+    unsafe fn launch(
+        &self,
+        sender: &CStr,
+        method: &CStr,
+        params: Ptr,
+        invocation: Ptr,
+        data: Ptr,
+    ) -> Option<Pending> {
+        let a = &self.api;
+        if !self.is_broker(sender) || self.pending.is_some() {
             return None;
         }
         let mut handle: Str = null();
@@ -387,7 +401,7 @@ unsafe extern "C" fn call(
     _: Ptr,
     sender: Str,
     path: Str,
-    _: Str,
+    interface: Str,
     method: Str,
     params: Ptr,
     invocation: Ptr,
@@ -396,7 +410,13 @@ unsafe extern "C" fn call(
     let b = &mut *data.cast::<Backend>();
     let sender = CStr::from_ptr(sender);
     let method = CStr::from_ptr(method);
-    if CStr::from_ptr(path) == FILES_PATH {
+    if CStr::from_ptr(interface) == cast::CAST {
+        if b.cast_call(sender, method, params, invocation, data)
+            .is_none()
+        {
+            b.reply(invocation, 2, &[]);
+        }
+    } else if CStr::from_ptr(path) == FILES_PATH {
         if show_files(b, method, params).is_some() {
             (b.api.g_dbus_method_invocation_return_value)(invocation, null_mut());
         } else {
@@ -407,9 +427,11 @@ unsafe extern "C" fn call(
             );
         }
     } else if method == c"Close" {
-        if b.pending.as_ref().is_some_and(|p| {
-            p.handle.as_c_str() == CStr::from_ptr(path) && p.sender.as_c_str() == sender
-        }) {
+        if !b.cast_close_request(sender, CStr::from_ptr(path))
+            && b.pending.as_ref().is_some_and(|p| {
+                p.handle.as_c_str() == CStr::from_ptr(path) && p.sender.as_c_str() == sender
+            })
+        {
             b.finish(true);
         }
         (b.api.g_dbus_method_invocation_return_value)(invocation, null_mut());
@@ -420,9 +442,26 @@ unsafe extern "C" fn call(
     }
 }
 
-unsafe extern "C" fn property(_: Ptr, _: Str, _: Str, _: Str, _: Str, _: Ptr, data: Ptr) -> Ptr {
+unsafe extern "C" fn property(
+    _: Ptr,
+    _: Str,
+    _: Str,
+    interface: Str,
+    name: Str,
+    _: Ptr,
+    data: Ptr,
+) -> Ptr {
     let b = &*data.cast::<Backend>();
-    (b.api.g_variant_new)(c"u".as_ptr(), 4u32)
+    let value = if CStr::from_ptr(interface) == cast::CAST {
+        match CStr::from_ptr(name).to_bytes() {
+            b"AvailableSourceTypes" => 1u32,
+            b"AvailableCursorModes" => 3,
+            _ => 3,
+        }
+    } else {
+        4
+    };
+    (b.api.g_variant_new)(c"u".as_ptr(), value)
 }
 
 static METHODS: Methods = Methods {
@@ -458,6 +497,7 @@ unsafe extern "C" fn launched(_: Ptr, _: Str, _: Str, _: Str, _: Str, params: Pt
 unsafe fn run(
     socket: PathBuf,
     launches: Option<SyncSender<Launch>>,
+    output: Option<stream::Output>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let api = Gio::load()?;
     let ctx = (api.g_main_context_new)();
@@ -477,14 +517,22 @@ unsafe fn run(
         <interface name="org.freedesktop.FileManager1">
         <method name="ShowItems"><arg type="as"/><arg type="s"/></method>
         <method name="ShowFolders"><arg type="as"/><arg type="s"/></method>
-        </interface></node>"#);
+        </interface>"#);
+    xml.push_str(include_str!("portal/cast.xml"));
+    xml.push_str("</node>");
     let node = (api.g_dbus_node_info_new_for_xml)(CString::new(xml)?.as_ptr(), null_mut());
     if node.is_null() {
         return Err("invalid portal interface".into());
     }
     let iface = (api.g_dbus_node_info_lookup_interface)(node, INTERFACE.as_ptr());
     let request = (api.g_dbus_node_info_lookup_interface)(node, REQUEST.as_ptr());
+    let session = (api.g_dbus_node_info_lookup_interface)(node, cast::SESSION.as_ptr());
     let mut backend = Backend {
+        cast: output.map(|output| cast::Cast {
+            output,
+            session: None,
+            interface: session,
+        }),
         launches,
         api,
         conn,
@@ -493,6 +541,33 @@ unsafe fn run(
         pending: None,
     };
     let data = (&raw mut backend).cast();
+    if backend.cast.is_some() {
+        let interface = (backend.api.g_dbus_node_info_lookup_interface)(node, cast::CAST.as_ptr());
+        if (backend.api.g_dbus_connection_register_object)(
+            conn,
+            PATH.as_ptr(),
+            interface,
+            &METHODS,
+            data,
+            null_mut(),
+            null_mut(),
+        ) == 0
+        {
+            tracing::warn!("cannot register ScreenCast portal");
+        }
+        (backend.api.g_dbus_connection_signal_subscribe)(
+            conn,
+            c"org.freedesktop.DBus".as_ptr(),
+            c"org.freedesktop.DBus".as_ptr(),
+            c"NameOwnerChanged".as_ptr(),
+            c"/org/freedesktop/DBus".as_ptr(),
+            BROKER.as_ptr(),
+            0,
+            cast::broker_changed,
+            data,
+            null_mut(),
+        );
+    }
     if backend.launches.is_some() {
         (backend.api.g_dbus_connection_signal_subscribe)(
             conn,
@@ -533,9 +608,13 @@ unsafe fn run(
         );
     }
     loop {
-        (backend.api.g_main_context_iteration)(ctx, i32::from(backend.pending.is_none()));
+        (backend.api.g_main_context_iteration)(
+            ctx,
+            i32::from(backend.pending.is_none() && !backend.casting()),
+        );
         backend.finish(false);
-        if backend.pending.is_some() {
+        backend.poll_cast();
+        if backend.pending.is_some() || backend.casting() {
             thread::sleep(Duration::from_millis(16));
         }
     }
@@ -572,7 +651,7 @@ mod tests {
         )
         .unwrap();
         let (tx, rx) = std::sync::mpsc::sync_channel(8);
-        start(home.join("test.sock"), Some(tx));
+        start(home.join("test.sock"), Some(tx), None);
         assert!(Command::new("gdbus")
             .args([
                 "wait",

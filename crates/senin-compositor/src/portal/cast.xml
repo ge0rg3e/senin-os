@@ -1,0 +1,21 @@
+<interface name="org.freedesktop.impl.portal.ScreenCast">
+  <property name="version" type="u" access="read"/>
+  <property name="AvailableSourceTypes" type="u" access="read"/>
+  <property name="AvailableCursorModes" type="u" access="read"/>
+  <method name="CreateSession">
+    <arg type="o"/><arg type="o"/><arg type="s"/><arg type="a{sv}"/>
+    <arg type="u" direction="out"/><arg type="a{sv}" direction="out"/>
+  </method>
+  <method name="SelectSources">
+    <arg type="o"/><arg type="o"/><arg type="s"/><arg type="a{sv}"/>
+    <arg type="u" direction="out"/><arg type="a{sv}" direction="out"/>
+  </method>
+  <method name="Start">
+    <arg type="o"/><arg type="o"/><arg type="s"/><arg type="s"/><arg type="a{sv}"/>
+    <arg type="u" direction="out"/><arg type="a{sv}" direction="out"/>
+  </method>
+</interface>
+<interface name="org.freedesktop.impl.portal.Session">
+  <method name="Close"/>
+  <signal name="Closed"/>
+</interface>

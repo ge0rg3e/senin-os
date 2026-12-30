@@ -639,6 +639,7 @@ impl Backend for Direct {
                     }
                     self.active.take();
                     self.selection = None;
+                    desktop.share.stop(desktop.output);
                     desktop.stop_recording();
                     desktop.leave();
                     self.scroll = 0.0;
@@ -692,6 +693,12 @@ impl Backend for Direct {
     ) -> Result<(), Error> {
         let point = self.point();
         let cursor = self.cursor(desktop);
+        let share = if self.selection.is_none() && desktop.greeter.is_none() {
+            desktop.share.begin()
+        } else {
+            desktop.share.skip_frame();
+            None
+        };
         #[cfg(feature = "gbm-backend")]
         if self.selection.is_none() && desktop.greeter.is_none() {
             if let Some(active) = &mut self.active {
@@ -705,6 +712,11 @@ impl Backend for Direct {
                         if capture.is_some() {
                             scene.request_capture();
                         } else {
+                            match share {
+                                Some(true) => scene.request_capture(),
+                                Some(false) => scene.capture_without_cursor(),
+                                None => {}
+                            }
                             Self::draw_cursor(scene, point, cursor.as_ref())
                         }
                     })?
@@ -719,6 +731,13 @@ impl Backend for Direct {
                             }
                         }
                         desktop.redraw = true;
+                    } else if share.is_some() {
+                        if let Some(frame) = active.display.take_capture() {
+                            desktop.share.submit(frame.pixels);
+                        } else {
+                            desktop.share.stop(desktop.output);
+                            desktop.redraw = true;
+                        }
                     }
                     return Ok(());
                 }
@@ -733,7 +752,13 @@ impl Backend for Direct {
         } else {
             desktop.render(canvas, None);
         }
+        if share == Some(false) {
+            desktop.share.submit(canvas.pixels.clone());
+        }
         Self::draw_cursor(canvas, point, cursor.as_ref());
+        if share == Some(true) {
+            desktop.share.submit(canvas.pixels.clone());
+        }
         if let Some(active) = &mut self.active {
             active.display.paint(canvas)?;
         }

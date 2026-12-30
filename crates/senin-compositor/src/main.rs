@@ -304,9 +304,11 @@ fn main() -> Result<(), Error> {
     socket.report_renderer(host.renderer_name());
     let mut desktop = Desktop::new(socket.path.clone(), shell, host.size())?;
     if session && !greeter && wallpaper.is_some() {
+        desktop.share.output.reset(desktop.output);
         portal::start(
             socket.path.clone(),
             direct.then(|| desktop.listen_to_launches()),
+            direct.then(|| desktop.share.output.clone()),
         );
     }
     if greeter {
@@ -491,6 +493,8 @@ fn main() -> Result<(), Error> {
             let ready = ready && !server.as_ref().is_some_and(|s| s.gpu_busy());
             if ready && desktop.needs_frame() {
                 timeout = timeout.min(next_frame.saturating_duration_since(Instant::now()));
+            } else if ready {
+                timeout = timeout.min(desktop.share.wait());
             }
             #[cfg(feature = "wayland-backend")]
             if server.as_ref().is_some_and(|s| s.negotiating_drop()) {

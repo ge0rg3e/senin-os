@@ -125,6 +125,8 @@ pub(super) struct Renderer {
     probe: Option<[u8; 4]>,
     #[cfg(feature = "gbm-backend")]
     capture: Option<crate::render::Canvas>,
+    #[cfg(feature = "gbm-backend")]
+    capture_before_cursor: bool,
     presented: u64,
 }
 
@@ -260,6 +262,8 @@ impl Renderer {
                 probe: None,
                 #[cfg(feature = "gbm-backend")]
                 capture: None,
+                #[cfg(feature = "gbm-backend")]
+                capture_before_cursor: false,
                 presented: 0,
             })
         }
@@ -268,6 +272,12 @@ impl Renderer {
     #[cfg(feature = "gbm-backend")]
     pub fn request_capture(&mut self) {
         self.capture = Some(crate::render::Canvas::new(self.viewport));
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    pub fn capture_without_cursor(&mut self) {
+        self.request_capture();
+        self.capture_before_cursor = true;
     }
 
     #[cfg(feature = "gbm-backend")]
@@ -314,7 +324,15 @@ impl Renderer {
             self.wallpaper(image);
         }
         desktop.render_layers(self, omit);
+        #[cfg(feature = "gbm-backend")]
+        let before_overlay = self.commands.len();
         overlay(self);
+        #[cfg(feature = "gbm-backend")]
+        let hidden = std::mem::take(&mut self.capture_before_cursor);
+        // Repair the whole back buffer when capturing before the cursor.
+        // An unchanged cursor may still be present outside the damage bounds.
+        #[cfg(feature = "gbm-backend")]
+        let force = force || hidden;
         crate::latency::mark("layout-upload");
         let mut commands = std::mem::take(&mut self.commands);
         let damage = self
@@ -341,7 +359,22 @@ impl Renderer {
             self.gl.clear(glow::COLOR_BUFFER_BIT);
         }
         desktop.traffic.upload_bytes += self.upload_bytes;
-        self.execute(&commands, (repair != full).then_some(repair))?;
+        #[cfg(feature = "gbm-backend")]
+        let (base, cursor) = if hidden {
+            commands.split_at(before_overlay)
+        } else {
+            commands.split_at(commands.len())
+        };
+        #[cfg(not(feature = "gbm-backend"))]
+        let base = &commands;
+        self.execute(base, (repair != full).then_some(repair))?;
+        #[cfg(feature = "gbm-backend")]
+        {
+            self.read_capture(surface)?;
+            if !cursor.is_empty() {
+                self.execute(cursor, None)?;
+            }
+        }
         if scissor.is_some() {
             unsafe {
                 self.gl.disable(glow::SCISSOR_TEST);
@@ -375,7 +408,20 @@ impl Renderer {
                 );
             }
         }
-        #[cfg(feature = "gbm-backend")]
+        crate::latency::mark("gpu-draw");
+        self.egl.swap(scissor)?;
+        crate::latency::mark("egl-swap");
+        self.presented += 1;
+        tracing::trace!(
+            frame = self.presented,
+            uploads = self.uploaded,
+            "presented EGL scene"
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    fn read_capture(&mut self, surface: Size) -> Result<(), Error> {
         if let Some(frame) = &mut self.capture {
             // Read only explicitly requested captures, before EGL swaps the
             // completed GPU scene. GLES rows run from bottom to top.
@@ -409,15 +455,6 @@ impl Renderer {
                 }
             }
         }
-        crate::latency::mark("gpu-draw");
-        self.egl.swap(scissor)?;
-        crate::latency::mark("egl-swap");
-        self.presented += 1;
-        tracing::trace!(
-            frame = self.presented,
-            uploads = self.uploaded,
-            "presented EGL scene"
-        );
         Ok(())
     }
 

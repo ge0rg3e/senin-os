@@ -25,6 +25,7 @@ impl Direct {
         shell.lock_requested = false;
         let mut suspend = std::mem::take(&mut shell.suspend_after_lock);
         let mut slept = false;
+        desktop.share.stop(Default::default());
         desktop.stop_recording();
         desktop.leave();
         desktop.speech_active(false);
@@ -94,6 +95,7 @@ impl Direct {
         self.last_input = Instant::now();
         desktop.modifiers = Default::default();
         desktop.resize(self.size);
+        desktop.share.output.reset(self.size);
         desktop.speech_active(true);
         desktop.motion(self.point());
         desktop.redraw = true;
