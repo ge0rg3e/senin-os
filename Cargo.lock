@@ -1049,6 +1049,8 @@ dependencies = [
  "senin-ui",
  "senin-update",
  "serde_json",
+ "tempfile",
+ "zeroize",
 ]
 
 [[package]]

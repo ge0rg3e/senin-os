@@ -1,4 +1,5 @@
 mod assets;
+mod installer;
 mod photo;
 #[cfg(test)]
 mod tests;
@@ -382,6 +383,10 @@ impl App {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--deb") {
+        let path = std::env::args_os().nth(2).ok_or("Missing package file")?;
+        return installer::run(path.into());
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     // Existing desktop shortcuts and notifications may still use the old entry point.
     if args == ["--updates"] || args == ["--drivers"] {
