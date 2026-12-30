@@ -49,6 +49,10 @@ The [Rust workspace](crates/) contains the desktop environment, native applicati
 - **Design:** [Design system](docs/DESIGN_SYSTEM.md) · [Motion guidelines](docs/MOTION_SYSTEM.md)
 - **Progress:** [Roadmap](docs/ROADMAP.md)
 
+## Artwork credits
+
+SeninOS uses [Conflux Icon Theme](https://github.com/MoshiurRahmanAdib/Conflux-Icon-Theme) by Moshiur Rahman Adib and contributors for file types, folders and locations. See the [artwork sources and GPLv3 license](icons/conflux/README.md).
+
 ## License
 
 Licensed under the [GNU Affero General Public License v3.0](LICENSE).
