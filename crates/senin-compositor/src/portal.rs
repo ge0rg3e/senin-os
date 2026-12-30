@@ -8,8 +8,9 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     ptr::{null, null_mut},
+    sync::mpsc::SyncSender,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -36,7 +37,13 @@ struct Pending {
     names: Vec<OsString>,
 }
 
+pub(crate) struct Launch {
+    pub at: Instant,
+    pub desktop_file: PathBuf,
+}
+
 struct Backend {
+    launches: Option<SyncSender<Launch>>,
     api: Gio,
     conn: Ptr,
     socket: PathBuf,
@@ -44,9 +51,9 @@ struct Backend {
     pending: Option<Pending>,
 }
 
-pub fn start(socket: PathBuf) {
+pub fn start(socket: PathBuf, launches: Option<SyncSender<Launch>>) {
     thread::spawn(move || {
-        if let Err(error) = unsafe { run(socket) } {
+        if let Err(error) = unsafe { run(socket, launches) } {
             tracing::warn!(%error,"File chooser portal unavailable");
         }
     });
@@ -424,7 +431,34 @@ static METHODS: Methods = Methods {
     unused: [0; 9],
 };
 
-unsafe fn run(socket: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+// gio open (including xdg-open on the GTK desktop) does not always
+// propagate an activation token. Only read the launcher ID and URI count.
+unsafe extern "C" fn launched(_: Ptr, _: Str, _: Str, _: Str, _: Str, params: Ptr, data: Ptr) {
+    let backend = &*data.cast::<Backend>();
+    let Some(sender) = &backend.launches else {
+        return;
+    };
+    let api = &backend.api;
+    if (api.g_variant_is_of_type)(params, c"(aysxasa{sv})".as_ptr()) == 0 {
+        return;
+    }
+    let uris = Value(api, (api.g_variant_get_child_value)(params, 3));
+    if (api.g_variant_n_children)(uris.1) == 0 {
+        return;
+    }
+    let name = Value(api, (api.g_variant_get_child_value)(params, 0));
+    if let Some(path) = bytes(&name) {
+        let _ = sender.try_send(Launch {
+            at: Instant::now(),
+            desktop_file: path.into(),
+        });
+    }
+}
+
+unsafe fn run(
+    socket: PathBuf,
+    launches: Option<SyncSender<Launch>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let api = Gio::load()?;
     let ctx = (api.g_main_context_new)();
     (api.g_main_context_push_thread_default)(ctx);
@@ -451,6 +485,7 @@ unsafe fn run(socket: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let iface = (api.g_dbus_node_info_lookup_interface)(node, INTERFACE.as_ptr());
     let request = (api.g_dbus_node_info_lookup_interface)(node, REQUEST.as_ptr());
     let mut backend = Backend {
+        launches,
         api,
         conn,
         socket,
@@ -458,6 +493,20 @@ unsafe fn run(socket: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         pending: None,
     };
     let data = (&raw mut backend).cast();
+    if backend.launches.is_some() {
+        (backend.api.g_dbus_connection_signal_subscribe)(
+            conn,
+            null(),
+            c"org.gtk.gio.DesktopAppInfo".as_ptr(),
+            c"Launched".as_ptr(),
+            c"/org/gtk/gio/DesktopAppInfo".as_ptr(),
+            null(),
+            0,
+            launched,
+            data,
+            null_mut(),
+        );
+    }
     let files = (backend.api.g_dbus_node_info_lookup_interface)(node, FILES.as_ptr());
     for (name, path, interface) in [(NAME, PATH, iface), (FILES, FILES_PATH, files)] {
         if (backend.api.g_dbus_connection_register_object)(
@@ -494,6 +543,70 @@ unsafe fn run(socket: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires dbus-run-session, gdbus, gio and xdg-open"]
+    fn link_launch_notification() {
+        if std::env::var_os("SENIN_PRIVATE_LAUNCH_TEST").is_none() {
+            assert!(Command::new("dbus-run-session")
+                .arg("--")
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "portal::tests::link_launch_notification",
+                    "--ignored"
+                ])
+                .env("SENIN_PRIVATE_LAUNCH_TEST", "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        std::fs::create_dir(home.join("applications")).unwrap();
+        let probe = home.join("applications/probe.desktop");
+        std::fs::write(&probe, "[Desktop Entry]\nType=Application\nName=Probe\nExec=/usr/bin/true %U\nMimeType=x-scheme-handler/senin-test;\n").unwrap();
+        std::fs::write(
+            home.join("mimeapps.list"),
+            "[Default Applications]\nx-scheme-handler/senin-test=probe.desktop;\n",
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        start(home.join("test.sock"), Some(tx));
+        assert!(Command::new("gdbus")
+            .args([
+                "wait",
+                "--session",
+                "--timeout",
+                "5",
+                NAME.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success());
+        for (program, args) in [
+            ("gio", &["open", "--", "senin-test://link"][..]),
+            ("xdg-open", &["senin-test://link"][..]),
+        ] {
+            assert!(Command::new(program)
+                .args(args)
+                .env("HOME", home)
+                .env("XDG_DATA_HOME", home)
+                .env("XDG_CONFIG_HOME", home)
+                .env("XDG_CURRENT_DESKTOP", "Senin:GNOME")
+                .env("GNOME_DESKTOP_SESSION_ID", "this-is-deprecated")
+                .status()
+                .unwrap()
+                .success());
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(3))
+                    .unwrap()
+                    .desktop_file,
+                probe
+            );
+        }
+    }
+
     use super::*;
     #[test]
     fn local_file_urls() {

@@ -304,7 +304,10 @@ fn main() -> Result<(), Error> {
     socket.report_renderer(host.renderer_name());
     let mut desktop = Desktop::new(socket.path.clone(), shell, host.size())?;
     if session && !greeter && wallpaper.is_some() {
-        portal::start(socket.path.clone());
+        portal::start(
+            socket.path.clone(),
+            direct.then(|| desktop.listen_to_launches()),
+        );
     }
     if greeter {
         host.focus_greeter()?;

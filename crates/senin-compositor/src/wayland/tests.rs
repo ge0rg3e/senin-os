@@ -940,6 +940,7 @@ fn existing_toplevel_requires_a_recent_one_use_activation() {
     let native = UnixListener::bind(&path).unwrap();
     native.set_nonblocking(true).unwrap();
     let mut desktop = Desktop::new(path, None, size).unwrap();
+    let launches = desktop.listen_to_launches();
     let (send, recv) = std::sync::mpsc::channel();
     let (step, wait) = std::sync::mpsc::channel();
     let client = thread::spawn(move || {
@@ -959,6 +960,14 @@ fn existing_toplevel_requires_a_recent_one_use_activation() {
             let surface = compositor.create_surface(q, ());
             let shell = base.get_xdg_surface(&surface, q, ());
             let top = shell.get_toplevel(q, ());
+            top.set_app_id(
+                if index == 0 {
+                    "brave-browser"
+                } else {
+                    "source"
+                }
+                .into(),
+            );
             state.configured = false;
             surface.commit();
             while !state.configured {
@@ -1023,7 +1032,30 @@ fn existing_toplevel_requires_a_recent_one_use_activation() {
                     assert_eq!(focused, first);
                     desktop.activate_wayland(|v| v.top == server.protocol.views[1].top);
                 }
-                4 => assert_eq!(focused, second),
+                4 => {
+                    assert_eq!(focused, second);
+                    desktop.minimize(first.unwrap());
+                    let launch = |at| {
+                        launches
+                            .send(crate::portal::Launch {
+                                at,
+                                desktop_file: "/usr/share/applications/brave-browser.desktop"
+                                    .into(),
+                            })
+                            .unwrap()
+                    };
+                    launch(start);
+                    desktop.poll(&native).unwrap();
+                    assert_eq!(desktop.focused_client(), second);
+                    desktop.button(true);
+                    launch(Instant::now());
+                    desktop.poll(&native).unwrap();
+                    assert_eq!(desktop.focused_client(), second);
+                    desktop.button(false);
+                    desktop.poll(&native).unwrap();
+                    assert_eq!(desktop.focused_client(), first);
+                    assert!(desktop.focused_bounds().is_some());
+                }
                 _ => unreachable!(),
             }
             step.send(()).unwrap();

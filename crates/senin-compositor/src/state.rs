@@ -104,6 +104,9 @@ pub(crate) struct Desktop {
     capture: capture::Capture,
     next_id: WindowId,
     focused: Option<WindowId>,
+    launches: Option<std::sync::mpsc::Receiver<crate::portal::Launch>>,
+    launch_input: Option<Instant>,
+    pending_raise: Option<(WindowId, Instant)>,
     pointer: Point,
     pub(crate) modifiers: Modifiers,
     hover: Option<WindowId>,
@@ -168,6 +171,9 @@ impl Desktop {
             capture: Default::default(),
             next_id: 1,
             focused: None,
+            launches: None,
+            launch_input: None,
+            pending_raise: None,
             pointer: (-1, -1).into(),
             modifiers: Modifiers::default(),
             hover: None,
@@ -775,6 +781,7 @@ impl Desktop {
             self.running &= !signed_in;
             return Ok(Vec::new());
         }
+        self.poll_launches();
         if self.shell.as_mut().is_some_and(Shell::poll_wallpaper) {
             self.wallpaper = None;
             self.redraw = true;
@@ -1157,17 +1164,77 @@ impl Desktop {
         }
     }
 
-    #[cfg(feature = "wayland-backend")]
+    pub fn listen_to_launches(&mut self) -> std::sync::mpsc::SyncSender<crate::portal::Launch> {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        self.launches = Some(receiver);
+        sender
+    }
+
+    fn poll_launches(&mut self) {
+        if !matches!(self.grab, Some(Grab::Client(..))) {
+            if let Some((id, at)) = self.pending_raise.take() {
+                if at.elapsed() < Duration::from_secs(2) {
+                    self.raise_launched(id);
+                }
+            }
+        }
+        let Some(launches) = &self.launches else {
+            return;
+        };
+        let Some(launch) = launches.try_iter().take(8).last() else {
+            return;
+        };
+        let Some(input) = self.launch_input else {
+            return;
+        };
+        if launch.at < input || input.elapsed() > Duration::from_secs(3) {
+            return;
+        }
+        let path = &launch.desktop_file;
+        let Some(class) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|_| path.extension().is_some_and(|s| s == "desktop"))
+        else {
+            return;
+        };
+        // Resolve only existing windows. The signal never authorizes
+        // executing a path, opening a URL or toggling the active window.
+        let installed = self.shell.as_ref().and_then(|s| s.external_window(path));
+        let target = self
+            .windows
+            .iter()
+            .rev()
+            .find(|w| {
+                w.peer.is_wayland()
+                    && w.peer.frame.is_some()
+                    && (installed == Some(TaskId::Native(w.id))
+                        || w.peer
+                            .class
+                            .as_deref()
+                            .is_some_and(|id| id.eq_ignore_ascii_case(class)))
+            })
+            .map(|w| w.id);
+        if let Some(id) = target {
+            self.launch_input = None;
+            self.raise_launched(id);
+        }
+    }
+
     fn raise_launched(&mut self, id: WindowId) {
         if self.greeter.is_some()
             || self.switching()
-            || self.grab.is_some()
             || self.shell.as_ref().is_some_and(|s| s.lock_requested)
             || self.windows.iter().any(|w| w.visible() && w.peer.picker)
         {
             return;
         }
-        self.focus(Some(id));
+        // Preserve the original client's button release before moving focus.
+        match self.grab {
+            Some(Grab::Client(..)) => self.pending_raise = Some((id, Instant::now())),
+            None => self.focus(Some(id)),
+            _ => {}
+        }
     }
 
     fn focus(&mut self, id: Option<WindowId>) {
@@ -1228,7 +1295,7 @@ impl Desktop {
         }
     }
 
-    fn minimize(&mut self, id: WindowId) {
+    pub(crate) fn minimize(&mut self, id: WindowId) {
         if self.windows.iter().any(|w| w.id == id && w.peer.picker) {
             return;
         }
@@ -1735,6 +1802,9 @@ impl Desktop {
 
     #[cfg(feature = "wayland-backend")]
     pub fn raw_key(&mut self, code: u8, pressed: bool) {
+        if self.launches.is_some() && pressed {
+            self.launch_input = Some(Instant::now());
+        }
         // Text selection grabs the pointer, not the keyboard. Ctrl can go
         // down during the drag before C arrives after the mouse release.
         let blocks_keyboard = match self.grab {
@@ -1761,6 +1831,9 @@ impl Desktop {
     }
 
     pub fn key_with_code(&mut self, key: Key, modifiers: Modifiers, _code: Option<u8>) {
+        if self.launches.is_some() {
+            self.launch_input = Some(Instant::now());
+        }
         self.modifiers = modifiers;
         if modifiers.logo && !modifiers.ctrl && !modifiers.alt && key == Key::Named(NamedKey::Tab) {
             return;
@@ -2044,6 +2117,9 @@ impl Desktop {
     }
 
     pub fn middle_click(&mut self) {
+        if self.launches.is_some() {
+            self.launch_input = Some(Instant::now());
+        }
         #[cfg(feature = "wayland-backend")]
         if self.popup_pointer(crate::wayland::PointerAction::Middle) {
             return;
@@ -2568,6 +2644,9 @@ impl Desktop {
     }
 
     pub fn button(&mut self, pressed: bool) {
+        if self.launches.is_some() && pressed {
+            self.launch_input = Some(Instant::now());
+        }
         #[cfg(feature = "wayland-backend")]
         if self.popup_pointer(crate::wayland::PointerAction::Button(pressed)) {
             return;
