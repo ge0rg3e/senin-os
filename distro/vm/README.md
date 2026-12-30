@@ -82,12 +82,13 @@ For desktop-only compositor changes, use the shared development workflow describ
 
 ## Rebuild in a disposable Debian 13 amd64 builder
 
-Use a builder with debootstrap, e2fsprogs, util-linux, qemu-utils, build-essential, pkg-config, libpipewire-0.3-dev and curl. Build the Senin workspace, then pass the compositor path and a new output directory to the image script. Allow at least 8 GiB under `/var/tmp` and access to Debian and Brave package repositories.
+Use a builder with debootstrap, e2fsprogs, util-linux, qemu-utils, build-essential, pkg-config, libpipewire-0.3-dev, libxcb-cursor-dev, libclang-dev, git and curl. Build the Senin workspace, then pass the compositor path and a new output directory to the image script. Allow at least 10 GiB under `/var/tmp` and access to Debian and Brave package repositories.
 
 You can set `SENIN_PREVIEW_PASSWORD` in the build environment to choose the `senin` account password for the image. A custom VM launcher should pass `quiet splash` to the kernel to show the boot logo.
 
 ```sh
 cargo build --workspace --locked --release
+distro/common/steam/build target/release
 sudo bash distro/vm/build.sh target/release/senin-compositor /var/tmp/senin-image
 cd /var/tmp/senin-image
 sha256sum -c SHA256SUMS

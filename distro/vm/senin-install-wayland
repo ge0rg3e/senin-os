@@ -26,6 +26,7 @@ test -f /usr/local/share/senin/wallpaper-session.jpg || test -f /usr/local/share
 # Avoid enabling a regular X11-only binary. Never run a user-built binary as root.
 grep -aFq 'wayland-senin-' "$release/senin-compositor"
 grep -aFq 'opened direct scanout' "$release/senin-compositor"
+"$source/../common/steam/install" / "$release"
 install -d "$dest" "$units/greetd.service.d" /usr/local/sbin
 for app in $apps; do
     install -m755 "$release/$app" "$dest/$app.new"

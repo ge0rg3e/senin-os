@@ -21,7 +21,7 @@ cleanup() {
 }
 trap cleanup EXIT
 disk=$work/root.raw
-truncate -s 6G "$disk"
+truncate -s 8G "$disk"
 mkfs.ext4 -q -L senin-root "$disk"
 mount -o loop "$disk" "$root"
 packages=linux-image-amd64,initramfs-tools,systemd-sysv,libpam-systemd,polkitd,keyd,sudo,adduser,passwd,udisks2,bluez,cups,cups-client,libglib2.0-bin,desktop-file-utils,xss-lock,xsecurelock,dbus-user-session,espeak-ng,xserver-xorg-core,xserver-xorg-input-libinput,xdotool,xinit,xauth,x11-xkb-utils,libxkbcommon-x11-0,qt6-svg-plugins,xkb-data,xdg-user-dirs,fontconfig,fonts-dejavu-core,fonts-noto-color-emoji,iproute2,systemd-resolved,ca-certificates,ffmpeg,gstreamer1.0-libav,alsa-utils,pipewire-audio,pipewire-bin,wireplumber,zenity,libegl1,libegl-mesa0,libgles2,libgl1-mesa-dri,libglib2.0-0t64,greetd,plymouth,plymouth-themes
@@ -33,7 +33,9 @@ mount -t proc proc "$root/proc"
 mount -t sysfs -o ro sysfs "$root/sys"
 printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"
 chmod 755 "$root/usr/sbin/policy-rc.d"
-chroot "$root" apt-get update
+"$assets/distro/common/steam/install" "$root" "$binary_dir"
+chroot "$root" /tmp/senin-steam-dependencies
+rm "$root/tmp/senin-steam-dependencies"
 chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${packages//,/ } dbus
 bash "$(dirname "$0")/senin-install-browser" "$root"
 rm "$root/usr/sbin/policy-rc.d"

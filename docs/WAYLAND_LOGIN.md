@@ -1,6 +1,6 @@
 # Direct Wayland login
 
-The optional session runs the Senin shell on DRM/KMS. Native clients and Wayland clients share one desktop. The greeter has its own seat lifetime and never starts a Wayland server. The authenticated user gets a new Wayland socket. X11-only applications require the previous session.
+The optional session runs the Senin shell on DRM/KMS. Native clients and Wayland clients share one desktop. The greeter has its own seat lifetime and never starts a Wayland server. The authenticated user gets a new Wayland socket. Steam uses a private rootless Xwayland display. Other X11-only applications still require the previous session.
 
 ## Recovery
 
@@ -17,8 +17,9 @@ Omit `--restart` to restore the previous login on the next boot. If the console 
 Run from the repository root on an installed SeninOS system. This uses a separate directory from the standard updater. Repeat the build and install for future Wayland changes.
 
 ```sh
-sudo apt-get install build-essential pkg-config libpipewire-0.3-dev zenity
+sudo apt-get install build-essential pkg-config libpipewire-0.3-dev libxcb-cursor-dev libclang-dev git zenity
 cargo build --locked --release --workspace --features senin-compositor/gbm-backend
+distro/common/steam/build target/release
 distro/common/screencast/build target/release/senin-screencast
 sudo ./distro/vm/senin-install-wayland
 ```
@@ -29,6 +30,14 @@ Reboot to start the new login. For a software rendering test, append `senin.safe
 loginctl show-session "$XDG_SESSION_ID" -p Type -p Active -p LockedHint
 cat "${SENIN_DISPLAY%.sock}.renderer"
 ```
+
+## Steam
+
+The ISO, VM and direct session installer enable i386 and install the graphics, audio and runtime libraries. Install Steam separately through APT using Debian’s `steam-installer` or Valve’s `steam-launcher`. Launch from the menu, a Steam link or the `steam` command. The wrapper starts a private Xwayland server with [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite/tree/v0.8.3) only when needed. The Senin patch supports 100% scale without the viewporter protocol and lets floating X11 windows request their own initial sizes.
+
+On NVIDIA, the wrapper disables GPU rendering in Steam’s embedded browser to reduce flicker. Games keep their normal graphics drivers. To test the accelerated interface, exit Steam and run `SENIN_STEAM_CEF_GPU=1 steam`.
+
+Run `bash tests/steam.sh` to check launcher selection, arguments and desktop actions. On an installed system, open the library and Friends, check their separate windows, then exit Steam and verify that the private X server exits.
 
 ## Display settings
 
