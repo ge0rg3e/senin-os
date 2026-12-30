@@ -6,6 +6,7 @@ mod glass;
 pub(crate) use glass::Glass;
 
 use crate::geometry::{Rectangle, Size};
+use crate::windows::Corners;
 
 #[derive(Clone)]
 pub(crate) struct Image {
@@ -45,6 +46,8 @@ pub(crate) struct Surface {
 }
 
 pub(crate) trait Scene {
+    // Draw within bounds, softening only the curved edges.
+    fn rounded(&mut self, bounds: Rectangle, corners: Corners, draw: impl FnOnce(&mut Self));
     // Capture once per layer, before drawing its frame or any rounded clip strips.
     fn begin_glass(&mut self, bounds: Rectangle, style: Glass);
     fn end_glass(&mut self);
@@ -82,6 +85,52 @@ pub(crate) struct Canvas {
 }
 
 impl Scene for Canvas {
+    fn rounded(&mut self, bounds: Rectangle, corners: Corners, draw: impl FnOnce(&mut Self)) {
+        // Keep the fast rectangular blit. Only pixels outside or straddling
+        // the arc need their original background after the layer is drawn.
+        let mut edge = Vec::new();
+        let (left, top, right, bottom) = self.clip(bounds);
+        for (i, radius) in corners.radii(bounds.size).into_iter().enumerate() {
+            for dy in 0..radius {
+                let y = bounds.loc.y + if i < 2 { dy } else { bounds.size.h - 1 - dy };
+                if y < top || y >= bottom {
+                    continue;
+                }
+                for dx in 0..radius {
+                    let distance = ((radius - dx) as f32 - 0.5).hypot((radius - dy) as f32 - 0.5);
+                    let coverage = (radius as f32 + 0.5 - distance).max(0.0);
+                    if coverage >= 1.0 {
+                        break;
+                    }
+                    let x = bounds.loc.x
+                        + if i % 2 == 0 {
+                            dx
+                        } else {
+                            bounds.size.w - 1 - dx
+                        };
+                    if x < left || x >= right {
+                        continue;
+                    }
+                    let index = (y * self.size.w + x) as usize;
+                    edge.push((index, self.pixels[index], (coverage * 255.).round() as u32));
+                }
+            }
+        }
+        draw(self);
+        for (index, under, alpha) in edge {
+            let over = self.pixels[index];
+            let mix = |shift: u32| {
+                (((over >> shift) & 255) * alpha + ((under >> shift) & 255) * (255 - alpha) + 127)
+                    / 255
+            };
+            self.pixels[index] = if alpha == 0 {
+                under
+            } else {
+                mix(16) << 16 | mix(8) << 8 | mix(0)
+            };
+        }
+    }
+
     fn begin_glass(&mut self, bounds: Rectangle, style: Glass) {
         self.backdrop = glass::Backdrop::capture(self, bounds, style);
     }
@@ -498,6 +547,25 @@ pub(crate) fn rgb(r: u8, g: u8, b: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_clip_preserves_the_background_and_blends_all_four_edges() {
+        let mut canvas = Canvas::new((40, 40).into());
+        let bounds = Rectangle::from_size(canvas.size);
+        canvas.fill(bounds, 0x0000ff);
+        canvas.rounded(bounds, Corners::uniform(18), |canvas| {
+            canvas.fill(bounds, 0xff0000);
+        });
+        for y in [0, 39] {
+            let row = &canvas.pixels[y * 40..(y + 1) * 40];
+            assert_eq!(row[0], 0x0000ff);
+            assert_eq!(row[18], 0xff0000);
+            assert_eq!(row[13], row[26]);
+            let red = row[13] >> 16;
+            assert!((100..120).contains(&red));
+            assert_eq!(row[13] & 255, 255 - red);
+        }
+    }
 
     #[test]
     fn window_title_preserves_color_and_clip() {

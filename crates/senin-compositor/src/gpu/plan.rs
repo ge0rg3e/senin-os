@@ -11,6 +11,7 @@ pub(super) enum Command {
         uv: [f32; 4],
         color: [f32; 4],
         opaque: bool,
+        rounded: Option<(Rectangle, [i32; 4])>,
     },
     Begin(Rectangle, Glass),
     End,
@@ -108,6 +109,7 @@ mod tests {
             uv: [0., 0., 1., 1.],
             color: [1.; 4],
             opaque: true,
+            rounded: None,
         }
     }
 

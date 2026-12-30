@@ -35,6 +35,8 @@ const FRAGMENT: &str = "
     uniform sampler2D pixels;
     uniform vec4 modulation;
     uniform float opaque;
+    uniform highp vec4 clipRect;
+    uniform highp vec4 radii;
     uniform bool screenCopy;
     uniform sampler2D backdrop;
     uniform highp vec4 glassRect;
@@ -73,6 +75,14 @@ const FRAGMENT: &str = "
             blurred = mix(vec3(gray), blurred, 0.25);
             if (color.a > 0.999) color.rgb = mix(color.rgb, blurred, weight);
         }
+        if (clipRect.z > 0.0) {
+            highp vec2 p = gl_FragCoord.xy - clipRect.xy;
+            highp vec2 size = clipRect.zw;
+            highp vec2 pair = p.y > size.y * 0.5 ? radii.xy : radii.zw;
+            highp float r = p.x < size.x * 0.5 ? pair.x : pair.y;
+            highp vec2 delta = max(vec2(r) - min(p, size - p), vec2(0.0));
+            if (r > 0.0) color *= clamp(r + 0.5 - length(delta), 0.0, 1.0);
+        }
         gl_FragColor = color * modulation;
     }";
 
@@ -99,6 +109,8 @@ pub(super) struct Renderer {
     source: NativeUniformLocation,
     modulation: NativeUniformLocation,
     opaque: NativeUniformLocation,
+    clip_rect: NativeUniformLocation,
+    radii: NativeUniformLocation,
     screen_copy: NativeUniformLocation,
     lens: NativeTexture,
     backdrop: NativeTexture,
@@ -192,6 +204,8 @@ impl Renderer {
                 uniform("opaque")?,
             );
             gl.uniform_1_i32(Some(&uniform("pixels")?), 0);
+            let clip_rect = uniform("clipRect")?;
+            let radii = uniform("radii")?;
             let unit: [f32; 8] = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0];
             let quad = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(quad));
@@ -236,6 +250,8 @@ impl Renderer {
                 source,
                 modulation,
                 opaque,
+                clip_rect,
+                radii,
                 screen_copy,
                 lens,
                 backdrop,
@@ -590,6 +606,7 @@ impl Renderer {
             uv,
             color,
             opaque,
+            rounded: None,
         });
     }
 
@@ -621,23 +638,41 @@ impl Renderer {
                     uv,
                     color,
                     opaque,
+                    rounded,
                     imported_revision,
                 } => {
                     if repair.is_some_and(|area| bounds.intersection(area).is_none()) {
                         continue;
                     }
-                    if imported_revision.is_some() {
+                    unsafe {
+                        if let Some((rect, radii)) = rounded {
+                            // Fragment coordinates start at the framebuffer's bottom left.
+                            let sx = self.viewport.w as f32 / self.output.w as f32;
+                            let sy = self.viewport.h as f32 / self.output.h as f32;
+                            self.gl.uniform_4_f32(
+                                Some(&self.clip_rect),
+                                rect.loc.x as f32 * sx,
+                                (self.output.h - rect.loc.y - rect.size.h) as f32 * sy,
+                                rect.size.w as f32 * sx,
+                                rect.size.h as f32 * sy,
+                            );
+                            self.gl.uniform_4_f32_slice(
+                                Some(&self.radii),
+                                &radii.map(|r| r as f32 * sx),
+                            );
+                        }
                         // EGL samples RGB directly. CPU-backed textures use the BGRA swizzle.
-                        unsafe {
+                        if imported_revision.is_some() {
                             self.gl.uniform_1_i32(Some(&self.screen_copy), 1);
                         }
                         self.draw(texture, bounds, uv, color, opaque);
-                        unsafe {
+                        if imported_revision.is_some() {
                             self.gl.uniform_1_i32(Some(&self.screen_copy), 0);
                         }
-                        continue;
+                        if rounded.is_some() {
+                            self.gl.uniform_4_f32(Some(&self.clip_rect), 0., 0., 0., 0.);
+                        }
                     }
-                    self.draw(texture, bounds, uv, color, opaque)
                 }
                 Command::Begin(bounds, style) => {
                     if bounds
@@ -762,6 +797,24 @@ impl Renderer {
 }
 
 impl Scene for Renderer {
+    fn rounded(
+        &mut self,
+        bounds: Rectangle,
+        corners: crate::windows::Corners,
+        draw: impl FnOnce(&mut Self),
+    ) {
+        let start = self.commands.len();
+        draw(self);
+        let radii = corners.radii(bounds.size);
+        if radii != [0; 4] {
+            for command in &mut self.commands[start..] {
+                if let Command::Draw { rounded, .. } = command {
+                    *rounded = Some((bounds, radii));
+                }
+            }
+        }
+    }
+
     fn begin_glass(&mut self, bounds: Rectangle, style: crate::render::Glass) {
         self.commands.push(Command::Begin(bounds, style));
     }

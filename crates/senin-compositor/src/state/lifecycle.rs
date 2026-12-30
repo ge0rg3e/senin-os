@@ -98,9 +98,9 @@ impl Transition {
                 self.corners,
             );
         }
-        for clip in self.regions() {
-            scene.surface(self.id, bounds, frame, clip, opacity);
-        }
+        scene.rounded(bounds, self.corners, |scene| {
+            scene.surface(self.id, bounds, frame, bounds, opacity);
+        });
     }
 }
 

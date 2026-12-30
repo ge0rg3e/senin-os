@@ -69,6 +69,11 @@ impl Corners {
 
     fn insets(self, size: Size, y: i32) -> [i32; 2] {
         let opposite = size.h - 1 - y;
+    pub fn radii(self, size: Size) -> [i32; 4] {
+        let limit = size.w.min(size.h).max(0) / 2;
+        [self.top[0], self.top[1], self.bottom[0], self.bottom[1]].map(|r| r.min(limit))
+    }
+
         let radii = if y < opposite { self.top } else { self.bottom };
         let row = y.min(opposite);
         radii.map(|r| {
@@ -928,10 +933,10 @@ impl Window {
         if let Some(view) = self.peer.wayland_view() {
             if let Some(surface) = &self.peer.frame {
                 let frame = self.surface_bounds(bounds);
-                for region in self.corners().regions(bounds) {
-                    canvas.surface(self.id, frame, surface, region, 255);
-                    view.draw_children(canvas, frame.loc, region);
-                }
+                canvas.rounded(bounds, self.corners(), |canvas| {
+                    canvas.surface(self.id, frame, surface, bounds, 255);
+                    view.draw_children(canvas, frame.loc, bounds);
+                });
                 view.draw_popups(canvas, bounds.loc);
             }
             return;
@@ -950,22 +955,22 @@ impl Window {
             // Clip the original surface one pixel inside the outline, without
             // rescaling it or asking the client for a new frame on every move.
             let corners = self.corners();
-            for region in corners.regions(bounds) {
-                canvas.fill(region, if active { 0x404143 } else { 0x3c3d3f });
-            }
+            canvas.rounded(bounds, corners, |canvas| {
+                canvas.fill(bounds, if active { 0x404143 } else { 0x3c3d3f });
+            });
             if let Some(surface) = &self.peer.frame {
                 if bounds.size.w > 2 && bounds.size.h > 2 {
                     let inner = Rectangle::new(
                         bounds.loc + (1, 1).into(),
                         (bounds.size.w - 2, bounds.size.h - 2).into(),
                     );
-                    for region in corners.inner().regions(inner) {
+                    canvas.rounded(inner, corners.inner(), |canvas| {
                         if resizing && surface.size != bounds.size {
-                            canvas.surface_native(self.id, bounds, surface, region, 255);
+                            canvas.surface_native(self.id, bounds, surface, inner, 255);
                         } else {
-                            canvas.surface(self.id, bounds, surface, region, 255);
+                            canvas.surface(self.id, bounds, surface, inner, 255);
                         }
-                    }
+                    });
                 }
             }
             return;

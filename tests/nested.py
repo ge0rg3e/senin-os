@@ -221,6 +221,12 @@ def test_present_region(runtime):
             # Region coordinates are relative to the original surface origin.
             assert (right - left + 1, bottom - top + 1) == (width - 2, height - 2)
             x, y = left - 1, top - 1
+            # The curved outline blends into both the background and the
+            # client. A binary clip would give a single jump on each row.
+            stride, _, pixels = capture(window)
+            for row, low, high in [(y, 0x17, 0x40), (y + 1, 0x40, 0xDE)]:
+                reds = [pixels[row * stride + x + dx] >> 16 for dx in range(13, 17)]
+                assert low < reds[0] < reds[1] < reds[2] < reds[3] < high, reds
             client.send(8, struct.pack("<I4H", serial, 24, 30, 20, 12) + bytes.fromhex("3b92dfff") * 240)
             until(lambda: bounds(window, update) == (x + 24, y + 30, x + 43, y + 41),
                   "region presented at its window-local coordinates")
