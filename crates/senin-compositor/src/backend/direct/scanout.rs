@@ -31,6 +31,37 @@ enum Frame {
 
 const FLIP_TIMEOUT: Duration = Duration::from_secs(2);
 
+// A page flip completes outside the measured frame loop. Separate the
+// kernel's presentation timestamp from delays in handling the event. Ignore
+// zero or out-of-range timestamps from drivers using a different clock.
+fn flip_delays(wait: Duration, event: Duration, now: Duration) -> Option<(Duration, Duration)> {
+    if event.is_zero() {
+        return None;
+    }
+    let delivery = now.checked_sub(event)?;
+    Some((wait.checked_sub(delivery)?, delivery))
+}
+
+fn report_slow_flip(wait: Duration, event: Duration) {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the kernel writes one timespec to our local variable.
+    let ok = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } == 0;
+    let now = Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32);
+    let wait_us = wait.as_micros();
+    if let Some((present, delivery)) = flip_delays(wait, event, now).filter(|_| ok) {
+        crate::latency::report(format_args!(
+            "event=kms-delay wait_us={wait_us} present_us={} delivery_us={}",
+            present.as_micros(),
+            delivery.as_micros()
+        ));
+    } else {
+        crate::latency::report(format_args!("event=kms-delay wait_us={wait_us}"));
+    }
+}
+
 // Keep a rejected back buffer locked while the driver finishes a previous
 // update. Only a successful submission may consume a page-flip event.
 struct Retry<T> {
@@ -363,6 +394,10 @@ impl Scanout {
                 let Some((next, _)) = self.flip.take() else {
                     break;
                 };
+                let wait = started.elapsed();
+                if wait >= Duration::from_millis(50) {
+                    report_slow_flip(wait, event.duration);
+                }
                 if let Some(old) = self.front.replace(next) {
                     drop(old);
                 }
@@ -371,12 +406,16 @@ impl Scanout {
                 tracing::trace!(
                     sequence = event.frame,
                     kms_us = event.duration.as_micros() as u64,
-                    wait_us = started.elapsed().as_micros() as u64,
+                    wait_us = wait.as_micros() as u64,
                     "KMS page flip completed"
                 );
             }
         }
         if self.flip.is_some() && started.elapsed() > FLIP_TIMEOUT {
+            crate::latency::report(format_args!(
+                "event=kms-timeout wait_us={}",
+                started.elapsed().as_micros()
+            ));
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "DRM page flip did not complete",
@@ -691,6 +730,22 @@ impl Drop for Scanout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_flip_distinguishes_display_wait_from_late_event_delivery() {
+        let ms = Duration::from_millis;
+        assert_eq!(
+            flip_delays(ms(100), ms(1016), ms(1100)),
+            Some((ms(16), ms(84)))
+        );
+        assert_eq!(
+            flip_delays(ms(100), ms(1099), ms(1100)),
+            Some((ms(99), ms(1)))
+        );
+        for invalid in [ms(0), ms(999), ms(1101)] {
+            assert_eq!(flip_delays(ms(100), invalid, ms(1100)), None);
+        }
+    }
 
     #[test]
     fn unsupported_closefb_returns_an_error_for_normal_cleanup() {
