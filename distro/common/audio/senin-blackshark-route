@@ -1,0 +1,66 @@
+#!/bin/bash
+# ACP can keep the duplex profile but lose its Speaker mixer when another
+# session has the playback PCM open during discovery.
+set -eu
+export LC_ALL=C
+
+idle() {
+    [[ -r $card/pcm0p/sub0/status && -r $card/pcm0c/sub0/status ]] &&
+        [[ $(<"$card/pcm0p/sub0/status") == closed && $(<"$card/pcm0c/sub0/status") == closed ]]
+}
+
+routes() {
+    local node props
+    # Match the actual ALSA card, even when HDMI is the default output.
+    for node in $(wpctl status -n | sed -nE 's/^[^0-9]*([0-9]+)\. alsa_output\.usb-Razer_.*\.analog-stereo .*/\1/p'); do
+        props=$(wpctl inspect "$node") || continue
+        [[ $props == *"api.alsa.pcm.card = \"$index\""* ]] || continue
+        sed -nE 's/^ *device.routes = "([0-9]+)"$/\1/p' <<<"$props"
+        return
+    done
+}
+
+recover() {
+    local count bus
+    for attempt in {1..20}; do
+        count=$(routes)
+        case $count in
+            '') ;;
+            0) if idle; then break; fi ;;
+            *) return 0 ;;
+        esac
+        sleep 0.25
+    done
+    [[ $count == 0 ]] && idle || return 0
+    bus=org.freedesktop.ReserveDevice1
+    [[ $(busctl --user get-property "$bus.Audio$index" "/org/freedesktop/ReserveDevice1/Audio$index" \
+        "$bus" ApplicationName) == 's "WirePlumber"' ]] || return 0
+    # Briefly take and release just this card. WirePlumber probes it again
+    # on reacquisition. Never set volume, unmute, or restart the audio server.
+    idle || return 0
+    echo "Retrying missing BlackShark playback route on card $index"
+    timeout 0.5s pw-reserve -n "Audio$index" -p 0 -r || [[ $? == 124 ]]
+    for attempt in {1..5}; do
+        sleep 0.2
+        if [[ $(routes) =~ ^[1-9][0-9]*$ ]]; then
+            echo "Restored BlackShark playback route on card $index"
+            return 0
+        fi
+    done
+    echo "BlackShark playback route still missing on card $index" >&2
+}
+
+for file in /proc/asound/card*/usbid; do
+    [[ -r $file && $(<"$file") == 1532:0557 ]] || continue
+    card=${file%/usbid}
+    index=${card##*card}
+    case ${1-} in
+        before)
+            for attempt in {1..20}; do
+                idle && break
+                sleep 0.1
+            done ;;
+        after) recover ;;
+        *) exit 2 ;;
+    esac
+done
