@@ -1354,7 +1354,7 @@ impl Shell {
         let image = self.drag_icon(&Entry {
             inode: 0,
             label,
-            folder: false,
+            folder: path.is_dir(),
             path,
             media: None,
         });

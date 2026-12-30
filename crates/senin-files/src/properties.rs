@@ -397,7 +397,7 @@ mod tests {
         let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let (tx, rx) = std::sync::mpsc::channel();
         let folder = Properties::read(file.parent().unwrap().into(), tx.clone()).unwrap();
-        assert_eq!(folder.icon, FileIcon::Folder);
+        assert_eq!(folder.icon, FileIcon::place("folder"));
         assert_eq!(folder.size, "Calculating…");
         let Ok(Message::FolderSize(token, result)) =
             rx.recv_timeout(std::time::Duration::from_secs(5))

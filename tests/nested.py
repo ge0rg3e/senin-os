@@ -286,10 +286,10 @@ def test_desktop_thumbnails(runtime):
     (recent / "0123456789abcdef").write_bytes(os.fsencode(desktop / "Clip.mp4"))
     with server(runtime, home=home, desktop=True) as (process, _, window):
         width, height, pixels = capture(window)
-        until(lambda: capture(window)[2][170 * width + 74] >> 16 > 240, "video thumbnail")
-        until(lambda: capture(window)[2][258 * width + 74] & 0xff00 > 0xf000, "image thumbnail")
+        until(lambda: capture(window)[2][134 * width + 80] >> 16 > 240, "video thumbnail")
+        until(lambda: capture(window)[2][225 * width + 80] & 0xff00 > 0xf000, "image thumbnail")
         photo("blue")
-        until(lambda: capture(window)[2][258 * width + 74] & 255 > 240, "image replaced")
+        until(lambda: capture(window)[2][225 * width + 80] & 255 > 240, "image replaced")
         pixels = capture(window)[2]
         assert pixels[(height-24)*width + 4] == pixels[(height-24)*width + width-4] == 0x151618
         run("xdotool", "key", "alt+F4")
@@ -305,7 +305,7 @@ def test_desktop_thumbnails(runtime):
     restart = runtime / "warm"
     restart.mkdir(mode=0o700)
     with server(restart, home=home, desktop=True) as (_, _, window):
-        until(lambda: capture(window)[2][170 * width + 74] >> 16 > 240, "cached desktop video")
+        until(lambda: capture(window)[2][134 * width + 80] >> 16 > 240, "cached desktop video")
         for _ in range(2):
             run("xdotool", "key", "Super_L")
             x, y = (width-548)//2 + 39, height-44-447+252
@@ -753,11 +753,11 @@ def test_files_hidden(runtime):
 
             until(lambda: tiles()[1] == 0x1C1D1F, "empty directory view")
             toggle()
-            until(lambda: tiles() == (0x44A4EF, 0xE0E0E0), "hidden folder and file")
+            until(lambda: tiles() == (0x75BCE6, 0xE2E2E2), "hidden folder and file")
             toggle()
             until(lambda: tiles()[1] == 0x1C1D1F, "hidden entries removed")
             run("xdotool", "key", "ctrl+h")
-            until(lambda: tiles() == (0x44A4EF, 0xE0E0E0), "Ctrl+H shares menu state")
+            until(lambda: tiles() == (0x75BCE6, 0xE2E2E2), "Ctrl+H shares menu state")
             mouse(window, left + 822, top + 56, "click", "1")
             def list_sizes():
                 pixels = capture(window)[2]
@@ -783,13 +783,13 @@ def test_files_hidden(runtime):
             run("xdotool", "key", "ctrl+h")
             until(list_sizes, "list view restored after reopening Files")
             mouse(window, left + 790, top + 56, "click", "1")
-            until(lambda: tiles() == (0x44A4EF, 0xE0E0E0), "grid restored")
+            until(lambda: tiles() == (0x75BCE6, 0xE2E2E2), "grid restored")
             run("xdotool", "key", "ctrl+h")
             until(lambda: tiles()[1] == 0x1C1D1F, "hidden entries turned off")
             reopen()
             until(lambda: tiles()[1] == 0x1C1D1F, "hidden entries stay off after restart")
             run("xdotool", "key", "ctrl+h")
-            until(lambda: tiles() == (0x44A4EF, 0xE0E0E0), "grid view persisted after restart")
+            until(lambda: tiles() == (0x75BCE6, 0xE2E2E2), "grid view persisted after restart")
         finally:
             files.terminate()
             files.wait(timeout=8)
@@ -820,9 +820,9 @@ def test_files_home_guard(runtime):
             def first_icon():
                 return capture(window)[2][y * width + x]
 
-            until(lambda: first_icon() == 0xE0E0E0, "old show-hidden flag ignored")
+            until(lambda: first_icon() == 0xE2E2E2, "old show-hidden flag ignored")
             run("xdotool", "key", "ctrl+h")
-            until(lambda: first_icon() == 0x44A4EF, "hidden folders visible")
+            until(lambda: first_icon() == 0x75BCE6, "hidden folders visible")
             run("xdotool", "key", "ctrl+a", "Delete")
             until(lambda: (data / "Trash/files/note.txt").exists(), "only visible file trashed")
             assert config.is_dir()
@@ -836,7 +836,7 @@ def test_files_home_guard(runtime):
             confirm = until(lambda: bounds(window, 0xC53440), "explicit confirmation required")
             mouse(window, (confirm[0] + confirm[2]) // 2, (confirm[1] + confirm[3]) // 2, "click", "1")
             until(lambda: (data / "Trash/files/.backup").is_dir(), "confirmed move to Trash")
-            until(lambda: first_icon() == 0x44A4EF, "config remains visible")
+            until(lambda: first_icon() == 0x75BCE6, "config remains visible")
             mouse(window, x, y, "click", "1")
             run("xdotool", "key", "Delete")
             time.sleep(0.25)
@@ -1356,7 +1356,7 @@ def test_files_video_thumbnails(runtime):
 
         files = subprocess.Popen([SERVER.with_name("senin-files"), documents], env=env)
         try:
-            until(lambda: channel(74, 84, 16) > 245 and channel(x, y, 16) > 245,
+            until(lambda: channel(80, 43, 16) > 245 and channel(x, y, 16) > 245,
                   "video frame in Files and on the desktop")
             time.sleep(0.25)
             pixels = capture(window)[2]
@@ -1364,7 +1364,7 @@ def test_files_video_thumbnails(runtime):
             def badge(cx, cy):
                 return [pixels[(cy + dy) * width + cx + dx]
                         for dy in range(9, 20) for dx in range(21, 33)]
-            assert badge(x, y) == badge(74, 84)
+            assert badge(x, y) == badge(80, 43)
             assert any(color & 255 > 200 for color in badge(x, y))
             mouse(window, x, y, "mousedown", "1")
             mouse(window, 110, 340)
@@ -1375,14 +1375,14 @@ def test_files_video_thumbnails(runtime):
             until(lambda: channel(x, y, 8) > 245 and channel(x, y, 16) < 10,
                   "thumbnail updates when an existing video is rewritten")
             mouse(window, left + 822, top + 64, "click", "1")
-            until(lambda: channel(left + 219, top + 107, 8) > 245, "list video frame")
-            mouse(window, left + 219, top + 107, "mousedown", "1")
-            mouse(window, 74, 348)
-            until(lambda: channel(74, 348, 8) > 200, "dragged video from list")
+            until(lambda: channel(left + 219, top + 143, 8) > 245, "list video frame")
+            mouse(window, left + 219, top + 143, "mousedown", "1")
+            mouse(window, 80, 316)
+            until(lambda: channel(80, 316, 8) > 200, "dragged video from list")
             run("xdotool", "mouseup", "1")
             until((desktop / clip.name).is_file, "video landed")
             for _ in range(12):
-                assert channel(74, 348, 8) > 200, "video flashed back to the media icon"
+                assert channel(80, 316, 8) > 200, "video flashed back to the media icon"
                 time.sleep(0.025)
         finally:
             files.terminate()
@@ -1436,14 +1436,14 @@ def test_file_drag_preview(runtime):
                     assert folder.is_dir()
             until(lambda: (desktop / folder.name).is_dir(), "folder moved to desktop")
             time.sleep(0.25)
-            assert blue_folder(capture(window)[2], 84, 338), "folder landed at the drop cell"
-            mouse(window, 84, 338, "mousedown", "1")
+            assert blue_folder(capture(window)[2], 80, 316), "folder landed at the drop cell"
+            mouse(window, 80, 316, "mousedown", "1")
             mouse(window, left + 500, top + 340)
-            until(lambda: not blue_folder(capture(window)[2], 84, 338), "lift desktop folder")
+            until(lambda: not blue_folder(capture(window)[2], 80, 316), "lift desktop folder")
             run("xdotool", "mouseup", "1")
             until(folder.is_dir, "folder moved back into Files")
             for _ in range(5):
-                assert not blue_folder(capture(window)[2], 84, 338), "source flashed back"
+                assert not blue_folder(capture(window)[2], 80, 316), "source flashed back"
                 time.sleep(0.04)
         finally:
             files.terminate()

@@ -28,6 +28,9 @@ grep -aFq 'wayland-senin-' "$release/senin-compositor"
 grep -aFq 'opened direct scanout' "$release/senin-compositor"
 "$source/../common/steam/install" / "$release"
 install -d "$dest" "$units/greetd.service.d" /usr/local/sbin
+for notice in README.md CREDITS.md LICENSE; do
+    install -Dm644 "$source/../../icons/conflux/$notice" "/usr/share/doc/senin-conflux/$notice"
+done
 for app in $apps; do
     install -m755 "$release/$app" "$dest/$app.new"
     mv -f "$dest/$app.new" "$dest/$app"

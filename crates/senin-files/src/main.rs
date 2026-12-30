@@ -24,7 +24,7 @@ use std::{
 use disk::Entry;
 use senin_display::{Configure, Event, Key, Modifiers, NamedKey, DISPLAY_ENV};
 use senin_files::{
-    icons::IconSize,
+    icons::{FileIcon, IconSize},
     thumbnails::{Previews, Warm},
     Command as FileCommand, Operation, TrashDeletion,
 };
@@ -1964,14 +1964,14 @@ impl Files {
 
     fn paint_sidebar(&self, view: &mut View<'_, '_>, side: f32, h: f32) -> usize {
         let mut rows = vec![("Places".to_string(), "", None, false, None)];
-        for (name, icon) in [
-            ("Home", "home"),
-            ("Desktop", "desk"),
-            ("Documents", "doc"),
-            ("Downloads", "down"),
-            ("Pictures", "photo"),
-            ("Music", "music"),
-            ("Videos", "film"),
+        for name in [
+            "Home",
+            "Desktop",
+            "Documents",
+            "Downloads",
+            "Pictures",
+            "Music",
+            "Videos",
         ] {
             let path = if name == "Home" {
                 self.home.clone()
@@ -1979,7 +1979,7 @@ impl Files {
                 self.home.join(name)
             };
             let active = &path == self.directory();
-            rows.push((name.into(), icon, Some(Action::Open(path)), active, None));
+            rows.push((name.into(), "", Some(Action::Open(path)), active, None));
         }
         if senin_files::trash_root().is_some() {
             rows.push((
@@ -2094,13 +2094,25 @@ impl Files {
                 if active || a.contains(self.pointer) {
                     c.fill(a, 9., if active { SELECT } else { HOVER });
                 }
-                c.icon(
-                    24.,
-                    y + height / 2.,
-                    16.,
-                    icon,
-                    if active { TEAL } else { MUTED },
-                );
+                let place = match &action {
+                    Action::Open(path) if i < storage_start => Some(FileIcon::for_path(path, true)),
+                    Action::OpenTrash => Some(FileIcon::place("user-trash")),
+                    _ => None,
+                };
+                if let Some(place) = place {
+                    c.photo(
+                        Area::new(12., y + 2., 24., 24.),
+                        place.image(IconSize::List).rgba(),
+                    );
+                } else {
+                    c.icon(
+                        24.,
+                        y + height / 2.,
+                        16.,
+                        icon,
+                        if active { TEAL } else { MUTED },
+                    );
+                }
                 c.text(
                     Area::new(41., y, side - 50., if detail.is_some() { 24. } else { 28. }),
                     &name,

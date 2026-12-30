@@ -488,20 +488,10 @@ impl Shell {
                     c.photo_rounded(thumb, photo, 5.);
                 } else {
                     let icon = senin_files::icons::FileIcon::for_path(&d.path, false);
-                    if icon == senin_files::icons::FileIcon::Document {
-                        c.icon(
-                            thumb.x + thumb.w / 2.,
-                            thumb.y + thumb.h / 2.,
-                            24.,
-                            "doc",
-                            MUTED,
-                        );
-                    } else {
-                        c.photo(
-                            thumb,
-                            icon.image(senin_files::icons::IconSize::Small).rgba(),
-                        );
-                    }
+                    c.photo(
+                        Area::new(thumb.x + 1., y + 7., 32., 32.),
+                        icon.image(senin_files::icons::IconSize::Small).rgba(),
+                    );
                 }
                 c.text(
                     Area::new(68., y + 4., 335., 20.),

@@ -9,6 +9,9 @@ version=${SENIN_VERSION:-0.0.0}
     exit 1
 }
 base=$root/usr/local/lib/senin
+for notice in README.md CREDITS.md LICENSE; do
+    install -Dm644 "$(dirname "$0")/../../icons/conflux/$notice" "$root/usr/share/doc/senin-conflux/$notice"
+done
 # xdg-desktop-menu checks both directories even for a standalone launcher.
 install -d "$root/usr/share/desktop-directories" "$root/usr/share/applications" "$root/usr/share/icons/hicolor"
 cat > "$root/usr/share/applications/senin-installer.desktop" <<'EOF'

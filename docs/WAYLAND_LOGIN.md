@@ -17,7 +17,7 @@ Omit `--restart` to restore the previous login on the next boot. If the console 
 Run from the repository root on an installed SeninOS system. This uses a separate directory from the standard updater. Repeat the build and install for future Wayland changes.
 
 ```sh
-sudo apt-get install build-essential pkg-config libpipewire-0.3-dev libxcb-cursor-dev libclang-dev git zenity
+sudo apt-get install build-essential fonts-dejavu-core pkg-config libpipewire-0.3-dev libxcb-cursor-dev libclang-dev git zenity
 cargo build --locked --release --workspace --features senin-compositor/gbm-backend
 distro/common/steam/build target/release
 distro/common/screencast/build target/release/senin-screencast
