@@ -89,6 +89,8 @@ chmod 0755 "$root"
 install -d -m 1777 "$root/tmp"
 bins=$root/usr/local/bin
 bash "$repo/distro/common/desktop.sh" "$binary_dir" "$root" -s
+"$repo/distro/common/screencast/build" "$work/senin-screencast"
+"$repo/distro/common/screencast/install" "$root" "$work/senin-screencast"
 install -Dm644 "$repo/distro/common/fastfetch.jsonc" "$root/etc/xdg/fastfetch/config.jsonc"
 install -Dm644 "$repo/distro/common/senin-refresh.service" "$root/usr/lib/systemd/system/senin-refresh.service"
 install -Dm644 "$repo/distro/common/50-senin-refresh.rules" "$root/usr/share/polkit-1/rules.d/50-senin-refresh.rules"

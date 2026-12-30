@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+root=${1:?pass a system root}
+binary=${2:?pass a compiled senin-screencast}
+dest=${root%/}/usr/local/libexec/senin-screencast
+install -Dm755 "$binary" "$dest.new"
+mv -fT "$dest.new" "$dest"
+# Older installations only registered FileChooser. Keep any local preferences.
+portals=${root%/}/usr/share/xdg-desktop-portal
+backend=$portals/portals/senin.portal
+config=$portals/senin-portals.conf
+if [ -f "$backend" ] && ! grep -qF 'org.freedesktop.impl.portal.ScreenCast;' "$backend"; then
+    sed -i '/^Interfaces=/s/;*$/;org.freedesktop.impl.portal.ScreenCast;/' "$backend"
+fi
+if [ -f "$config" ] && ! grep -q '^org\.freedesktop\.impl\.portal\.ScreenCast=' "$config"; then
+    sed -i '/^\[preferred\]/a org.freedesktop.impl.portal.ScreenCast=senin' "$config"
+fi

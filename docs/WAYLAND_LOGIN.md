@@ -17,7 +17,9 @@ Omit `--restart` to restore the previous login on the next boot. If the console 
 Run from the repository root on an installed SeninOS system. This uses a separate directory from the standard updater. Repeat the build and install for future Wayland changes.
 
 ```sh
+sudo apt-get install build-essential pkg-config libpipewire-0.3-dev zenity
 cargo build --locked --release --workspace --features senin-compositor/gbm-backend
+distro/common/screencast/build target/release/senin-screencast
 sudo ./distro/vm/senin-install-wayland
 ```
 
@@ -116,3 +118,21 @@ The GTX 1050 Ti passed the offscreen GBM resize test, including a rejected chang
 A disposable Debian 13 QEMU/KVM snapshot with software KMS completed two logins through greetd. The session unlocked the login keyring, launched Files, exposed the Wayland seat and output, and removed the previous sockets on logout. Super+L, loginctl lock-session, wrong and correct credentials, switching to tty3 and returning, and suspend followed by QMP wake all exercised the isolated lock prompt. The VM included the Debian PAM helper, logind, polkit and gnome-keyring. A missing compositor triggered rollback to the Xorg greeter and a successful X11 login.
 
 The GTX 1050 Ti passed the offscreen GBM capture test. Physical NVIDIA boot, VT return and suspend with imported buffers still require verification. The direct backend currently selects one output. XWayland, gaming compatibility and PipeWire screen sharing remain outside this session's verified coverage.
+
+## Screen sharing
+
+In an authenticated direct Wayland session, choose the entire screen in the
+application and confirm the Senin prompt. Brave may request separate grants for
+the preview and the actual stream. Cancel any unexpected prompt. No grant is
+remembered. A red indicator shows the stop shortcut **Super+Shift+6**. Locking
+the desktop, switching virtual consoles or changing resolution ends the session.
+
+The portal supports one full display stream, with a hidden or embedded cursor,
+at up to 30 fps. There is no window selection, system audio or remote input.
+Capture reads back GPU pixels on changed frames while a consumer is connected.
+The producer reuses the last frame for static content. Applications with
+unrestricted access to the user's PipeWire server may also see an active node.
+
+For a local check, install python3-gi, gstreamer1.0-tools and gstreamer1.0-pipewire
+and run `python3 tests/wayland_screencast.py`. Cancel the first prompt and
+approve the second. The test discards the video locally and closes the session.

@@ -14,6 +14,8 @@ apps='senin-compositor senin-editor senin-files senin-media senin-settings senin
 for app in $apps; do
     test -x "$release/$app" || { echo "Missing release build for $app" >&2; exit 1; }
 done
+test -x "$release/senin-screencast" || { echo 'Build senin-screencast first (docs/WAYLAND_LOGIN.md).' >&2; exit 1; }
+test -x /usr/bin/zenity || { echo 'Install zenity for the screen sharing dialog.' >&2; exit 1; }
 test -x /usr/libexec/xsecurelock/authproto_pam
 test -f /etc/greetd/config.toml
 test -x /usr/local/libexec/senin-display-session
@@ -29,6 +31,7 @@ for app in $apps; do
     install -m755 "$release/$app" "$dest/$app.new"
     mv -f "$dest/$app.new" "$dest/$app"
 done
+"$source/../common/screencast/install" / "$release/senin-screencast"
 install -m644 "$source/greetd-wayland.toml" "$dest/"
 install -m755 "$source/senin-display-session" "$dest/"
 install -m755 "$source/senin-wayland-session" /usr/local/libexec/

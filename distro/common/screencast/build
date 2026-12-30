@@ -1,0 +1,14 @@
+#!/bin/sh
+# Build on the Debian builder, never on a user's first login.
+set -eu
+output=${1:?pass an output path}
+pkg-config --exists libpipewire-0.3 || {
+    echo 'Install pkg-config and libpipewire-0.3-dev to build the screen share producer.' >&2
+    exit 1
+}
+mkdir -p "$(dirname "$output")"
+# pkg-config emits separate compiler and linker arguments.
+# shellcheck disable=SC2046
+cc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -D_FORTIFY_SOURCE=3 \
+    -fstack-protector-strong -Wl,-z,relro,-z,now "$(dirname "$0")/stream.c" \
+    $(pkg-config --cflags --libs libpipewire-0.3) -o "$output"

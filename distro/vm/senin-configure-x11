@@ -18,13 +18,14 @@ install -d "$portals/portals"
 cat > "$portals/portals/senin.portal" <<'EOF'
 [portal]
 DBusName=org.freedesktop.impl.portal.desktop.senin
-Interfaces=org.freedesktop.impl.portal.FileChooser;
+Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.ScreenCast;
 UseIn=Senin;
 EOF
 cat > "$portals/senin-portals.conf" <<'EOF'
 [preferred]
 default=*
 org.freedesktop.impl.portal.FileChooser=senin
+org.freedesktop.impl.portal.ScreenCast=senin
 org.freedesktop.impl.portal.Settings=gtk
 EOF
 helpers=$root/usr/libexec/xsecurelock

@@ -49,6 +49,7 @@ openbox
 pipewire-audio
 pipewire-bin
 wireplumber
+zenity
 plymouth
 plymouth-themes
 polkitd
