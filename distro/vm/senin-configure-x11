@@ -139,3 +139,17 @@ gtk-decoration-layout=:minimize,maximize,close
 gtk-application-prefer-dark-theme=true
 EOF
 cp "$root/etc/xdg/gtk-3.0/settings.ini" "$root/etc/xdg/gtk-4.0/settings.ini"
+
+# Wayland clients can read the desktop preference instead of GTK settings.ini.
+schemas="$root/usr/share/glib-2.0/schemas"
+if [[ -f "$schemas/org.gnome.desktop.wm.preferences.gschema.xml" ]]; then
+    cat > "$schemas/90_senin.gschema.override" <<'LAYOUT'
+[org.gnome.desktop.wm.preferences]
+button-layout=':minimize,maximize,close'
+LAYOUT
+    if [[ -z "$root" || ! -x "$root/usr/bin/glib-compile-schemas" ]]; then
+        glib-compile-schemas "$schemas"
+    else
+        chroot "$root" glib-compile-schemas /usr/share/glib-2.0/schemas
+    fi
+fi
