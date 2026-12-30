@@ -177,6 +177,25 @@ fn retained_window_across_gbm_swaps() {
         );
         front = Some(back);
     }
+    // The local cursor remains visible when the remote requests hidden mode.
+    for embedded in [false, true] {
+        let back = output
+            .paint(&mut desktop, |scene| {
+                if embedded {
+                    scene.request_capture();
+                } else {
+                    scene.capture_without_cursor();
+                }
+                scene.fill(Rectangle::new((158, 118).into(), (5, 5).into()), 0xff7733);
+            })
+            .unwrap();
+        assert_eq!(output.renderer.probe.unwrap()[..3], [255, 119, 51]);
+        assert_eq!(
+            output.take_capture().unwrap().pixels[120 * 320 + 160],
+            if embedded { 0xff7733 } else { 0x171c25 }
+        );
+        drop(front.replace(back));
+    }
     let popup = Pixels {
         premultiplied: true,
         size: (3, 1).into(),
