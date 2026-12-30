@@ -14,6 +14,9 @@ case ${1-} in
         exec "$binary" --drm --session --greeter --desktop ;;
     --login-transition)
         unset GREETD_SOCK SENIN_DIRECT_LOGIN
+        # Debian xdg-open only recognizes GNOME at the start of the desktop
+        # list. Select its GIO launcher while keeping Senin first for portals.
+        export GNOME_DESKTOP_SESSION_ID=this-is-deprecated
         export SENIN_LOGIN_ACTIVATION=1
         if command -v gnome-keyring-daemon >/dev/null; then
             timeout 5s gnome-keyring-daemon --start --components=secrets >/dev/null || true
