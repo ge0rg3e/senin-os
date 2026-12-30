@@ -21,6 +21,7 @@ use super::seat::{OpenedDevice, SharedSeat};
 #[cfg(feature = "gbm-backend")]
 mod gbm_frame;
 mod modes;
+mod submit;
 pub(super) use modes::Modes;
 
 enum Frame {
@@ -115,6 +116,8 @@ pub(super) struct Scanout {
     mode: Mode,
     buffers: Vec<BufferSlot>,
     front: Option<Frame>,
+    worker: submit::Worker,
+    submitting: Option<(Frame, u8, Option<Instant>)>,
     flip: Option<(Frame, Instant)>,
     retry: Option<Retry<Frame>>,
     #[cfg(feature = "gbm-backend")]
@@ -278,6 +281,8 @@ impl Scanout {
             .map(connector::Info::handle)
             .collect();
         let mut scanout = Self {
+            worker: submit::Worker::new(&card, previous.handle())?,
+            submitting: None,
             card,
             connector,
             previous,
@@ -363,16 +368,28 @@ impl Scanout {
     }
 
     pub fn can_present(&self) -> bool {
-        self.flip.is_none() && self.retry.is_none()
+        self.submitting.is_none() && self.flip.is_none() && self.retry.is_none()
     }
 
     pub fn wait_timeout(&self) -> Duration {
+        // A successful submission wakes poll via the DRM event. An ioctl
+        // error has no event, so bound the delay before noticing a retry.
+        if self.submitting.is_some() {
+            return Duration::from_millis(16);
+        }
         self.retry.as_ref().map_or(Duration::MAX, |r| {
             r.due.saturating_duration_since(Instant::now())
         })
     }
 
     pub fn dispatch(&mut self) -> io::Result<()> {
+        if self.submitting.is_some() {
+            let Some(result) = self.worker.poll()? else {
+                return Ok(());
+            };
+            let (frame, attempts, busy_since) = self.submitting.take().unwrap();
+            self.finish_submit(frame, attempts, busy_since, false, result)?;
+        }
         if let Some(retry) = self.retry.take_if(|r| Instant::now() >= r.due) {
             return self.try_submit(retry.frame, retry.attempts, Some(retry.started));
         }
@@ -427,6 +444,12 @@ impl Scanout {
     // logind preserves the open DRM file across a pause. Keep the GBM device
     // and EGL imports attached to it. Never show the old desktop on re-entry.
     pub fn resume_locked(&mut self) -> io::Result<()> {
+        // Finish the old ioctl before replacing its framebuffer. Retain the
+        // buffer through the synchronous modeset even if the flip succeeded.
+        if let Some((frame, _, _)) = self.submitting.take() {
+            self.worker.drain();
+            self.flip = Some((frame, Instant::now()));
+        }
         self.ensure_cpu_buffers()?;
         // A synchronous modeset retires any flip left in flight on the old VT.
         let mut blank = self.card.create_dumb_buffer(
@@ -571,7 +594,7 @@ impl Scanout {
             let frame = gbm_frame::GbmFrame::new(&self.card, bo)?;
             crate::latency::mark("framebuffer");
             self.submit(Frame::Gpu(frame))?;
-            crate::latency::mark("page-flip");
+            crate::latency::mark("queue-flip");
             Ok(())
         });
         if let Err(error) = result {
@@ -649,9 +672,21 @@ impl Scanout {
                 Some(self.mode),
             )
         } else {
-            self.card
-                .page_flip(self.previous.handle(), fb, PageFlipFlags::EVENT, None)
+            self.worker.submit(fb)?;
+            self.submitting = Some((frame, attempts, busy_since));
+            return Ok(());
         };
+        self.finish_submit(frame, attempts, busy_since, initial, result)
+    }
+
+    fn finish_submit(
+        &mut self,
+        frame: Frame,
+        attempts: u8,
+        busy_since: Option<Instant>,
+        initial: bool,
+        result: io::Result<()>,
+    ) -> io::Result<()> {
         if let Err(error) = result {
             let frame = if initial {
                 frame
@@ -702,6 +737,7 @@ impl AsFd for Scanout {
 
 impl Drop for Scanout {
     fn drop(&mut self) {
+        self.worker.shutdown();
         if self.front.is_some() {
             let _ = self.card.set_crtc(
                 self.previous.handle(),
@@ -711,6 +747,7 @@ impl Drop for Scanout {
                 self.previous.mode(),
             );
         }
+        self.submitting.take();
         if let Some(retry) = self.retry.take() {
             drop(retry.frame);
         }
