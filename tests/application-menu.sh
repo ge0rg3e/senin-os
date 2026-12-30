@@ -14,6 +14,8 @@ bash distro/common/desktop.sh "$work/bin" "$work/root"
 export PATH="$work/root/usr/local/bin:$PATH"
 install -Dm644 distro/iso/config/includes.chroot/etc/xdg/mimeapps.list "$XDG_CONFIG_DIRS/mimeapps.list"
 desktop-file-validate "$XDG_DATA_DIRS/applications/senin-files.desktop"
+desktop-file-validate "$XDG_DATA_DIRS/applications/senin-installer.desktop"
+LC_ALL=C gio mime application/vnd.debian.binary-package | grep '^Default application for .*: senin-installer[.]desktop$'
 LC_ALL=C gio mime inode/directory | grep '^Default application for .*: senin-files[.]desktop$'
 cat > "$work/player.desktop" <<'ENTRY'
 [Desktop Entry]

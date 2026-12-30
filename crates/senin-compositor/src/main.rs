@@ -165,8 +165,9 @@ fn main() -> Result<(), Error> {
     if args.next_if(|flag| flag == "--window-menu").is_some() {
         return host::window_menu::request();
     }
-    if args.next_if(|flag| flag == "--open-folder").is_some() {
-        return portal::open_folder(&PathBuf::from(args.next().ok_or("missing folder")?));
+    if let Some(mode) = args.next_if(|flag| flag == "--open-folder" || flag == "--open-deb") {
+        let path = PathBuf::from(args.next().ok_or("missing path")?);
+        return portal::open_path(&path, mode == "--open-deb");
     }
     let headless = args.next_if(|f| f == "--headless").is_some();
     let preview = headless || args.next_if(|f| f == "--wayland").is_some();

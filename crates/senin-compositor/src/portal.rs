@@ -82,8 +82,8 @@ fn uri(path: &Path) -> CString {
 }
 
 // The MIME launcher runs in the caller's environment, without SENIN_DISPLAY.
-// Ask the desktop session to launch its own copy of Files.
-pub fn open_folder(path: &Path) -> Result<(), crate::Error> {
+// Ask the desktop session to launch its own Files or Package Installer.
+pub fn open_path(path: &Path, package: bool) -> Result<(), crate::Error> {
     let url = uri(&std::path::absolute(path)?);
     unsafe {
         let a = Gio::load()?;
@@ -98,14 +98,14 @@ pub fn open_folder(path: &Path) -> Result<(), crate::Error> {
                 conn,
                 (FILES, FILES_PATH),
                 FILES,
-                c"ShowFolders",
+                if package { c"OpenDeb" } else { c"ShowFolders" },
                 params,
                 c"()",
             )
             .is_some();
         (a.g_object_unref)(conn);
         if !ok {
-            return Err("could not open folder in Senin Files".into());
+            return Err("could not open path in Senin".into());
         }
     }
     Ok(())
@@ -133,6 +133,17 @@ unsafe fn show_files(b: &Backend, method: &CStr, params: Ptr) -> Option<()> {
     let count = (a.g_variant_n_children)(urls.1);
     if !(1..=256).contains(&count) {
         return None;
+    }
+    if method == c"OpenDeb" {
+        let path = local_path(a, &a.string(urls.1, 0))?;
+        if count != 1 || !path.extension()?.eq_ignore_ascii_case("deb") {
+            return None;
+        }
+        crate::shell::App::Software.launch_with(
+            b.socket.as_os_str(),
+            [OsStr::new("--deb"), path.as_os_str()],
+        );
+        return Some(());
     }
     let mut folders = std::collections::BTreeMap::<PathBuf, Vec<PathBuf>>::new();
     for i in 0..count {
@@ -516,6 +527,7 @@ unsafe fn run(
     xml.push_str(r#"</interface><interface name="org.freedesktop.impl.portal.Request"><method name="Close"/></interface>
         <interface name="org.freedesktop.FileManager1">
         <method name="ShowItems"><arg type="as"/><arg type="s"/></method>
+        <method name="OpenDeb"><arg type="as"/><arg type="s"/></method>
         <method name="ShowFolders"><arg type="as"/><arg type="s"/></method>
         </interface>"#);
     xml.push_str(include_str!("portal/cast.xml"));

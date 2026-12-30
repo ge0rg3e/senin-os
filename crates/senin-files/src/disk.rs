@@ -84,6 +84,11 @@ fn command_for(path: &Path, display: Option<Display>) -> io::Result<Command> {
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default();
+    if extension.eq_ignore_ascii_case("deb") {
+        let mut command = Command::new(super::bundled_program("senin-software"));
+        command.arg("--deb").arg(path);
+        return Ok(command);
+    }
     let external = display.is_some()
         && matches!(
             extension.to_ascii_lowercase().as_str(),
@@ -233,6 +238,16 @@ fn documents_open_in_their_associated_app() -> io::Result<()> {
         command_for(&note, display.clone())?.get_program(),
         "/usr/bin/gio"
     );
+    let deb = dir.join("My App.DEB");
+    fs::write(&deb, b"invalid archive")?;
+    for session in [None, display.clone()] {
+        let cmd = command_for(&deb, session)?;
+        assert!(Path::new(cmd.get_program()).ends_with("senin-software"));
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new("--deb"), deb.as_os_str()]
+        );
+    }
     let page = dir.join("page.HTML");
     fs::write(&page, "<p>Example</p>")?;
     assert_eq!(command_for(&page, display)?.get_program(), "/usr/bin/gio");

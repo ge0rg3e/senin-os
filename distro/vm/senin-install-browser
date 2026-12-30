@@ -25,6 +25,7 @@ test -f "$root/usr/share/applications/brave-origin.desktop"
 bash "$(dirname "$0")/senin-configure-x11" "$root"
 cat > "$root/etc/xdg/mimeapps.list" <<'EOF'
 [Default Applications]
+application/vnd.debian.binary-package=senin-installer.desktop;
 inode/directory=senin-files.desktop;
 text/html=brave-origin.desktop;
 x-scheme-handler/http=brave-origin.desktop;

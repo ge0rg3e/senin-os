@@ -11,6 +11,15 @@ version=${SENIN_VERSION:-0.0.0}
 base=$root/usr/local/lib/senin
 # xdg-desktop-menu checks both directories even for a standalone launcher.
 install -d "$root/usr/share/desktop-directories" "$root/usr/share/applications" "$root/usr/share/icons/hicolor"
+cat > "$root/usr/share/applications/senin-installer.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Package Installer
+NoDisplay=true
+Icon=system-software-install
+Exec=senin-compositor --open-deb %f
+MimeType=application/vnd.debian.binary-package;
+EOF
 # Files already has a built-in launcher in the shell.
 cat > "$root/usr/share/applications/senin-files.desktop" <<'EOF'
 [Desktop Entry]
