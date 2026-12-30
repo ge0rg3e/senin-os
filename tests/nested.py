@@ -792,6 +792,57 @@ def test_files_hidden(runtime):
     print("PASS: Files context menu and Ctrl+H toggle hidden files and folders")
 
 
+def test_files_home_guard(runtime):
+    home = runtime / "guard-home"
+    config = home / ".config" / "senin"
+    config.mkdir(parents=True)
+    (config / "files-show-hidden").touch()
+    (home / ".backup").mkdir()
+    visible = home / "note.txt"
+    visible.touch()
+    data = runtime / "guard-data"
+    with server(runtime, home=runtime / "guard-desktop", desktop=True) as (process, address, window):
+        env = dict(os.environ, HOME=str(home), SENIN_DISPLAY=str(address),
+                   XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(data),
+                   XDG_CACHE_HOME=str(runtime / "guard-cache"))
+        files = subprocess.Popen([SERVER.with_name("senin-files"), home], env=env)
+        try:
+            width, height, _ = capture(window)
+            x = (width - 849) * 3 // 5 + 253
+            y = (height - 44 - 557) // 3 + 133
+
+            def first_icon():
+                return capture(window)[2][y * width + x]
+
+            until(lambda: first_icon() == 0xE0E0E0, "old show-hidden flag ignored")
+            run("xdotool", "key", "ctrl+h")
+            until(lambda: first_icon() == 0x44A4EF, "hidden folders visible")
+            run("xdotool", "key", "ctrl+a", "Delete")
+            until(lambda: (data / "Trash/files/note.txt").exists(), "only visible file trashed")
+            assert config.is_dir()
+            mouse(window, x, y, "click", "1")
+            run("xdotool", "key", "Delete")
+            until(lambda: bounds(window, 0xC53440), "hidden data warning")
+            run("xdotool", "key", "Delete", "Return", "Escape")
+            until(lambda: not bounds(window, 0xC53440), "warning cancelled")
+            assert config.is_dir()
+            run("xdotool", "key", "Delete")
+            confirm = until(lambda: bounds(window, 0xC53440), "explicit confirmation required")
+            mouse(window, (confirm[0] + confirm[2]) // 2, (confirm[1] + confirm[3]) // 2, "click", "1")
+            until(lambda: (data / "Trash/files/.backup").is_dir(), "confirmed move to Trash")
+            until(lambda: first_icon() == 0x44A4EF, "config remains visible")
+            mouse(window, x, y, "click", "1")
+            run("xdotool", "key", "Delete")
+            time.sleep(0.25)
+            assert config.is_dir() and not bounds(window, 0xC53440)
+        finally:
+            files.terminate()
+            files.wait(timeout=8)
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
+    print("PASS: Home skips hidden entries on Select All and confirms moving them to Trash")
+
+
 def test_file_actions(runtime):
     home = runtime / "file-actions-home"
     desktop = home / "Desktop"
@@ -1900,6 +1951,7 @@ if __name__ == "__main__":
         test_files(runtime)
         test_desktop_items(runtime)
         test_files_hidden(runtime)
+        test_files_home_guard(runtime)
         test_file_actions(runtime)
         test_desktop_selection(runtime)
         test_files_multi_selection(runtime)

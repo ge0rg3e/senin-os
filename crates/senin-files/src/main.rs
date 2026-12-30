@@ -208,7 +208,7 @@ struct Files {
     config: Option<Configure>,
     frame: Option<Pixmap>,
     properties: Option<Properties>,
-    deletion: Option<TrashDeletion>,
+    deletion: Option<Deletion>,
     chrome: WindowControls,
     menu_started: Option<Instant>,
     menu: Option<(ContextMenu<MenuAction>, Vec<PathBuf>)>,
@@ -227,8 +227,9 @@ impl Files {
         }
         if let Some(deletion) = &self.deletion {
             return format!(
-                "{} This cannot be undone. Escape to cancel.",
-                deletion_title(deletion)
+                "{} {} Escape to cancel.",
+                deletion.title(),
+                deletion.warning()
             );
         }
         if let Some(properties) = &self.properties {
@@ -400,9 +401,11 @@ impl Files {
         if self.picker.active() && !self.picker.multiple {
             return;
         }
+        let protect_home = !self.picker.active() && self.directory() == &self.home;
         let mut paths: Vec<PathBuf> = self
             .entries
             .iter()
+            .filter(|entry| !protect_home || !entry.name.starts_with('.'))
             .filter(|entry| {
                 !self.picker.active()
                     || (if self.picker.mode == Mode::Folder {
@@ -413,6 +416,9 @@ impl Files {
             })
             .map(|entry| entry.path.clone())
             .collect();
+        if protect_home && paths.len() < self.entries.len() {
+            self.status = Some("Skipped hidden files and folders in Home".into());
+        }
         if self.picker.multiple && paths.len() > 256 {
             paths.truncate(256);
             self.status = Some("Select up to 256 files".into());
@@ -594,16 +600,16 @@ impl Files {
     }
 
     fn request(&mut self, path: PathBuf, visit: Visit) {
+        self.request_listing(path, visit, self.hidden && matches!(visit, Visit::Refresh));
+    }
+
+    fn request_listing(&mut self, path: PathBuf, visit: Visit, hidden: bool) {
         self.menu = None;
         self.drag = None;
         self.marquee = None;
         if !matches!(visit, Visit::Refresh) {
             self.selection.clear();
             self.selection_anchor = None;
-        self.request_listing(path, visit, self.hidden && matches!(visit, Visit::Refresh));
-    }
-
-    fn request_listing(&mut self, path: PathBuf, visit: Visit, hidden: bool) {
         }
         if self.picker.active() {
             self.picker.loading = true;
@@ -718,13 +724,13 @@ impl Files {
                         (std::mem::take(&mut self.history), self.history_index);
                     (self.history, self.history_index) = std::mem::take(&mut self.tabs[i]);
                     self.active = i;
+                    self.hidden = false;
                     self.entries.clear();
                     self.selected = None;
                     self.selection.clear();
                     self.selection_anchor = None;
                     self.input = None;
                     self.request(self.directory().clone(), Visit::Refresh);
-                    self.hidden = false;
                 }
             }
             Action::Search => {
@@ -790,7 +796,14 @@ impl Files {
             Action::CancelDeletion => self.deletion = None,
             Action::ConfirmDeletion => {
                 if let Some(deletion) = self.deletion.take() {
-                    self.perform(Operation::Delete(deletion), self.showing_trash(), None);
+                    match deletion {
+                        Deletion::Protected(paths) => {
+                            self.run_operation(Operation::Trash(paths), true, None)
+                        }
+                        Deletion::Permanent(items) => {
+                            self.perform(Operation::Delete(items), self.showing_trash(), None)
+                        }
+                    }
                 }
             }
             Action::SubmitInput => self.submit_input(),
@@ -1066,7 +1079,7 @@ impl Files {
         }
         if command == FileCommand::EmptyTrash {
             if !self.busy && !self.picker.active() {
-                self.deletion = Some(TrashDeletion::All);
+                self.deletion = Some(Deletion::Permanent(TrashDeletion::All));
             }
             return;
         }
@@ -1074,7 +1087,7 @@ impl Files {
             && matches!(command, FileCommand::Trash | FileCommand::DeletePermanently)
         {
             if !self.busy && !self.picker.active() && !targets.is_empty() {
-                self.deletion = Some(TrashDeletion::Items(targets));
+                self.deletion = Some(Deletion::Permanent(TrashDeletion::Items(targets)));
             }
             return;
         }
@@ -1170,6 +1183,28 @@ impl Files {
     }
 
     fn perform(&mut self, operation: Operation, refresh: bool, retry: Option<Input>) {
+        if let Operation::Trash(paths) = &operation {
+            if paths
+                .iter()
+                .any(|path| senin_files::is_essential(&self.home, path))
+            {
+                self.status =
+                    Some("Files protects settings and app data. Nothing was moved.".into());
+                return;
+            }
+            if !self.busy
+                && paths
+                    .iter()
+                    .any(|path| protected_home_path(&self.home, path))
+            {
+                self.deletion = Some(Deletion::Protected(paths.clone()));
+                return;
+            }
+        }
+        self.run_operation(operation, refresh, retry);
+    }
+
+    fn run_operation(&mut self, operation: Operation, refresh: bool, retry: Option<Input>) {
         if self.busy {
             self.status = Some("A file operation is already in progress".into());
             self.input = retry;
@@ -2348,6 +2383,7 @@ impl Files {
                             self.picker.field.select_all();
                         }
                         self.directory_watch = Some(watch);
+                        self.hidden = request.hidden;
                         self.entries = entries;
                         self.selected = selected_path.and_then(|path| {
                             self.entries.iter().position(|entry| entry.path == path)
@@ -2383,7 +2419,6 @@ impl Files {
                         senin_display::title(stream, &format!("{name} — Senin Files"))?;
                     }
                     Err(error) => self.status = Some(format!("Could not open folder: {error}")),
-                        self.hidden = request.hidden;
                 }
             }
             Message::OpenFailed(id, error) if id == self.request_id => {
@@ -2869,22 +2904,86 @@ struct View<'a, 'b> {
     pointer: (f32, f32),
 }
 
-fn deletion_title(deletion: &TrashDeletion) -> String {
-    match deletion {
-        TrashDeletion::All => "Empty Trash?".into(),
-        TrashDeletion::Items(paths) if paths.len() == 1 => format!(
-            "Delete “{}” permanently?",
-            paths[0].file_name().unwrap_or_default().to_string_lossy()
-        ),
-        TrashDeletion::Items(paths) => format!("Delete {} items permanently?", paths.len()),
+fn protected_home_path(home: &Path, path: &Path) -> bool {
+    path.strip_prefix(home).is_ok_and(|relative| {
+        relative
+            .components()
+            .next()
+            .is_none_or(|first| first.as_os_str().as_encoded_bytes().starts_with(b"."))
+    })
+}
+
+#[test]
+fn protect_home_and_hidden_trees_only() {
+    let home = Path::new("/home/test");
+    for relative in [
+        "",
+        ".config",
+        ".config/senin/settings",
+        ".mozilla/profile",
+        ".local/share",
+    ] {
+        assert!(protected_home_path(home, &home.join(relative)));
+    }
+    for path in [
+        "/home/test/Documents",
+        "/home/test/Documents/.git",
+        "/home/other/.config",
+    ] {
+        assert!(!protected_home_path(home, Path::new(path)));
+    }
+}
+
+enum Deletion {
+    Protected(Vec<PathBuf>),
+    Permanent(TrashDeletion),
+}
+
+impl Deletion {
+    fn title(&self) -> String {
+        match self {
+            Self::Protected(paths) if paths.len() == 1 => format!(
+                "Move “{}” to Trash?",
+                paths[0].file_name().unwrap_or_default().to_string_lossy()
+            ),
+            Self::Protected(paths) => format!("Move {} items to Trash?", paths.len()),
+            Self::Permanent(TrashDeletion::All) => "Empty Trash?".into(),
+            Self::Permanent(TrashDeletion::Items(paths)) if paths.len() == 1 => format!(
+                "Delete “{}” permanently?",
+                paths[0].file_name().unwrap_or_default().to_string_lossy()
+            ),
+            Self::Permanent(TrashDeletion::Items(paths)) => {
+                format!("Delete {} items permanently?", paths.len())
+            }
+        }
+    }
+
+    fn warning(&self) -> &'static str {
+        match self {
+            Self::Protected(_) => "You could lose settings or browser sessions.",
+            Self::Permanent(_) => "This cannot be undone.",
+        }
     }
 }
 
 impl View<'_, '_> {
-    fn paint_deletion(&mut self, width: f32, height: f32, deletion: &TrashDeletion) {
+    fn paint_deletion(&mut self, width: f32, height: f32, deletion: &Deletion) {
         self.targets.clear();
-        let all = matches!(deletion, TrashDeletion::All);
-        let multiple = matches!(deletion, TrashDeletion::Items(paths) if paths.len() > 1);
+        let (detail, confirm_label) = match deletion {
+            Deletion::Protected(_) => (
+                "The selection includes hidden data in Home.",
+                "Move to Trash".into(),
+            ),
+            Deletion::Permanent(TrashDeletion::All) => (
+                "All items in Trash will be permanently deleted.",
+                "Empty Trash".into(),
+            ),
+            Deletion::Permanent(TrashDeletion::Items(paths)) if paths.len() > 1 => (
+                "These items will be permanently deleted.",
+                format!("Delete {} items", paths.len()),
+            ),
+            Deletion::Permanent(_) => ("This item will be permanently deleted.", "Delete".into()),
+        };
         let w = 412_f32.min(width - 24.);
         let x = ((width - w) / 2.).round();
         let y = ((height - 162.) / 2.).round().max(HEADER_HEIGHT);
@@ -2896,7 +2995,7 @@ impl View<'_, '_> {
         c.icon(x + 30., y + 31., 20., "trash", TEXT);
         c.text(
             Area::new(x + 50., y + 14., w - 66., 32.),
-            &deletion_title(deletion),
+            &deletion.title(),
             16.,
             TEXT,
             true,
@@ -2904,13 +3003,7 @@ impl View<'_, '_> {
         );
         c.text(
             Area::new(x + 20., y + 51., w - 40., 22.),
-            if all {
-                "All items in Trash will be permanently deleted."
-            } else if multiple {
-                "These items will be permanently deleted."
-            } else {
-                "This item will be permanently deleted."
-            },
+            detail,
             13.,
             TEXT,
             false,
@@ -2918,7 +3011,7 @@ impl View<'_, '_> {
         );
         c.text(
             Area::new(x + 20., y + 73., w - 40., 21.),
-            "This cannot be undone.",
+            deletion.warning(),
             13.,
             MUTED,
             false,
@@ -2941,17 +3034,6 @@ impl View<'_, '_> {
                 0xc53440
             },
         );
-        let confirm_label = if all {
-            "Empty Trash".to_string()
-        } else if let TrashDeletion::Items(paths) = deletion {
-            if paths.len() > 1 {
-                format!("Delete {} items", paths.len())
-            } else {
-                "Delete".into()
-            }
-        } else {
-            "Delete".into()
-        };
         self.canvas
             .text(confirm, &confirm_label, 13., 0xffffff, true, true);
         self.targets.push((confirm, Action::ConfirmDeletion));
