@@ -279,6 +279,7 @@ impl App {
         match command.args(args).spawn() {
             Ok(mut child) => {
                 let browser = self == Self::Browser;
+                let launched = Instant::now();
                 let pid = child.id();
                 if browser {
                     crate::latency::report(format_args!("event=browser-launch pid={pid}"));
@@ -286,6 +287,13 @@ impl App {
                 std::thread::spawn(move || {
                     if let Ok(status) = child.wait() {
                         if browser {
+                            if WAYLAND_SESSION.get().is_some() {
+                                notifications::browser_exit(
+                                    BROWSER.name,
+                                    status.success(),
+                                    launched,
+                                );
+                            }
                             crate::latency::report(format_args!(
                                 "event=browser-exit pid={pid} status={status}"
                             ));

@@ -113,6 +113,18 @@ pub fn mark(label: &'static str) {
     });
 }
 
+static LAST_STALL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+pub fn record_stall(duration: Duration) {
+    if duration >= Duration::from_secs(1) {
+        *LAST_STALL.lock().unwrap() = Some(Instant::now());
+    }
+}
+
+pub fn last_stall() -> Option<Instant> {
+    *LAST_STALL.lock().unwrap()
+}
+
 static EVENTS: std::sync::OnceLock<std::sync::mpsc::SyncSender<String>> =
     std::sync::OnceLock::new();
 
@@ -245,6 +257,7 @@ impl Monitor {
         self.active.started.store(0, Ordering::Relaxed);
         mark("flush");
         let end = Instant::now();
+        record_stall(end.duration_since(start));
         // Exclude the intentional poll sleep. Rate-limit logs during stalls.
         if end.duration_since(start) < Duration::from_millis(40)
             || end.duration_since(self.last) < Duration::from_secs(1)

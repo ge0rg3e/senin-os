@@ -39,6 +39,7 @@ impl Worker {
                     if replies.send(result).is_err() {
                         break;
                     }
+                    crate::latency::record_stall(elapsed);
                     if elapsed >= Duration::from_millis(45) {
                         crate::latency::report(format_args!(
                             "event=kms-submit wait_us={}",

@@ -101,6 +101,55 @@ pub(super) const MONTHS: [&str; 12] = [
 // D-Bus allocates nonzero IDs. Reserve zero for the desktop update notice.
 const DESKTOP_UPDATE: u32 = 0;
 
+static SESSION: std::sync::OnceLock<mpsc::SyncSender<Message>> = std::sync::OnceLock::new();
+
+// Some browser launch scripts return success even when their child was
+// terminated. Report the timing without inferring the cause of the exit.
+fn exit_reason(
+    success: bool,
+    launched: Instant,
+    stall: Option<Instant>,
+    now: Instant,
+) -> Option<&'static str> {
+    if !success {
+        return Some("exited with an error");
+    }
+    let stall = stall?;
+    // Ignore short-lived invocations that forward URLs to an existing browser.
+    (stall.saturating_duration_since(launched) >= Duration::from_secs(5)
+        && now.saturating_duration_since(stall) <= Duration::from_secs(15))
+    .then_some("closed after a display stall")
+}
+
+pub(super) fn browser_exit(name: &str, success: bool, launched: Instant) {
+    let Some(tx) = SESSION.get() else { return };
+    if let Some(reason) = exit_reason(
+        success,
+        launched,
+        crate::latency::last_stall(),
+        Instant::now(),
+    ) {
+        let _ = tx.try_send(Message::New(
+            u32::MAX,
+            name.into(),
+            format!("{name} {reason}"),
+            "Reopen the browser to restore your tabs.".into(),
+        ));
+    }
+}
+
+#[test]
+fn distinguish_browser_exit_from_url_forwarding_and_normal_quit() {
+    let start = Instant::now();
+    let stall = start + Duration::from_secs(30);
+    let now = stall + Duration::from_secs(7);
+    assert!(exit_reason(true, start, Some(stall), now).is_some());
+    assert!(exit_reason(true, stall, Some(stall), now).is_none());
+    assert!(exit_reason(true, start, Some(stall), now + Duration::from_secs(20)).is_none());
+    assert!(exit_reason(true, start, None, now).is_none());
+    assert!(exit_reason(false, start, None, now).is_some());
+}
+
 fn watch_updates(tx: mpsc::SyncSender<Message>) {
     let mut last = None;
     std::thread::sleep(Duration::from_secs(45));
@@ -145,6 +194,9 @@ impl Center {
 
     pub(super) fn new(session: bool) -> Self {
         let (tx, inbox) = mpsc::sync_channel(32);
+        if session {
+            let _ = SESSION.set(tx.clone());
+        }
         if session
             && std::env::var_os("SENIN_SAFE_MODE").is_none()
             && senin_update::configured()
