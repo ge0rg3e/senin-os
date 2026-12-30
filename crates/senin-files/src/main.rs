@@ -7,7 +7,6 @@ use mount_dialog::MountDialog;
 mod picker;
 use picker::{Mode, Picker};
 mod preferences;
-use preferences::Preference;
 mod properties;
 use properties::Properties;
 mod volumes;
@@ -307,8 +306,8 @@ impl Files {
             marquee: None,
             last_click: None,
             sizes: details::FolderSizes::new(updates.clone()),
-            list_view: Preference::ListView.enabled(),
-            hidden: Preference::ShowHidden.enabled(),
+            list_view: preferences::list_view(),
+            hidden: false,
             columns: 1,
             scroll: 0,
             visible_rows: 1,
@@ -601,6 +600,10 @@ impl Files {
         if !matches!(visit, Visit::Refresh) {
             self.selection.clear();
             self.selection_anchor = None;
+        self.request_listing(path, visit, self.hidden && matches!(visit, Visit::Refresh));
+    }
+
+    fn request_listing(&mut self, path: PathBuf, visit: Visit, hidden: bool) {
         }
         if self.picker.active() {
             self.picker.loading = true;
@@ -617,7 +620,7 @@ impl Files {
         let request = Request {
             id: self.request_id,
             path,
-            hidden: self.hidden,
+            hidden,
             visit,
         };
         if self.requests.send(request).is_err() {
@@ -721,6 +724,7 @@ impl Files {
                     self.selection_anchor = None;
                     self.input = None;
                     self.request(self.directory().clone(), Visit::Refresh);
+                    self.hidden = false;
                 }
             }
             Action::Search => {
@@ -793,7 +797,7 @@ impl Files {
             Action::CancelInput => self.cancel_input(),
             Action::ToggleView => {
                 self.list_view = !self.list_view;
-                if let Err(error) = Preference::ListView.save(self.list_view) {
+                if let Err(error) = preferences::save_list_view(self.list_view) {
                     self.status = Some(format!("Could not save view: {error}"));
                 }
                 self.scroll = 0;
@@ -1242,9 +1246,6 @@ impl Files {
     fn toggle_hidden(&mut self) {
         self.hidden = !self.hidden;
         self.request(self.directory().clone(), Visit::Refresh);
-        if let Err(error) = Preference::ShowHidden.save(self.hidden) {
-            self.status = Some(format!("Could not save hidden files preference: {error}"));
-        }
     }
 
     fn menu_input(&mut self, input: MenuInput<MenuAction>) {
@@ -2382,6 +2383,7 @@ impl Files {
                         senin_display::title(stream, &format!("{name} — Senin Files"))?;
                     }
                     Err(error) => self.status = Some(format!("Could not open folder: {error}")),
+                        self.hidden = request.hidden;
                 }
             }
             Message::OpenFailed(id, error) if id == self.request_id => {
@@ -2722,7 +2724,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Vec::new()
     };
-    files.hidden |= reveal.iter().any(|p| {
+    let reveal_hidden = reveal.iter().any(|p| {
         p.file_name()
             .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
     });
@@ -2732,9 +2734,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         initial_path.as_deref()
     };
     if let Some(directory) = initial_directory.filter(|path| *path != files.home) {
-        files.request(directory.to_path_buf(), Visit::New);
+        files.request_listing(directory.to_path_buf(), Visit::New, reveal_hidden);
     } else {
-        files.request(files.home.clone(), Visit::Refresh);
+        files.request_listing(files.home.clone(), Visit::Refresh, reveal_hidden);
     }
     files.reveal = reveal;
     if prompt == Some(FileCommand::Properties) {

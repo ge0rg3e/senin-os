@@ -727,7 +727,7 @@ def test_files_hidden(runtime):
     folder = home / "Documents"
     (folder / ".config").mkdir(parents=True)
     (folder / ".secret.txt").write_text("hidden")
-    with server(runtime, home=home, desktop=True) as (_, address, window):
+    with server(runtime, home=home, desktop=True) as (process, address, window):
         env = dict(os.environ, HOME=str(home), SENIN_DISPLAY=str(address),
                    XDG_CONFIG_HOME=str(home / ".config"))
         files = subprocess.Popen([SERVER.with_name("senin-files"), folder], env=env)
@@ -772,8 +772,10 @@ def test_files_hidden(runtime):
                 files = subprocess.Popen([SERVER.with_name("senin-files"), folder], env=env)
 
             reopen()
-            until(lambda: capture(window)[2][(top+300)*width+left+600] == 0x1C1D1F and list_sizes(),
-                  "list view and hidden entries restored after reopening Files")
+            until(lambda: capture(window)[2][(top+300)*width+left+600] == 0x1C1D1F and not list_sizes(),
+                  "hidden entries stay hidden after reopening Files")
+            run("xdotool", "key", "ctrl+h")
+            until(list_sizes, "list view restored after reopening Files")
             mouse(window, left + 790, top + 56, "click", "1")
             until(lambda: tiles() == (0x44A4EF, 0xE0E0E0), "grid restored")
             run("xdotool", "key", "ctrl+h")
@@ -785,6 +787,8 @@ def test_files_hidden(runtime):
         finally:
             files.terminate()
             files.wait(timeout=8)
+        run("xdotool", "key", "alt+F4")
+        assert process.wait(timeout=8) == 0 and not address.exists()
     print("PASS: Files context menu and Ctrl+H toggle hidden files and folders")
 
 
