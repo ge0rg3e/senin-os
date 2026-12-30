@@ -160,6 +160,9 @@ fn file_types() -> &'static std::collections::HashMap<String, FileIcon> {
     static TYPES: OnceLock<HashMap<String, FileIcon>> = OnceLock::new();
     TYPES.get_or_init(|| {
         let mut types = HashMap::new();
+        // Debian also maps .ts to Qt translations and MPEG transport streams.
+        let typescript = FileIcon::lookup("mimes/text-x-typescript").unwrap();
+        types.insert(".ts".to_owned(), typescript);
         let globs = std::fs::read_to_string("/usr/share/mime/globs2").unwrap_or_default();
         for line in globs.lines().filter(|s| !s.starts_with('#')) {
             let mut fields = line.split(':');
@@ -216,6 +219,7 @@ mod tests {
         for (name, icon) in [
             ("a.PDF", "application-pdf"),
             ("main.rs", "text-rust"),
+            ("drizzle.config.ts", "text-x-typescript"),
             ("package.DEB", "application-x-deb"),
             ("file.TAR.GZ", "application-x-compressed-tar"),
             ("plain.txt", "text-x-generic"),
