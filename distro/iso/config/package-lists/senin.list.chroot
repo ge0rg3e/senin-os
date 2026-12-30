@@ -69,6 +69,9 @@ xdg-user-dirs
 xdg-utils
 file
 xdg-desktop-portal
+xdg-desktop-portal-gtk
+gsettings-desktop-schemas
+dconf-gsettings-backend
 xdotool
 xinit
 xkb-data
