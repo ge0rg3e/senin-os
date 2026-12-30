@@ -323,6 +323,75 @@ pub enum Progress<'a> {
 
 type Report<'a> = dyn FnMut(Progress<'_>) + 'a;
 
+/// Guard the data itself and folders whose removal would take it with them.
+/// Resolve parent links only. Removing a shortcut must leave its target alone.
+fn check_home_sources(home: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    let home = fs::canonicalize(home)?;
+    let mut previous = None;
+    for path in paths {
+        let parent = path.parent().ok_or_else(invalid_path)?;
+        if previous.as_ref().is_none_or(|(last, _)| *last != parent) {
+            previous = Some((parent, fs::canonicalize(parent)?));
+        }
+        let source = previous
+            .as_ref()
+            .unwrap()
+            .1
+            .join(path.file_name().ok_or_else(invalid_path)?);
+        if is_essential(&home, &source) {
+            return Err(io::Error::other(
+                "Files protects this location because it contains settings or app data.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn is_essential(home: &Path, source: &Path) -> bool {
+    let Ok(relative) = source.strip_prefix(home) else {
+        return false;
+    };
+    if relative.as_os_str().is_empty() {
+        return true;
+    }
+    const TREES: &[&str] = &[
+        ".config/senin",
+        ".config/dconf",
+        ".config/BraveSoftware",
+        ".config/chromium",
+        ".config/google-chrome",
+        ".config/mozilla",
+        ".mozilla",
+        ".local/share/keyrings",
+        ".local/share/senin",
+        ".local/state/senin",
+        ".local/bin",
+        ".local/share/applications",
+        ".config/discord",
+    ];
+    const ROOTS: &[&str] = &[
+        ".local/opt",
+        ".local/share/Steam",
+        ".steam",
+        ".cache",
+        ".var/app",
+        ".config/mimeapps.list",
+    ];
+    TREES
+        .iter()
+        .any(|tree| relative.starts_with(tree) || Path::new(tree).starts_with(relative))
+        || ROOTS
+            .iter()
+            .any(|root| Path::new(root).starts_with(relative))
+}
+
+fn check_sources(paths: &[PathBuf]) -> io::Result<()> {
+    if let Some(home) = env::home_dir() {
+        check_home_sources(&home, paths)?;
+    }
+    Ok(())
+}
+
 impl Operation {
     pub fn run(self, socket: &Path) -> io::Result<&'static str> {
         self.run_with_progress(socket, |_| {})
@@ -333,6 +402,18 @@ impl Operation {
         socket: &Path,
         mut report: impl FnMut(Progress<'_>),
     ) -> io::Result<&'static str> {
+        // Reject the whole selection before moving even the first item.
+        match &self {
+            Self::Trash(paths)
+            | Self::Mark { paths, cut: true }
+            | Self::Transfer {
+                sources: paths,
+                cut: true,
+                ..
+            } => check_sources(paths)?,
+            Self::Rename { source, .. } => check_sources(std::slice::from_ref(source))?,
+            _ => {}
+        }
         match self {
             Self::Print(path) => {
                 use std::os::unix::fs::OpenOptionsExt;
@@ -397,6 +478,9 @@ impl Operation {
             }),
             Self::Paste(directory) => clipboard(socket, |state| {
                 let (cut, mut paths) = read_clipboard(state)?;
+                if cut {
+                    check_sources(&paths)?;
+                }
                 let count = paths.len();
                 report(Progress::Transfer { cut });
                 let result = apply_paths(&mut paths, &mut report, |path, report| {
