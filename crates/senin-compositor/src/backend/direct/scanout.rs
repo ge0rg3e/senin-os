@@ -81,6 +81,53 @@ pub(super) struct Scanout {
     card: Card,
 }
 
+fn startup_rank(
+    saved: Option<(u16, u16, u16)>,
+    size: (u16, u16),
+    hz: u16,
+    selectable: bool,
+    preferred: bool,
+) -> (bool, bool, u32, u16) {
+    let (w, h) = size;
+    (
+        selectable && saved == Some((w, h, hz)),
+        preferred,
+        u32::from(w) * u32::from(h),
+        hz,
+    )
+}
+
+#[test]
+fn login_prefers_exact_saved_timing_with_monitor_fallback() {
+    let choose = |saved| {
+        let options = [
+            ((1360, 768), 60, true, true),
+            ((1920, 1080), 24, true, false),
+            ((1920, 1080), 60, true, false),
+            ((1920, 1080), 50, false, false),
+        ];
+        options
+            .into_iter()
+            .max_by_key(|&(size, rate, usable, preferred)| {
+                startup_rank(saved, size, rate, usable, preferred)
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        choose(Some((1920, 1080, 60))),
+        ((1920, 1080), 60, true, false)
+    );
+    assert_eq!(choose(Some((1920, 1080, 24))).1, 24);
+    for unavailable in [
+        None,
+        Some((3840, 2160, 60)),
+        Some((1920, 1080, 50)),
+        Some((1920, 1080, 144)),
+    ] {
+        assert_eq!(choose(unavailable).0, (1360, 768));
+    }
+}
+
 impl Scanout {
     pub fn open(seat: &SharedSeat) -> Result<Self, Error> {
         if cfg!(target_endian = "big") {
@@ -124,6 +171,7 @@ impl Scanout {
                 .and_then(|id| card.get_encoder(id).ok())
                 .and_then(|encoder| encoder.crtc())
         };
+        let saved = crate::shell::startup_display();
         let (connector, mode, previous) = connectors
             .iter()
             .filter(|connector| connector.state() == connector::State::Connected)
@@ -137,11 +185,12 @@ impl Scanout {
                         w > 0 && h > 0 && u32::from(w) <= MAX_WIDTH && u32::from(h) <= MAX_HEIGHT
                     })
                     .max_by_key(|mode| {
-                        let (w, h) = mode.size();
-                        (
+                        startup_rank(
+                            saved,
+                            mode.size(),
+                            modes::hz(*mode),
+                            modes::selectable(*mode),
                             mode.mode_type().contains(ModeTypeFlags::PREFERRED),
-                            u32::from(w) * u32::from(h),
-                            mode.vrefresh(),
                         )
                     })?;
                 let crtc = route(connector).or_else(|| {

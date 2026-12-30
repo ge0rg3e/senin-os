@@ -11,6 +11,14 @@ struct Choice {
     rate: u16,
 }
 
+pub(super) fn selectable(mode: Mode) -> bool {
+    let (w, h) = mode.size();
+    u32::from(w) <= MAX_WIDTH
+        && u32::from(h) <= MAX_HEIGHT
+        && senin_display::scale_fits((w, h), 100)
+        && !mode.flags().contains(ModeFlags::INTERLACE)
+}
+
 pub(super) fn hz(mode: Mode) -> u16 {
     let rate = mode.vrefresh();
     if rate > 0 {
@@ -102,12 +110,14 @@ impl Modes {
                 if let Some((width, height, rate, _)) =
                     desktop.input_shell().and_then(|s| s.saved_display())
                 {
-                    request = Some(Action::Select {
-                        width,
-                        height,
-                        rate,
-                        scale: 100,
-                    });
+                    if (current.size, current.rate) != ((width, height), rate) {
+                        request = Some(Action::Select {
+                            width,
+                            height,
+                            rate,
+                            scale: 100,
+                        });
+                    }
                 }
             }
             self.initialized = true;
@@ -180,13 +190,7 @@ impl Scanout {
             .modes()
             .iter()
             .copied()
-            .filter(|mode| {
-                let (w, h) = mode.size();
-                u32::from(w) <= MAX_WIDTH
-                    && u32::from(h) <= MAX_HEIGHT
-                    && senin_display::scale_fits((w, h), 100)
-                    && !mode.flags().contains(ModeFlags::INTERLACE)
-            })
+            .filter(|mode| selectable(*mode))
             .collect())
     }
 

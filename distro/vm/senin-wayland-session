@@ -8,6 +8,9 @@ binary=/usr/local/lib/senin-wayland/senin-compositor
 case ${1-} in
     --greeter)
         export SENIN_DIRECT_LOGIN=1 SENIN_RENDERER=software
+        if grep -Eq '(^| )senin[.]safe=1( |$)' /proc/cmdline; then
+            export SENIN_SAFE_MODE=1
+        fi
         exec "$binary" --drm --session --greeter --desktop ;;
     --login-transition)
         unset GREETD_SOCK SENIN_DIRECT_LOGIN
