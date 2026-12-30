@@ -12,7 +12,7 @@ use senin_display::Event;
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
     delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
-    delegate_xdg_shell,
+    delegate_xdg_activation, delegate_xdg_shell,
     input::{
         keyboard::FilterResult,
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
@@ -51,6 +51,9 @@ use smithay::{
             XdgShellState, XdgToplevelSurfaceData,
         },
         shm::{with_buffer_contents, ShmHandler, ShmState},
+        xdg_activation::{
+            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+        },
     },
 };
 use std::{cell::RefCell, io, rc::Rc, sync::Arc, time::Instant};
@@ -510,7 +513,9 @@ struct Protocol {
     seat: Seat<Self>,
     output: Output,
     work: Rectangle,
-    last_press: Option<(WlSurface, Serial)>,
+    last_press: Option<(WlSurface, Serial, Instant)>,
+    activation: XdgActivationState,
+    activate: Option<WlSurface>,
     views: Vec<View>,
     events: Events,
     commits: u64,
@@ -744,7 +749,7 @@ impl XdgShellHandler for Protocol {
         for v in &self.views {
             let valid = valid_seat
                 && focused.as_ref() == Some(v.top.wl_surface())
-                && self.last_press.as_ref().is_some_and(|(source, press)| {
+                && self.last_press.as_ref().is_some_and(|(source, press, _)| {
                     *press == serial
                         && (source == v.top.wl_surface() || v.popups.lookup(source).is_some())
                 });
@@ -757,6 +762,50 @@ impl XdgShellHandler for Protocol {
         self.place_popup(role, positioner, Some(token));
     }
 }
+impl XdgActivationHandler for Protocol {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.activation
+    }
+
+    fn token_created(&mut self, _: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        self.activation
+            .retain_tokens(|_, d| d.timestamp.elapsed().as_secs() < 5);
+        let Some((source, serial, when)) = &self.last_press else {
+            return false;
+        };
+        let Some(focus) = self.seat.get_keyboard().and_then(|k| k.current_focus()) else {
+            return false;
+        };
+        // A focused app can delegate one recent user action to another
+        // process. Some toolkits omit the optional surface and serial.
+        when.elapsed().as_secs() < 3
+            && source.id().same_client_as(&focus.id())
+            && focus
+                .client()
+                .is_some_and(|c| Some(c.id()) == data.client_id)
+            && data
+                .surface
+                .as_ref()
+                .is_none_or(|s| s.id().same_client_as(&focus.id()))
+            && data.serial.as_ref().is_none_or(|(s, seat)| {
+                *s == *serial && Seat::<Self>::from_resource(seat) == Some(self.seat.clone())
+            })
+            && self.activation.tokens().count() < 64
+    }
+
+    fn request_activation(
+        &mut self,
+        token: XdgActivationToken,
+        data: XdgActivationTokenData,
+        target: WlSurface,
+    ) {
+        if self.activation.remove_token(&token) && data.timestamp.elapsed().as_secs() < 5 {
+            self.activate = Some(target);
+        }
+    }
+}
+delegate_xdg_activation!(Protocol);
+
 impl OutputHandler for Protocol {}
 impl ShmHandler for Protocol {
     fn shm_state(&self) -> &ShmState {
@@ -897,11 +946,13 @@ impl Server {
             seats,
             data: DataDeviceState::new::<Protocol>(&dh),
             control: clipboard::Control::new(&dh),
-            handle: dh,
+            handle: dh.clone(),
             seat,
             output,
             work: Rectangle::from_size(size),
             last_press: None,
+            activation: XdgActivationState::new::<Protocol>(&dh),
+            activate: None,
             views: Vec::new(),
             events: Default::default(),
             commits: 0,
@@ -961,6 +1012,9 @@ impl Server {
         self.receiver
             .dispatch(desktop, self.protocol.dropped.take())?;
         self.display.dispatch_clients(&mut self.protocol)?;
+        if let Some(target) = self.protocol.activate.take() {
+            desktop.activate_wayland(|view| view.top.wl_surface() == &target);
+        }
         let cursor = if self
             .protocol
             .seat
@@ -1113,7 +1167,7 @@ impl Server {
                         {
                             let serial = SERIAL_COUNTER.next_serial();
                             if pressed {
-                                p.last_press = Some((surface, serial));
+                                p.last_press = Some((surface, serial, Instant::now()));
                             }
                             keyboard.input::<(), _>(
                                 p,
@@ -1192,7 +1246,7 @@ impl Server {
                         let mut send_button = |button, pressed| {
                             let serial = SERIAL_COUNTER.next_serial();
                             if pressed {
-                                p.last_press = Some((surface.clone(), serial));
+                                p.last_press = Some((surface.clone(), serial, Instant::now()));
                             }
                             pointer.button(
                                 p,

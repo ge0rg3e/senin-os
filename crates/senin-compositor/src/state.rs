@@ -1144,6 +1144,32 @@ impl Desktop {
         self.redraw = true;
     }
 
+    #[cfg(feature = "wayland-backend")]
+    pub(crate) fn activate_wayland(&mut self, matches: impl Fn(&crate::wayland::View) -> bool) {
+        if let Some(id) = self
+            .windows
+            .iter()
+            .rev()
+            .find(|w| w.peer.frame.is_some() && w.peer.wayland_view().is_some_and(&matches))
+            .map(|w| w.id)
+        {
+            self.raise_launched(id);
+        }
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    fn raise_launched(&mut self, id: WindowId) {
+        if self.greeter.is_some()
+            || self.switching()
+            || self.grab.is_some()
+            || self.shell.as_ref().is_some_and(|s| s.lock_requested)
+            || self.windows.iter().any(|w| w.visible() && w.peer.picker)
+        {
+            return;
+        }
+        self.focus(Some(id));
+    }
+
     fn focus(&mut self, id: Option<WindowId>) {
         if let Some(id) = id {
             let Some(index) = self

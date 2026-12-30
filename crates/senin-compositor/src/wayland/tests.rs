@@ -26,6 +26,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 
 #[derive(Default)]
 struct Client {
+    activation: Option<String>,
     configured: bool,
     frames: usize,
     releases: usize,
@@ -906,4 +907,131 @@ fn browser_windows_do_not_exhaust_native_connections() {
     }
     client.join().unwrap();
     assert!(registered);
+}
+
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1 as token, xdg_activation_v1 as activation,
+};
+delegate_noop!(Client: ignore activation::XdgActivationV1);
+impl Dispatch<token::XdgActivationTokenV1, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &token::XdgActivationTokenV1,
+        event: token::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let token::Event::Done { token } = event {
+            s.activation = Some(token);
+        }
+    }
+}
+
+#[test]
+fn existing_toplevel_requires_a_recent_one_use_activation() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("wayland");
+    let listener =
+        smithay::reexports::wayland_server::ListeningSocket::bind_absolute(socket.clone()).unwrap();
+    let size = (1280, 720).into();
+    let mut server = Server::bind("test".into(), listener, size, 60).unwrap();
+    let path = dir.path().join("native");
+    let native = UnixListener::bind(&path).unwrap();
+    native.set_nonblocking(true).unwrap();
+    let mut desktop = Desktop::new(path, None, size).unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    let (step, wait) = std::sync::mpsc::channel();
+    let client = thread::spawn(move || {
+        let conn = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let q = &queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
+        let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
+        let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
+        let manager: activation::XdgActivationV1 = globals.bind(q, 1..=1, ()).unwrap();
+        let mut state = Client::default();
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(400 * 300 * 4).unwrap();
+        let pool = shm.create_pool(file.as_fd(), 400 * 300 * 4, q, ());
+        let mut views = Vec::new();
+        for index in 0..2 {
+            let surface = compositor.create_surface(q, ());
+            let shell = base.get_xdg_surface(&surface, q, ());
+            let top = shell.get_toplevel(q, ());
+            state.configured = false;
+            surface.commit();
+            while !state.configured {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+            let buffer = pool.create_buffer(0, 400, 300, 1600, wl_shm::Format::Xrgb8888, q, ());
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+            queue.roundtrip(&mut state).unwrap();
+            views.push((surface, shell, top, buffer));
+            send.send(index).unwrap();
+            wait.recv().unwrap();
+        }
+        let mut saved = String::new();
+        for i in 2..5 {
+            if i < 4 {
+                let t = manager.get_activation_token(q, ());
+                t.set_surface(&views[1].0);
+                t.commit();
+                while state.activation.is_none() {
+                    queue.blocking_dispatch(&mut state).unwrap();
+                }
+                saved = state.activation.take().unwrap();
+                t.destroy();
+            }
+            manager.activate(saved.clone(), &views[0].0);
+            queue.roundtrip(&mut state).unwrap();
+            send.send(i).unwrap();
+            wait.recv().unwrap();
+        }
+    });
+    let start = Instant::now();
+    let mut first = None;
+    let mut second = None;
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        server.dispatch(&mut desktop, true).unwrap();
+        desktop.poll(&native).unwrap();
+        server.flush_input().unwrap();
+        server.begin_frame().unwrap();
+        server.flush(true).unwrap();
+        if let Ok(n) = recv.try_recv() {
+            let focused = desktop.focused_client();
+            match n {
+                0 => {
+                    first = focused;
+                    assert!(first.is_some());
+                }
+                1 => {
+                    second = focused;
+                    assert!(second.is_some() && first != second);
+                }
+                2 => {
+                    assert_eq!(focused, second);
+                    let center = desktop.focused_bounds().unwrap().loc + (90, 100).into();
+                    desktop.motion(center);
+                    desktop.button(true);
+                    desktop.button(false);
+                    server.flush_input().unwrap();
+                }
+                3 => {
+                    assert_eq!(focused, first);
+                    desktop.activate_wayland(|v| v.top == server.protocol.views[1].top);
+                }
+                4 => assert_eq!(focused, second),
+                _ => unreachable!(),
+            }
+            step.send(()).unwrap();
+            if n == 4 {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    client.join().unwrap();
 }
