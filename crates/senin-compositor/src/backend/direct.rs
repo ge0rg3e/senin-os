@@ -531,6 +531,13 @@ impl Drop for Direct {
 }
 
 impl Backend for Direct {
+    fn retain_login(&mut self, frame: &Canvas) -> Result<(), Error> {
+        if let Some(active) = &mut self.active {
+            active.display.retain_login(frame)?;
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "gbm-backend")]
     fn enable_dma(&mut self, server: &mut crate::wayland::Server) -> Result<(), Error> {
         self.active

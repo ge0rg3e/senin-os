@@ -382,7 +382,7 @@ fn main() -> Result<(), Error> {
         #[cfg(not(feature = "wayland-backend"))]
         host.update_clipboard(&mut desktop, clipboard);
         if !desktop.running {
-            if greeter && std::env::var_os("SENIN_LOGIN_DISPLAY").is_some() {
+            if greeter && (direct || std::env::var_os("SENIN_LOGIN_DISPLAY").is_some()) {
                 if let Some(frame) = desktop.login_background() {
                     if let Err(error) = host.retain_login(&frame) {
                         tracing::warn!(%error, "could not retain sign-in background");

@@ -42,7 +42,7 @@ pub(crate) trait Backend {
     fn wait_timeout(&self) -> Duration {
         Duration::MAX
     }
-    fn retain_login(&self, _: &Canvas) -> Result<(), Error> {
+    fn retain_login(&mut self, _: &Canvas) -> Result<(), Error> {
         Ok(())
     }
     fn focus_greeter(&mut self) -> Result<(), Error> {
@@ -112,7 +112,7 @@ impl Backend for Host {
             Duration::MAX
         }
     }
-    fn retain_login(&self, frame: &Canvas) -> Result<(), Error> {
+    fn retain_login(&mut self, frame: &Canvas) -> Result<(), Error> {
         self.retain_background(frame)
     }
     fn focus_greeter(&mut self) -> Result<(), Error> {

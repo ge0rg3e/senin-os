@@ -1,6 +1,6 @@
 use std::{
     fs, io,
-    os::fd::{AsFd, BorrowedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd},
     time::{Duration, Instant},
 };
 
@@ -126,6 +126,30 @@ fn login_prefers_exact_saved_timing_with_monitor_fallback() {
     ] {
         assert_eq!(choose(unavailable).0, (1360, 768));
     }
+}
+
+// Mode names and type flags can differ between GETCRTC and connector modes.
+// Compare the actual signal timings before reusing a running CRTC.
+fn same_timing(a: Mode, b: Mode) -> bool {
+    a.size() == b.size()
+        && a.clock() == b.clock()
+        && a.hsync() == b.hsync()
+        && a.hskew() == b.hskew()
+        && a.vsync() == b.vsync()
+        && a.vscan() == b.vscan()
+        && a.flags() == b.flags()
+}
+
+// DRM_IOCTL_MODE_CLOSEFB releases our reference without disabling scanout.
+// The kernel frees the framebuffer when the next compositor replaces it.
+fn close_login_fb(card: &impl AsFd, id: u32) -> io::Result<()> {
+    let mut args = [id, 0u32];
+    // SAFETY: drm_mode_closefb is two u32 fields (fb_id and zero padding).
+    let request = libc::_IOWR::<[u32; 2]>(b'd' as u32, 0xd0);
+    if unsafe { libc::ioctl(card.as_fd().as_raw_fd(), request, args.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 impl Scanout {
@@ -398,6 +422,49 @@ impl Scanout {
         Ok(())
     }
 
+    fn finish_login_flip(&mut self) -> io::Result<()> {
+        let until = Instant::now() + Duration::from_millis(120);
+        while !self.can_present() {
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let wait = remaining.min(self.wait_timeout());
+            let timeout = Timespec {
+                tv_sec: 0,
+                tv_nsec: wait.subsec_nanos().into(),
+            };
+            poll(
+                &mut [PollFd::new(&self.card, PollFlags::IN)],
+                Some(&timeout),
+            )?;
+            self.dispatch()?;
+        }
+        Ok(())
+    }
+
+    pub fn retain_login(&mut self, canvas: &Canvas) -> io::Result<()> {
+        // Only a freshly rendered, credential-free sign-in frame may be
+        // inherited by the next DRM master. Never retain the current UI.
+        if canvas.size != self.size() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.finish_login_flip()?;
+        self.paint(canvas)?;
+        self.finish_login_flip()?;
+        let index = match self.front {
+            Some(Frame::Cpu(index)) => index,
+            _ => return Err(io::Error::other("no login framebuffer")),
+        };
+        close_login_fb(&self.card, self.buffers[index].framebuffer.into())?;
+        // Skip console restoration and RMFB only after CLOSEFB succeeded.
+        // On unsupported kernels the regular Drop path remains intact.
+        self.front = None;
+        let slot = self.buffers.swap_remove(index);
+        let _ = self.card.destroy_dumb_buffer(slot.pixels);
+        Ok(())
+    }
+
     pub fn paint(&mut self, canvas: &Canvas) -> io::Result<()> {
         self.ensure_cpu_buffers()?;
         let back = if matches!(self.front, Some(Frame::Cpu(0))) {
@@ -485,7 +552,38 @@ impl Scanout {
             Frame::Gpu(frame) => frame.framebuffer,
         };
         let initial = self.front.is_none();
+        // Avoid retraining the display link during the greeter-to-desktop
+        // transition. If the driver rejects the new buffer, modeset as usual.
+        if initial
+            && std::env::var_os("SENIN_LOGIN_ACTIVATION").is_some()
+            && self.previous_connectors.as_slice() == [self.connector]
+            && self.previous.position() == (0, 0)
+            && self.previous.framebuffer().is_some()
+            && self
+                .previous
+                .mode()
+                .is_some_and(|old| same_timing(old, self.mode))
+        {
+            match self
+                .card
+                .page_flip(self.previous.handle(), fb, PageFlipFlags::EVENT, None)
+            {
+                Ok(()) => {
+                    self.flip = Some((frame, Instant::now()));
+                    crate::latency::report(format_args!("event=login-display action=page-flip"));
+                    return Ok(());
+                }
+                Err(error) => {
+                    crate::latency::report(format_args!("event=login-flip-rejected error={error}"))
+                }
+            }
+        }
         let result = if initial {
+            crate::latency::report(format_args!(
+                "event=login-display action=modeset previous={:?} target={:?}",
+                self.previous.mode().map(|m| (m.size(), modes::hz(m))),
+                (self.mode.size(), modes::hz(self.mode))
+            ));
             self.card.set_crtc(
                 self.previous.handle(),
                 Some(fb),
@@ -559,6 +657,64 @@ impl Drop for Scanout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_closefb_returns_an_error_for_normal_cleanup() {
+        let file = std::fs::File::open("/dev/null").unwrap();
+        assert_eq!(
+            close_login_fb(&file, 1).unwrap_err().raw_os_error(),
+            Some(libc::ENOTTY)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a running DRM display and permission to allocate an offscreen framebuffer"]
+    fn login_handoff_on_active_card_without_changing_scanout() -> Result<(), Error> {
+        struct TestCard(std::fs::File);
+        impl AsFd for TestCard {
+            fn as_fd(&self) -> BorrowedFd<'_> {
+                self.0.as_fd()
+            }
+        }
+        impl drm::Device for TestCard {}
+        impl drm::control::Device for TestCard {}
+        let path = std::env::var_os("SENIN_TEST_DRM_CARD").ok_or("set SENIN_TEST_DRM_CARD")?;
+        let card = TestCard(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)?,
+        );
+        // No modeset, page flip or master acquisition. Only close our own
+        // small, unattached framebuffer, never the active compositor's.
+        let pixels = card.create_dumb_buffer((64, 64), DrmFourcc::Xrgb8888, 32)?;
+        let fb = card.add_framebuffer(&pixels, 24, 32)?;
+        close_login_fb(&card, fb.into())?;
+        card.destroy_dumb_buffer(pixels)?;
+        for handle in card.resource_handles()?.connectors() {
+            let connector = card.get_connector(*handle, false)?;
+            let Some(encoder) = connector.current_encoder() else {
+                continue;
+            };
+            let Some(crtc) = card.get_encoder(encoder)?.crtc() else {
+                continue;
+            };
+            let Some(active) = card.get_crtc(crtc)?.mode() else {
+                continue;
+            };
+            assert!(
+                connector.modes().iter().any(|m| same_timing(active, *m)),
+                "{active:?}"
+            );
+            for mode in connector.modes() {
+                if active.size() != mode.size() || modes::hz(active) != modes::hz(*mode) {
+                    assert!(!same_timing(active, *mode));
+                }
+            }
+            return Ok(());
+        }
+        Err("no running display".into())
+    }
 
     #[test]
     fn busy_flip_keeps_one_buffer_and_bounds_backoff() {
