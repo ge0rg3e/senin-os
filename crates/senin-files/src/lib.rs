@@ -83,6 +83,8 @@ pub enum Command {
     Terminal,
     Wallpaper,
     ResetWallpaper,
+    ChangeWallpaper,
+    DisplaySettings,
     Print,
 }
 
@@ -114,8 +116,13 @@ pub fn context_menu(
             .position(|command| *command == Command::Cut)
             .unwrap_or(items.len());
         items.insert(index, Command::Wallpaper);
-    } else if desktop && !target && wallpaper::location().is_some_and(|p| p.is_file()) {
-        items.push(Command::ResetWallpaper);
+    } else if desktop && !target && !trash {
+        items.retain(|action| *action != Command::Properties);
+        items.push(Command::ChangeWallpaper);
+        if wallpaper::location().is_some_and(|p| p.is_file()) {
+            items.push(Command::ResetWallpaper);
+        }
+        items.push(Command::DisplaySettings);
     }
     if !trash
         && !desktop
@@ -174,7 +181,10 @@ fn file_menu(anchor: (f32, f32), items: &[Command]) -> senin_ui::ContextMenu<Com
                     Command::NewFile => "doc",
                     Command::NewFolder => "folder",
                     Command::Terminal => "term",
-                    Command::Wallpaper | Command::ResetWallpaper => "photo",
+                    Command::Wallpaper | Command::ChangeWallpaper | Command::ResetWallpaper => {
+                        "photo"
+                    }
+                    Command::DisplaySettings => "desk",
                     Command::Print => "print",
                 },
                 image: None,
@@ -182,7 +192,8 @@ fn file_menu(anchor: (f32, f32), items: &[Command]) -> senin_ui::ContextMenu<Com
                 enabled: true,
                 starts_group: index != 0
                     && match action {
-                        Command::Cut
+                        Command::ChangeWallpaper
+                        | Command::Cut
                         | Command::Rename
                         | Command::Trash
                         | Command::Refresh
@@ -226,6 +237,32 @@ mod command_tests {
     use super::{commands, Command};
 
     #[test]
+    fn only_desktop_background_replaces_properties_with_settings() {
+        use std::path::Path;
+        let dir = Path::new(".");
+        for (desktop, path) in [(true, None), (false, None), (true, Some(dir))] {
+            let mut menu = super::context_menu(
+                (0., 0.),
+                path,
+                dir,
+                Path::new("unused.sock"),
+                desktop,
+                false,
+            );
+            let actions: Vec<_> = (0..)
+                .map_while(|i| {
+                    menu.select_index(i);
+                    menu.selected_action()
+                })
+                .collect();
+            let background = desktop && path.is_none();
+            assert_eq!(actions.contains(&Command::Properties), !background);
+            assert_eq!(actions.contains(&Command::ChangeWallpaper), background);
+            assert_eq!(actions.contains(&Command::DisplaySettings), background);
+        }
+    }
+
+    #[test]
     fn item_menu_keeps_properties_next_to_trash() {
         use Command::*;
         assert!(commands(true).ends_with(&[Rename, Properties, Trash]));
@@ -252,6 +289,8 @@ impl Command {
             Self::Terminal => "Open in Terminal",
             Self::Wallpaper => "Set as Wallpaper",
             Self::ResetWallpaper => "Reset Wallpaper",
+            Self::ChangeWallpaper => "Change wallpaper",
+            Self::DisplaySettings => "Display settings",
             Self::Print => "Print to Default Printer",
         }
     }

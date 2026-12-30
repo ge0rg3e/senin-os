@@ -1038,6 +1038,12 @@ fn main() -> Result<(), Error> {
     let mut app = App::new();
     if args == ["--peripherals"] || args == ["--input"] {
         app.show(Page::Input);
+    } else if args == ["--displays"] {
+        app.show(Page::Displays);
+    } else if args == ["--wallpaper"] {
+        app.show(Page::Appearance);
+        app.pane_scroll = Page::Appearance.search_scroll("wallpaper");
+        app.wallpaper.refresh();
     } else if args == ["--region"] {
         app.show(Page::Region);
     } else if args == ["--network"] {

@@ -2311,12 +2311,16 @@ impl Desktop {
                 command,
                 FileCommand::Open
                     | FileCommand::Properties
+                    | FileCommand::ChangeWallpaper
+                    | FileCommand::DisplaySettings
                     | FileCommand::Terminal
                     | FileCommand::Rename
                     | FileCommand::NewFile
                     | FileCommand::NewFolder
             );
         match (command, target) {
+            (FileCommand::ChangeWallpaper, _) => App::Settings.launch_with(socket, ["--wallpaper"]),
+            (FileCommand::DisplaySettings, _) => App::Settings.launch_with(socket, ["--displays"]),
             (FileCommand::Wallpaper, Some(path)) => shell
                 .desktop_files
                 .perform(self.socket.clone(), Operation::Wallpaper(Some(path))),
