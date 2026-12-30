@@ -68,6 +68,14 @@ impl Driver {
         }
     }
 
+    fn install_packages(self, multiarch: bool) -> Vec<&'static str> {
+        let mut packages = self.packages().to_vec();
+        if self == Self::Nvidia && multiarch {
+            packages.extend(["nvidia-driver-libs:i386", "nvidia-vulkan-icd:i386"]);
+        }
+        packages
+    }
+
     pub fn install(self) -> io::Result<()> {
         // The Terminal entry point can also be called directly. Recheck hardware
         // and boot conditions here, independently of the original UI selection.
@@ -76,7 +84,17 @@ impl Driver {
                 "This driver is not currently recommended. Rescan in Settings.",
             ));
         }
-        let packages = self.packages();
+        let multiarch = self == Self::Nvidia
+            && Command::new("/usr/bin/dpkg")
+                .arg("--print-foreign-architectures")
+                .output()
+                .is_ok_and(|out| {
+                    out.status.success()
+                        && String::from_utf8_lossy(&out.stdout)
+                            .lines()
+                            .any(|arch| arch == "i386")
+                });
+        let packages = self.install_packages(multiarch);
         println!("Debian packages: {}", packages.join(" "));
         let headers = if self == Self::Nvidia {
             prerequisites(&kernels()?, has_headers)
@@ -85,7 +103,7 @@ impl Driver {
         };
         // Check the entire request without privileges before installing even
         // the build tools. A missing repository or a conflict must stop here.
-        preflight(&headers, packages)?;
+        preflight(&headers, &packages)?;
         if self == Self::Nvidia {
             // Finish this transaction before DKMS runs. Installing the metapackage
             // can change /vmlinuz, so inspect it again before touching Nouveau.
@@ -98,7 +116,7 @@ impl Driver {
                 }
             }
         }
-        apt(packages)?;
+        apt(&packages)?;
         if self == Self::Nvidia {
             let check = check_nvidia()?;
             if !check.status.success() {
@@ -470,6 +488,13 @@ mod tests {
         }
         assert!(Driver::Nvidia.packages().contains(&"nvidia-vulkan-icd"));
         assert_eq!(Driver::parse("nvidia-vulkan-icd"), None);
+        assert_eq!(
+            Driver::Nvidia.install_packages(false),
+            Driver::Nvidia.packages()
+        );
+        let multiarch = Driver::Nvidia.install_packages(true);
+        assert!(multiarch.contains(&"nvidia-driver-libs:i386"));
+        assert!(multiarch.contains(&"nvidia-vulkan-icd:i386"));
     }
 
     #[test]
