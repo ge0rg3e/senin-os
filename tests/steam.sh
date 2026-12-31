@@ -19,6 +19,13 @@ cat > "$root/usr/bin/xdpyinfo" <<'PROBE'
 #!/bin/bash
 [[ $DISPLAY =~ ^:[0-9]+$ && -s $XAUTHORITY ]]
 PROBE
+cat > "$root/usr/bin/xrdb" <<'RESOURCE'
+#!/bin/bash
+set -eu
+[[ $* == "-nocpp -merge" ]]
+cat > "$XAUTHORITY.resources"
+RESOURCE
+chmod +x "$root/usr/bin/xrdb"
 cat > "$bridge/xwayland-satellite" <<'SERVER'
 #!/bin/bash
 exec sleep 30
@@ -34,6 +41,9 @@ set -eu
 [[ $# == 2 && $1 == steam://open/games && $2 == 'two words' ]]
 if [[ $DISPLAY != :17 ]]; then
     [[ -s $XAUTHORITY && $DISPLAY =~ ^:[0-9]+$ ]]
+    [[ $XCURSOR_THEME == "$EXPECTED_THEME" && $XCURSOR_SIZE == "$EXPECTED_SIZE" ]]
+    grep -Fxq "Xcursor.theme: $EXPECTED_THEME" "$XAUTHORITY.resources"
+    grep -Fxq "Xcursor.size: $EXPECTED_SIZE" "$XAUTHORITY.resources"
 fi
 CLIENT
     chmod +x "$client"
@@ -48,7 +58,8 @@ DESKTOP
     grep -Fxq 'Exec=/usr/local/bin/steam %U' "$local_entry"
     grep -Fxq 'Exec=/usr/local/bin/steam steam://open/games' "$local_entry"
     DISPLAY=:17 steam steam://open/games 'two words'
-    DISPLAY= steam steam://open/games 'two words'
+    DISPLAY= XCURSOR_THEME= XCURSOR_SIZE= EXPECTED_THEME=default EXPECTED_SIZE=24 steam steam://open/games 'two words'
+    DISPLAY= XCURSOR_THEME=Adwaita XCURSOR_SIZE=32 EXPECTED_THEME=Adwaita EXPECTED_SIZE=32 steam steam://open/games 'two words'
     test -z "$(ls -A "$XDG_RUNTIME_DIR")"
     rm "$client" "$entry"
     "$bridge/desktop"

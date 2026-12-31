@@ -11,6 +11,13 @@ if [[ -n ${DISPLAY:-} || -z ${WAYLAND_DISPLAY:-} ]]; then
     exec "$client" "$@"
 fi
 
+# Match the desktop before starting either the bridge or Steam's runtime.
+export XCURSOR_THEME="${XCURSOR_THEME:-default}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+if [[ ! $XCURSOR_SIZE =~ ^[0-9]{1,3}$ ]]; then XCURSOR_SIZE=24; fi
+if ((10#$XCURSOR_SIZE < 16)); then XCURSOR_SIZE=16; fi
+if ((10#$XCURSOR_SIZE > 96)); then XCURSOR_SIZE=96; fi
+
 runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?}/senin-steam.XXXXXXXX")
 cleanup() {
     if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null || true; fi
@@ -30,6 +37,11 @@ server=$!
 for ((i=0; i<150; i++)); do
     kill -0 "$server" 2>/dev/null || break
     if xdpyinfo >/dev/null 2>&1; then
+        # Some X clients read only the server resource database.
+        if command -v xrdb >/dev/null && [[ $XCURSOR_THEME != *$'\n'* && $XCURSOR_THEME != *$'\r'* ]]; then
+            printf 'Xcursor.theme: %s\nXcursor.size: %s\n' "$XCURSOR_THEME" "$XCURSOR_SIZE" |
+                xrdb -nocpp -merge || echo 'Steam cursor resources unavailable' >&2
+        fi
         # Keep game acceleration intact on NVIDIA while avoiding the
         # embedded Chromium renderer's GBM presentation path.
         if [[ -e /proc/driver/nvidia/version && ${SENIN_STEAM_CEF_GPU:-0} != 1 ]]; then

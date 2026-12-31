@@ -3,7 +3,7 @@ set -euo pipefail
 dpkg --add-architecture i386
 apt-get update
 # Debian and Valve use different metapackages for the same runtime.
-packages=(xwayland xauth x11-utils libxcb-cursor0 steam-libs-i386:i386
+packages=(xwayland xauth x11-utils x11-xserver-utils libxcb-cursor0 steam-libs-i386:i386
           adwaita-icon-theme libnss3 zenity dbus-x11 xdg-utils lsof)
 if dpkg-query -W -f='${db:Status-Status}' steam-libs-amd64 2>/dev/null | grep -qx installed; then
     packages+=(steam-libs-amd64)
