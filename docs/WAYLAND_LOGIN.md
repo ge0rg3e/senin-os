@@ -43,7 +43,7 @@ Run `bash tests/steam.sh` to check launcher selection, arguments and desktop act
 
 The selected account’s wallpaper and lock-screen clock style are visible **before authentication**. Choose **Both** or **Lock screen** to show the large clock here. **Desktop** and **Off** hide it. The sign-in clock reserves space for the password field. Motion settings apply to the desktop.
 
-The session hook provisions two files per UID under `/var/lib/senin-wayland`. The user session writes decoded RGB pixels and clock settings. The greeter can read these files without access to home directories. Switching accounts replaces the previous image. A missing or invalid snapshot falls back to system artwork. To replace a personal image, choose **Senin** under **Settings → Appearance → Wallpaper**.
+The session hook provisions two files per UID under `/var/lib/senin-wayland`. The user session writes decoded RGB pixels and clock settings. The greeter can read these files without access to home directories. Switching accounts replaces the previous image. A missing or invalid snapshot falls back to system artwork. To replace a personal image, choose **Fuji** under **Settings → Appearance → Wallpapers**.
 
 ## Display settings
 

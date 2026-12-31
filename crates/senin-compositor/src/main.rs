@@ -180,7 +180,7 @@ fn main() -> Result<(), Error> {
                 if path.is_file() {
                     path.into_os_string()
                 } else {
-                    path.with_file_name("wallpaper.png").into_os_string()
+                    std::ffi::OsString::from("/usr/local/share/senin/wallpaper.png")
                 }
             }),
         ))
@@ -268,19 +268,21 @@ fn main() -> Result<(), Error> {
     if direct && session && !greeter {
         let _ = shell::WAYLAND_SESSION.set(());
     }
-    // The pre-authentication session only uses public system artwork.
-    let login_photo =
-        PathBuf::from(senin_files::wallpaper::DEFAULT).with_file_name("wallpapers/Fuji.jpg");
     let depth_login = greeter && std::env::var_os("SENIN_SAFE_MODE").is_none();
     let mut shell = wallpaper
         .as_deref()
         .map(|path| {
-            if depth_login && path == std::path::Path::new(senin_files::wallpaper::DEFAULT) {
-                if let Ok(shell) = Shell::new(&login_photo, false) {
-                    return Ok(shell);
+            let session = session && !greeter;
+            Shell::new(path, session).or_else(|e| {
+                if path == std::path::Path::new(senin_files::wallpaper::DEFAULT) {
+                    Shell::new(
+                        std::path::Path::new("/usr/local/share/senin/wallpaper-session.jpg"),
+                        session,
+                    )
+                } else {
+                    Err(e)
                 }
-            }
-            Shell::new(path, session && !greeter)
+            })
         })
         .transpose()?;
     if direct && session && !greeter {

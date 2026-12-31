@@ -9,7 +9,7 @@ use std::{
 };
 use tiny_skia::Pixmap;
 
-pub const PRESETS: [&str; 6] = ["Senin", "Lagoon", "Sunset", "Fuji", "Lavaredo", "Monument"];
+pub const PRESETS: [&str; 3] = ["Fuji", "Lavaredo", "Monument"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -62,13 +62,7 @@ pub struct Item {
 }
 impl Item {
     fn path(&self) -> PathBuf {
-        if self.name == "Senin" {
-            DEFAULT.into()
-        } else {
-            Path::new(DEFAULT)
-                .with_file_name("wallpapers")
-                .join(format!("{}.jpg", self.name))
-        }
+        Path::new(DEFAULT).with_file_name(format!("{}.jpg", self.name))
     }
 }
 
@@ -355,7 +349,11 @@ impl Gallery {
                 });
             }
             Action::Pick(i) => {
-                self.apply((i != 0).then(|| self.items[i].path()), self.label(action))
+                let path = self.items[i].path();
+                self.apply(
+                    (path != Path::new(DEFAULT)).then_some(path),
+                    self.label(action),
+                )
             }
         }
     }

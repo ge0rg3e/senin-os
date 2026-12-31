@@ -13,11 +13,6 @@ printf 'senin:%s\n' "$password" | chroot "$root" chpasswd
 install -m 755 "$files/senin-session" "$files/senin-xclient" "$files/../common/senin-dev" "$root/usr/local/bin/"
 chroot "$root" ffmpeg -v error -y -i /usr/local/share/senin/wallpaper.png \
     -vf scale=1920:-2 -frames:v 1 -threads 1 -q:v 3 /usr/local/share/senin/wallpaper-session.jpg
-for variant in Lagoon:305 Sunset:135; do
-    chroot "$root" ffmpeg -v error -y -i /usr/local/share/senin/wallpaper-session.jpg \
-        -vf "hue=h=${variant#*:}" -frames:v 1 -threads 1 -q:v 3 \
-        "/usr/local/share/senin/wallpapers/${variant%:*}.jpg"
-done
 
 sh "$files/senin-install-display" "$root"
 install -m 644 "$files/greetd.toml" "$root/etc/greetd/config.toml"

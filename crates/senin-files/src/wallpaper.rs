@@ -81,7 +81,7 @@ pub fn decode(bytes: &[u8]) -> io::Result<((i32, i32), Vec<u8>)> {
     Ok(((image.width.into(), image.height.into()), rgb))
 }
 
-pub const DEFAULT: &str = "/usr/local/share/senin/wallpaper-session.jpg";
+pub const DEFAULT: &str = "/usr/local/share/senin/wallpapers/Fuji.jpg";
 
 pub fn set(source: Option<PathBuf>) -> io::Result<&'static str> {
     let target = location().ok_or_else(|| io::Error::other("No configuration folder"))?;

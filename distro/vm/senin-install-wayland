@@ -32,6 +32,10 @@ grep -aFq 'opened direct scanout' "$release/senin-compositor"
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove \
     libseat1 libinput10 libgbm1 libxkbcommon0
 install -d "$dest" "$units/greetd.service.d" /usr/local/sbin
+install -d /usr/local/share/senin/wallpapers
+for asset in Fuji.jpg Lavaredo.jpg Monument.jpg CREDITS.md; do
+    install -m644 "$source/../common/depth/$asset" /usr/local/share/senin/wallpapers/
+done
 for notice in README.md CREDITS.md LICENSE; do
     install -Dm644 "$source/../../icons/conflux/$notice" "/usr/share/doc/senin-conflux/$notice"
 done

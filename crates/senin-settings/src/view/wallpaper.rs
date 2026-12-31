@@ -3,7 +3,6 @@ use crate::wallpaper::{selected_style, Action, Control, Gallery, PRESETS, STYLES
 
 pub(super) struct Panel {
     heading: Area,
-    depth: Area,
     style: Area,
     rows: Vec<(Control, Area)>,
     strip: Area,
@@ -48,26 +47,9 @@ impl Panel {
                 tile_h,
             )
         };
-        let depth = Area::new(x, top + 2. * tile_h + 62., w, 30.);
-        let width = (w - 20.) / 3.;
-        let photo = |i: f32| {
-            Area::new(
-                x + i * (width + 10.),
-                depth.y + 36.,
-                width,
-                (width * 0.5625).round(),
-            )
-        };
-        let tiles = [
-            tile(0., 0.),
-            tile(1., 0.),
-            tile(0., 1.),
-            photo(0.),
-            photo(1.),
-            photo(2.),
-        ];
+        let tiles = [tile(0., 0.), tile(1., 0.), tile(0., 1.)];
         let browse = tile(1., 1.);
-        let style = Area::new(x, photo(0.).y + photo(0.).h + 33., w, 30.);
+        let style = Area::new(x, browse.y + browse.h + 33., w, 30.);
         let strip = Area::new(
             x,
             style.y + 38.,
@@ -131,7 +113,6 @@ impl Panel {
             editor,
             rows,
             heading,
-            depth,
             browse,
             preview,
             tiles,
@@ -244,8 +225,7 @@ impl Panel {
         p: &Palette,
         hover: Option<Target>,
     ) {
-        super::section_heading(c, p, self.heading, "Wallpaper");
-        super::section_heading(c, p, self.depth, "Depth wallpapers");
+        super::section_heading(c, p, self.heading, "Wallpapers");
         let g = &app.wallpaper;
         super::section_heading(c, p, self.style, "Clock style");
         let screens = self.screens();
@@ -526,12 +506,12 @@ impl Panel {
 #[test]
 fn wallpaper_preview_spans_both_rows_on_wide_windows() {
     let panel = Panel::new(0., 0., 476., &Gallery::default());
-    let [senin, lagoon, sunset, ..] = panel.tiles;
+    let [fuji, lavaredo, monument, ..] = panel.tiles;
     assert_eq!(panel.preview.w, 224.);
-    assert_eq!(panel.preview.y, senin.y);
-    assert_eq!(panel.preview.y + panel.preview.h, sunset.y + sunset.h);
-    assert_eq!(panel.preview.x + panel.preview.w + 18., senin.x);
-    assert_eq!(lagoon.x + lagoon.w, 476.);
+    assert_eq!(panel.preview.y, fuji.y);
+    assert_eq!(panel.preview.y + panel.preview.h, monument.y + monument.h);
+    assert_eq!(panel.preview.x + panel.preview.w + 18., fuji.x);
+    assert_eq!(lavaredo.x + lavaredo.w, 476.);
 }
 
 #[test]
@@ -594,14 +574,14 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
             assert_eq!(app.wallpaper.label(action), *name);
         }
         assert!(picks[PRESETS.len()].0 == Target::Wallpaper(Action::Browse));
-        let [senin, lagoon, sunset] = std::array::from_fn(|i| picks[i].1);
+        let [fuji, lavaredo, monument] = std::array::from_fn(|i| picks[i].1);
         let browse = picks[PRESETS.len()].1;
-        assert_eq!(senin.x, sunset.x);
-        assert_eq!(senin.y, lagoon.y);
-        assert_eq!(browse.x, lagoon.x);
-        assert_eq!(browse.y, sunset.y);
-        assert!(senin.y + senin.h < sunset.y);
-        assert!(senin.x + senin.w < lagoon.x);
+        assert_eq!(fuji.x, monument.x);
+        assert_eq!(fuji.y, lavaredo.y);
+        assert_eq!(browse.x, lavaredo.x);
+        assert_eq!(browse.y, monument.y);
+        assert!(fuji.y + fuji.h < monument.y);
+        assert!(fuji.x + fuji.w < lavaredo.x);
         for &(target, _) in picks {
             app.focus = Some(target);
             app.reveal_focused(&Layout::new(&app, config));
