@@ -418,6 +418,8 @@ pub struct Shell {
     font: Font,
     wallpaper: Image,
     custom: Option<Image>,
+    pub(crate) clock_options: crate::login::depth::Options,
+    clock_updates: std::sync::mpsc::Receiver<crate::login::depth::Options>,
     backgrounds: std::sync::mpsc::Receiver<Option<Image>>,
     dock: Option<Image>,
     pub(crate) desktop_files: DesktopFiles,
@@ -485,7 +487,7 @@ pub(crate) fn load_wallpaper(wallpaper: &Path) -> Result<Image, crate::Error> {
         .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 255])
         .collect();
     let mut image = Image::new(dimensions.into(), bgra);
-    image.depth = crate::login::depth::Photo::identify(&bytes);
+    image.depth = crate::login::depth::Photo::from_rgb(&bytes, dimensions, &rgb);
     Ok(image)
 }
 
@@ -497,6 +499,9 @@ impl Shell {
         let font = Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?;
         let wallpaper = load_wallpaper(wallpaper)?;
         let (sender, backgrounds) = std::sync::mpsc::sync_channel(1);
+        use crate::login::depth::Options;
+        let clock_options = Options::load();
+        let (send_clock, clock_updates) = std::sync::mpsc::channel();
         let mut custom = None;
         if let Some(path) = senin_files::wallpaper::location()
             .filter(|_| std::env::var_os("SENIN_SAFE_MODE").is_none())
@@ -508,10 +513,19 @@ impl Shell {
                     .map(|m| (m.ino(), m.mtime(), m.mtime_nsec()))
             };
             let mut previous = stamp(&path);
+            let config = Options::path().unwrap();
+            let mut last = stamp(&config);
             if previous.is_some() {
                 custom = load_wallpaper(&path).ok();
             }
             std::thread::spawn(move || loop {
+                let updated = stamp(&config);
+                if updated != last {
+                    last = updated;
+                    if send_clock.send(Options::load()).is_err() {
+                        break;
+                    }
+                }
                 let current = stamp(&path);
                 if current != previous {
                     previous = current;
@@ -539,6 +553,8 @@ impl Shell {
             tray: tray::Tray::new(session),
             font,
             wallpaper,
+            clock_options,
+            clock_updates,
             backgrounds,
             custom,
             dock: None,
@@ -1196,6 +1212,7 @@ impl Shell {
     pub fn motion_active(&self) -> bool {
         self.transparency.active()
             || self.launcher_slide.active()
+            || self.desktop_clock.moving()
             || self.popups_moving()
             || self.hover_slide.active()
             || self
@@ -1228,7 +1245,9 @@ impl Shell {
 
     pub fn advance_panel(&mut self, now: Instant, immediate: bool) -> Option<Rectangle> {
         let instant = immediate || self.reduce_motion();
-        let other = self.popups_moving() || self.transparency.active();
+        let other =
+            self.desktop_clock.moving() || self.popups_moving() || self.transparency.active();
+        self.desktop_clock.advance(now, instant);
         self.transparency.advance_fade(now, self.reduce_motion());
         let history_damage = self.history.advance(now, instant);
         self.preview_motion
@@ -2340,17 +2359,22 @@ impl Shell {
     }
 
     pub fn poll_wallpaper(&mut self) -> bool {
+        let options = self.clock_updates.try_iter().last();
+        if let Some(o) = options {
+            self.clock_options = o;
+        }
         if let Ok(image) = self.backgrounds.try_recv() {
             self.custom = image;
             return true;
         }
-        false
+        options.is_some()
     }
 
-    pub(crate) fn desktop_clock(&mut self, size: Size) -> Option<&Image> {
-        let photo = self.wallpaper().depth;
+    pub(crate) fn desktop_clock(&mut self, size: Size) -> Option<(&Image, Rectangle, u8)> {
+        let photo = self.wallpaper().depth.clone();
+        let reduced = self.reduce_motion();
         self.desktop_clock
-            .layer(photo, size, self.clock, &self.font)
+            .layer(photo, size, self.clock, self.clock_options, reduced)
     }
 
     pub fn login_wallpaper(&self) -> &Image {

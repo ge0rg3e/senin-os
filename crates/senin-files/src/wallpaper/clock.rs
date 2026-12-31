@@ -1,0 +1,775 @@
+//! Shared by the wallpaper chooser, desktop and lock screen.
+use fontdue::Font;
+use std::{
+    fs, io,
+    sync::{Arc, OnceLock},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub mode: u16,
+    pub show: u16,
+    pub x: u16,
+    pub y: u16,
+    pub size: u16,
+    pub font: u16,
+    pub color: u16,
+    pub red: u16,
+    pub green: u16,
+    pub blue: u16,
+    pub opacity: u16,
+    pub depth: u16,
+    pub dim: u16,
+    pub date: u16,
+    pub format: u16,
+    pub motion: u16,
+    pub speed: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Mode,
+    Show,
+    X,
+    Y,
+    Size,
+    Font,
+    Color,
+    Red,
+    Green,
+    Blue,
+    Opacity,
+    Depth,
+    Dim,
+    Date,
+    Format,
+    Motion,
+    Speed,
+}
+impl Control {
+    pub const ALL: [Self; 17] = [
+        Self::Mode,
+        Self::Show,
+        Self::X,
+        Self::Y,
+        Self::Size,
+        Self::Font,
+        Self::Color,
+        Self::Red,
+        Self::Green,
+        Self::Blue,
+        Self::Opacity,
+        Self::Depth,
+        Self::Dim,
+        Self::Date,
+        Self::Format,
+        Self::Motion,
+        Self::Speed,
+    ];
+    pub fn name(self) -> &'static str {
+        use Control::*;
+        match self {
+            Mode => "Clock",
+            Show => "Show on",
+            X => "Horizontal",
+            Y => "Vertical",
+            Size => "Size",
+            Font => "Font",
+            Color => "Color",
+            Red => "Red",
+            Green => "Green",
+            Blue => "Blue",
+            Opacity => "Opacity",
+            Depth => "Overlap",
+            Dim => "Shading",
+            Date => "Date",
+            Format => "Time",
+            Motion => "Desktop motion",
+            Speed => "Duration",
+        }
+    }
+    pub fn choices(self) -> &'static [&'static str] {
+        use Control::*;
+        match self {
+            Mode => &["Depth", "Simple", "Off"],
+            Show => &["Both", "Desktop", "Lock screen"],
+            Font => &[
+                "Bold",
+                "Regular",
+                "Serif",
+                "Bold serif",
+                "Mono",
+                "Bold mono",
+                "Tall",
+            ],
+            Color => &[
+                "Auto",
+                "White",
+                "Black",
+                "Cream",
+                "Ice",
+                "Rose",
+                "Custom RGB",
+            ],
+            Date => &["Show", "Hide"],
+            Format => &["24 hours", "12 hours"],
+            Motion => &["None", "Fade", "Rise", "Zoom"],
+            _ => &[],
+        }
+    }
+    pub fn range(self) -> (u16, u16) {
+        use Control::*;
+        match self {
+            Red | Green | Blue => (0, 255),
+            Size => (20, 150),
+            Speed => (100, 1600),
+            Opacity => (5, 100),
+            X | Y | Depth | Dim => (0, 100),
+            _ => (0, self.choices().len() as u16 - 1),
+        }
+    }
+    fn field(self, o: &mut Options) -> &mut u16 {
+        use Control::*;
+        match self {
+            Mode => &mut o.mode,
+            Show => &mut o.show,
+            X => &mut o.x,
+            Y => &mut o.y,
+            Size => &mut o.size,
+            Font => &mut o.font,
+            Color => &mut o.color,
+            Red => &mut o.red,
+            Green => &mut o.green,
+            Blue => &mut o.blue,
+            Opacity => &mut o.opacity,
+            Depth => &mut o.depth,
+            Dim => &mut o.dim,
+            Date => &mut o.date,
+            Format => &mut o.format,
+            Motion => &mut o.motion,
+            Speed => &mut o.speed,
+        }
+    }
+    pub fn value(self, mut o: Options) -> u16 {
+        *self.field(&mut o)
+    }
+    pub fn set(self, o: &mut Options, n: u16) {
+        let (lo, hi) = self.range();
+        *self.field(o) = n.clamp(lo, hi);
+    }
+    pub fn label(self, o: Options) -> String {
+        let n = self.value(o);
+        match self {
+            Self::Red | Self::Green | Self::Blue => n.to_string(),
+            Self::Speed => format!("{n} ms"),
+            Self::Y if n == 0 => "Auto".into(),
+            _ => self
+                .choices()
+                .get(n as usize)
+                .map_or_else(|| format!("{n}%"), |s| s.to_string()),
+        }
+    }
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            show: 0,
+            x: 50,
+            y: 0,
+            size: 100,
+            font: 0,
+            color: 0,
+            red: 255,
+            green: 255,
+            blue: 255,
+            opacity: 100,
+            depth: 30,
+            dim: 50,
+            date: 0,
+            format: 0,
+            motion: 0,
+            speed: 360,
+        }
+    }
+}
+impl Options {
+    pub fn path() -> Option<std::path::PathBuf> {
+        super::location().map(|p| p.with_file_name("depth-clock.conf"))
+    }
+    fn parse(text: &str) -> Self {
+        let mut o = Self::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if let (Some(k), Ok(n)) = (
+                Control::ALL.into_iter().find(|k| k.name() == key),
+                value.parse(),
+            ) {
+                k.set(&mut o, n);
+            }
+        }
+        o
+    }
+    pub fn load() -> Self {
+        Self::path()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .map(|s| Self::parse(&s))
+            .unwrap_or_default()
+    }
+    pub fn save(self) -> io::Result<()> {
+        let path = Self::path().ok_or_else(|| io::Error::other("No configuration folder"))?;
+        let parent = path.parent().unwrap();
+        fs::create_dir_all(parent)?;
+        let stage = super::Temporary::create(parent)?;
+        let copy = stage.0.join("clock");
+        let text: String = Control::ALL
+            .into_iter()
+            .map(|k| format!("{}={}\n", k.name(), k.value(self)))
+            .collect();
+        fs::write(&copy, text)?;
+        fs::rename(copy, path)
+    }
+}
+
+// Hand-traced coordinates in a 960 x 540 reference. See distro/common/depth/CREDITS.md.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Photo {
+    Fuji,
+    Lavaredo,
+    Monument,
+    Custom(Arc<Horizon>),
+}
+
+impl Photo {
+    // Files copies the selected JPEG to the user's wallpaper path. Match the
+    // actual photo, so replacing it with a different image drops the mask.
+    pub fn identify(bytes: &[u8]) -> Option<Self> {
+        match (bytes.len(), crc32fast::hash(bytes)) {
+            (532765, 0x86604597) => Some(Self::Fuji),
+            (2300849, 0x43760bf6) => Some(Self::Lavaredo),
+            (1857239, 0x89c404c9) => Some(Self::Monument),
+            _ => None,
+        }
+    }
+
+    pub fn fits(&self, (w, h): (i32, i32)) -> bool {
+        h >= 540 && w >= h && w * 9 <= h * 20
+    }
+
+    fn ridge(&self) -> &'static [(i32, i32)] {
+        match self {
+            Self::Custom(_) => &[],
+            Self::Fuji => &[
+                (0, 400),
+                (340, 240),
+                (366, 226),
+                (390, 211),
+                (406, 202),
+                (425, 193),
+                (446, 180),
+                (453, 175),
+                (458, 178),
+                (482, 175),
+                (494, 177),
+                (503, 174),
+                (518, 178),
+                (530, 181),
+                (544, 190),
+                (550, 191),
+                (559, 198),
+                (582, 207),
+                (601, 217),
+                (637, 239),
+                (960, 400),
+            ],
+            Self::Lavaredo => &[
+                (0, 290),
+                (190, 240),
+                (203, 226),
+                (208, 206),
+                (213, 204),
+                (219, 214),
+                (223, 222),
+                (229, 213),
+                (232, 214),
+                (235, 206),
+                (241, 206),
+                (244, 196),
+                (256, 190),
+                (263, 189),
+                (268, 202),
+                (271, 243),
+                (287, 248),
+                (292, 221),
+                (303, 209),
+                (318, 187),
+                (327, 179),
+                (328, 174),
+                (334, 168),
+                (338, 167),
+                (344, 154),
+                (349, 151),
+                (350, 147),
+                (354, 147),
+                (356, 142),
+                (361, 141),
+                (367, 143),
+                (370, 141),
+                (376, 143),
+                (380, 148),
+                (382, 160),
+                (388, 160),
+                (391, 168),
+                (392, 176),
+                (396, 177),
+                (402, 171),
+                (405, 174),
+                (409, 190),
+                (415, 195),
+                (416, 199),
+                (421, 201),
+                (425, 246),
+                (452, 244),
+                (466, 221),
+                (473, 217),
+                (474, 210),
+                (484, 202),
+                (486, 190),
+                (492, 186),
+                (502, 185),
+                (507, 188),
+                (519, 186),
+                (532, 189),
+                (538, 194),
+                (541, 206),
+                (548, 211),
+                (559, 216),
+                (578, 245),
+                (960, 330),
+            ],
+            Self::Monument => &[
+                (0, 315),
+                (228, 236),
+                (229, 194),
+                (232, 175),
+                (235, 165),
+                (239, 163),
+                (243, 162),
+                (246, 159),
+                (254, 160),
+                (258, 163),
+                (270, 164),
+                (278, 163),
+                (290, 165),
+                (295, 168),
+                (303, 170),
+                (306, 180),
+                (307, 201),
+                (313, 202),
+                (315, 206),
+                (320, 207),
+                (322, 180),
+                (327, 179),
+                (328, 201),
+                (332, 230),
+                (339, 251),
+                (495, 249),
+                (515, 233),
+                (519, 222),
+                (525, 211),
+                (535, 206),
+                (548, 204),
+                (558, 211),
+                (562, 240),
+                (736, 247),
+                (742, 196),
+                (751, 194),
+                (754, 187),
+                (763, 183),
+                (764, 178),
+                (775, 176),
+                (795, 173),
+                (825, 175),
+                (829, 181),
+                (839, 187),
+                (840, 192),
+                (846, 194),
+                (851, 236),
+                (960, 279),
+            ],
+        }
+    }
+
+    fn edge(&self, x: f32) -> f32 {
+        let points = self.ridge();
+        let i = points
+            .partition_point(|p| p.0 as f32 <= x)
+            .clamp(1, points.len() - 1);
+        let (a, b) = points[i - 1];
+        let (c, d) = points[i];
+        b as f32 + (x - a as f32) * (d - b) as f32 / (c - a) as f32
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Horizon {
+    width: i32,
+    height: i32,
+    rows: Vec<u16>,
+    bright: bool,
+}
+
+impl Horizon {
+    // Trace a continuous, high-contrast seam across the photo. The score
+    // penalizes jumps so texture and isolated clouds don't dominate the ridge.
+    fn detect((width, height): (i32, i32), rgb: &[u8]) -> Self {
+        const W: usize = 480;
+        const H: usize = 270;
+        let sample = |x: usize, y: usize| {
+            let at = 3 * ((y * height as usize / H) * width as usize + x * width as usize / W);
+            &rgb[at..at + 3]
+        };
+        let mut cost = [0i32; H];
+        let mut prev = vec![0u16; W * H];
+        let mut light = 0u64;
+        let mut strength = 0;
+        for x in 0..W {
+            let mut next = [i32::MIN / 2; H];
+            for y in 2..H - 2 {
+                let top = sample(x, y - 2);
+                let bottom = sample(x, y + 1);
+                if y < 100 {
+                    light += top.iter().map(|&v| u64::from(v)).sum::<u64>();
+                }
+                let delta = top
+                    .iter()
+                    .zip(bottom)
+                    .map(|(a, b)| i32::from(a.abs_diff(*b)))
+                    .sum::<i32>();
+                let (score, source) = (y.saturating_sub(6)..=(y + 6).min(H - 1))
+                    .map(|j| (cost[j] - 12 * y.abs_diff(j) as i32, j))
+                    .max()
+                    .unwrap();
+                next[y] = score + delta.min(420) - y.abs_diff(95) as i32 / 4;
+                prev[x * H + y] = source as u16;
+            }
+            cost = next;
+        }
+        let mut y = (0..H).max_by_key(|&y| cost[y]).unwrap();
+        let mut rows = vec![0; W];
+        for x in (0..W).rev() {
+            let contrast = sample(x, y - 2)
+                .iter()
+                .zip(sample(x, y + 1))
+                .map(|(a, b)| i32::from(a.abs_diff(*b)))
+                .sum::<i32>();
+            strength += contrast;
+            rows[x] = y as u16;
+            y = prev[x * H + y] as usize;
+        }
+        if strength < 30 * W as i32 {
+            rows.clear();
+        }
+        Self {
+            width,
+            height,
+            rows,
+            bright: light > 480 * 98 * 3 * 185,
+        }
+    }
+    fn edge(&self, x: f32, w: f32, h: f32) -> f32 {
+        if self.rows.is_empty() {
+            return h;
+        }
+        let sw = self.width as f32;
+        let sh = self.height as f32;
+        let scale = (w / sw).max(h / sh);
+        let u = ((x - w / 2.) / (scale * sw) + 0.5).clamp(0., 1.) * (self.rows.len() - 1) as f32;
+        let a = self.rows[u as usize] as f32;
+        let b = self.rows[u.ceil() as usize] as f32;
+        h / 2. + ((a + (b - a) * u.fract()) / 270. - 0.5) * sh * scale
+    }
+}
+
+fn face(index: u16) -> Option<&'static Font> {
+    static FONTS: [OnceLock<Option<Font>>; 7] = [const { OnceLock::new() }; 7];
+    let file = [
+        "DejaVuSans-Bold",
+        "DejaVuSans",
+        "DejaVuSerif",
+        "DejaVuSerif-Bold",
+        "DejaVuSansMono",
+        "DejaVuSansMono-Bold",
+        "DejaVuSans",
+    ]
+    .get(index as usize)?;
+    FONTS[index as usize]
+        .get_or_init(|| {
+            Font::from_bytes(
+                fs::read(format!("/usr/share/fonts/truetype/dejavu/{file}.ttf")).ok()?,
+                Default::default(),
+            )
+            .ok()
+        })
+        .as_ref()
+}
+
+impl Photo {
+    pub fn from_rgb(bytes: &[u8], size: (i32, i32), rgb: &[u8]) -> Option<Self> {
+        if let Some(photo) = Self::identify(bytes) {
+            return Some(photo);
+        }
+        if size.0 <= 0 || size.1 <= 0 || rgb.len() != size.0 as usize * size.1 as usize * 3 {
+            return None;
+        }
+        Some(Self::Custom(Arc::new(Horizon::detect(size, rgb))))
+    }
+
+    fn style(&self) -> (f32, u32, f32) {
+        match self {
+            Self::Fuji => (218., 0xfff9ee, 42.),
+            Self::Lavaredo => (183., 0xfff5df, 105.),
+            Self::Monument => (199., 0x602638, 4.),
+            Self::Custom(h) if h.bright => (204., 0x192132, 4.),
+            Self::Custom(_) => (204., 0xffffff, 68.),
+        }
+    }
+
+    // Create a premultiplied BGRA overlay for both rendering backends.
+    pub fn layer(
+        &self,
+        (width, height): (i32, i32),
+        o: Options,
+        time: &str,
+        date: &str,
+        lock: bool,
+    ) -> Option<(i32, Vec<u8>)> {
+        if width <= 0 || height <= 0 || o.mode == 2 || o.show == if lock { 1 } else { 2 } {
+            return None;
+        }
+        let (w, h) = (width as f32, height as f32);
+        let (base, auto, shade) = self.style();
+        let scale = (w / 960.).max(h / 540.);
+        let top = h * 0.5 - 270. * scale;
+        let normal = (top + scale * base).clamp(h * 0.28, h * 0.45);
+        let ink = match o.color {
+            1 => 0xffffff,
+            2 => 0x080a12,
+            3 => 0xffefd0,
+            4 => 0xb9e8ff,
+            5 => 0xffbcc9,
+            6 => u32::from_be_bytes([0, o.red as u8, o.green as u8, o.blue as u8]),
+            _ => auto,
+        };
+        let [_, r, g, b] = ink.to_be_bytes();
+        let face = face(o.font)?;
+        let stretch = if o.font == 6 { 0.64 } else { 1. };
+        let factor = o.size as f32 / 100.;
+        let size = (((normal - 0.096 * h) / 0.75).min(0.224 * w) * factor)
+            .min(h * if lock { 0.44 } else { 0.68 })
+            .min(w * 0.30 / stretch);
+        let spacing = if o.font == 6 {
+            -0.045 * size
+        } else {
+            -0.07 * size
+        };
+        let time = if o.format == 1 {
+            let (hh, mm) = time.split_once(':')?;
+            format!("{:02}:{mm}", (hh.parse::<u32>().ok()? + 11) % 12 + 1)
+        } else {
+            time.to_owned()
+        };
+        let advance = |c| face.metrics(c, size).advance_width + spacing;
+        let tw = (time.chars().map(advance).sum::<f32>() - spacing) * stretch;
+        let left = w * 0.035 + (w * 0.93 - tw) * o.x as f32 / 100.;
+        let center = left + tw / 2.;
+        let px = (h * 0.031 * factor.sqrt()).min(w * 0.045);
+        let date_margin = if o.date == 0 { px * 1.95 } else { 0. };
+        let min_y = h * 0.025 + size * 0.76 + date_margin;
+        let max_y = (if lock { h * 0.44 } else { h * 0.94 }).max(min_y);
+        let mut baseline = if o.y == 0 {
+            normal
+        } else {
+            min_y + (max_y - min_y) * (o.y - 1) as f32 / 99.
+        };
+        let mut edge: Vec<f32> = (0..width)
+            .map(|x| {
+                let x = x as f32 + 0.5;
+                match self {
+                    Self::Custom(profile) => profile.edge(x, w, h),
+                    _ => top + scale * self.edge(480. + (x - w * 0.5) / scale),
+                }
+            })
+            .collect();
+        if o.y == 0 && o.mode == 0 && matches!(self, Self::Custom(_)) {
+            let ridge = edge[left.max(0.) as usize..((left + tw) as usize).min(edge.len())]
+                .iter()
+                .copied()
+                .fold(h, f32::min);
+            if ridge > h * 0.14 && ridge < h * 0.59 {
+                baseline = ridge + size * 0.15;
+            }
+        }
+        baseline = baseline.clamp(min_y, max_y);
+        let limit = baseline - size * 0.75 * o.depth as f32 / 100.;
+        for y in &mut edge {
+            if o.mode == 1 || o.depth == 0 || *y < limit - size * 0.14 {
+                *y = h;
+            } else {
+                *y = y.max(limit);
+            }
+        }
+        let bottom = if lock {
+            height
+        } else {
+            ((baseline + size * 0.05).ceil() as i32)
+                .max(height / 2)
+                .min(height)
+        };
+        let mut mask = vec![0u8; width as usize * bottom as usize];
+        let mut put = |x: i32, y: i32, a: f32, clip: bool| {
+            if (0..width).contains(&x) && (0..bottom).contains(&y) {
+                let cover = if clip {
+                    (edge[x as usize] - y as f32).clamp(0., 1.)
+                } else {
+                    1.
+                };
+                let p = &mut mask[(y * width + x) as usize];
+                *p = (*p).max((a * cover) as u8);
+            }
+        };
+        let mut pen = left;
+        for ch in time.chars() {
+            let (m, pixels) = face.rasterize(ch, size);
+            if ch == ':' {
+                let rad = size * 0.068 * stretch;
+                let cx = pen + m.advance_width * stretch / 2.;
+                for offset in [0.535, 0.294] {
+                    let cy = baseline - size * offset;
+                    for y in (cy - rad - 1.) as i32..=(cy + rad + 1.) as i32 {
+                        for x in (cx - rad - 1.) as i32..=(cx + rad + 1.) as i32 {
+                            put(
+                                x,
+                                y,
+                                255. * (rad + 0.5
+                                    - (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy))
+                                .clamp(0., 1.),
+                                false,
+                            );
+                        }
+                    }
+                }
+            } else {
+                let x0 = (pen + m.xmin as f32 * stretch).round() as i32;
+                let y0 = baseline.round() as i32 - m.ymin - m.height as i32;
+                for (i, &a) in pixels.iter().enumerate() {
+                    if a != 0 {
+                        put(
+                            x0 + ((i % m.width) as f32 * stretch) as i32,
+                            y0 + (i / m.width) as i32,
+                            a as f32,
+                            true,
+                        );
+                    }
+                }
+            }
+            pen += advance(ch) * stretch;
+        }
+        if o.date == 0 {
+            let font = crate::wallpaper::clock::face(0)?;
+            let length = date
+                .chars()
+                .map(|ch| font.metrics(ch, px).advance_width)
+                .sum::<f32>();
+            let mut x = (center - length / 2.).clamp(0., (w - length).max(0.));
+            let y = (baseline - size * 0.76 - px * 0.75).round() as i32;
+            for ch in date.chars() {
+                let (m, alpha) = font.rasterize(ch, px);
+                for (i, a) in alpha.into_iter().enumerate() {
+                    put(
+                        x.round() as i32 + m.xmin + (i % m.width) as i32,
+                        y - m.ymin - m.height as i32 + (i / m.width) as i32,
+                        a as f32,
+                        false,
+                    );
+                }
+                x += m.advance_width;
+            }
+        }
+        let mut pixels = Vec::with_capacity(mask.len() * 4);
+        for (y, row) in mask.chunks_exact(width as usize).enumerate() {
+            let t = y as f32 / h;
+            let shade = shade * o.dim as f32 / 50.;
+            let shade = if lock {
+                shade + (148. - shade) * ((t - 0.36) * 3.).clamp(0., 1.)
+            } else {
+                shade * ((0.5 - t) / 0.17).clamp(0., 1.)
+            } as u32;
+            for &coverage in row {
+                let a = u32::from(coverage) * u32::from(o.opacity) / 100;
+                let behind = shade * (255 - a) / 255;
+                let channel = |fg: u8, bg: u32| ((u32::from(fg) * a + bg * behind) / 255) as u8;
+                pixels.extend([
+                    channel(b, 40),
+                    channel(g, 18),
+                    channel(r, 7),
+                    (a + behind) as u8,
+                ]);
+            }
+        }
+        Some((bottom, pixels))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn photo_detection_tracks_a_ridge_and_ignores_flat_images() {
+        let mut rgb = vec![235; 480 * 270 * 3];
+        let Photo::Custom(flat) = Photo::from_rgb(&[], (480, 270), &rgb).unwrap() else {
+            panic!()
+        };
+        assert!(flat.rows.is_empty());
+        for (i, p) in rgb.chunks_exact_mut(3).enumerate() {
+            if i / 480 >= 80 + (i % 480).abs_diff(240) / 4 {
+                p.fill(25);
+            }
+        }
+        let Photo::Custom(profile) = Photo::from_rgb(&[], (480, 270), &rgb).unwrap() else {
+            panic!()
+        };
+        assert!((profile.edge(480., 960., 540.) - 160.).abs() < 6.);
+        assert!((profile.edge(0., 960., 540.) - 280.).abs() < 6.);
+        for photo in [Photo::Fuji, Photo::Lavaredo, Photo::Monument] {
+            assert!(photo.ridge().windows(2).all(|p| p[0].0 < p[1].0));
+        }
+    }
+    #[test]
+    fn settings_are_bounded_and_scope_both_screens() {
+        let mut o = Options::parse("Clock=0\nShow on=2\nRed=500\nSize=0\nOpacity=bad\nUnknown=3");
+        assert_eq!((o.red, o.size, o.opacity), (255, 20, 100));
+        let render = |o, lock| Photo::Fuji.layer((480, 270), o, "17:32", "Sunday", lock);
+        assert!(render(o, false).is_none());
+        assert!(render(o, true).is_some());
+        o.show = 1;
+        assert!(render(o, true).is_none());
+        for font in 0..=6 {
+            o.font = font;
+            o.format = 1;
+            o.dim = 0;
+            o.size = 150;
+            o.y = 100;
+            o.x = 100;
+            let (_, pixels) = render(o, false).unwrap();
+            assert!(pixels.chunks_exact(4).any(|p| p[3] > 200));
+            assert!(pixels
+                .chunks_exact(4)
+                .all(|p| p[..3].iter().all(|v| *v <= p[3])));
+        }
+        o.mode = 2;
+        assert!(render(o, false).is_none());
+    }
+}

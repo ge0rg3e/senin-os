@@ -5,6 +5,8 @@ edition = "2021"
 publish = false
 
 [dependencies]
+crc32fast = "1"
+fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
 senin-display = { path = "../senin-display" }
 senin-ui = { path = "../senin-ui" }
 jpeg-decoder = { version = "=0.3.2", default-features = false }

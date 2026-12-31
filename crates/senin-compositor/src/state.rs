@@ -3195,7 +3195,7 @@ impl Desktop {
             .greeter
             .as_ref()
             .and_then(|g| g.depth_clock(self.output));
-        let time = depth.map(|(_, clock)| clock);
+        let time = depth.as_ref().map(|(_, clock)| *clock);
         if self.depth_time != time {
             self.wallpaper = None;
             self.depth_time = time;
@@ -3204,7 +3204,12 @@ impl Desktop {
             if self.wallpaper.is_none() {
                 scene.wallpaper(image);
                 if let Some((photo, clock)) = depth {
-                    photo.draw(scene, &self.font, clock);
+                    login::depth::draw_lock(
+                        &photo,
+                        scene,
+                        clock,
+                        self.greeter.as_ref().unwrap().clock_options,
+                    );
                 } else if self.greeter.is_some() {
                     login::dim(scene, self.output);
                 }
@@ -3255,7 +3260,13 @@ impl Desktop {
         let mut prompt = Self::new(self.socket.clone(), None, size)?;
         prompt.lock_wallpaper = self.wallpaper().cloned();
         let mut greeter = login::unlock::session_prompt()?;
-        greeter.depth = prompt.lock_wallpaper.as_ref().and_then(|image| image.depth);
+        if let Some(shell) = self.shell.as_ref() {
+            greeter.clock_options = shell.clock_options;
+        }
+        greeter.depth = prompt
+            .lock_wallpaper
+            .as_ref()
+            .and_then(|image| image.depth.clone());
         prompt.greeter = Some(greeter);
         Ok(prompt)
     }
@@ -3343,8 +3354,8 @@ impl Desktop {
         }
         self.sync_tasks();
         if let Some(shell) = &mut self.shell {
-            if let Some(clock) = shell.desktop_clock(self.output) {
-                scene.overlay(Rectangle::from_size(clock.size), clock, 255);
+            if let Some((clock, bounds, opacity)) = shell.desktop_clock(self.output) {
+                scene.overlay(bounds, clock, opacity);
             }
             if let Some(items) = shell.desktop_items(self.output) {
                 scene.overlay(items.bounds, items.image, items.opacity);

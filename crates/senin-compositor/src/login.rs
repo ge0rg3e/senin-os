@@ -148,6 +148,7 @@ pub(crate) struct Greeter {
     denied: bool,
     focus: Target,
     pressed: Option<Target>,
+    pub(crate) clock_options: depth::Options,
     pub(crate) depth: Option<depth::Photo>,
     clock: Option<Clock>,
     auth: Auth,
@@ -178,6 +179,7 @@ impl Greeter {
             denied: false,
             focus: Target::Answer,
             pressed: None,
+            clock_options: Default::default(),
             depth: None,
             clock: Clock::now(),
             auth,
@@ -341,7 +343,15 @@ impl Greeter {
     }
 
     pub(crate) fn depth_clock(&self, size: Size) -> Option<(depth::Photo, Clock)> {
-        self.depth.filter(|photo| photo.fits(size)).zip(self.clock)
+        self.depth
+            .as_ref()
+            .filter(|photo| {
+                photo.fits((size.w, size.h))
+                    && self.clock_options.show != 1
+                    && self.clock_options.mode != 2
+            })
+            .cloned()
+            .zip(self.clock)
     }
 
     fn layout(&self, size: Size, font: &Font) -> Layout {

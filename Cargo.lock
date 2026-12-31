@@ -1071,7 +1071,6 @@ name = "senin-compositor"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "crc32fast",
  "drm 0.15.0",
  "fontdue",
  "gbm",
@@ -1126,6 +1125,8 @@ dependencies = [
 name = "senin-files"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "fontdue",
  "jpeg-decoder",
  "libc",
  "portable-pty",

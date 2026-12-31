@@ -1,3 +1,4 @@
+pub mod clock;
 use super::Temporary;
 use std::{
     env, fs,
