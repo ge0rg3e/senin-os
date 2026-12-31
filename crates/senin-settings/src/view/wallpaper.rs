@@ -352,16 +352,22 @@ impl Panel {
                     if hot {
                         c.fill(a, 8., p.hover);
                     }
-                    let label = if action == Action::Advanced {
-                        if g.advanced {
-                            "Advanced  ⌃"
-                        } else {
-                            "Advanced  ⌄"
-                        }
+                    if action == Action::Advanced {
+                        c.text(
+                            Area::new(a.x, a.y, a.w - 16., a.h),
+                            "Advanced",
+                            12.,
+                            p.blue,
+                            true,
+                            true,
+                        );
+                        let x = a.x + a.w - 12.;
+                        let y = a.y + a.h / 2.;
+                        let d = if g.advanced { 2. } else { -2. };
+                        c.stroke(&[(x - 4., y + d), (x, y - d), (x + 4., y + d)], p.blue);
                     } else {
-                        "Auto position"
-                    };
-                    c.text(a, label, 12., p.blue, true, true);
+                        c.text(a, "Auto position", 12., p.blue, true, true);
+                    }
                     continue;
                 }
                 Action::Show(_) | Action::Tab(_) => {
