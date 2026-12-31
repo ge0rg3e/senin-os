@@ -183,3 +183,11 @@ SENIN_DISPOSABLE_VM=1 XDG_CURRENT_DESKTOP=Senin:GNOME \
 A clean VM image built before the dependency change lacked `libseat.so.1`. Its first direct boot failed and disabled the override. On a second unmodified snapshot, the updated installer pulled in `libseat1` before enabling the override. Reboot, direct login, user service activation and software KMS passed without a manual package install. The updated ISO and VM package lists still need fresh image builds.
 
 For the offline rollback check, QEMU disconnected the virtual network adapter. From the serial console, the test ended the direct user session and ran `sudo /usr/local/sbin/senin-wayland-rollback --restart`. The previous greeter returned, the Wayland override was disabled and no Wayland socket remained. A password login launched the previous desktop and created its native socket with the adapter still reporting no carrier.
+
+## Scroll input
+
+The direct session forwards fractional touchpad distances, separate horizontal and vertical stops, continuous device motion and high-resolution wheel values. Native Senin apps still receive whole vertical lines. On 31 December 2026 the headless mixed-client test checked the wire events from seat versions 7 and 9, including one axis stopping while the other continued. It also checked that smooth events carried no wheel detents. Physical touchpad feel remains unverified.
+
+```sh
+cargo test --locked -p senin-compositor --features gbm-backend mixed_scene_without_x11
+```

@@ -101,9 +101,75 @@ fn check_wheel_events(client: &Client) {
         );
         let frames: Vec<_> = events
             .split(|e| matches!(e, Frame))
-            .filter(|f| f.iter().any(|e| matches!(e, Axis { .. })))
+            .filter(|f| f.iter().any(|e| matches!(e, Axis { .. } | AxisStop { .. })))
             .collect();
-        assert_eq!(frames.len(), 3, "{events:?}");
+        assert_eq!(frames.len(), 8, "{events:?}");
+        use wl_pointer::Axis::{HorizontalScroll as H, VerticalScroll as V};
+        use wl_pointer::AxisSource::{Continuous, Finger, Wheel};
+        let horizontal = frames[3];
+        assert!(horizontal.iter().any(|e| matches!(
+            e,
+            AxisSource {
+                axis_source: WEnum::Value(Wheel)
+            }
+        )));
+        assert!(horizontal.iter().any(|e| matches!(
+            e,
+            Axis {
+                axis: WEnum::Value(H),
+                value: -15.,
+                ..
+            }
+        )));
+        assert!(horizontal.iter().any(|e| match index {
+            0 => matches!(
+                e,
+                AxisDiscrete {
+                    axis: WEnum::Value(H),
+                    discrete: -1
+                }
+            ),
+            _ => matches!(
+                e,
+                AxisValue120 {
+                    axis: WEnum::Value(H),
+                    value120: -120
+                }
+            ),
+        }));
+        for (frame, (source, expected)) in frames[4..].iter().zip([
+            (Finger, vec![(H, Some(0.5)), (V, Some(-1.25))]),
+            (Finger, vec![(H, None), (V, Some(-0.25))]),
+            (Finger, vec![(V, None)]),
+            (Continuous, vec![(H, Some(-2.75))]),
+        ]) {
+            assert!(frame
+                .iter()
+                .any(|e| matches!(e, AxisSource {axis_source: WEnum::Value(s)} if *s == source)));
+            assert!(!frame
+                .iter()
+                .any(|e| matches!(e, AxisDiscrete { .. } | AxisValue120 { .. })));
+            let received: Vec<_> = frame
+                .iter()
+                .filter_map(|e| match e {
+                    Axis {
+                        axis: WEnum::Value(axis),
+                        value,
+                        ..
+                    } => Some((*axis, Some(*value))),
+                    AxisStop {
+                        axis: WEnum::Value(axis),
+                        ..
+                    } => Some((*axis, None)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(received.len(), expected.len());
+            assert!(
+                expected.iter().all(|v| received.contains(v)),
+                "{received:?}"
+            );
+        }
         for (frame, units) in frames.iter().zip([30, 90, -120]) {
             assert!(frame.iter().any(|e| matches!(
                 e,
@@ -412,9 +478,57 @@ fn mixed_scene_without_x11() {
                 desktop.navigation_button(forward, false);
                 desktop.motion(original.loc + (100, 100).into());
             }
-            desktop.scroll_input(0, Some(30));
-            desktop.scroll_input(-1, Some(90));
+            use crate::state::Scroll;
+            desktop.scroll_input(
+                0,
+                Scroll::Wheel {
+                    horizontal: 0,
+                    vertical: 30,
+                },
+            );
+            desktop.scroll_input(
+                -1,
+                Scroll::Wheel {
+                    horizontal: 0,
+                    vertical: 90,
+                },
+            );
             desktop.scroll(1);
+            desktop.scroll_input(
+                0,
+                Scroll::Wheel {
+                    horizontal: -120,
+                    vertical: 0,
+                },
+            );
+            desktop.scroll_input(
+                0,
+                Scroll::Finger {
+                    horizontal: Some(0.5),
+                    vertical: Some(-1.25),
+                },
+            );
+            desktop.scroll_input(
+                0,
+                Scroll::Finger {
+                    horizontal: Some(0.),
+                    vertical: Some(-0.25),
+                },
+            );
+            desktop.scroll_input(
+                0,
+                Scroll::Finger {
+                    horizontal: None,
+                    vertical: Some(0.),
+                },
+            );
+            desktop.scroll_input(
+                0,
+                Scroll::Continuous {
+                    horizontal: Some(-2.75),
+                    vertical: None,
+                },
+            );
             server.flush_input().unwrap();
             assert!(server.protocol.events.borrow().is_empty());
             server.begin_frame().unwrap();
