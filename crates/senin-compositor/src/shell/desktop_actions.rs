@@ -447,3 +447,25 @@ fn desktop_entry_reports_real_child_exit_status() {
         );
     }
 }
+
+#[test]
+fn native_launcher_passes_the_selected_display_to_an_independent_app() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("test.sock");
+    let program = dir.path().join("sdk-example");
+    let path = dir.path().join("org.example.Test.desktop");
+    std::fs::write(&program, "#!/bin/sh\ntest \"$SENIN_DISPLAY\" = \"$1\"\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&path,format!(
+        "[Desktop Entry]\nType=Application\nName=Test\nExec=\"{}\" \"{}\"\nX-Senin-Native=true\nStartupWMClass=sdk-example\n",
+        program.display(),socket.display()
+    )).unwrap();
+    let info = Gio::get().unwrap().info_from_filename(&path).unwrap();
+    let entry = info.installed(false).unwrap();
+    assert!(entry.native);
+    assert_eq!(entry.class.as_deref(), Some("sdk-example"));
+    let (_, children) = launch_children(&path, Some(&socket)).unwrap();
+    assert_eq!(children.len(), 1);
+    assert!(wait_child(children[0]).unwrap().success());
+}

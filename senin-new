@@ -39,6 +39,8 @@ senin-sdk = {{ path = {json.dumps(str(sdk), ensure_ascii=False)} }}
 Type=Application
 Name={title}
 Exec={binary}
+StartupWMClass={binary}
+X-Senin-Native=true
 Icon=application-x-executable
 Terminal=false
 Categories=Utility;
