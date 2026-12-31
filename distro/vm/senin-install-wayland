@@ -26,7 +26,11 @@ test -f /usr/local/share/senin/wallpaper-session.jpg || test -f /usr/local/share
 # Avoid enabling a regular X11-only binary. Never run a user-built binary as root.
 grep -aFq 'wayland-senin-' "$release/senin-compositor"
 grep -aFq 'opened direct scanout' "$release/senin-compositor"
+# Older images can have a working X11 seat without the direct backend's
+# runtime libraries. Resolve them before changing the greetd override.
 "$source/../common/steam/install" / "$release"
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove \
+    libseat1 libinput10 libgbm1 libxkbcommon0
 install -d "$dest" "$units/greetd.service.d" /usr/local/sbin
 for notice in README.md CREDITS.md LICENSE; do
     install -Dm644 "$source/../../icons/conflux/$notice" "/usr/share/doc/senin-conflux/$notice"

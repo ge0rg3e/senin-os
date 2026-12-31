@@ -30,6 +30,10 @@ pciutils
 nvidia-detect
 libnvidia-encode1
 libegl1
+libseat1
+libinput10
+libgbm1
+libxkbcommon0
 libegl-mesa0
 libgl1-mesa-dri
 libgles2

@@ -25,6 +25,7 @@ truncate -s 8G "$disk"
 mkfs.ext4 -q -L senin-root "$disk"
 mount -o loop "$disk" "$root"
 packages=linux-image-amd64,initramfs-tools,systemd-sysv,libpam-systemd,polkitd,keyd,sudo,adduser,passwd,udisks2,bluez,cups,cups-client,libglib2.0-bin,desktop-file-utils,xss-lock,xsecurelock,dbus-user-session,espeak-ng,xserver-xorg-core,xserver-xorg-input-libinput,xdotool,xinit,xauth,x11-xkb-utils,libxkbcommon-x11-0,qt6-svg-plugins,xkb-data,xdg-user-dirs,fontconfig,fonts-dejavu-core,fonts-noto-color-emoji,iproute2,systemd-resolved,ca-certificates,ffmpeg,gstreamer1.0-libav,alsa-utils,pipewire-audio,pipewire-bin,wireplumber,zenity,libegl1,libegl-mesa0,libgles2,libgl1-mesa-dri,libglib2.0-0t64,greetd,plymouth,plymouth-themes
+packages+=,libseat1,libinput10,libgbm1,libxkbcommon0
 packages+=,fonts-noto-cjk,fonts-noto-core,fonts-powerline
 packages+=,curl,openssl,e2fsprogs,pciutils,nvidia-detect,libnvidia-encode1,fastfetch
 packages+=,gnome-keyring,libpam-gnome-keyring,libsecret-1-0
