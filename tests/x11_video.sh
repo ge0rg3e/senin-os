@@ -3,6 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 video=$(realpath -e "${1:?pass a local video file}")
+protocol=${2:-x11}
+case "$protocol" in
+    x11|wayland) ;;
+    *) echo "expected x11 or wayland" >&2; exit 2 ;;
+esac
 root=$(mktemp -d /tmp/senin-x11-video-XXXXXXXX)
 trap 'rm -r -- "$root"' EXIT
 export HOME=$root/home XDG_RUNTIME_DIR=$root XDG_SESSION_TYPE=x11
@@ -18,4 +23,4 @@ cat >"$root/bus.conf" <<'XML'
   <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>
 </busconfig>
 XML
-xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' dbus-run-session --config-file="$root/bus.conf" -- node tests/x11_video.mjs "$video"
+xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' dbus-run-session --config-file="$root/bus.conf" -- node tests/desktop_video.mjs "$video" "$protocol"
