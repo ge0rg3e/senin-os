@@ -81,3 +81,22 @@ The [playback comparison](scaled-argb-control.csv) used the same nested software
 | All drops | 119/1379 (8.63%) | 127/1373 (9.25%) |
 
 All 320 samples matched the requested width and fixed opposite edge. The faster scaling calculation did not establish smoother playback. Resize and overall frame loss rose in this small sample. Measure the timing of client commits, callbacks and presentation alongside painting before drawing conclusions about the remaining frame loss.
+
+## Interactive resize timing
+
+Commit `baf432b` lets an idle, mapped Wayland client receive a new interactive size between paints. Subsequent motion updates the pending target while the compositor waits for acknowledgement. The compositor still sends frame callbacks at the start of painting.
+
+The [timing comparison](resize-timing-control.csv) ran the same nested software workload in the order old, new, new, old. Old used `c84f058`. Each build completed 16 actions and matched all 160 width and anchor samples.
+
+| Measurement | Old | New |
+| --- | ---: | ---: |
+| Resize drops | 77/660 (11.67%) | 69/658 (10.49%) |
+| All drops | 122/1376 (8.87%) | 109/1374 (7.93%) |
+| Resize paints / callbacks / commits | 661 / 661 / 673 | 663 / 663 / 675 |
+| Resize paints awaiting acknowledgement | 313 | 340 |
+| Superseded buffers during resize | 0 | 0 |
+| Callback gaps over 25 ms during resize | 0 | 0 |
+
+The driver records the first and last trace frame for each action. Counts cover all Wayland clients in that interval. Gap timing uses the starts of consecutive paints carrying callbacks within one action. At the 60 Hz target, 25 ms is about one and a half frame intervals. Acknowledgements are counted at paint start, so an earlier request can already be outstanding when the first paint begins.
+
+The resize drop reduction was confined to left-edge drags. Right-edge drags lost 36 frames on each build. This small sample gives no evidence of long callback stalls during resizing. It leaves client processing time and physical presentation unmeasured.
