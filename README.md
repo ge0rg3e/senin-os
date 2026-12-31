@@ -36,7 +36,7 @@ SeninOS supports live sessions and installation on UEFI, Secure Boot, and legacy
 | Guide | Description |
 | --- | --- |
 | [Desktop](distro/vm/README.md) | Desktop features and customization |
-| [Rust SDK](docs/SDK.md) | Build standalone native Wayland apps |
+| [Rust SDK](docs/SDK.md) | Build standalone apps with the native Senin protocol |
 | [Task Manager](docs/TASK_MANAGER.md) | System resource monitoring |
 | [Updates](docs/UPDATES.md) | System updates and rollback |
 | [Compatibility](docs/COMPATIBILITY.md) | Application and driver support |

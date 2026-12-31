@@ -1,16 +1,21 @@
 # Senin SDK for Rust
 
-A Senin SDK app runs as a regular process. It creates an XDG toplevel on
-`WAYLAND_DISPLAY`, requests server decorations and paints with `senin-ui`.
-The SDK uses shared memory for frames. The compositor needs no application
-code, registration or rebuild. A compiled app does not need the source tree.
+A Senin SDK app runs in its own process and connects to the same
+`SENIN_DISPLAY` Unix socket as Senin Terminal and Files. The SDK uses
+`senin-display` for input, settings, window actions and RGBA frames.
+It uses `senin-ui` for drawing and the system window controls. No
+per-application compositor changes or SDK installation are needed at runtime.
 
-## Create an app
+Launch the app from Senin Terminal or the SeninOS menu. A Wayland session
+alone cannot supply this protocol. The app exits with an explanation if
+`SENIN_DISPLAY` is missing.
 
-Use Linux with a Wayland session and the Rust toolchain from
+## Create an app with Cargo
+
+Use a SeninOS desktop session and the Rust toolchain from
 [`rust-toolchain.toml`](../rust-toolchain.toml). On Debian install the build
 dependencies and fonts with
-`sudo apt install build-essential pkg-config libxkbcommon-dev fonts-dejavu-core python3`.
+`sudo apt install build-essential pkg-config fonts-dejavu-core python3`.
 
 From the SeninOS checkout, create an independent Cargo project in your home directory.
 
@@ -25,7 +30,7 @@ cargo run
 The generator refuses to replace an existing directory. Choose an application ID
 such as `org.example.MyNotes` with at least three dot-separated components.
 Each component starts with a letter and uses ASCII letters, numbers or underscores.
-The last component becomes the initial title. Keep the Wayland ID and desktop
+The last component becomes the initial title. Keep the app ID and desktop
 filename in sync when renaming the app.
 
 ## Write the interface
@@ -49,9 +54,9 @@ fn main() -> senin_sdk::Result {
 Use Tab and Shift+Tab to move between buttons. Enter and Space activate the
 focused button. Pressing a button and releasing outside cancels the click.
 
-The first version supports a single window, a dark palette, headings,
+The SDK supports a single window, live theme and accent updates, headings,
 single-line labels and buttons. Layout is vertical with no scrolling.
-Text entry, automatic theme changes and multiple windows are still open work.
+Text entry and multiple windows are still open work.
 
 ## Install the example for your user
 
@@ -68,13 +73,19 @@ install -Dm644 org.example.Counter.desktop \
 The generated manifest references the absolute path of this checkout. When
 sharing the project, replace the path dependency with a pinned Git dependency
 and run `cargo build` to refresh the project's lockfile. For example, the
-initial SDK commit is available with this dependency.
+native SDK commit is available with this dependency.
 
 ```toml
-senin-sdk = { git = "https://github.com/ge0rg3e/senin-os.git", rev = "576c9c340d4c756a71635379a66aec2ee8bea74e" }
+senin-sdk = { git = "https://github.com/ge0rg3e/senin-os.git", rev = "d769a42b63cf3fbcc91e8c145ef45866c92c32c3" }
 ```
 
 See the [repository license](../LICENSE) when distributing software.
+
+## Migrating from 0.1
+
+Update the SDK dependency and rebuild the app with Cargo. Set
+`X-Senin-Native=true` in the desktop entry so the shell provides the socket.
+Use the executable basename for `StartupWMClass` so window grouping works.
 
 ## Test from the SeninOS checkout
 
@@ -85,6 +96,5 @@ cargo build --locked -p senin-compositor --features wayland-backend
 python3 tests/sdk.py
 ```
 
-The last command builds a new app outside the workspace, starts it under
-the headless compositor with `SENIN_DISPLAY` removed and checks the Wayland
-app ID and frame trace. It needs the D-Bus tools used by the headless tests.
+The Python test builds an external app and checks its first native frame
+in a headless Senin session. It requires the D-Bus tools used by the desktop tests.
