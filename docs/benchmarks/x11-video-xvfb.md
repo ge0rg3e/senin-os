@@ -1,5 +1,7 @@
 # Local Brave video over Files on virtual X11
 
+The [paired comparison](desktop-video-xvfb.md) uses updated gesture timings. The current driver reproduces those timings. The numbers below describe the earlier X11 run.
+
 On 31 December 2026, three isolated X11 sessions completed two rounds each of left-edge resizing, right-edge resizing, maximize and restore, and switching to Files and back. Brave reported 20 dropped video frames across the 24 actions. Fifteen occurred during maximize and restore.
 
 | Action | Runs | Dropped / total video frames | Loss |
