@@ -290,3 +290,18 @@ One trial per clip per mode. The table combines frame counts and averages the tw
 | Resize | 47 / 1851 | 2.54% | 12.3% | 82.3 MiB | 345.5% | 1005 MiB | 17.5% |
 
 All six trials recorded zero waiting events and zero SHM bytes. Brave used software AV1 decoding through dav1d. Resize was the most expensive condition for both processes. Each resize trial delivered 173 browser resize events over about 15.5 seconds and required roughly 68 MB of texture uploads. The measurements do not isolate the cause of the dropped frames.
+
+## Wayland decorations and window modes
+
+Senin advertises xdg-decoration v1. A client without a decoration object keeps its own window frame. A client that requests a server frame gets the Senin title bar, controls and resize border. Changing ownership takes effect with the client's commit. Fullscreen uses the whole output and restores the previous window mode on exit.
+
+On 31 December 2026 three real protocol tests passed. A server-decorated window moved by its title bar, minimized from its controls and restored at the same bounds. The same client drawing its own frame kept its requested content size and received clicks in the title area. The mode test ran fullscreen, maximize while fullscreen, restore to maximized, restore to floating, change to client decorations, unset the preference and destroy the decoration object. It checked the configured dimensions and that acknowledging a change alone leaves the old frame in place.
+
+The [popup and submenu checks](#popup-repositioning), delayed GPU buffer tests and patterned GBM resize test passed on the GTX 1050 Ti. The isolated desktop test with GTK enabled also passed, including Brave menus, the fullscreen notice, focus switching, clipboard and file drops. These are protocol and rendering checks. Physical display timing remains separate.
+
+```sh
+cargo test --locked -p senin-compositor --features gbm-backend -- title_bar presentation_modes
+cargo test --locked -p senin-compositor --features gbm-backend -- --ignored --test-threads=1 delayed_resize_keeps_the_pattern delayed_popup popup_reposition delayed_parent delayed_child
+cargo build --locked --release -p senin-compositor -p senin-files --features gbm-backend
+SENIN_TEST_GTK=1 python3 tests/wayland_desktop.py
+```
