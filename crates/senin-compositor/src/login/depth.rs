@@ -142,14 +142,13 @@ fn profiles_match_the_distributed_jpegs() {
             let image = crate::shell::load_wallpaper(std::path::Path::new(&path)).unwrap();
             let mut canvas = Canvas::new((1920, 1080).into());
             canvas.wallpaper(&image);
-            let (h, pix) = photo
+            let (h, pix) = image
+                .depth
+                .as_ref()
+                .unwrap()
                 .layer(
                     (1920, 1080),
-                    Options {
-                        font: 6,
-                        opacity: 70,
-                        ..Default::default()
-                    },
+                    Options::glass(),
                     "09:41",
                     "Monday, June 8",
                     false,

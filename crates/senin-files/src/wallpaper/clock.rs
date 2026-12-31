@@ -124,7 +124,8 @@ impl Control {
             Size => (20, 150),
             Speed => (100, 1600),
             Opacity => (5, 100),
-            X | Y | Depth | Dim => (0, 100),
+            Depth => (0, 40),
+            X | Y | Dim => (0, 100),
             _ => (0, self.choices().len() as u16 - 1),
         }
     }
@@ -194,6 +195,14 @@ impl Default for Options {
     }
 }
 impl Options {
+    pub fn glass() -> Self {
+        Self {
+            font: 6,
+            opacity: 82,
+            ..Self::default()
+        }
+    }
+
     pub fn path() -> Option<std::path::PathBuf> {
         super::location().map(|p| p.with_file_name("depth-clock.conf"))
     }
@@ -418,31 +427,51 @@ pub struct Horizon {
     width: i32,
     height: i32,
     rows: Vec<u16>,
-    bright: bool,
+    traced: Option<Photo>,
+    light: Vec<u8>,
 }
 
 impl Horizon {
     // Trace a continuous, high-contrast seam across the photo. The score
     // penalizes jumps so texture and isolated clouds don't dominate the ridge.
-    fn detect((width, height): (i32, i32), rgb: &[u8]) -> Self {
+    fn detect((width, height): (i32, i32), rgb: &[u8], traced: Option<Photo>) -> Self {
         const W: usize = 480;
         const H: usize = 270;
         let sample = |x: usize, y: usize| {
             let at = 3 * ((y * height as usize / H) * width as usize + x * width as usize / W);
             &rgb[at..at + 3]
         };
+        // A small luminance map follows the cover crop, including when the clock moves.
+        let mut light = Vec::with_capacity(96 * 54);
+        for y in 0..54 {
+            for x in 0..96 {
+                let p = sample(x * 5 + 2, y * 5 + 2);
+                light.push(
+                    ((54 * u32::from(p[0]) + 183 * u32::from(p[1]) + 19 * u32::from(p[2])) / 256)
+                        as u8,
+                );
+            }
+        }
+        let mut profile = Self {
+            width,
+            height,
+            traced,
+            light,
+            rows: Vec::new(),
+        };
+        if profile.traced.is_some() {
+            return profile;
+        }
         let mut cost = [0i32; H];
         let mut prev = vec![0u16; W * H];
-        let mut light = 0u64;
+
         let mut strength = 0;
         for x in 0..W {
             let mut next = [i32::MIN / 2; H];
             for y in 2..H - 2 {
                 let top = sample(x, y - 2);
                 let bottom = sample(x, y + 1);
-                if y < 100 {
-                    light += top.iter().map(|&v| u64::from(v)).sum::<u64>();
-                }
+
                 let delta = top
                     .iter()
                     .zip(bottom)
@@ -472,14 +501,29 @@ impl Horizon {
         if strength < 30 * W as i32 {
             rows.clear();
         }
-        Self {
-            width,
-            height,
-            rows,
-            bright: light > 480 * 98 * 3 * 185,
+        profile.rows = rows;
+        profile
+    }
+    fn brightness(&self, w: f32, h: f32, left: f32, top: f32, tw: f32, th: f32) -> f32 {
+        let (sw, sh) = (self.width as f32, self.height as f32);
+        let scale = (w / sw).max(h / sh);
+        let mut total = 0.;
+        for j in 0..8 {
+            for i in 0..24 {
+                let x = left + tw * (i as f32 + 0.5) / 24.;
+                let y = top + th * (j as f32 + 0.5) / 8.;
+                let u = ((x - w / 2.) / (scale * sw) + 0.5) * 96.;
+                let v = ((y - h / 2.) / (scale * sh) + 0.5) * 54.;
+                total += self.light[(v as usize).min(53) * 96 + (u as usize).min(95)] as f32;
+            }
         }
+        total / 192.
     }
     fn edge(&self, x: f32, w: f32, h: f32) -> f32 {
+        if let Some(photo) = &self.traced {
+            let scale = (w / 960.).max(h / 540.);
+            return h / 2. + (photo.edge(480. + (x - w / 2.) / scale) - 270.) * scale;
+        }
         if self.rows.is_empty() {
             return h;
         }
@@ -518,13 +562,14 @@ fn face(index: u16) -> Option<&'static Font> {
 
 impl Photo {
     pub fn from_rgb(bytes: &[u8], size: (i32, i32), rgb: &[u8]) -> Option<Self> {
-        if let Some(photo) = Self::identify(bytes) {
-            return Some(photo);
-        }
         if size.0 <= 0 || size.1 <= 0 || rgb.len() != size.0 as usize * size.1 as usize * 3 {
             return None;
         }
-        Some(Self::Custom(Arc::new(Horizon::detect(size, rgb))))
+        Some(Self::Custom(Arc::new(Horizon::detect(
+            size,
+            rgb,
+            Self::identify(bytes),
+        ))))
     }
 
     fn style(&self) -> (f32, u32, f32) {
@@ -532,7 +577,7 @@ impl Photo {
             Self::Fuji => (218., 0xfff9ee, 42.),
             Self::Lavaredo => (183., 0xfff5df, 105.),
             Self::Monument => (199., 0x602638, 4.),
-            Self::Custom(h) if h.bright => (204., 0x192132, 4.),
+            Self::Custom(h) if h.traced.is_some() => h.traced.as_ref().unwrap().style(),
             Self::Custom(_) => (204., 0xffffff, 68.),
         }
     }
@@ -554,16 +599,6 @@ impl Photo {
         let scale = (w / 960.).max(h / 540.);
         let top = h * 0.5 - 270. * scale;
         let normal = (top + scale * base).clamp(h * 0.28, h * 0.45);
-        let ink = match o.color {
-            1 => 0xffffff,
-            2 => 0x080a12,
-            3 => 0xffefd0,
-            4 => 0xb9e8ff,
-            5 => 0xffbcc9,
-            6 => u32::from_be_bytes([0, o.red as u8, o.green as u8, o.blue as u8]),
-            _ => auto,
-        };
-        let [_, r, g, b] = ink.to_be_bytes();
         let face = face(o.font)?;
         let stretch = if o.font == 6 { 0.64 } else { 1. };
         let factor = o.size as f32 / 100.;
@@ -603,24 +638,46 @@ impl Photo {
                 }
             })
             .collect();
-        if o.y == 0 && o.mode == 0 && matches!(self, Self::Custom(_)) {
-            let ridge = edge[left.max(0.) as usize..((left + tw) as usize).min(edge.len())]
-                .iter()
-                .copied()
-                .fold(h, f32::min);
-            if ridge > h * 0.14 && ridge < h * 0.59 {
-                baseline = ridge + size * 0.15;
+        // Keep a single continuous silhouette. Never switch clipping on and off
+        // per column, which cuts vertical strips through individual digits.
+        let ridge = edge[left.max(0.) as usize..((left + tw).ceil() as usize).min(edge.len())]
+            .iter()
+            .copied()
+            .fold(h, f32::min);
+        let overlap = size * 0.75 * (o.depth.min(40) as f32 / 100.);
+        if o.mode == 0 && o.depth > 0 && ridge < h {
+            if o.y == 0 && ridge > h * 0.14 && ridge < h * 0.59 {
+                baseline = ridge + overlap.min(size * 0.18);
+            }
+            if baseline <= ridge + size * 0.52 {
+                baseline = baseline.min(ridge + overlap);
             }
         }
         baseline = baseline.clamp(min_y, max_y);
-        let limit = baseline - size * 0.75 * o.depth as f32 / 100.;
-        for y in &mut edge {
-            if o.mode == 1 || o.depth == 0 || *y < limit - size * 0.14 {
-                *y = h;
-            } else {
-                *y = y.max(limit);
-            }
+        if o.mode != 0 || o.depth == 0 || baseline - ridge > overlap + 1. {
+            edge.fill(h);
         }
+        let (auto, shade) = match self {
+            Self::Custom(profile) if o.color == 0 => {
+                let light = profile.brightness(w, h, left, baseline - size * 0.75, tw, size * 0.65);
+                if light >= 158. {
+                    (0x101c30, 0.)
+                } else {
+                    (0xfffcf6, ((light - 70.) * 0.95).clamp(0., 85.))
+                }
+            }
+            _ => (auto, shade),
+        };
+        let ink = match o.color {
+            1 => 0xffffff,
+            2 => 0x080a12,
+            3 => 0xffefd0,
+            4 => 0xb9e8ff,
+            5 => 0xffbcc9,
+            6 => u32::from_be_bytes([0, o.red as u8, o.green as u8, o.blue as u8]),
+            _ => auto,
+        };
+        let [_, r, g, b] = ink.to_be_bytes();
         let bottom = if lock {
             height
         } else {
@@ -656,7 +713,7 @@ impl Photo {
                                 255. * (rad + 0.5
                                     - (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy))
                                 .clamp(0., 1.),
-                                false,
+                                true,
                             );
                         }
                     }
@@ -747,6 +804,53 @@ mod tests {
             assert!(photo.ridge().windows(2).all(|p| p[0].0 < p[1].0));
         }
     }
+    #[test]
+    fn fuji_never_splits_digits_at_the_overlap_limit() {
+        let o = Options {
+            font: 1,
+            x: 58,
+            y: 6,
+            size: 102,
+            dim: 0,
+            ..Default::default()
+        };
+        let (_, pixels) = Photo::Fuji
+            .layer((960, 540), o, "20:42", "Thursday", false)
+            .unwrap();
+        let mut visible = 0;
+        for (i, p) in pixels.chunks_exact(4).enumerate() {
+            if p[3] > 0 {
+                visible += 1;
+                assert!((i / 960) as f32 <= Photo::Fuji.edge((i % 960) as f32 + 0.5));
+            }
+        }
+        assert!(visible > 10000);
+    }
+
+    #[test]
+    fn auto_color_follows_the_clock_across_a_split_photo() {
+        let mut rgb = vec![0; 480 * 270 * 3];
+        for (i, p) in rgb.chunks_exact_mut(3).enumerate() {
+            if i % 480 >= 240 {
+                p.fill(255)
+            }
+        }
+        let photo = Photo::from_rgb(&[], (480, 270), &rgb).unwrap();
+        for x in [0, 100] {
+            let o = Options {
+                mode: 1,
+                size: 40,
+                x,
+                ..Default::default()
+            };
+            let (_, pixels) = photo
+                .layer((480, 270), o, "10:42", "Sunday", false)
+                .unwrap();
+            let ink = pixels.chunks_exact(4).find(|p| p[3] == 255).unwrap();
+            assert_eq!(ink[2] > 200, x == 0);
+        }
+    }
+
     #[test]
     fn settings_are_bounded_and_scope_both_screens() {
         let mut o = Options::parse("Clock=0\nShow on=2\nRed=500\nSize=0\nOpacity=bad\nUnknown=3");
