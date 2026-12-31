@@ -3343,6 +3343,9 @@ impl Desktop {
         }
         self.sync_tasks();
         if let Some(shell) = &mut self.shell {
+            if let Some(clock) = shell.desktop_clock(self.output) {
+                scene.overlay(Rectangle::from_size(clock.size), clock, 255);
+            }
             if let Some(items) = shell.desktop_items(self.output) {
                 scene.overlay(items.bounds, items.image, items.opacity);
             }

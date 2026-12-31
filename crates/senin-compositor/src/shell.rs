@@ -424,6 +424,7 @@ pub struct Shell {
     dock_menu: Option<dock_menu::DockMenu>,
     dock_drag: Option<DockDrag>,
     clock: Option<Clock>,
+    desktop_clock: crate::login::depth::DesktopClock,
     clock_check: Instant,
     network: network::Network,
     network_updates: std::sync::mpsc::Receiver<network::Network>,
@@ -545,6 +546,7 @@ impl Shell {
             dock_menu: None,
             dock_drag: None,
             clock: Clock::now(),
+            desktop_clock: Default::default(),
             clock_check: Instant::now(),
             network: network::link(),
             network_updates: network::watch(session),
@@ -2342,6 +2344,12 @@ impl Shell {
             return true;
         }
         false
+    }
+
+    pub(crate) fn desktop_clock(&mut self, size: Size) -> Option<&Image> {
+        let photo = self.wallpaper().depth;
+        self.desktop_clock
+            .layer(photo, size, self.clock, &self.font)
     }
 
     pub fn login_wallpaper(&self) -> &Image {

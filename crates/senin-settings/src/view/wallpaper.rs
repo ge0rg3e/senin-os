@@ -90,7 +90,7 @@ impl Panel {
         hover: Option<Target>,
     ) {
         super::section_heading(c, p, self.heading, "Wallpaper");
-        super::section_heading(c, p, self.depth, "Depth clock on lock screen");
+        super::section_heading(c, p, self.depth, "Depth clock on desktop and lock screen");
         let g = &app.wallpaper;
         let preview = self.preview;
         c.fill(preview, 12., p.card);

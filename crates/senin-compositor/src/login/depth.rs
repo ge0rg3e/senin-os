@@ -1,6 +1,6 @@
 //! Skyline coordinates are hand traced on a 960 x 540 reference.
 //! See distro/common/depth/CREDITS.md for attribution and licenses.
-use super::{rect, text_width, Canvas, Clock, Font, Scene, Size};
+use super::{rect, text_width, Canvas, Clock, Font, Image, Scene, Size};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,7 +183,71 @@ impl Photo {
         self.paint(scene, font, &clock.time_24h(), &clock.login_date());
     }
 
+    fn style(self) -> (f32, u32, f32) {
+        match self {
+            Self::Fuji => (218., 0xfff9ee, 42.),
+            Self::Lavaredo => (183., 0xfff5df, 105.),
+            Self::Monument => (199., 0x602638, 4.),
+        }
+    }
+
     fn paint(self, scene: &mut Canvas, font: &Font, time: &str, date: &str) {
+        let (w, h) = (scene.size.w, scene.size.h);
+        let (_, ink, shade) = self.style();
+        // Keep the landscape colorful while shading the password area.
+        for y in 0..h {
+            let t = ((y as f32 / h as f32 - 0.36) * 3.).clamp(0., 1.);
+            scene.fill_translucent(
+                rect(0, y, w, 1),
+                0x071228,
+                (shade + (148. - shade) * t) as u8,
+            );
+        }
+        self.draw_digits(scene, scene.size, font, time, date, ink);
+    }
+
+    // Only the top of the desktop needs a texture. Keep the photograph
+    // unchanged below the clock, with a soft contrast gradient behind it.
+    fn desktop_layer(self, size: Size, font: &Font, clock: Clock) -> Image {
+        let mut mask = Canvas::new((size.w, size.h / 2).into());
+        self.draw_digits(
+            &mut mask,
+            size,
+            font,
+            &clock.time_24h(),
+            &clock.login_date(),
+            0xffffff,
+        );
+        let (_, ink, shade) = self.style();
+        let [_, r, g, b] = ink.to_be_bytes();
+        let mut pixels = Vec::with_capacity(mask.pixels.len() * 4);
+        for (y, row) in mask.pixels.chunks_exact(size.w as usize).enumerate() {
+            let fade = ((0.5 - y as f32 / size.h as f32) / 0.17).clamp(0., 1.);
+            let shade = (shade * fade) as u32;
+            for pixel in row {
+                let alpha = pixel & 255;
+                let behind = shade * (255 - alpha) / 255;
+                let channel = |fg: u8, bg: u32| ((u32::from(fg) * alpha + bg * behind) / 255) as u8;
+                pixels.extend([
+                    channel(b, 40),
+                    channel(g, 18),
+                    channel(r, 7),
+                    (alpha + behind) as u8,
+                ]);
+            }
+        }
+        Image::new(mask.size, pixels)
+    }
+
+    fn draw_digits(
+        self,
+        scene: &mut Canvas,
+        output: Size,
+        font: &Font,
+        time: &str,
+        date: &str,
+        ink: u32,
+    ) {
         static BOLD: OnceLock<Option<Font>> = OnceLock::new();
         let face = BOLD
             .get_or_init(|| {
@@ -195,24 +259,10 @@ impl Photo {
             })
             .as_ref()
             .unwrap_or(font);
-        let (w, h) = (scene.size.w, scene.size.h);
+        let (w, h) = (output.w, output.h);
         let scale = (w as f32 / 960.).max(h as f32 / 540.);
         let top = h as f32 * 0.5 - 270. * scale;
-        let (base, ink, shade) = match self {
-            Self::Fuji => (218., 0xfff9ee, 42.),
-            Self::Lavaredo => (183., 0xfff5df, 105.),
-            Self::Monument => (199., 0x602638, 4.),
-        };
-        // Keep the landscape colorful while shading the password area.
-        for y in 0..h {
-            let t = ((y as f32 / h as f32 - 0.36) * 3.).clamp(0., 1.);
-            scene.fill_translucent(
-                rect(0, y, w, 1),
-                0x071228,
-                (shade + (148. - shade) * t) as u8,
-            );
-        }
-        let baseline = top + scale * base;
+        let baseline = top + scale * self.style().0;
         let size = ((baseline - 0.096 * h as f32) / 0.75).min(0.224 * w as f32);
         let spacing = -size * 0.07;
         let width = time
@@ -310,4 +360,68 @@ fn profiles_match_the_distributed_jpegs() {
                 .unwrap();
         }
     }
+}
+
+#[derive(Default)]
+pub(crate) struct DesktopClock {
+    layer: Option<(Photo, Size, Clock, Image)>,
+}
+
+impl DesktopClock {
+    pub fn layer(
+        &mut self,
+        photo: Option<Photo>,
+        size: Size,
+        clock: Option<Clock>,
+        font: &Font,
+    ) -> Option<&Image> {
+        let Some((photo, clock)) = photo.filter(|p| p.fits(size)).zip(clock) else {
+            self.layer = None;
+            return None;
+        };
+        if !matches!(&self.layer,Some((p,s,t,_)) if (*p,*s,*t)==(photo,size,clock)) {
+            self.layer = Some((photo, size, clock, photo.desktop_layer(size, font, clock)));
+        }
+        self.layer.as_ref().map(|(_, _, _, image)| image)
+    }
+}
+
+#[test]
+fn desktop_layer_tracks_the_minute_photo_and_output() {
+    let font = Font::from_bytes(
+        std::fs::read(crate::shell::FONT).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut cache = DesktopClock::default();
+    let size = (960, 540).into();
+    let clock = Clock::now().unwrap();
+    let photo = Some(Photo::Fuji);
+    let first = cache.layer(photo, size, Some(clock), &font).unwrap();
+    assert_eq!(first.size, (960, 270).into());
+    assert!(first.bgra.chunks_exact(4).any(|p| p[3] == 255));
+    for (i, p) in first.bgra.chunks_exact(4).enumerate() {
+        assert!(p[..3].iter().all(|v| *v <= p[3]));
+        if (i / 960) as f32 > Photo::Fuji.edge((i % 960) as f32) + 1. {
+            assert!(p[3] <= 42);
+        }
+    }
+    let id = first.id;
+    assert_eq!(cache.layer(photo, size, Some(clock), &font).unwrap().id, id);
+    let changed = cache
+        .layer(Some(Photo::Monument), size, Some(clock), &font)
+        .unwrap()
+        .id;
+    assert_ne!(id, changed);
+    assert_eq!(
+        cache
+            .layer(photo, (1280, 720).into(), Some(clock), &font)
+            .unwrap()
+            .size,
+        (1280, 360).into()
+    );
+    assert!(cache.layer(None, size, Some(clock), &font).is_none());
+    assert!(cache
+        .layer(photo, (640, 480).into(), Some(clock), &font)
+        .is_none());
 }
