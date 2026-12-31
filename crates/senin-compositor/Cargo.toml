@@ -10,6 +10,7 @@ wayland-backend = ["dep:smithay", "dep:wayland-client"]
 drm-backend = ["dep:drm", "dep:input", "dep:libseat", "dep:signal-hook", "dep:xkbcommon", "dep:xcursor"]
 
 [dependencies]
+crc32fast = "1"
 senin-software = { path = "../senin-software" }
 wayland-client = { version = "=0.31.15", optional = true }
 gbm = { version = "=0.18.0", default-features = false, optional = true }

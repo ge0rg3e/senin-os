@@ -1,6 +1,7 @@
 mod art;
 mod auth;
 mod controls;
+pub(crate) mod depth;
 use controls::{Controls, Tool};
 mod selection;
 use selection::{hit, Selection};
@@ -147,6 +148,7 @@ pub(crate) struct Greeter {
     denied: bool,
     focus: Target,
     pressed: Option<Target>,
+    pub(crate) depth: Option<depth::Photo>,
     clock: Option<Clock>,
     auth: Auth,
     socket: Option<PathBuf>,
@@ -176,6 +178,7 @@ impl Greeter {
             denied: false,
             focus: Target::Answer,
             pressed: None,
+            depth: None,
             clock: Clock::now(),
             auth,
             socket,
@@ -337,8 +340,32 @@ impl Greeter {
         }
     }
 
+    pub(crate) fn depth_clock(&self, size: Size) -> Option<(depth::Photo, Clock)> {
+        self.depth.filter(|photo| photo.fits(size)).zip(self.clock)
+    }
+
+    fn layout(&self, size: Size, font: &Font) -> Layout {
+        let mut layout = Layout::new(size, font, self.accounts.get(self.selected));
+        if self.depth_clock(size).is_some() {
+            let offset = (size.h * 23 / 100)
+                .min(layout.footer_y - layout.message.loc.y - layout.message.size.h - 12);
+            for area in [
+                &mut layout.avatar,
+                &mut layout.account,
+                &mut layout.name,
+                &mut layout.field,
+                &mut layout.message,
+                &mut layout.submit,
+                &mut layout.reveal,
+            ] {
+                area.loc.y += offset;
+            }
+        }
+        layout
+    }
+
     pub fn button(&mut self, font: &Font, size: Size, point: Point, pressed: bool) {
-        let layout = Layout::new(size, font, self.accounts.get(self.selected));
+        let layout = self.layout(size, font);
         if pressed {
             self.name_selection = Selection::default();
             if let Some(tool) = self.tool_at(&layout, point) {
@@ -409,7 +436,7 @@ impl Greeter {
     }
 
     pub fn hover_changed(&mut self, font: &Font, size: Size, previous: Point, next: Point) -> bool {
-        let layout = Layout::new(size, font, self.accounts.get(self.selected));
+        let layout = self.layout(size, font);
         if let Some(Target::Tool(Tool::Level(_))) = self.pressed {
             if let Some(Tool::Level(level)) = self.tool_at(&layout, next) {
                 self.activate_tool(Tool::Level(level));
@@ -638,12 +665,19 @@ pub(crate) fn dim(scene: &mut impl Scene, output: Size) {
 fn draw(scene: &mut impl Scene, font: &Font, output: Size, view: &View<'_>) {
     use art::{paint, AMBER, WHITE};
     use senin_ui::{Area, MUTED, TEAL, TEXT, WELL};
-    let layout = Layout::new(output, font, view.account);
+    let layout = view.editor.map_or_else(
+        || Layout::new(output, font, view.account),
+        |editor| editor.layout(output, font),
+    );
     let glass = Glass {
         light: false,
         amount: 255,
     };
-    art::footer(scene, &layout, view.clock);
+    let depth = view
+        .editor
+        .and_then(|editor| editor.depth_clock(output))
+        .is_some();
+    art::footer(scene, &layout, view.clock.filter(|_| !depth));
     if let Some(account) = view.account {
         let hot = view.multiple
             && (layout.account.contains(view.pointer) || view.focus == Some(Target::Account));
@@ -813,6 +847,30 @@ mod tests {
             g.key(Key::Text(ch), Modifiers::default());
         }
         g
+    }
+
+    #[test]
+    fn depth_layout_keeps_unlock_controls_below_the_clock() {
+        let font =
+            Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
+        let mut g = prompt();
+        g.depth = Some(depth::Photo::Fuji);
+        for (w, h) in [
+            (960, 540),
+            (1280, 720),
+            (1366, 768),
+            (1920, 1080),
+            (1024, 768),
+        ] {
+            let size = (w, h).into();
+            let layout = g.layout(size, &font);
+            assert!(layout.avatar.loc.y > h * 41 / 100);
+            assert!(layout.message.loc.y + layout.message.size.h < layout.footer_y);
+            let point = layout.reveal.loc + (12, 12).into();
+            g.button(&font, size, point, true);
+            assert!(g.pressed == Some(Target::Reveal));
+            g.button(&font, size, point, false);
+        }
     }
 
     #[test]

@@ -482,7 +482,9 @@ pub(crate) fn load_wallpaper(wallpaper: &Path) -> Result<Image, crate::Error> {
         .chunks_exact(3)
         .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 255])
         .collect();
-    Ok(Image::new(dimensions.into(), bgra))
+    let mut image = Image::new(dimensions.into(), bgra);
+    image.depth = crate::login::depth::Photo::identify(&bytes);
+    Ok(image)
 }
 
 impl Shell {

@@ -149,6 +149,7 @@ pub(crate) struct Desktop {
     font: Font,
     shell: Option<Shell>,
     lock_wallpaper: Option<Image>,
+    depth_time: Option<crate::shell::Clock>,
     wallpaper: Option<Vec<u32>>,
     windows: Vec<Window>,
     lifecycle: Option<lifecycle::Transition>,
@@ -220,6 +221,7 @@ impl Desktop {
             font: Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?,
             shell,
             lock_wallpaper: None,
+            depth_time: None,
             wallpaper: None,
             windows: Vec::new(),
             lifecycle: None,
@@ -3189,10 +3191,21 @@ impl Desktop {
     }
 
     pub fn render(&mut self, scene: &mut Canvas, omit: Option<WindowId>) {
+        let depth = self
+            .greeter
+            .as_ref()
+            .and_then(|g| g.depth_clock(self.output));
+        let time = depth.map(|(_, clock)| clock);
+        if self.depth_time != time {
+            self.wallpaper = None;
+            self.depth_time = time;
+        }
         if let Some(image) = self.wallpaper() {
             if self.wallpaper.is_none() {
                 scene.wallpaper(image);
-                if self.greeter.is_some() {
+                if let Some((photo, clock)) = depth {
+                    photo.draw(scene, &self.font, clock);
+                } else if self.greeter.is_some() {
                     login::dim(scene, self.output);
                 }
                 self.wallpaper = Some(scene.pixels.clone());
@@ -3241,7 +3254,9 @@ impl Desktop {
         // Share only the immutable wallpaper, never a desktop frame or live shell.
         let mut prompt = Self::new(self.socket.clone(), None, size)?;
         prompt.lock_wallpaper = self.wallpaper().cloned();
-        prompt.greeter = Some(login::unlock::session_prompt()?);
+        let mut greeter = login::unlock::session_prompt()?;
+        greeter.depth = prompt.lock_wallpaper.as_ref().and_then(|image| image.depth);
+        prompt.greeter = Some(greeter);
         Ok(prompt)
     }
 
