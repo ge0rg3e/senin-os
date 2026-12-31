@@ -1,0 +1,7 @@
+trial,mode,duration,total,dropped,paints,dma,callbacks,deferred,waitingAck,superseded,shm,uploads,senin_cpu,browser_cpu,decodeP95ms,submissionGapP95ms,consecutivePairs,submissionGapsOver25ms,skippedCallbacks,waiting,resizes
+1,stationary,8.484,509,1,509,509,509,0,0,0,0,0,6.582,137.102,5.3,16.8,189,0,159,0,0
+1,resize,8.483,508,5,508,508,508,0,297,0,0,0,16.408,173.772,5.7,16.9,451,0,28,0,211
+2,resize,8.488,510,10,509,504,504,0,274,0,0,225280,10.809,174.435,5.3,16.9,462,1,21,1,235
+2,stationary,8.484,509,3,509,509,509,0,0,0,0,0,6.089,138.054,7.3,16.9,281,0,113,0,0
+3,stationary,8.488,509,1,509,509,509,0,0,0,0,0,5.587,129.119,5.8,16.9,191,0,158,0,0
+3,resize,8.47,508,3,508,508,508,0,261,0,0,0,13.029,168.756,4.8,17.1,450,0,28,0,247

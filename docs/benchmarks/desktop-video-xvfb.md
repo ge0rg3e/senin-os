@@ -64,6 +64,8 @@ The [control series](opaque-runs-control.csv) ran four Wayland sessions in the o
 
 All 32 actions completed and all 320 width and anchor samples matched. The improvement in the control series came mostly from right-edge drags. With two sessions per build and variation across runs, the size of any sustained playback benefit is uncertain. Scaled drawing during resize and maximize remains a priority for profiling.
 
+See also the [offscreen GPU measurements](local-video-gbm.md) for local video over Files using DMA-BUF.
+
 ## Scaling during resize
 
 Commit `565a55d` packs four channels into separate 16-bit lanes during horizontal and two-axis interpolation in the CPU renderer. Vertical-only scaling retains the previous calculation. The regression test compares all 65,536 pairs of interpolation weights with the previous two-pass rounding for six color pairs, including partially transparent pixels.
