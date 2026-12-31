@@ -149,9 +149,19 @@ try {
     const ms=Math.round(performance.now()-start);
     const rows=frameRows().slice(index).map(fieldsOf);
     const paint=rows.map(r=>Number(r.paint_us)).sort((a,b)=>a-b);
+    // Use the start of callback-bearing paints as a scheduling proxy.
+    // Never bridge two actions or count missing trace rows as a client stall.
+    const sum=key=>rows.reduce((n,r)=>n+Number(r[key]),0);
+    const contiguous=rows.every((r,i)=>!i || Number(r.frame)===Number(rows[i-1].frame)+1);
+    const starts=rows.filter(r=>Number(r.callbacks)>0).map(r=>Number(r.start_us));
+    const gaps=starts.slice(1).map((t,i)=>t-starts[i]);
     const row={action,ms,frames:after.frames-before.frames,
+      firstFrame:Number(rows[0]?.frame),lastFrame:Number(rows.at(-1)?.frame),
+      callbacks:sum('callbacks'),commits:sum('wayland_commits'),
+      waitingAck:sum('waiting_ack'),superseded:sum('superseded'),
+      callbackGapsOver25ms:contiguous && gaps.length ? gaps.filter(t=>t>25000).length : null,
       paints:rows.length,paintP95us:paint[Math.ceil(paint.length*0.95)-1],
-      shmBytes:rows.reduce((n,r)=>n+Number(r.shm_bytes),0),
+      shmBytes:sum('shm_bytes'),
       dropped:after.dropped-before.dropped,counter:after.counter,final:bounds(),...data};
     fs.appendFileSync(out+'/samples.jsonl',JSON.stringify(row)+'\n');
     console.log(action,row.ms,'ms',row.dropped+'/'+row.frames,'dropped',row.final);
