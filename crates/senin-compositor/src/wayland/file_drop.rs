@@ -183,7 +183,7 @@ impl Server {
         drops
             .completed
             .retain(|(o, _, start)| o.is_alive() && start.elapsed() < Duration::from_secs(30));
-        let time = self.start.elapsed().as_millis() as u32;
+        let time = super::relative::time_ms();
         let clipboard = &mut self.protocol.clipboard;
         if let Some(mut release) = drops.released.take() {
             if desktop.greeter.is_some()

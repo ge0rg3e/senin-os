@@ -19,7 +19,13 @@ impl Capture {
     pub(super) fn verify(self, events: Events) {
         assert_eq!(events.locks, vec![true, false]);
         match self {
-            Self::Lock => assert_eq!(events.motion, vec![(5120., -37., 4096., -24., 1234567)]),
+            Self::Lock => assert_eq!(
+                events.motion,
+                vec![
+                    (5120., -37., 4096., -24., 1234567),
+                    (-8., 4., -7., 3., 1234568)
+                ]
+            ),
             Self::Confine => assert_eq!(events.motion.len(), 2),
         }
     }
@@ -123,6 +129,14 @@ fn locked_mouse_crosses_screen_edges_and_releases_on_pause() {
                 1234567,
                 anchor + (5120, -37).into()
             ));
+            desktop.button(true);
+            assert!(desktop.relative_motion(
+                (-8., 4.),
+                (-7., 3.),
+                1234568,
+                anchor + (-8, 4).into()
+            ));
+            desktop.button(false);
             server.pause_input().unwrap();
             assert!(!server.protocol.sync_constraint(true));
         },
@@ -172,16 +186,22 @@ fn external_mouse_capture() {
         .unwrap();
     let start = Instant::now();
     let mut captured = false;
+    let mut held = false;
     while start.elapsed() < Duration::from_secs(8) && child.try_wait().unwrap().is_none() {
         server.dispatch(&mut desktop, true).unwrap();
         desktop.poll(&native).unwrap();
         if let Some(bounds) = desktop.focused_wayland_bounds() {
             let point = bounds.loc + (100, 100).into();
             desktop.motion(point);
+            let press = captured && start.elapsed().as_millis() % 600 < 250;
+            if held != press {
+                desktop.button(press);
+                held = press;
+            }
             captured |= desktop.relative_motion(
                 (12., 0.),
                 (10., 0.),
-                start.elapsed().as_micros() as u64,
+                super::super::relative::monotonic_us(),
                 point + (12, 0).into(),
             );
         }

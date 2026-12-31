@@ -1132,7 +1132,6 @@ pub(crate) struct Server {
     display: Display<Protocol>,
     protocol: Protocol,
     receiver: receive::Receiver,
-    start: Instant,
 }
 impl Server {
     pub fn new(size: Size, hz: u16) -> Result<Self, Error> {
@@ -1201,7 +1200,6 @@ impl Server {
             socket,
             display,
             protocol,
-            start: Instant::now(),
         })
     }
     pub fn poll_fds<'a>(&'a self, sources: &mut Vec<PollFd<'a>>) {
@@ -1370,8 +1368,7 @@ impl Server {
         self.protocol.destination = None;
         self.protocol.dragging = false;
         self.send_input();
-        self.protocol
-            .release_keys(self.start.elapsed().as_millis() as u32);
+        self.protocol.release_keys(relative::time_ms());
         self.protocol.sync_constraint(false);
         self.protocol.last_press = None;
         self.display.flush_clients()?;
@@ -1379,7 +1376,7 @@ impl Server {
     }
 
     fn send_input(&mut self) {
-        let time = self.start.elapsed().as_millis() as u32;
+        let time = relative::time_ms();
         let p = &mut self.protocol;
         let events = std::mem::take(&mut *p.events.borrow_mut());
         let keyboard = p.seat.get_keyboard().unwrap();
@@ -1452,7 +1449,8 @@ impl Server {
                         // A window or popup can move under a stationary mouse.
                         let location = (f64::from(x), f64::from(y)).into();
                         if pointer.current_focus().as_ref() != Some(&surface)
-                            || pointer.current_location() != location
+                            || (pointer.current_location() != location
+                                && !relative::locked(&pointer, &surface))
                         {
                             pointer.motion(
                                 p,
@@ -1498,15 +1496,22 @@ impl Server {
                         } else {
                             (x >= 0 && y >= 0).then_some((surface.clone(), (0., 0.).into()))
                         };
-                        pointer.motion(
-                            p,
-                            focus,
-                            &MotionEvent {
-                                location: (x as f64, y as f64).into(),
-                                serial: SERIAL_COUNTER.next_serial(),
-                                time,
-                            },
-                        );
+                        // Locked clients consume relative movement exclusively. Sending
+                        // the stationary cursor position on click makes Xwayland warp.
+                        if focus
+                            .as_ref()
+                            .is_none_or(|(target, _)| !relative::locked(&pointer, target))
+                        {
+                            pointer.motion(
+                                p,
+                                focus,
+                                &MotionEvent {
+                                    location: (x as f64, y as f64).into(),
+                                    serial: SERIAL_COUNTER.next_serial(),
+                                    time,
+                                },
+                            );
+                        }
                         let mut send_button = |button, pressed| {
                             let serial = SERIAL_COUNTER.next_serial();
                             if pressed {
@@ -1559,7 +1564,7 @@ impl Server {
     pub fn begin_frame(&mut self) -> Result<FrameFeedback, Error> {
         let mut feedback = FrameFeedback::default();
         debug_assert!(self.sampled);
-        let time = self.start.elapsed().as_millis() as u32;
+        let time = relative::time_ms();
         let p = &mut self.protocol;
         for callback in p.cursor_callbacks.drain(..) {
             callback.done(time);

@@ -1669,6 +1669,22 @@ fn with_input_client(
             queue.blocking_dispatch(&mut state).unwrap();
         }
         if let Some(capture) = relative {
+            if matches!(capture, relative::Capture::Lock) {
+                let events = &state.wheel[0];
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|e| matches!(e, wl_pointer::Event::Button { .. }))
+                        .count(),
+                    2
+                );
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| matches!(e, wl_pointer::Event::Motion { .. })),
+                    "{events:?}"
+                );
+            }
             capture.verify(state.relative);
         }
         if let Some(decoration) = decoration {

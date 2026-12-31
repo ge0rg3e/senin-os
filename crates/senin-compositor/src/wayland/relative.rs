@@ -11,6 +11,24 @@ use smithay::{
     },
 };
 
+// libinput reports CLOCK_MONOTONIC microseconds. Xwayland also receives
+// millisecond timestamps from wl_pointer and wl_keyboard on this seat.
+pub(super) fn monotonic_us() -> u64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1_000
+}
+
+pub(super) fn time_ms() -> u32 {
+    (monotonic_us() / 1000) as u32
+}
+
+pub(super) fn locked(pointer: &PointerHandle<Protocol>, surface: &WlSurface) -> bool {
+    pointer.current_focus().as_ref() == Some(surface)
+        && with_pointer_constraint(surface, pointer, |c| {
+            c.is_some_and(|c| c.is_active() && matches!(&*c, PointerConstraint::Locked(_)))
+        })
+}
+
 impl Server {
     pub fn enable_relative_pointer(&self) {
         let handle = self.display.handle();
@@ -68,6 +86,17 @@ impl Protocol {
 }
 
 impl View {
+    pub(crate) fn pointer_locked(&self) -> bool {
+        locked(&self.pointer, self.top.wl_surface())
+    }
+    pub(crate) fn queue_relative(&self, delta: (f64, f64), raw: (f64, f64), utime: u64) {
+        self.queue(Input::Relative(RelativeMotionEvent {
+            delta: delta.into(),
+            delta_unaccel: raw.into(),
+            utime,
+        }));
+    }
+
     pub(crate) fn relative_motion(
         &self,
         delta: (f64, f64),
@@ -80,11 +109,7 @@ impl View {
         if self.pointer.current_focus().as_ref() != Some(surface) {
             return false;
         }
-        self.queue(Input::Relative(RelativeMotionEvent {
-            delta: delta.into(),
-            delta_unaccel: raw.into(),
-            utime,
-        }));
+        self.queue_relative(delta, raw, utime);
         with_pointer_constraint(surface, &self.pointer, |constraint| {
             let Some(c) = constraint.filter(|c| c.is_active()) else {
                 return false;

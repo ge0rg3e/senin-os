@@ -2734,20 +2734,33 @@ impl Desktop {
             return false;
         }
         let Some(w) = self
-            .hit(self.pointer)
-            .filter(|w| Some(w.id) == self.focused && w.content().contains(self.pointer))
+            .windows
+            .iter()
+            .find(|w| Some(w.id) == self.focused && w.visible())
         else {
             return false;
         };
-        w.peer.wayland_view().is_some_and(|v| {
-            v.relative_motion(
-                delta,
-                raw,
-                utime,
-                w.client_point(next),
-                w.content().contains(next),
-            )
-        })
+        let Some(view) = w.peer.wayland_view() else {
+            return false;
+        };
+        // A locked pointer belongs to the focused surface even if its geometry
+        // changes under the stationary cursor. Never retarget raw deltas by hit test.
+        if view.pointer_locked() {
+            view.queue_relative(delta, raw, utime);
+            return true;
+        }
+        if !w.content().contains(self.pointer)
+            || self.hit(self.pointer).is_none_or(|hit| hit.id != w.id)
+        {
+            return false;
+        }
+        view.relative_motion(
+            delta,
+            raw,
+            utime,
+            w.client_point(next),
+            w.content().contains(next),
+        )
     }
 
     pub fn motion(&mut self, point: Point) {
