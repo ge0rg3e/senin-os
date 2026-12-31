@@ -20,7 +20,6 @@ pub struct Options {
     pub blue: u16,
     pub opacity: u16,
     pub depth: u16,
-    pub dim: u16,
     pub date: u16,
     pub format: u16,
     pub motion: u16,
@@ -41,14 +40,13 @@ pub enum Control {
     Blue,
     Opacity,
     Depth,
-    Dim,
     Date,
     Format,
     Motion,
     Speed,
 }
 impl Control {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 16] = [
         Self::Mode,
         Self::Show,
         Self::X,
@@ -61,7 +59,6 @@ impl Control {
         Self::Blue,
         Self::Opacity,
         Self::Depth,
-        Self::Dim,
         Self::Date,
         Self::Format,
         Self::Motion,
@@ -82,7 +79,6 @@ impl Control {
             Blue => "Blue",
             Opacity => "Opacity",
             Depth => "Overlap",
-            Dim => "Shading",
             Date => "Date",
             Format => "Time",
             Motion => "Desktop motion",
@@ -126,7 +122,7 @@ impl Control {
             Speed => (100, 1600),
             Opacity => (5, 100),
             Depth => (1, 40),
-            X | Y | Dim => (0, 100),
+            X | Y => (0, 100),
             _ => (0, self.choices().len() as u16 - 1),
         }
     }
@@ -145,7 +141,6 @@ impl Control {
             Blue => &mut o.blue,
             Opacity => &mut o.opacity,
             Depth => &mut o.depth,
-            Dim => &mut o.dim,
             Date => &mut o.date,
             Format => &mut o.format,
             Motion => &mut o.motion,
@@ -187,7 +182,6 @@ impl Default for Options {
             blue: 255,
             opacity: 100,
             depth: 30,
-            dim: 50,
             date: 0,
             format: 0,
             motion: 2,
@@ -652,13 +646,13 @@ impl Photo {
         ))))
     }
 
-    fn style(&self) -> (f32, u32, f32) {
+    fn style(&self) -> (f32, u32) {
         match self {
-            Self::Fuji => (218., 0xfff9ee, 42.),
-            Self::Lavaredo => (183., 0xfff5df, 105.),
-            Self::Monument => (199., 0x602638, 4.),
+            Self::Fuji => (218., 0xfff9ee),
+            Self::Lavaredo => (183., 0xfff5df),
+            Self::Monument => (199., 0x602638),
             Self::Custom(h) if h.traced.is_some() => h.traced.as_ref().unwrap().style(),
-            Self::Custom(_) => (204., 0xffffff, 68.),
+            Self::Custom(_) => (204., 0xffffff),
         }
     }
 
@@ -688,7 +682,7 @@ impl Photo {
             return None;
         }
         let (w, h) = (width as f32, height as f32);
-        let (base, auto, shade) = self.style();
+        let (base, auto) = self.style();
         let scale = (w / 960.).max(h / 540.);
         let top = h * 0.5 - 270. * scale;
         let normal = (top + scale * base).clamp(h * 0.28, h * 0.45);
@@ -755,16 +749,16 @@ impl Photo {
         if baseline - ridge > overlap + 1. {
             edge.fill(h);
         }
-        let (auto, shade) = match self {
+        let auto = match self {
             Self::Custom(profile) if o.color == 0 => {
                 let light = profile.brightness(w, h, left, baseline - size * 0.75, tw, size * 0.65);
                 if light >= 204. {
-                    (0x101c30, 0.)
+                    0x101c30
                 } else {
-                    (0xfffcf6, ((light - 82.) * 0.93).clamp(0., 110.))
+                    0xfffcf6
                 }
             }
-            _ => (auto, shade),
+            _ => auto,
         };
         let ink = match o.color {
             1 => 0xffffff,
@@ -832,25 +826,10 @@ impl Photo {
         }
         let mask = mask.data();
         let mut pixels = Vec::with_capacity(mask.len() * 4);
-        for (y, row) in mask.chunks_exact(width as usize).enumerate() {
-            let t = y as f32 / h;
-            let shade = shade * o.dim as f32 / 50.;
-            let shade = if lock {
-                shade + (148. - shade) * ((t - 0.36) * 3.).clamp(0., 1.)
-            } else {
-                shade * ((0.5 - t) / 0.17).clamp(0., 1.)
-            } as u32;
-            for &coverage in row {
-                let a = u32::from(coverage) * u32::from(o.opacity) / 100;
-                let behind = shade * (255 - a) / 255;
-                let channel = |fg: u8, bg: u32| ((u32::from(fg) * a + bg * behind) / 255) as u8;
-                pixels.extend([
-                    channel(b, 40),
-                    channel(g, 18),
-                    channel(r, 7),
-                    (a + behind) as u8,
-                ]);
-            }
+        for &coverage in mask {
+            let a = u32::from(coverage) * u32::from(o.opacity) / 100;
+            let channel = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
+            pixels.extend([channel(b), channel(g), channel(r), a as u8]);
         }
         Some((bottom, pixels, placement))
     }
@@ -887,7 +866,6 @@ mod tests {
             x: 58,
             y: 6,
             size: 102,
-            dim: 0,
             ..Default::default()
         };
         let (_, pixels) = Photo::Fuji
@@ -927,6 +905,29 @@ mod tests {
     }
 
     #[test]
+    fn only_clock_ink_changes_wallpaper_pixels() {
+        for lock in [false, true] {
+            let (_, pixels) = Photo::Fuji
+                .layer((960, 540), Options::glass(), "20:55", "Thursday", lock)
+                .unwrap();
+            let mut ink = 0;
+            let mut outline = 0;
+            for (i, p) in pixels.chunks_exact(4).enumerate() {
+                if !(270..690).contains(&(i % 960)) || i / 960 > 225 {
+                    assert_eq!(p, [0; 4]);
+                }
+                if p[3] > 0 {
+                    ink += 1;
+                }
+                if (1..209).contains(&p[3]) {
+                    outline += 1;
+                }
+            }
+            assert!(ink > 5000 && outline > 500);
+        }
+    }
+
+    #[test]
     fn legacy_flat_clocks_use_depth_but_off_stays_off() {
         let o = Options::parse("Clock=1\nVertical=27\nOverlap=0");
         assert_eq!((o.mode, o.y, o.depth), (0, 0, 30));
@@ -945,7 +946,6 @@ mod tests {
         for font in 0..=6 {
             o.font = font;
             o.format = 1;
-            o.dim = 0;
             o.size = 150;
             o.y = 100;
             o.x = 100;

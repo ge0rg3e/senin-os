@@ -98,7 +98,7 @@ impl Panel {
                     fields.extend([X, Y, Depth]);
                 }
                 _ => {
-                    fields.extend([Dim, Motion]);
+                    fields.push(Motion);
                     if g.options.motion != 0 {
                         fields.push(Speed);
                     }
