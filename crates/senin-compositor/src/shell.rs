@@ -366,6 +366,7 @@ struct Control {
     active: bool,
 }
 
+#[derive(Clone, Copy)]
 struct LabelStyle {
     size: f32,
     color: [u8; 4],

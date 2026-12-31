@@ -1619,16 +1619,15 @@ impl Shell {
         } else {
             for (i, line) in lines.iter().enumerate() {
                 let loc = Point::from((x + 4, label_y + i as i32 * LINE));
-                let size = (WIDTH, LINE).into();
-                for (offset, color) in [(1, [16, 11, 8, 210]), (0, style.color)] {
-                    self.draw_text(
-                        bgra,
-                        width,
-                        Rectangle::new(loc + (0, offset).into(), size),
-                        line,
-                        LabelStyle { color, ..style },
-                    );
-                }
+                let mut glyphs = [0; (WIDTH * LINE * 4) as usize];
+                self.draw_text(
+                    &mut glyphs,
+                    WIDTH,
+                    Rectangle::from_size((WIDTH, LINE).into()),
+                    line,
+                    style,
+                );
+                labels::outlined(bgra, width, loc, &glyphs);
             }
         }
         let image = self.desktop_files.previews.artwork(
