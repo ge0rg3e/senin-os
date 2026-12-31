@@ -19,7 +19,7 @@ use senin_ui::{Area, WindowControls, HEADER_HEIGHT};
 
 use crate::{
     pty::Pty,
-    render::{Grid, Renderer},
+    render::{CellSize, Grid, Renderer},
 };
 
 type Error = Box<dyn std::error::Error>;
@@ -45,8 +45,13 @@ struct Session {
     parser: vt100::Parser<Replies>,
 }
 impl Session {
-    fn open(id: u64, config: Configure, tx: mpsc::SyncSender<Message>) -> Result<Self, Error> {
-        let grid = Grid::from_config(config);
+    fn open(
+        id: u64,
+        config: Configure,
+        size: CellSize,
+        tx: mpsc::SyncSender<Message>,
+    ) -> Result<Self, Error> {
+        let grid = Grid::from_config(config, size);
         Ok(Self {
             id,
             split: None,
@@ -76,6 +81,7 @@ enum Click {
 }
 
 struct Terminal {
+    size: CellSize,
     settings: senin_display::Settings,
     config: Configure,
     sessions: Vec<Session>,
@@ -97,7 +103,7 @@ struct Terminal {
 impl Terminal {
     fn click_at(&self, point: (i32, i32)) -> Option<Click> {
         let pane = self.pane(self.active);
-        let cell = pane.grid().link_cell(pane.local(point))?;
+        let cell = pane.grid(self.size).link_cell(pane.local(point))?;
         let parser = &self.sessions[self.active].parser;
         let screen = parser.screen();
         if let Some(link) = parser.callbacks().links.at(screen, cell) {
@@ -184,7 +190,7 @@ impl Terminal {
             Tool::Split(stacked) => self.toggle_split(stacked)?,
             Tool::Tab(i) => self.active = i,
             Tool::New => {
-                let tab = Session::open(self.next, self.config, self.tx.clone())?;
+                let tab = Session::open(self.next, self.config, self.size, self.tx.clone())?;
                 self.next += 1;
                 self.active = self.sessions.len();
                 self.sessions.push(tab);
@@ -393,7 +399,7 @@ impl Terminal {
                     }
                     let pane = self.pane(self.active);
                     let (local_x, local_y) = pane.local((x, y));
-                    let start = pane.grid().text_position(local_x, local_y);
+                    let start = pane.grid(self.size).text_position(local_x, local_y);
                     self.selection = Some((start, start));
                     self.click = self.click_at((x, y));
                 } else if let Some(action) = self.click.take() {
@@ -414,7 +420,7 @@ impl Terminal {
             }
             Message::Display(Ok(Event::Motion { x, y })) => {
                 let pane = self.pane(self.active);
-                let grid = pane.grid();
+                let grid = pane.grid(self.size);
                 let (local_x, local_y) = pane.local((x, y));
                 let changed =
                     grid.link_cell(pane.local(previous)) != grid.link_cell((local_x, local_y));
@@ -446,13 +452,21 @@ impl Terminal {
                     .find(|&i| self.pane(i).contains(self.pointer))
                     .unwrap_or(self.active);
                 let pane = self.pane(i);
-                let cell = pane.grid().mouse_cell(pane.local(self.pointer));
+                let cell = pane.grid(self.size).mouse_cell(pane.local(self.pointer));
                 let session = &mut self.sessions[i];
                 if let Some(bytes) = scroll(session.parser.screen_mut(), lines, cell) {
                     session.pty.send(bytes);
                 }
             }
             Message::Display(Ok(Event::Key { key, modifiers })) => {
+                if let Some(size) = self.size.zoom(key, modifiers) {
+                    if self.size == size {
+                        return Ok(Update::Keep);
+                    }
+                    self.size = size;
+                    self.layout()?;
+                    return Ok(Update::Repaint);
+                }
                 if let Some(i) = keyboard::tab_index(key, modifiers, self.sessions.len()) {
                     return self.tool(Tool::Tab(i), stream);
                 }
@@ -685,13 +699,15 @@ fn main() -> Result<(), Error> {
     let mut reader = stream.try_clone()?;
     let mut renderer = Renderer::new()?;
     let (events, receiver) = mpsc::sync_channel(64);
+    let size = CellSize::default();
     let mut terminal = Terminal {
+        size,
         settings: Default::default(),
         config,
         tx: events.clone(),
         active: 0,
         next: 1,
-        sessions: vec![Session::open(0, config, events.clone())?],
+        sessions: vec![Session::open(0, config, size, events.clone())?],
         search: None,
         find: senin_ui::TextInput::bytes(128),
         focused: false,
@@ -787,6 +803,7 @@ mod tests {
     #[test]
     fn codex_click_reports_use_one_based_cells_and_ignore_padding() {
         let grid = Grid {
+            size: CellSize::default(),
             rows: NonZeroU16::new(4).unwrap(),
             cols: NonZeroU16::new(20).unwrap(),
         };
@@ -809,6 +826,7 @@ mod tests {
     #[test]
     fn codex_wheel_reports_follow_mouse_mode_and_screen_changes() {
         let grid = Grid {
+            size: CellSize::default(),
             rows: NonZeroU16::new(4).unwrap(),
             cols: NonZeroU16::new(20).unwrap(),
         };

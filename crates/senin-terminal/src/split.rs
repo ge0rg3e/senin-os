@@ -34,12 +34,15 @@ impl Pane {
         (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
     }
 
-    pub fn grid(self) -> Grid {
-        Grid::from_config(Configure {
-            serial: 0,
-            width: self.w as u32,
-            height: self.h as u32 + HEADER_HEIGHT as u32,
-        })
+    pub fn grid(self, size: crate::CellSize) -> Grid {
+        Grid::from_config(
+            Configure {
+                serial: 0,
+                width: self.w as u32,
+                height: self.h as u32 + HEADER_HEIGHT as u32,
+            },
+            size,
+        )
     }
 }
 
@@ -111,7 +114,7 @@ impl Terminal {
 
     pub fn layout(&mut self) -> Result<(), Error> {
         for i in 0..self.sessions.len() {
-            let grid = self.pane(i).grid();
+            let grid = self.pane(i).grid(self.size);
             let session = &mut self.sessions[i];
             if session.parser.screen().size() != (grid.rows, grid.cols) {
                 session.pty.resize(grid.pty_size())?;
@@ -154,7 +157,7 @@ impl Terminal {
         let other = if let Some(other) = other {
             other
         } else {
-            let new = Session::open(self.next, self.config, self.tx.clone())?;
+            let new = Session::open(self.next, self.config, self.size, self.tx.clone())?;
             self.next += 1;
             self.sessions.push(new);
             let previous = self.active;
@@ -199,10 +202,14 @@ mod tests {
                 assert!(!a.contains((b.x, b.y)));
                 assert!(split.on_divider(config, (b.x, b.y)));
                 assert_eq!(
-                    b.grid().link_cell(b.local((b.x + 12, b.y + 6))),
+                    b.grid(Default::default())
+                        .link_cell(b.local((b.x + 12, b.y + 6))),
                     Some((0, 0))
                 );
-                assert!(b.grid().link_cell(b.local((a.x + 12, a.y + 6))).is_none());
+                assert!(b
+                    .grid(Default::default())
+                    .link_cell(b.local((a.x + 12, a.y + 6)))
+                    .is_none());
             }
         }
     }

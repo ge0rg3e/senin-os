@@ -23,28 +23,66 @@ pub(super) fn defaults(light: bool) -> (Rgb, Rgb) {
 }
 
 const SELECTION: Rgb = [90, 70, 44];
-const CELL_WIDTH: usize = 9;
-const CELL_HEIGHT: usize = 23;
 const INSET: usize = 12;
 const TOP: usize = 6;
-const FONT_SIZE: f32 = 15.0;
-const DESCENT: usize = 5;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct CellSize {
+    font: usize,
+    width: usize,
+    height: usize,
+    descent: usize,
+}
+
+impl Default for CellSize {
+    fn default() -> Self {
+        Self::new(15)
+    }
+}
+
+impl CellSize {
+    fn new(font: usize) -> Self {
+        let font = font.clamp(9, 40);
+        Self {
+            font,
+            width: (font * 3 + 2) / 5,
+            height: (font * 3).div_ceil(2),
+            descent: (font + 1) / 3,
+        }
+    }
+
+    pub fn zoom(self, key: senin_display::Key, mods: senin_display::Modifiers) -> Option<Self> {
+        use senin_display::Key;
+        if !mods.ctrl || mods.alt || mods.logo {
+            return None;
+        }
+        match key {
+            Key::Text('+' | '=') => Some(Self::new(self.font + 1)),
+            Key::Text('-') => Some(Self::new(self.font - 1)),
+            Key::Text('0') => Some(Self::default()),
+            _ => None,
+        }
+    }
+}
+
 const HEADER: usize = HEADER_HEIGHT as usize;
 
 pub(crate) struct Grid {
+    pub size: CellSize,
     pub rows: NonZeroU16,
     pub cols: NonZeroU16,
 }
 
 impl Grid {
-    pub fn from_config(config: Configure) -> Self {
+    pub fn from_config(config: Configure, size: CellSize) -> Self {
         let length = |pixels: u32, cell, minimum| {
             let cells = ((pixels as usize).saturating_sub(INSET * 2) / cell) as u16;
             NonZeroU16::new(cells.max(minimum)).unwrap()
         };
         Self {
-            rows: length(config.height.saturating_sub(HEADER as u32), CELL_HEIGHT, 1),
-            cols: length(config.width, CELL_WIDTH, 2),
+            size,
+            rows: length(config.height.saturating_sub(HEADER as u32), size.height, 1),
+            cols: length(config.width, size.width, 2),
         }
     }
 
@@ -52,16 +90,16 @@ impl Grid {
         PtySize {
             rows: self.rows.get(),
             cols: self.cols.get(),
-            pixel_width: self.cols.get() * CELL_WIDTH as u16,
-            pixel_height: self.rows.get() * CELL_HEIGHT as u16,
+            pixel_width: self.cols.get() * self.size.width as u16,
+            pixel_height: self.rows.get() * self.size.height as u16,
         }
     }
 
     // Mouse reports use one-based cell coordinates. Selection positions
     // instead round to the nearest boundary between characters.
     pub fn mouse_cell(&self, (x, y): (i32, i32)) -> (u16, u16) {
-        let col = x.saturating_sub(INSET as i32) / CELL_WIDTH as i32;
-        let row = y.saturating_sub((HEADER + TOP) as i32) / CELL_HEIGHT as i32;
+        let col = x.saturating_sub(INSET as i32) / self.size.width as i32;
+        let row = y.saturating_sub((HEADER + TOP) as i32) / self.size.height as i32;
         (
             col.clamp(0, i32::from(self.cols.get() - 1)) as u16 + 1,
             row.clamp(0, i32::from(self.rows.get() - 1)) as u16 + 1,
@@ -71,8 +109,8 @@ impl Grid {
     // Reject the header and padding instead of clamping them onto a link.
     pub fn link_cell(&self, point: (i32, i32)) -> Option<crate::links::Cell> {
         let (x, y) = point;
-        if !(INSET..INSET + self.cols.get() as usize * CELL_WIDTH).contains(&(x as usize))
-            || !(HEADER + TOP..HEADER + TOP + self.rows.get() as usize * CELL_HEIGHT)
+        if !(INSET..INSET + self.cols.get() as usize * self.size.width).contains(&(x as usize))
+            || !(HEADER + TOP..HEADER + TOP + self.rows.get() as usize * self.size.height)
                 .contains(&(y as usize))
         {
             return None;
@@ -82,9 +120,9 @@ impl Grid {
     }
 
     pub fn text_position(&self, x: i32, y: i32) -> (u16, u16) {
-        let column = ((x - INSET as i32 + CELL_WIDTH as i32 / 2) / CELL_WIDTH as i32)
+        let column = ((x - INSET as i32 + self.size.width as i32 / 2) / self.size.width as i32)
             .clamp(0, i32::from(self.cols.get()));
-        let row = ((y - (HEADER + TOP) as i32) / CELL_HEIGHT as i32)
+        let row = ((y - (HEADER + TOP) as i32) / self.size.height as i32)
             .clamp(0, i32::from(self.rows.get() - 1));
         (row as u16, column as u16)
     }
@@ -122,7 +160,7 @@ fn cell_emoji(screen: &vt100::Screen, row: u16, col: u16) -> Option<(senin_ui::e
 pub(crate) struct Renderer {
     ui: Fonts,
     fonts: [Font; 4],
-    glyphs: HashMap<(char, usize, usize), (Metrics, Vec<u8>)>,
+    glyphs: HashMap<(char, usize, usize, usize), (Metrics, Vec<u8>)>,
     frame: Frame,
 }
 
@@ -298,6 +336,7 @@ impl Renderer {
     ) {
         let light = terminal.settings.get(senin_display::Setting::LightTheme) != 0;
         let (foreground, background) = defaults(light);
+        let size = terminal.size;
         let active = terminal.active == i;
         let focused = active && terminal.focused;
         let selection = terminal.selection().filter(|_| active);
@@ -321,12 +360,12 @@ impl Renderer {
                 if cell.is_wide_continuation() {
                     continue;
                 }
-                let x = pane.x as usize + INSET + usize::from(col) * CELL_WIDTH;
-                let y = pane.y as usize + TOP + usize::from(row) * CELL_HEIGHT;
+                let x = pane.x as usize + INSET + usize::from(col) * size.width;
+                let y = pane.y as usize + TOP + usize::from(row) * size.height;
                 let emoji = cell_emoji(screen, row, col);
                 let span = emoji.map_or(if cell.is_wide() { 2 } else { 1 }, |(_, span)| span);
                 covered_until = col + span;
-                let width = CELL_WIDTH * usize::from(span);
+                let width = size.width * usize::from(span);
                 let mut fg = color(cell.fgcolor(), foreground);
                 let mut bg = color(cell.bgcolor(), background);
                 if cell.inverse() {
@@ -353,7 +392,7 @@ impl Renderer {
                     (fg, bg) = (background, cursor_rgb);
                 }
                 if bg != background {
-                    self.frame.rect(x, y, width, CELL_HEIGHT, bg);
+                    self.frame.rect(x, y, width, size.height, bg);
                 }
                 // Leave block art, emoji and explicitly concealed text untouched.
                 let graphics = cell
@@ -378,9 +417,9 @@ impl Renderer {
                     };
                 }
                 if let Some((emoji, _)) = emoji {
-                    let side = width.min(CELL_HEIGHT - 2);
+                    let side = width.min(size.height - 2);
                     let left = x + (width - side) / 2;
-                    let top = y + (CELL_HEIGHT - side) / 2;
+                    let top = y + (size.height - side) / 2;
                     emoji.paint(side, |dx, dy, [r, g, b, a]| {
                         let frame = &mut self.frame;
                         if left + dx < frame.w && top + dy < frame.h {
@@ -400,24 +439,24 @@ impl Renderer {
                         .chars()
                         .filter(|ch| !matches!(ch, '\u{fe0f}' | '\u{fe0e}' | '\u{200d}'))
                     {
-                        if let Some((top, height)) = block_rows(ch) {
+                        if let Some((top, height)) = block_rows(ch, size) {
                             self.frame.rect(x, y + top, width, height, fg);
                             continue;
                         }
-                        let key = (ch, face, width);
+                        let key = (ch, face, width, size.font);
                         if self.glyphs.len() >= 2048 && !self.glyphs.contains_key(&key) {
                             self.glyphs.clear();
                         }
                         let glyph = self.glyphs.entry(key).or_insert_with(|| match ch {
-                            '\u{2800}'..='\u{28ff}' => braille_glyph(ch as u8),
+                            '\u{2800}'..='\u{28ff}' => braille_glyph(ch as u8, size),
                             _ => senin_ui::fallback::rasterize(
                                 &self.fonts[face],
                                 ch,
-                                FONT_SIZE,
+                                size.font as f32,
                                 Some(width),
                             ),
                         });
-                        self.frame.glyph((x, y), width, glyph, fg);
+                        self.frame.glyph((x, y), width, glyph, fg, size);
                     }
                 }
                 if cell.underline()
@@ -425,7 +464,7 @@ impl Renderer {
                         .as_ref()
                         .is_some_and(|link| link.cells.contains(&(row, col)))
                 {
-                    self.frame.rect(x, y + CELL_HEIGHT - 3, width, 1, fg);
+                    self.frame.rect(x, y + size.height - 3, width, 1, fg);
                 }
                 if at_cursor && !cursor_block {
                     if focused
@@ -434,10 +473,10 @@ impl Renderer {
                             CursorStyle::BlinkVerticalBar | CursorStyle::SteadyVerticalBar
                         )
                     {
-                        self.frame.rect(x, y + 2, 2, CELL_HEIGHT - 4, cursor_rgb);
+                        self.frame.rect(x, y + 2, 2, size.height - 4, cursor_rgb);
                     } else {
                         self.frame
-                            .rect(x, y + CELL_HEIGHT - 2, width, 2, cursor_rgb);
+                            .rect(x, y + size.height - 2, width, 2, cursor_rgb);
                     }
                 }
             }
@@ -464,13 +503,13 @@ impl Renderer {
 
 // Block elements cover the cell including line spacing. Split the odd
 // middle row consistently so upper and lower halves are complementary.
-fn block_rows(ch: char) -> Option<(usize, usize)> {
+fn block_rows(ch: char, size: CellSize) -> Option<(usize, usize)> {
     match ch {
-        '▀' => Some((0, CELL_HEIGHT / 2)),
+        '▀' => Some((0, size.height / 2)),
         '▁'..='█' => {
             let eighths = ch as usize - '▀' as usize;
-            let height = (CELL_HEIGHT * eighths + 4) / 8;
-            Some((CELL_HEIGHT - height, height))
+            let height = (size.height * eighths + 4) / 8;
+            Some((size.height - height, height))
         }
         _ => None,
     }
@@ -478,21 +517,21 @@ fn block_rows(ch: char) -> Option<(usize, usize)> {
 
 // Braille patterns are a 2 by 4 dot grid. Keep the same pitch between
 // cells as within them, independent of the font face and its line spacing.
-fn braille_glyph(pattern: u8) -> (Metrics, Vec<u8>) {
+fn braille_glyph(pattern: u8, size: CellSize) -> (Metrics, Vec<u8>) {
     // Unicode numbers dots down each column, then adds dots 7 and 8 below.
     const BITS: [[u8; 2]; 4] = [[1, 8], [2, 16], [4, 32], [64, 128]];
     let metrics = Metrics {
-        width: CELL_WIDTH,
-        height: CELL_HEIGHT,
-        ymin: -(DESCENT as i32),
+        width: size.width,
+        height: size.height,
+        ymin: -(size.descent as i32),
         ..Default::default()
     };
-    let mut mask = vec![0; CELL_WIDTH * CELL_HEIGHT];
-    let dx = CELL_WIDTH as f32 / 2.0;
-    let dy = CELL_HEIGHT as f32 / 4.0;
+    let mut mask = vec![0; size.width * size.height];
+    let dx = size.width as f32 / 2.0;
+    let dy = size.height as f32 / 4.0;
     for (i, alpha) in mask.iter_mut().enumerate() {
-        let x = (i % CELL_WIDTH) as f32 + 0.5;
-        let y = (i / CELL_WIDTH) as f32 + 0.5;
+        let x = (i % size.width) as f32 + 0.5;
+        let y = (i / size.width) as f32 + 0.5;
         let col = (x / dx) as usize;
         let row = (y / dy) as usize;
         if pattern & BITS[row][col] != 0 {
@@ -530,10 +569,11 @@ impl Frame {
         width: usize,
         glyph: &(Metrics, Vec<u8>),
         color: Rgb,
+        size: CellSize,
     ) {
         let (metrics, mask) = glyph;
         let left = x as i32 + metrics.xmin;
-        let top = (y + CELL_HEIGHT - DESCENT) as i32 - metrics.ymin - metrics.height as i32;
+        let top = (y + size.height - size.descent) as i32 - metrics.ymin - metrics.height as i32;
         let right = (x + width).min(self.w) as i32;
         for (index, &coverage) in mask.iter().enumerate().filter(|(_, alpha)| **alpha != 0) {
             let gx = left + (index % metrics.width) as i32;
@@ -541,7 +581,7 @@ impl Frame {
             if gx >= x as i32
                 && gx < right
                 && gy >= y as i32
-                && gy < (y + CELL_HEIGHT).min(self.h) as i32
+                && gy < (y + size.height).min(self.h) as i32
             {
                 let pixel = &mut self.pixels[gy as usize * self.w + gx as usize];
                 *pixel = rgba(blend([pixel[0], pixel[1], pixel[2]], color, coverage));
@@ -682,7 +722,64 @@ mod tests {
     }
 
     #[test]
+    fn zoom_shortcuts_are_bounded_and_resettable() {
+        use senin_display::{Key, Modifiers};
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let base = CellSize::default();
+        let larger = base
+            .zoom(
+                Key::Text('+'),
+                Modifiers {
+                    shift: true,
+                    ..ctrl
+                },
+            )
+            .unwrap();
+        assert_eq!(larger.font, 16);
+        assert_eq!(base.zoom(Key::Text('='), ctrl), Some(larger));
+        assert_eq!(larger.zoom(Key::Text('-'), ctrl), Some(base));
+        assert_eq!(larger.zoom(Key::Text('0'), ctrl), Some(base));
+        assert_eq!(base.zoom(Key::Text('+'), Default::default()), None);
+        assert_eq!(
+            base.zoom(Key::Text('-'), Modifiers { alt: true, ..ctrl }),
+            None
+        );
+        for (limit, ch) in [(9, '-'), (40, '+')] {
+            let size = CellSize::new(limit);
+            assert_eq!(size.zoom(Key::Text(ch), ctrl), Some(size));
+        }
+    }
+
+    #[test]
+    fn zoom_keeps_pty_and_mouse_coordinates_aligned() {
+        let config = Configure {
+            serial: 1,
+            width: 900,
+            height: 600,
+        };
+        let mut previous = u16::MAX;
+        for font in 9..=40 {
+            let size = CellSize::new(font);
+            let grid = Grid::from_config(config, size);
+            let pty = grid.pty_size();
+            assert!(pty.rows <= previous);
+            previous = pty.rows;
+            assert_eq!(pty.pixel_width, pty.cols * size.width as u16);
+            assert_eq!(pty.pixel_height, pty.rows * size.height as u16);
+            let x = (INSET + 3 * size.width) as i32;
+            let y = (HEADER + TOP + 2 * size.height) as i32;
+            assert_eq!(grid.mouse_cell((x, y)), (4, 3));
+            assert_eq!(grid.link_cell((x, y)), Some((2, 3)));
+            assert_eq!(grid.text_position(x, y), (2, 3));
+        }
+    }
+
+    #[test]
     fn fallback_symbols_fit_their_terminal_cells() {
+        let size = CellSize::default();
         let renderer = Renderer::new().unwrap();
         for (ch, path) in [
             (
@@ -707,12 +804,16 @@ mod tests {
                 1
             };
             assert_eq!(screen.cell(0, span).unwrap().contents(), "X");
-            let width = usize::from(span) * CELL_WIDTH;
+            let width = usize::from(span) * size.width;
             for font in &renderer.fonts {
                 let (metrics, mask) =
-                    senin_ui::fallback::rasterize(font, ch, FONT_SIZE, Some(width));
+                    senin_ui::fallback::rasterize(font, ch, size.font as f32, Some(width));
                 assert!(mask.iter().any(|&v| v != 0), "{ch}");
-                assert_ne!(mask, font.rasterize('\u{10ffff}', FONT_SIZE).1, "{ch}");
+                assert_ne!(
+                    mask,
+                    font.rasterize('\u{10ffff}', size.font as f32).1,
+                    "{ch}"
+                );
                 assert!(
                     metrics.xmin >= 0 && metrics.width + metrics.xmin as usize <= width,
                     "{ch}"
@@ -723,21 +824,23 @@ mod tests {
 
     #[test]
     fn vertical_blocks_cover_the_cell_without_gaps() {
-        assert_eq!(block_rows('█'), Some((0, CELL_HEIGHT)));
-        let (_, top) = block_rows('▀').unwrap();
-        assert_eq!(block_rows('▄'), Some((top, CELL_HEIGHT - top)));
+        let size = CellSize::default();
+        assert_eq!(block_rows('█', size), Some((0, size.height)));
+        let (_, top) = block_rows('▀', size).unwrap();
+        assert_eq!(block_rows('▄', size), Some((top, size.height - top)));
         let mut previous = 0;
         for ch in "▁▂▃▄▅▆▇█".chars() {
-            let (start, height) = block_rows(ch).unwrap();
+            let (start, height) = block_rows(ch, size).unwrap();
             assert!(height > previous);
-            assert_eq!(start + height, CELL_HEIGHT);
+            assert_eq!(start + height, size.height);
             previous = height;
         }
-        assert_eq!(block_rows('A'), None);
+        assert_eq!(block_rows('A', size), None);
     }
 
     #[test]
     fn braille_matches_all_unicode_patterns_in_one_cell() {
+        let size = CellSize::default();
         // Pixel centers for dots 1 through 8 in the terminal's 9 by 23 grid.
         let centers = [
             (2, 2),
@@ -750,13 +853,13 @@ mod tests {
             (6, 20),
         ];
         for pattern in 0..=u8::MAX {
-            let glyph = braille_glyph(pattern);
+            let glyph = braille_glyph(pattern, size);
             let mut frame = Frame {
-                w: CELL_WIDTH + 2,
-                h: CELL_HEIGHT + 2,
-                pixels: vec![rgba(BACKGROUND); (CELL_WIDTH + 2) * (CELL_HEIGHT + 2)],
+                w: size.width + 2,
+                h: size.height + 2,
+                pixels: vec![rgba(BACKGROUND); (size.width + 2) * (size.height + 2)],
             };
-            frame.glyph((1, 1), CELL_WIDTH, &glyph, FOREGROUND);
+            frame.glyph((1, 1), size.width, &glyph, FOREGROUND, size);
             for (bit, (x, y)) in centers.iter().enumerate() {
                 let pixel = frame.pixels[(1 + y) * frame.w + 1 + x];
                 let lit = pattern & (1 << bit) != 0;
