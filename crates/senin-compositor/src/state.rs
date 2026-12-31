@@ -148,6 +148,7 @@ pub(crate) struct Desktop {
     pub(crate) socket: PathBuf,
     font: Font,
     shell: Option<Shell>,
+    login_uid: Option<u32>,
     lock_wallpaper: Option<Image>,
     depth_time: Option<crate::shell::Clock>,
     wallpaper: Option<Vec<u32>>,
@@ -220,6 +221,7 @@ impl Desktop {
             socket,
             font: Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?,
             shell,
+            login_uid: None,
             lock_wallpaper: None,
             depth_time: None,
             wallpaper: None,
@@ -3187,7 +3189,32 @@ impl Desktop {
         )
     }
 
+    pub(crate) fn refresh_login_appearance(&mut self) {
+        let Some(greeter) = self.greeter.as_mut() else {
+            return;
+        };
+        let Some(uid) = greeter.login_uid() else {
+            return;
+        };
+        if self.login_uid == Some(uid) || std::env::var_os("SENIN_SAFE_MODE").is_some() {
+            return;
+        }
+        self.login_uid = Some(uid);
+        self.wallpaper = None;
+        self.lock_wallpaper = None;
+        if let Some(snapshot) = senin_files::wallpaper::login::load(uid) {
+            let mut image = crate::shell::wallpaper_pixels(snapshot.size, &snapshot.rgb);
+            image.depth = Some(snapshot.photo);
+            greeter.depth = image.depth.clone();
+            greeter.clock_options = snapshot.options;
+            self.lock_wallpaper = Some(image);
+        } else if let Some(shell) = self.shell.as_ref() {
+            greeter.set_login_background(shell.login_wallpaper());
+        }
+    }
+
     pub fn render(&mut self, scene: &mut Canvas, omit: Option<WindowId>) {
+        self.refresh_login_appearance();
         let depth = self
             .greeter
             .as_ref()
@@ -3434,7 +3461,7 @@ impl Desktop {
         if let (Some(reveal), Some(shell)) = (&mut self.reveal, &self.shell) {
             reveal.draw(
                 scene,
-                shell.login_wallpaper(),
+                shell.wallpaper(),
                 &self.font,
                 self.output,
                 shell.reduce_motion(),

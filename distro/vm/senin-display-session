@@ -19,6 +19,15 @@ if /usr/bin/grep -Fxq 'command = "/usr/local/libexec/senin-wayland-session --gre
             /usr/bin/install -d -m 0755 "$state" &&
             /usr/bin/install -o "$uid" -g _greetd -m 0640 /dev/null "$state/login-mode.new" &&
             /usr/bin/mv -fT "$state/login-mode.new" "$state/login-mode" || :
+        # Per-account public pixels and clock settings. Keep the parent root-owned.
+        if [ -n "${uid:-}" ]; then
+            for kind in clock rgb; do
+                file="$state/login-$uid.$kind"
+                if [ ! -e "$file" ]; then
+                    /usr/bin/install -o "$uid" -g _greetd -m 0640 /dev/null "$file" || :
+                fi
+            done
+        fi
     fi
     exit 0
 fi

@@ -201,7 +201,7 @@ impl Options {
     pub fn path() -> Option<std::path::PathBuf> {
         super::location().map(|p| p.with_file_name("depth-clock.conf"))
     }
-    fn parse(text: &str) -> Self {
+    pub(super) fn parse(text: &str) -> Self {
         let mut o = Self::default();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
@@ -235,12 +235,17 @@ impl Options {
         fs::create_dir_all(parent)?;
         let stage = super::Temporary::create(parent)?;
         let copy = stage.0.join("clock");
-        let text: String = Control::ALL
+        let text = self.encode();
+        fs::write(&copy, &text)?;
+        fs::rename(copy, path)?;
+        let _ = super::login::clock(&text);
+        Ok(())
+    }
+    pub(super) fn encode(self) -> String {
+        Control::ALL
             .into_iter()
             .map(|k| format!("{}={}\n", k.name(), k.value(self)))
-            .collect();
-        fs::write(&copy, text)?;
-        fs::rename(copy, path)
+            .collect()
     }
 }
 
@@ -636,14 +641,13 @@ impl Placement {
 }
 impl Photo {
     pub fn from_rgb(bytes: &[u8], size: (i32, i32), rgb: &[u8]) -> Option<Self> {
+        Self::from_pixels(Self::identify(bytes), size, rgb)
+    }
+    pub(super) fn from_pixels(trace: Option<Self>, size: (i32, i32), rgb: &[u8]) -> Option<Self> {
         if size.0 <= 0 || size.1 <= 0 || rgb.len() != size.0 as usize * size.1 as usize * 3 {
             return None;
         }
-        Some(Self::Custom(Arc::new(Horizon::detect(
-            size,
-            rgb,
-            Self::identify(bytes),
-        ))))
+        Some(Self::Custom(Arc::new(Horizon::detect(size, rgb, trace))))
     }
 
     fn style(&self) -> (f32, u32) {

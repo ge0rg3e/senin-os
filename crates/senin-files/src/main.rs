@@ -2686,6 +2686,10 @@ impl Files {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--sync-login-appearance")) {
+        senin_files::wallpaper::login::sync()?;
+        return Ok(());
+    }
     let address =
         env::var_os(DISPLAY_ENV).ok_or("start Senin Files from a Senin desktop session")?;
     let mut args = env::args_os().skip(1);

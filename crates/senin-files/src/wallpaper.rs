@@ -1,4 +1,5 @@
 pub mod clock;
+pub mod login;
 use super::Temporary;
 use std::{
     env, fs,
@@ -90,10 +91,11 @@ pub fn set(source: Option<PathBuf>) -> io::Result<&'static str> {
                 return Err(e);
             }
         }
+        let _ = login::sync();
         return Ok("Default wallpaper restored");
     };
     let bytes = read(&source)?;
-    decode(&bytes)?;
+    let (size, rgb) = decode(&bytes)?;
     let parent = target.parent().unwrap();
     fs::create_dir_all(parent)?;
     let staging = Temporary::create(parent)?;
@@ -106,5 +108,6 @@ pub fn set(source: Option<PathBuf>) -> io::Result<&'static str> {
     file.write_all(&bytes)?;
     file.sync_all()?;
     fs::rename(copy, target)?;
+    let _ = login::publish(&bytes, size, &rgb);
     Ok("Wallpaper changed")
 }

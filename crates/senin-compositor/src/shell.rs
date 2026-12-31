@@ -482,13 +482,17 @@ pub struct Shell {
 pub(crate) fn load_wallpaper(wallpaper: &Path) -> Result<Image, crate::Error> {
     let bytes = senin_files::wallpaper::read(wallpaper)?;
     let (dimensions, rgb) = senin_files::wallpaper::decode(&bytes)?;
+    let mut image = wallpaper_pixels(dimensions, &rgb);
+    image.depth = crate::login::depth::Photo::from_rgb(&bytes, dimensions, &rgb);
+    Ok(image)
+}
+
+pub(crate) fn wallpaper_pixels(dimensions: (i32, i32), rgb: &[u8]) -> Image {
     let bgra: Vec<u8> = rgb
         .chunks_exact(3)
         .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 255])
         .collect();
-    let mut image = Image::new(dimensions.into(), bgra);
-    image.depth = crate::login::depth::Photo::from_rgb(&bytes, dimensions, &rgb);
-    Ok(image)
+    Image::new(dimensions.into(), bgra)
 }
 
 impl Shell {
@@ -517,6 +521,11 @@ impl Shell {
             let mut last = stamp(&config);
             if previous.is_some() {
                 custom = load_wallpaper(&path).ok();
+            }
+            if session && WAYLAND_SESSION.get().is_some() {
+                std::thread::spawn(|| {
+                    let _ = senin_files::wallpaper::login::sync();
+                });
             }
             std::thread::spawn(move || loop {
                 let updated = stamp(&config);

@@ -39,6 +39,12 @@ On NVIDIA, the wrapper disables GPU rendering in Steam’s embedded browser to r
 
 Run `bash tests/steam.sh` to check launcher selection, arguments and desktop actions. On an installed system, open the library and Friends, check their separate windows, then exit Steam and verify that the private X server exits.
 
+## Sign-in appearance
+
+The selected account’s wallpaper and lock-screen clock style are visible **before authentication**. Choose **Both** or **Lock screen** to show the large clock here. **Desktop** and **Off** hide it. The sign-in clock reserves space for the password field. Motion settings apply to the desktop.
+
+The session hook provisions two files per UID under `/var/lib/senin-wayland`. The user session writes decoded RGB pixels and clock settings. The greeter can read these files without access to home directories. Switching accounts replaces the previous image. A missing or invalid snapshot falls back to system artwork. To replace a personal image, choose **Senin** under **Settings → Appearance → Wallpaper**.
+
 ## Display settings
 
 Settings lists the active connector's supported progressive resolutions and refresh rates at 100% scale. Select Keep within 15 seconds to save a change. Revert or let the timer expire to restore the previous mode. The next login restores the saved mode if the monitor still offers it. Booting with `senin.safe=1` skips the saved mode and uses software rendering.

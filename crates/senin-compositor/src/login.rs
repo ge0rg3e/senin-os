@@ -29,6 +29,7 @@ use self::auth::{Auth, Command, Status};
 
 #[derive(Clone)]
 struct Account {
+    uid: u32,
     username: String,
     label: String,
 }
@@ -61,6 +62,7 @@ fn accounts(only_uid: Option<u32>) -> Vec<Account> {
             }
             let full_name = gecos.split(',').next().unwrap_or_default().trim();
             Some(Account {
+                uid,
                 username: (*username).to_owned(),
                 label: if full_name.is_empty() || full_name == *username {
                     (*username).to_owned()
@@ -513,6 +515,11 @@ impl Greeter {
     }
 
     // Never transfer the input buffer, password pixels or a screen capture.
+    pub(crate) fn login_uid(&self) -> Option<u32> {
+        self.socket.as_ref()?;
+        Some(self.accounts.get(self.selected)?.uid)
+    }
+
     pub(crate) fn set_login_background(&mut self, image: &Image) {
         self.depth = image.depth.clone();
         self.clock_options = depth::Options::glass();
@@ -848,6 +855,7 @@ mod tests {
         };
         let mut g = Greeter::with_auth(
             vec![Account {
+                uid: 1000,
                 username: "test".into(),
                 label: "Test".into(),
             }],
@@ -862,6 +870,37 @@ mod tests {
             g.key(Key::Text(ch), Modifiers::default());
         }
         g
+    }
+
+    #[test]
+    #[ignore = "requires a provisioned per-account sign-in snapshot"]
+    fn installed_login_matches_account_wallpaper() {
+        let uid = rustix::process::getuid().as_raw();
+        let snapshot = senin_files::wallpaper::login::load(uid).unwrap();
+        let source = senin_files::wallpaper::location()
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| senin_files::wallpaper::DEFAULT.into());
+        let image = crate::shell::load_wallpaper(&source).unwrap();
+        assert_eq!(snapshot.options, depth::Options::load());
+        assert_eq!(snapshot.size, (image.size.w, image.size.h));
+        assert!(snapshot
+            .rgb
+            .chunks_exact(3)
+            .zip(image.bgra.chunks_exact(4))
+            .all(|(rgb, bgra)| rgb == [bgra[2], bgra[1], bgra[0]]));
+        assert_eq!(image.depth.as_ref(), Some(&snapshot.photo));
+        let mut g = prompt();
+        g.depth = Some(snapshot.photo);
+        g.clock_options = snapshot.options;
+        let size = (1920, 1080).into();
+        let mut scene = Canvas::new(size);
+        scene.wallpaper(&image);
+        if let Some((profile, time)) = g.depth_clock(size) {
+            depth::draw_lock(&profile, &mut scene, time, g.clock_options);
+        }
+        let font =
+            Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
+        g.draw(&mut scene, &font, size, (0, 0).into());
     }
 
     #[test]
@@ -923,6 +962,7 @@ mod tests {
             Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
         for username in ["test", "long-account-name-for-testing"] {
             let account = Account {
+                uid: 1000,
                 username: username.into(),
                 label: "Full Name".into(),
             };
