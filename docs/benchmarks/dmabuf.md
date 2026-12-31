@@ -137,6 +137,27 @@ In a separate 25-second Firefox run with client protocol logging, the largest up
 
 After the synchronized child placement fix, a ten-second repeat with the same options produced 601 paints in each browser run. Brave supplied updates on all 601 paints. Firefox supplied updates on 265 of the first 301 paints and all 300 subsequent paints. The longest Firefox gap was 233.40 ms in the initial interval and 17.29 ms afterward. Neither run showed deferred callbacks. The initial Firefox pause remains unresolved.
 
+#### Firefox startup and offline comparison
+
+On 31 December 2026, three pairs of ten-second resize runs alternated Firefox ESR 153.9.0 with and without its `--offline` flag. Each launch used a fresh temporary profile, the same local video over Files and the GTX 1050 Ti render node. The harness keeps normal Firefox behavior by default. To repeat a pair, set `VIDEO` to the local clip path and run the following command.
+
+```sh
+for flag in --firefox-offline ""; do
+    python3 tests/wayland_browser.py --browser firefox-esr ${flag:+"$flag"} \
+        --with-files --mode resize --dmabuf --render-node /dev/dri/renderD128 \
+        --video "$VIDEO" --seconds 10 --trace "target/firefox${flag}-resize.trace"
+done
+```
+
+| Firefox mode | Longest client update gap in each run | Total gaps above 25 ms | Paints with updates in the last five seconds |
+| --- | --- | ---: | ---: |
+| Default | 183.62, 150.01, 100.31 ms | 33 | 899/899 |
+| Offline | 33.37, 33.21, 33.32 ms | 4 | 900/900 |
+
+The table starts after three seconds of warmup. The harness now reports the largest gap between browser updates during warmup, including the gap to the first measured update. It excludes time before the first buffer. In the last pair that gap reached 166.68 ms by default and 166.87 ms offline. Brave reached 33.07 ms during warmup and 17.25 ms across 600 measured paints.
+
+A separate Firefox profile recorded network activity, remote settings and experiment processing on the browser main thread during startup. The comparison suggests that background activity contributes to the later gaps. It does not isolate a single task or explain the initial pause. No measured Firefox run in the table deferred callbacks. Offline mode is a diagnostic control for local content only. Physical display timing and decoded video drops remain unmeasured.
+
 ## Menus and fullscreen
 
 In Brave, open the main menu, choose New Tab, then right-click the page and press Escape. Press F11 twice to enter fullscreen and return to the previous window. Senin sends F11 to the focused Wayland client. The client can request fullscreen independently, including from a video player. Fullscreen uses the entire single output. Normal maximization reserves space for the taskbar.
