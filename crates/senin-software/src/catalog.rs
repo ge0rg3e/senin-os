@@ -292,6 +292,12 @@ impl Index {
             return;
         }
         let cat = pick.map_or_else(|| category(field("Section: ")), |p| p.2);
+        let sdk_name = field("X-Senin-Name: ");
+        let name = if id.starts_with("senin-app-") && !sdk_name.is_empty() {
+            sdk_name
+        } else {
+            pick.map_or(id, |p| p.1)
+        };
         let installed = self.installed.get(id).map(|p| p.0.clone());
         let candidate = self.upgrades.get(id);
         let pending = installed.is_some() && candidate.is_some();
@@ -303,7 +309,7 @@ impl Index {
             id.into(),
             Package {
                 id: id.into(),
-                name: pick.map_or(id, |p| p.1).into(),
+                name: name.into(),
                 description: field("Description: ").into(),
                 category: cat,
                 size: field("Size: ").parse().unwrap_or(0),
@@ -426,6 +432,18 @@ fn packages() -> io::Result<Vec<Package>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn published_sdk_app_is_searchable_before_installation() {
+        let mut index = Index::default();
+        index.record("Package: senin-app-org.example.notes\nArchitecture: amd64\nVersion: 1.0.0\nSection: utils\nTag: interface::graphical, role::program\nX-Senin-Name: Quick Notes\n");
+        let apps = index.finish();
+        assert_eq!(apps.len(), 1);
+        assert!(apps[0].matches(0, "quick notes"));
+        assert_eq!(apps[0].name, "Quick Notes");
+        assert_eq!(apps[0].id, "senin-app-org.example.notes");
+        assert!(apps[0].installed.is_none());
+    }
+
     #[test]
     fn installed_app_with_postinstall_launcher_is_searchable() {
         for available in [true, false] {
