@@ -140,30 +140,63 @@ fn profiles_match_the_distributed_jpegs() {
         assert!(photo.fits((1920, 1080).into()));
         assert!(!photo.fits((640, 480).into()));
         if let Some(dir) = std::env::var_os("SENIN_DEPTH_PREVIEW") {
-            let image = crate::shell::load_wallpaper(std::path::Path::new(&path)).unwrap();
-            let mut canvas = Canvas::new((1920, 1080).into());
-            canvas.wallpaper(&image);
-            let (h, pix) = image
-                .depth
-                .as_ref()
-                .unwrap()
-                .layer(
-                    (1920, 1080),
-                    Options::glass(),
-                    "09:41",
-                    "Monday, June 8",
-                    false,
-                )
-                .unwrap();
-            canvas.overlay(rect(0, 0, 1920, h), &Image::new((1920, h).into(), pix), 255);
-            let mut pixmap = tiny_skia::Pixmap::new(1920, 1080).unwrap();
-            for (dst, pixel) in pixmap.data_mut().chunks_exact_mut(4).zip(canvas.pixels) {
-                let [_, r, g, b] = pixel.to_be_bytes();
-                dst.copy_from_slice(&[r, g, b, 255]);
-            }
-            pixmap
-                .save_png(std::path::Path::new(&dir).join(format!("{name}-clock.png")))
-                .unwrap();
+            export_preview(
+                std::path::Path::new(&path),
+                std::path::Path::new(&dir),
+                name,
+                Options::glass(),
+                "09:41",
+                "Monday, June 8",
+            );
         }
     }
+}
+
+#[cfg(test)]
+fn export_preview(
+    path: &std::path::Path,
+    dir: &std::path::Path,
+    name: &str,
+    options: Options,
+    time: &str,
+    date: &str,
+) {
+    let image = crate::shell::load_wallpaper(path).unwrap();
+    let mut canvas = Canvas::new((1920, 1080).into());
+    canvas.wallpaper(&image);
+    let (h, pix) = image
+        .depth
+        .as_ref()
+        .unwrap()
+        .layer((1920, 1080), options, time, date, false)
+        .unwrap();
+    canvas.overlay(rect(0, 0, 1920, h), &Image::new((1920, h).into(), pix), 255);
+    let mut pixmap = tiny_skia::Pixmap::new(1920, 1080).unwrap();
+    for (dst, pixel) in pixmap.data_mut().chunks_exact_mut(4).zip(canvas.pixels) {
+        let [_, r, g, b] = pixel.to_be_bytes();
+        dst.copy_from_slice(&[r, g, b, 255]);
+    }
+    pixmap
+        .save_png(dir.join(format!("{name}-clock.png")))
+        .unwrap();
+}
+
+#[test]
+#[ignore = "set SENIN_TEST_PHOTO and SENIN_DEPTH_PREVIEW to inspect a local wallpaper"]
+fn custom_wallpaper_at_desktop_resolution() {
+    let path = std::env::var_os("SENIN_TEST_PHOTO").unwrap();
+    let dir = std::env::var_os("SENIN_DEPTH_PREVIEW").unwrap();
+    let options = Options {
+        mode: 0,
+        show: 0,
+        ..Options::load()
+    };
+    export_preview(
+        std::path::Path::new(&path),
+        std::path::Path::new(&dir),
+        "custom",
+        options,
+        "21:07",
+        "Thursday, December 31",
+    );
 }

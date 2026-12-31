@@ -488,3 +488,22 @@ fn simple_keeps_depth_and_selection_when_moved() {
         assert_eq!(preset(i, Options { mode: 2, ..simple }).mode, 0);
     }
 }
+
+#[test]
+#[ignore = "set SENIN_TEST_PHOTO and SENIN_CLOCK_PREVIEW to inspect a local photo"]
+fn preview_external_picture() {
+    let path = PathBuf::from(std::env::var_os("SENIN_TEST_PHOTO").unwrap());
+    let dir = PathBuf::from(std::env::var_os("SENIN_CLOCK_PREVIEW").unwrap());
+    let (image, profile) = preview(&path).unwrap();
+    let mut gallery = Gallery::default();
+    gallery.current = Some(image);
+    gallery.profile = Some(profile);
+    gallery.options = Options::load();
+    gallery.update_preview();
+    gallery
+        .preview
+        .as_ref()
+        .unwrap()
+        .save_png(dir.join("external-preview.png"))
+        .unwrap();
+}
