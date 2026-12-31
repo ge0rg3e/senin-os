@@ -1640,6 +1640,11 @@ impl Desktop {
                     self.dock_command(DockCommand::CloseWindow(window));
                 }
             }
+            DockCommand::PinStart(key, pinned) => {
+                if let Some(shell) = &mut self.shell {
+                    shell.set_start_pin(key, pinned);
+                }
+            }
             DockCommand::PinExternal(id, pinned) => {
                 if let Some(shell) = &mut self.shell {
                     shell.set_external_pin(id, pinned);
@@ -1787,7 +1792,7 @@ impl Desktop {
             }
             Action::App(app) => app.launch(self.socket.as_os_str(), None),
             Action::OpenPath(app, path) => app.launch(self.socket.as_os_str(), Some(&path)),
-            Action::AllApps | Action::PowerMenu => {}
+            Action::StartPage(_) | Action::AllApps | Action::PowerMenu => {}
             Action::External(path) => {
                 if let Some(id) = self
                     .shell

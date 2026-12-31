@@ -131,13 +131,7 @@ pub(super) fn panel(c: &mut Canvas<'_>, w: f32, h: f32, split: f32) {
     c.fill(Area::new(0., split, w, 1.), 0., 0x343537);
     c.outline_alpha(a, 18., 0xffffff, 34);
 }
-const PINNED: [App; 5] = [
-    App::Files,
-    App::Terminal,
-    App::Editor,
-    App::Media,
-    App::Settings,
-];
+const PAGE: usize = 5;
 impl Shell {
     pub(super) fn start_panel(&self, size: Size) -> bool {
         size.w >= 568 && size.h >= 510
@@ -145,10 +139,57 @@ impl Shell {
     pub(super) fn start_home(&self, size: Size) -> bool {
         !self.launcher.all && self.launcher.query.is_empty() && size.w >= 568 && size.h >= 510
     }
+    pub(crate) fn set_start_pin(&mut self, key: String, pinned: bool) {
+        if pinned {
+            if !self.preferences.current.pin_start(&key) {
+                self.desktop_files
+                    .notify_error("Could not pin application to Start".into());
+                return;
+            }
+        } else {
+            self.preferences
+                .current
+                .start_pins
+                .retain(|entry| entry != &key);
+        }
+        self.preferences.enqueue_save();
+        self.launcher.pin_page = self.pin_page();
+        if self.start_home(self.size) {
+            self.launcher.selected = 0;
+            self.launcher.navigating = false;
+        }
+        self.invalidate();
+    }
+
+    fn pinned_apps(&self) -> impl Iterator<Item = (Action, String)> + '_ {
+        self.preferences
+            .current
+            .start_pins
+            .iter()
+            .filter_map(|key| {
+                if let Some(name) = key.strip_prefix("app:") {
+                    let app = App::ALL.into_iter().find(|app| app.executable() == name)?;
+                    if app == App::Browser && !self.browser_available {
+                        return None;
+                    }
+                    return Some((Action::App(app), app.name().into()));
+                }
+                let id = key.strip_prefix("desktop:")?;
+                let entry = self.installed.iter().find(|entry| entry.id == id)?;
+                Some((Action::External(entry.path.clone()), entry.name.clone()))
+            })
+    }
+
+    pub(super) fn pin_pages(&self) -> usize {
+        self.pinned_apps().count().div_ceil(PAGE).max(1)
+    }
+    pub(super) fn pin_page(&self) -> usize {
+        self.launcher.pin_page.min(self.pin_pages() - 1)
+    }
     pub(super) fn home_results(&self) -> Vec<(Action, String)> {
-        PINNED
-            .into_iter()
-            .map(|app| (Action::App(app), app.name().into()))
+        self.pinned_apps()
+            .skip(self.pin_page() * PAGE)
+            .take(PAGE)
             .chain(self.recent.docs.iter().take(3).map(Document::action))
             .collect()
     }
@@ -180,13 +221,22 @@ impl Shell {
                 add(Action::AllApps, "Back".into(), 454, 69, 76, 31);
             }
         } else {
+            let mut recent = 0;
             for (i, (action, name)) in self.home_results().into_iter().enumerate() {
                 let i = i as i32;
-                if i < 5 {
+                if !matches!(action, Action::OpenPath(..)) {
                     add(action, name, 18 + i * 105, 103, 93, 78)
                 } else {
-                    add(action, name, 14, 229 + (i - 5) * 46, 520, 45)
+                    add(action, name, 14, 229 + recent * 46, 520, 45);
+                    recent += 1;
                 }
+            }
+            let page = self.pin_page();
+            if page > 0 {
+                add(Action::StartPage(page - 1), "left".into(), 330, 69, 30, 31);
+            }
+            if page + 1 < self.pin_pages() {
+                add(Action::StartPage(page + 1), "right".into(), 412, 69, 30, 31);
             }
             add(Action::AllApps, "All apps".into(), 454, 69, 76, 31);
         }
@@ -344,6 +394,25 @@ impl Shell {
             for (y, s) in [(70., "Pinned"), (195., "Recent files")] {
                 c.text(Area::new(22., y, 220., 30.), s, 13., TEXT, true, false);
             }
+            if self.pin_pages() > 1 {
+                c.text(
+                    Area::new(360., 69., 52., 31.),
+                    &format!("{} / {}", self.pin_page() + 1, self.pin_pages()),
+                    11.,
+                    MUTED,
+                    false,
+                    true,
+                );
+            } else if self.pinned_apps().next().is_none() {
+                c.text(
+                    Area::new(22., 110., 490., 50.),
+                    "Right-click an app in All apps to pin it here",
+                    13.,
+                    MUTED,
+                    false,
+                    false,
+                );
+            }
             if self.recent.docs.is_empty() {
                 c.text(
                     Area::new(22., 230., 480., 36.),
@@ -372,6 +441,7 @@ impl Shell {
             );
             c.fill(Area::new(487., 398., 1., 18.), 0., 0x343537);
         }
+        let mut recent = self.recent.docs.iter();
         for (i, item) in controls.iter().enumerate() {
             let b = item.bounds;
             let a = Area::new(
@@ -447,15 +517,20 @@ impl Shell {
                         true,
                     );
                 }
-            } else if home && i < 5 {
-                let mark = [
-                    Mark::Files,
-                    Mark::Terminal,
-                    Mark::Editor,
-                    Mark::Media,
-                    Mark::Settings,
-                ][i];
-                c.photo(Area::new(cx - 19.5, 111., 39., 39.), mark.image());
+            } else if matches!(item.action, Action::StartPage(_)) {
+                c.icon(cx, 85., 14., &item.label, MUTED);
+            } else if home
+                && a.y < 379.
+                && matches!(item.action, Action::App(_) | Action::External(_))
+            {
+                if let Some(icon) = self
+                    .artwork(&item.action)
+                    .and_then(super::assets::tile_pixmap)
+                {
+                    c.photo(Area::new(cx - 19.5, 111., 39., 39.), &icon);
+                } else {
+                    c.icon(cx, 130., 32., "apps", MUTED);
+                }
                 c.text(
                     Area::new(a.x, 153., a.w, 25.),
                     &item.label,
@@ -481,7 +556,7 @@ impl Shell {
                 );
                 c.icon(519., 85., 13., "right", MUTED);
             } else {
-                let d = &self.recent.docs[i - 5];
+                let d = recent.next()?;
                 let y = a.y;
                 let thumb = Area::new(23., y + 9., 33., 28.);
                 if let Some(photo) = &d.thumbnail {

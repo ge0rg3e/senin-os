@@ -31,6 +31,7 @@ pub(crate) enum DockCommand {
     CloseWindow(TaskId),
     CloseApp(App),
     CloseWindows(Vec<TaskId>),
+    PinStart(String, bool),
     Pin(App, bool),
     PinExternal(String, bool),
     Custom(App, CString),
@@ -112,7 +113,9 @@ fn add_row(
         icon: match &command {
             DockCommand::Activate(Action::SoundSettings) => "vol",
             DockCommand::Activate(Action::NetworkSettings) => "globe",
-            DockCommand::Pin(..) | DockCommand::PinExternal(..) => "pin",
+            DockCommand::Pin(..) | DockCommand::PinExternal(..) | DockCommand::PinStart(..) => {
+                "pin"
+            }
             DockCommand::CloseWindow(..)
             | DockCommand::CloseApp(..)
             | DockCommand::CloseWindows(..) => "close",
@@ -204,6 +207,15 @@ impl Shell {
                 )
             };
         }
+        let start_pin = |key: String| {
+            let pinned = self.preferences.current.start_pins.contains(&key);
+            let label = if pinned {
+                "Unpin from Start"
+            } else {
+                "Pin to Start"
+            };
+            (label, DockCommand::PinStart(key, !pinned))
+        };
         let external_pin = |app: &super::desktop_actions::Installed| {
             let pinned = self.preferences.current.external_pins.contains(&app.id);
             let label = if pinned {
@@ -233,8 +245,10 @@ impl Shell {
                         index == 0,
                     );
                 }
-                let (label, command) = external_pin(app);
+                let (label, command) = start_pin(format!("desktop:{}", app.id));
                 row!(label.into(), command, true);
+                let (label, command) = external_pin(app);
+                row!(label.into(), command, false);
                 // Use the same group as the taskbar previews, including
                 // minimized Wayland windows represented by native task IDs.
                 let windows: Vec<_> = self
@@ -313,7 +327,9 @@ impl Shell {
                 } else {
                     "Pin to taskbar"
                 };
-                row!(pin_label.into(), DockCommand::Pin(app, !pinned), true);
+                let (label, command) = start_pin(format!("app:{}", app.executable()));
+                row!(label.into(), command, true);
+                row!(pin_label.into(), DockCommand::Pin(app, !pinned), false);
                 if count > 0 {
                     let close = if count > 1 {
                         "Close all windows"
@@ -338,8 +354,10 @@ impl Shell {
                     .find(|task| task.window == id)
                     .and_then(|task| self.installed_for(task))
                 {
-                    let (label, command) = external_pin(app);
+                    let (label, command) = start_pin(format!("desktop:{}", app.id));
                     row!(label.into(), command, true);
+                    let (label, command) = external_pin(app);
+                    row!(label.into(), command, false);
                 }
                 row!("Close window".into(), DockCommand::CloseWindow(id), true);
             }
@@ -750,4 +768,48 @@ fn start_context_preserves_search_until_launch() {
         Some(DockCommand::Activate(Action::App(App::Terminal)))
     ));
     assert!(!shell.launcher.open);
+}
+
+#[test]
+fn start_pins_page_external_apps_without_replacing_defaults() {
+    let size = (1280, 720).into();
+    let mut shell = Shell::new(
+        std::path::Path::new("../../distro/common/background.png"),
+        false,
+    )
+    .unwrap();
+    shell.size = size;
+    shell.preferences.current = Default::default();
+    shell.toggle_start();
+    shell.advance_panel(std::time::Instant::now(), true);
+    let path = std::path::PathBuf::from("/test/chat.desktop");
+    shell.installed.push(super::desktop_actions::Installed {
+        id: "chat".into(),
+        native: false,
+        class: None,
+        path: path.clone(),
+        name: "Chat".into(),
+        search: "chat".into(),
+        icon: None,
+    });
+    assert!(shell.preferences.current.pin_start("desktop:chat"));
+    assert_eq!(shell.pin_pages(), 2);
+    shell.activate(Action::StartPage(1));
+    let panel = shell.panel_bounds(size).unwrap();
+    let first = &shell.menu_controls(size, panel.size)[0];
+    assert!(first.action == Action::External(path));
+    let point = panel.loc + first.bounds.loc + (15, 15).into();
+    assert!(shell.open_dock_menu(size, point));
+    let menu = shell.dock_menu.as_ref().unwrap();
+    assert!(menu
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd,DockCommand::PinStart(id,false) if id=="desktop:chat")));
+    assert!(menu
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd,DockCommand::PinExternal(id,true) if id=="chat")));
+    shell.preferences.current.start_pins.pop();
+    assert_eq!(shell.pin_page(), 0);
+    assert!(shell.home_results()[0].0 == Action::App(App::Files));
 }

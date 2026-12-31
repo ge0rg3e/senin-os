@@ -29,6 +29,7 @@ pub(super) struct Preferences {
     pub light_theme: bool,
     pub clock_24_hour: bool,
     hide_desktop_items: bool,
+    pub start_pins: Vec<String>,
     pub external_pins: Vec<String>,
     // Number of built-in slots preceding each external pin, including hidden apps.
     external_slots: Vec<usize>,
@@ -54,6 +55,15 @@ impl Default for Preferences {
             light_theme: false,
             clock_24_hour: false,
             hide_desktop_items: false,
+            start_pins: [
+                App::Files,
+                App::Terminal,
+                App::Editor,
+                App::Media,
+                App::Settings,
+            ]
+            .map(|app| format!("app:{}", app.executable()))
+            .to_vec(),
             external_pins: Vec::new(),
             external_slots: Vec::new(),
             unpinned_apps: (1 << App::Browser as u8)
@@ -103,6 +113,7 @@ impl Preferences {
 
     fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let mut custom_start = false;
         let mut added_pins = 0;
         let mut pins = settings.unpinned_apps;
         for line in text.lines() {
@@ -128,6 +139,14 @@ impl Preferences {
                 if let Ok(value) = value.trim().parse() {
                     settings.input.set(SessionSetting::INPUT[i], value);
                 }
+                continue;
+            }
+            if key == "start_pin" {
+                if !custom_start {
+                    settings.start_pins.clear();
+                    custom_start = true;
+                }
+                settings.pin_start(value);
                 continue;
             }
             if key == "external_pin" {
@@ -236,6 +255,19 @@ impl Preferences {
         settings
     }
 
+    pub fn pin_start(&mut self, key: &str) -> bool {
+        if key.is_empty()
+            || key.len() > 263
+            || key.contains(['/', '\n', '\r'])
+            || self.start_pins.len() >= 64
+            || self.start_pins.iter().any(|entry| entry == key)
+        {
+            return false;
+        }
+        self.start_pins.push(key.to_owned());
+        true
+    }
+
     pub fn pin_external(&mut self, id: &str) -> bool {
         if id.is_empty()
             || id.len() > 255
@@ -250,6 +282,13 @@ impl Preferences {
     }
 
     fn write(self, file: &mut File) -> io::Result<()> {
+        // An explicit empty list must not bring back the defaults at login.
+        if self.start_pins.is_empty() {
+            writeln!(file, "start_pin=")?;
+        }
+        for key in &self.start_pins {
+            writeln!(file, "start_pin={key}")?;
+        }
         for id in &self.external_pins {
             writeln!(file, "external_pin={id}")?;
         }
@@ -624,14 +663,14 @@ fn config_path() -> Option<PathBuf> {
 
 fn load(path: &Path) -> io::Result<Preferences> {
     let metadata = path.metadata()?;
-    if !metadata.is_file() || metadata.len() > 32768 {
+    if !metadata.is_file() || metadata.len() > 65536 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid appearance settings file",
         ));
     }
     let mut text = String::new();
-    File::open(path)?.take(32768).read_to_string(&mut text)?;
+    File::open(path)?.take(65536).read_to_string(&mut text)?;
     Ok(Preferences::parse(&text))
 }
 
@@ -730,4 +769,21 @@ fn save(path: &Path, settings: Preferences, sequence: u64) -> io::Result<()> {
         let _ = fs::remove_file(temporary);
     }
     result
+}
+
+#[test]
+fn start_pins_remember_order_and_empty_lists_independently_of_taskbar() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.conf");
+    let mut prefs = Preferences::parse("external_pin=chat");
+    assert_eq!(prefs.start_pins.len(), 5);
+    prefs.start_pins.clear();
+    save(&path, prefs.clone(), 1).unwrap();
+    assert_eq!(load(&path).unwrap(), prefs);
+    assert!(prefs.pin_start("desktop:chat"));
+    assert!(prefs.pin_start("app:senin-files"));
+    assert!(!prefs.pin_start("desktop:chat"));
+    assert!(!prefs.pin_start("desktop:foo\nexternal_pin=test"));
+    save(&path, prefs.clone(), 2).unwrap();
+    assert_eq!(load(&path).unwrap(), prefs);
 }

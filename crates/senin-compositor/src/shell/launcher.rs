@@ -12,6 +12,7 @@ pub(super) struct Launcher {
     pub selected: usize,
     pub offset: usize,
     pub list_offset: usize,
+    pub pin_page: usize,
 }
 
 impl Launcher {

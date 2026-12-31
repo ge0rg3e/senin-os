@@ -318,6 +318,7 @@ pub(crate) enum Action {
     Type(Key, bool),
     ToggleApps,
     AllApps,
+    StartPage(usize),
     PowerMenu,
     OpenPath(App, std::path::PathBuf),
     ToggleQuick,
@@ -1853,6 +1854,13 @@ impl Shell {
                 self.invalidate();
                 None
             }
+            Action::StartPage(page) => {
+                self.launcher.pin_page = page.min(self.pin_pages() - 1);
+                self.launcher.selected = 0;
+                self.launcher.navigating = false;
+                self.invalidate();
+                None
+            }
             Action::AllApps => {
                 if self.launcher.query.is_empty() {
                     self.launcher.all = !self.launcher.all;
@@ -2070,6 +2078,13 @@ impl Shell {
                 self.launcher.scroll_list(self.results().len(), amount > 0.);
                 self.hover = self.action_at(size, point);
                 self.invalidate();
+            } else if self.pin_pages() > 1 {
+                let page = self
+                    .pin_page()
+                    .saturating_add_signed(if amount > 0. { 1 } else { -1 });
+                self.activate(Action::StartPage(page));
+                self.hover = self.action_at(size, point);
+                self.invalidate();
             }
             return true;
         }
@@ -2281,10 +2296,25 @@ impl Shell {
         }
         if self.start_home(self.size) && self.launcher.navigating {
             let n = self.launcher.selected;
+            let pins = matches
+                .iter()
+                .take_while(|a| !matches!(a, Action::OpenPath(..)))
+                .count();
+            let page = self.pin_page();
+            if key == Key::Named(NamedKey::Right) && n + 1 == pins && page + 1 < self.pin_pages() {
+                self.launcher.pin_page = page + 1;
+                self.launcher.selected = 0;
+                return Some(None);
+            }
+            if key == Key::Named(NamedKey::Left) && n == 0 && page > 0 {
+                self.launcher.pin_page = page - 1;
+                self.launcher.selected = 4;
+                return Some(None);
+            }
             self.launcher.selected = match key {
                 Key::Named(NamedKey::Down) => {
-                    if n < 5 {
-                        5
+                    if n < pins {
+                        pins
                     } else {
                         n + 1
                     }
