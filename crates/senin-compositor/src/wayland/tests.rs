@@ -1320,6 +1320,39 @@ fn closing_during_a_drag_releases_the_pointer() {
 }
 
 #[test]
+fn interactive_resize_can_start_between_frames_without_releasing_callbacks() {
+    with_floating_client("early", 282, |desktop, server, bounds| {
+        let anchor = bounds.loc + (1, 100).into();
+        desktop.motion(anchor);
+        desktop.button(true);
+        // Desktop::poll normally forwards the grab state before flush_input.
+        server.protocol.views[0].interactive_resize(true, bounds.size);
+        server.dispatch(desktop, false).unwrap();
+        desktop.motion(anchor - (10, 0).into());
+        server.flush_input().unwrap();
+        let serial = {
+            let state = server.protocol.views[0].state.borrow();
+            assert!(state.target.is_none());
+            let super::Resize::AwaitAck(serial) = state.resize else {
+                panic!("expected a configure before the frame");
+            };
+            serial
+        };
+        for step in [20, 30] {
+            desktop.motion(anchor - (step, 0).into());
+            server.flush_input().unwrap();
+            let state = server.protocol.views[0].state.borrow();
+            assert!(matches!(state.resize, super::Resize::AwaitAck(s) if s == serial));
+            assert_eq!(state.target, Some((350 + step, 282)));
+            assert_eq!(state.callbacks.len(), 1);
+        }
+        server.dispatch(desktop, true).unwrap();
+        assert_eq!(server.begin_frame().unwrap().callbacks, 1);
+        desktop.button(false);
+    });
+}
+
+#[test]
 fn stalled_resize_keeps_only_the_latest_target() {
     with_floating_client("stalled", 282, |desktop, server, bounds| {
         let anchor = bounds.loc + (1, 100).into();

@@ -185,6 +185,22 @@ pub(crate) struct View {
     events: Events,
 }
 impl View {
+    fn configure_target(&self, state: &mut Pending) -> bool {
+        let Some(size) = state.target.take() else {
+            return false;
+        };
+        self.top.with_pending_state(|s| s.size = Some(size.into()));
+        let serial = if std::mem::take(&mut state.respond_to_mode) {
+            Some(self.top.send_configure())
+        } else {
+            self.top.send_pending_configure()
+        };
+        if let Some(serial) = serial {
+            state.resize = Resize::AwaitAck(serial);
+        }
+        serial.is_some()
+    }
+
     fn close(&self, reason: &'static str) {
         let pid = self
             .top
@@ -1232,8 +1248,27 @@ impl Server {
     // Give clients a chance to process input while this frame is drawn.
     // Input can arrive even when there is no frame to draw.
     pub fn flush_input(&mut self) -> Result<(), Error> {
-        if !self.protocol.events.borrow().is_empty() {
+        let input = !self.protocol.events.borrow().is_empty();
+        if input {
             self.send_input();
+        }
+        // Between frames, give the client the rest of the interval to render
+        // a new size. Only start from Idle so further motion coalesces until
+        // the next sample. Frame callbacks still wait for begin_frame.
+        let mut configured = false;
+        if !self.sampled {
+            for view in &self.protocol.views {
+                let mut state = view.state.borrow_mut();
+                if state.interactive
+                    && state.mapped
+                    && !state.blocked
+                    && matches!(state.resize, Resize::Idle)
+                {
+                    configured |= view.configure_target(&mut state);
+                }
+            }
+        }
+        if input || configured {
             self.display.flush_clients()?;
         }
         Ok(())
@@ -1440,16 +1475,8 @@ impl Server {
             v.popups.send_frame_callbacks(time, &mut feedback);
             if matches!(state.resize, Resize::AwaitAck(_)) {
                 feedback.waiting_ack += 1;
-            } else if let Some(size) = state.target.take() {
-                v.top.with_pending_state(|s| s.size = Some(size.into()));
-                let serial = if std::mem::take(&mut state.respond_to_mode) {
-                    Some(v.top.send_configure())
-                } else {
-                    v.top.send_pending_configure()
-                };
-                if let Some(serial) = serial {
-                    state.resize = Resize::AwaitAck(serial);
-                }
+            } else {
+                v.configure_target(&mut state);
             }
             state.send_callbacks(time, &mut feedback);
         }
