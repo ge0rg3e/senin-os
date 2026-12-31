@@ -16,11 +16,37 @@ pub enum Action {
     Browse,
     Position,
     Slider(Control),
-    Reset,
+    Advanced,
+    Style(usize),
+    Show(u16),
     Adjust(Control, bool),
     Pick(usize),
 }
 
+pub const STYLES: [&str; 4] = ["Glass", "Bold", "Simple", "Off"];
+pub fn preset(index: usize, current: Options) -> Options {
+    let base = Options {
+        show: current.show,
+        format: current.format,
+        ..Default::default()
+    };
+    match index {
+        0 => Options {
+            show: base.show,
+            format: base.format,
+            ..Options::glass()
+        },
+        1 => base,
+        2 => Options {
+            mode: 1,
+            size: 55,
+            font: 1,
+            y: 1,
+            ..base
+        },
+        _ => Options { mode: 2, ..current },
+    }
+}
 pub struct Item {
     pub name: &'static str,
     pub image: Option<Pixmap>,
@@ -47,6 +73,7 @@ enum Update {
 
 #[derive(Default)]
 pub struct Gallery {
+    pub advanced: bool,
     pub items: Vec<Item>,
     pub options: Options,
     pub preview: Option<Pixmap>,
@@ -150,7 +177,9 @@ impl Gallery {
         match action {
             Action::Slider(c) => format!("{} {}", c.name(), c.label(self.options)),
             Action::Position => "Position clock".into(),
-            Action::Reset => "Reset clock".into(),
+            Action::Advanced => if self.advanced { "Less" } else { "Advanced" }.into(),
+            Action::Style(i) => STYLES[i].into(),
+            Action::Show(i) => Control::Show.choices()[i as usize].into(),
             Action::Adjust(c, up) => format!(
                 "{} {} ({})",
                 if up { "Increase" } else { "Decrease" },
@@ -229,7 +258,15 @@ impl Gallery {
         }
         match action {
             Action::Position | Action::Slider(_) => {}
-            Action::Reset => self.change(Options::default(), true),
+            Action::Advanced => self.advanced = !self.advanced,
+            Action::Style(i) => self.change(preset(i, self.options), true),
+            Action::Show(show) => self.change(
+                Options {
+                    show,
+                    ..self.options
+                },
+                true,
+            ),
             Action::Adjust(c, up) => {
                 let mut o = self.options;
                 let n = c.value(o);
@@ -343,4 +380,22 @@ impl Gallery {
         }
         dirty
     }
+}
+
+#[test]
+fn styles_restore_automatic_contrast_and_keep_screen_preference() {
+    let current = Options {
+        color: 4,
+        x: 60,
+        y: 45,
+        show: 1,
+        format: 1,
+        ..Default::default()
+    };
+    for i in 0..3 {
+        let o = preset(i, current);
+        assert_eq!((o.color, o.show, o.format, o.x), (0, 1, 1, 50));
+        assert_eq!(preset(i, o), o);
+    }
+    assert_eq!(preset(3, current).mode, 2);
 }

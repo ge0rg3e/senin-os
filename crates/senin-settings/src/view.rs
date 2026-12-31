@@ -253,7 +253,9 @@ impl Layout {
                     }
             }
             Page::Appearance => {
-                wallpaper::Panel::new(x, Page::WALLPAPER_OFFSET as f32, w).bottom + 269.
+                wallpaper::Panel::new(x, Page::WALLPAPER_OFFSET as f32, w, app.wallpaper.advanced)
+                    .bottom
+                    + 269.
             }
             Page::Account => 186.,
             Page::Displays if app.settings.display.seconds > 0 => 217.0,
@@ -365,8 +367,12 @@ impl Layout {
                             Area::new(left, card.y + 134., spacing, 28.),
                         ));
                     }
-                    let gallery =
-                        wallpaper::Panel::new(x, card.y + Page::WALLPAPER_OFFSET as f32, w);
+                    let gallery = wallpaper::Panel::new(
+                        x,
+                        card.y + Page::WALLPAPER_OFFSET as f32,
+                        w,
+                        app.wallpaper.advanced,
+                    );
                     gallery.controls(app, &mut controls);
                     let top = gallery.bottom + 24.;
                     for (key, values, y, width) in [
@@ -1013,8 +1019,12 @@ fn pane(
     let row = |top, height| Area::new(card.x, card.y + top, card.w, height);
     match app.page {
         Page::Appearance => {
-            let gallery =
-                wallpaper::Panel::new(card.x, card.y + Page::WALLPAPER_OFFSET as f32, card.w);
+            let gallery = wallpaper::Panel::new(
+                card.x,
+                card.y + Page::WALLPAPER_OFFSET as f32,
+                card.w,
+                app.wallpaper.advanced,
+            );
             gallery.paint(canvas, app, layout, palette, hover);
             let top = gallery.bottom + 24.;
             for (heading, y) in [

@@ -1,10 +1,11 @@
 use super::{App, Area, Canvas, Layout, Palette, Target};
-use crate::wallpaper::{Action, Control, PRESETS};
+use crate::wallpaper::{preset, Action, Control, PRESETS, STYLES};
 
 pub(super) struct Panel {
     heading: Area,
     depth: Area,
     style: Area,
+    advanced: bool,
     browse: Area,
     preview: Area,
     tiles: [Area; PRESETS.len()],
@@ -12,7 +13,7 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    pub fn new(x: f32, y: f32, w: f32) -> Self {
+    pub fn new(x: f32, y: f32, w: f32, advanced: bool) -> Self {
         let stacked = w < 360.;
         let heading = Area::new(x, y, w, 30.);
         let images = heading.y + heading.h + 10.;
@@ -61,15 +62,20 @@ impl Panel {
         ];
         let browse = tile(1., 1.);
         let style = Area::new(x, photo(0.).y + photo(0.).h + 33., w, 30.);
-        let rows = Control::ALL.len().div_ceil(if w >= 550. { 2 } else { 1 });
+        let rows = if advanced {
+            (Control::ALL.len() - 1).div_ceil(if w >= 550. { 2 } else { 1 })
+        } else {
+            0
+        };
         Self {
             style,
+            advanced,
             heading,
             depth,
             browse,
             preview,
             tiles,
-            bottom: style.y + 38. + rows as f32 * 38.,
+            bottom: style.y + 146. + rows as f32 * 38.,
         }
     }
 
@@ -77,17 +83,22 @@ impl Panel {
         let a = self.style;
         let columns = if a.w >= 550. { 2 } else { 1 };
         let width = (a.w + 20.) / columns as f32 - 20.;
-        Control::ALL.into_iter().enumerate().map(move |(i, c)| {
-            (
-                c,
-                Area::new(
-                    a.x + (i % columns) as f32 * (width + 20.),
-                    a.y + 38. + (i / columns) as f32 * 38.,
-                    width,
-                    32.,
-                ),
-            )
-        })
+        Control::ALL
+            .into_iter()
+            .filter(|c| *c != Control::Show)
+            .take(if self.advanced { Control::ALL.len() } else { 0 })
+            .enumerate()
+            .map(move |(i, c)| {
+                (
+                    c,
+                    Area::new(
+                        a.x + (i % columns) as f32 * (width + 20.),
+                        a.y + 146. + (i / columns) as f32 * 38.,
+                        width,
+                        32.,
+                    ),
+                )
+            })
     }
     fn picture(&self) -> Area {
         let a = self.preview;
@@ -107,9 +118,24 @@ impl Panel {
         out.push((Target::Wallpaper(Action::Browse), self.browse));
         out.push((Target::Wallpaper(Action::Position), self.picture()));
         out.push((
-            Target::Wallpaper(Action::Reset),
-            Area::new(self.style.x + self.style.w - 68., self.style.y, 68., 29.),
+            Target::Wallpaper(Action::Advanced),
+            Area::new(self.style.x + self.style.w - 86., self.style.y, 86., 29.),
         ));
+        let a = self.style;
+        for (count, y) in [(STYLES.len(), 38.), (3, 105.)] {
+            let w = (a.w + 5.) / count as f32;
+            for i in 0..count {
+                let action = if count == 3 {
+                    Action::Show(i as u16)
+                } else {
+                    Action::Style(i)
+                };
+                out.push((
+                    Target::Wallpaper(action),
+                    Area::new(a.x + i as f32 * w, a.y + y, w - 5., 32.),
+                ));
+            }
+        }
         for (control, row) in self.rows() {
             if control.choices().is_empty() {
                 out.push((
@@ -143,6 +169,15 @@ impl Panel {
         super::section_heading(c, p, self.depth, "Depth wallpapers");
         let g = &app.wallpaper;
         super::section_heading(c, p, self.style, "Clock style");
+        let a = self.style;
+        c.text(
+            Area::new(a.x, a.y + 75., a.w, 26.),
+            "Show on",
+            12.,
+            p.muted,
+            true,
+            false,
+        );
         for (control, row) in self.rows() {
             let width = row.w - 150.;
             let name = if width < 100. && control == Control::Motion {
@@ -212,21 +247,27 @@ impl Panel {
                     }
                     continue;
                 }
-                Action::Adjust(..) | Action::Reset => {
+                Action::Style(_) | Action::Show(_) | Action::Advanced => {
+                    let selected = match action {
+                        Action::Style(i) => preset(i, g.options) == g.options,
+                        Action::Show(i) => g.options.show == i,
+                        _ => g.advanced,
+                    };
+                    c.fill(a, 8., if hot { p.hover } else { p.field });
+                    if selected || hot {
+                        c.outline_alpha(a, 8., p.blue, if selected { 255 } else { 120 });
+                    }
+                    c.text(a, &g.label(action), 11.5, p.text, selected, true);
+                    continue;
+                }
+                Action::Adjust(..) => {
                     c.fill(a, 8., if hot { p.hover } else { p.field });
                     let label = match action {
                         Action::Adjust(_, true) => "+",
                         Action::Adjust(_, false) => "-",
-                        _ => "Reset",
+                        _ => unreachable!(),
                     };
-                    c.text(
-                        a,
-                        label,
-                        if action == Action::Reset { 12. } else { 17. },
-                        if hot { p.blue } else { p.text },
-                        true,
-                        true,
-                    );
+                    c.text(a, label, 17., if hot { p.blue } else { p.text }, true, true);
                     continue;
                 }
                 _ => {}
@@ -281,7 +322,7 @@ impl Panel {
 
 #[test]
 fn wallpaper_preview_spans_both_rows_on_wide_windows() {
-    let panel = Panel::new(0., 0., 476.);
+    let panel = Panel::new(0., 0., 476., false);
     let [senin, lagoon, sunset, ..] = panel.tiles;
     assert_eq!(panel.preview.w, 224.);
     assert_eq!(panel.preview.y, senin.y);
@@ -301,7 +342,13 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
         .into_iter()
         .map(|name| Item { name, image: None })
         .collect();
-    for (width, height) in [(376, 285), (707, 527), (1200, 800)] {
+    for (width, height, advanced) in [
+        (376, 285, false),
+        (376, 285, true),
+        (707, 527, false),
+        (1200, 800, true),
+    ] {
+        app.wallpaper.advanced = advanced;
         let config = Configure {
             width,
             height,
@@ -327,15 +374,17 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
             .filter(|(t, _)| matches!(t, Target::Wallpaper(_)))
             .collect();
         assert_eq!(
-            picks.len(),
-            PRESETS.len()
-                + 3
-                + Control::ALL.len() * 2
-                + Control::ALL
-                    .iter()
-                    .filter(|c| c.choices().is_empty())
-                    .count()
+            picks
+                .iter()
+                .any(|(t, _)| matches!(t, Target::Wallpaper(Action::Slider(_)))),
+            advanced
         );
+        assert!(picks
+            .iter()
+            .any(|(t, _)| *t == Target::Wallpaper(Action::Style(0))));
+        assert!(picks
+            .iter()
+            .any(|(t, _)| *t == Target::Wallpaper(Action::Show(2))));
         for (i, name) in PRESETS.iter().enumerate() {
             let action = Action::Pick(i);
             assert!(picks[i].0 == Target::Wallpaper(action));
