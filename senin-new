@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Create a standalone Rust project using this checkout of the Senin SDK."""
+import argparse
+import json
+from pathlib import Path
+import re
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("app_id", help="reverse DNS identifier, e.g. org.example.Counter")
+args = parser.parse_args()
+app_id = args.app_id
+if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){2,}", app_id):
+    parser.error("use an ID like org.example.Counter")
+sdk = Path(__file__).resolve().parent / "crates/senin-sdk"
+project = Path(app_id)
+binary = app_id.replace(".", "-").lower()
+title = app_id.split(".")[-1]
+source = (sdk / "examples/counter.rs").read_text()
+try:
+    project.mkdir()
+except FileExistsError:
+    parser.error(f"{project} already exists")
+(project / "src").mkdir()
+(project / "src/main.rs").write_text(
+    source.replace('"org.example.Counter"', json.dumps(app_id)).replace('"Counter"', json.dumps(title))
+)
+(project / "Cargo.toml").write_text(f'''[package]
+name = "{binary}"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+senin-sdk = {{ path = {json.dumps(str(sdk), ensure_ascii=False)} }}
+
+[workspace]
+''')
+(project / ".gitignore").write_text("/target/\n")
+(project / f"{app_id}.desktop").write_text(f'''[Desktop Entry]
+Type=Application
+Name={title}
+Exec={binary}
+Icon=application-x-executable
+Terminal=false
+Categories=Utility;
+''')
+print(f"cd {project} && cargo run")
