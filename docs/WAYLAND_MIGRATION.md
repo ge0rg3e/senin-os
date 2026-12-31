@@ -117,6 +117,15 @@ Each numbered milestone has a demonstration or a test that must pass before the 
 
 **Pass when** the core desktop runs through login, daily use, lock, suspend and logout with X11 components absent. Recovery uses direct software rendering or a text console. A previous release stays available for offline rollback.
 
+## Steam compatibility observations
+
+| Application | Launch and runtime | Remaining checks |
+| --- | --- | --- |
+| Steam | The user resolved the installation issue. Steam recorded a successful game install on 31 December 2026. | Reproduce on a clean installation and verify clipboard and controller behavior. |
+| City Car Driving (493490) | Steam recorded a Proton Experimental launch and about 11 minutes of runtime. The user reports working gameplay with intermittent flicker. | Confirm the game window protocol, measure frame pacing and reproduce the flicker. |
+
+The desktop used accelerated EGL on a GTX 1050 Ti. During the recorded run, the compositor logged one 86 ms input delay with no paint and no recorded KMS delay. This does not establish a cause for flicker. Proton alone does not identify which display protocol the game used.
+
 ## Evidence required for each milestone
 
 Run focused Rust tests first and `cargo check --workspace --locked` for cross-crate changes. Exercise the supported feature combinations in Debian 13 CI. Keep reproducible fixtures, frame captures, logs and hardware results alongside the [test instructions](TESTING.md). Label untested hardware and applications as unverified. A nested preview alone cannot validate scanout, input latency or safe login.
