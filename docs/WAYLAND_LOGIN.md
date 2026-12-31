@@ -191,3 +191,19 @@ The direct session forwards fractional touchpad distances, separate horizontal a
 ```sh
 cargo test --locked -p senin-compositor --features gbm-backend mixed_scene_without_x11
 ```
+
+## Taskbar and tray
+
+Click the active taskbar button to minimize the window. Click again to restore it. When one button represents several windows, Senin uses the most recently focused window. Launching a running desktop entry from Start raises it. Picking a thumbnail selects that specific window.
+
+Tray icons still receive their StatusNotifierItem and DBusMenu requests. For an ordinary primary activation or a top-level Open, Show or Restore command, Senin also raises the existing window when it can match the indicator's ID or title to an app ID or installed entry. A command such as **Open Discord** names the app explicitly. Submenus, disabled commands and unrelated actions such as **Check For Updates** do not trigger this extra focus change. The app handles opening a new window if none exists.
+
+## When an app stops unexpectedly
+
+Look in Notification Center for the app name and the reason Linux reported. Quiet mode suppresses the banner and sound. A message such as **Invalid memory access (SIGSEGV)** identifies the failure, but finding the bug may still require an application log. **Forced termination (SIGKILL)** does not indicate who stopped the process. A numeric exit code comes from the program itself.
+
+Senin monitors its directly launched apps and children returned by the desktop entry launcher. An app activated over D-Bus, an already running instance or a game started by Steam may run in a different process whose exit status is unavailable. Closing a window or disconnecting from Wayland alone does not establish a crash. Check the current direct session's process outcomes and protocol errors before signing out.
+
+```sh
+grep -E 'event=(app-exit|browser-exit|wayland-protocol-error)' "${SENIN_DISPLAY%.sock}.stalls" | tail -20
+```
