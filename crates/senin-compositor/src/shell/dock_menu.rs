@@ -27,6 +27,7 @@ pub(crate) enum FrameAction {
 pub(crate) enum DockCommand {
     Frame(u32, FrameAction),
     Activate(Action),
+    SelectTab(crate::windows::WindowId, u64),
     CloseWindow(TaskId),
     CloseApp(App),
     CloseWindows(Vec<TaskId>),
@@ -103,7 +104,11 @@ fn add_row(
 ) {
     items.push(MenuItem {
         action: commands.len(),
-        label,
+        label: if label.contains('\u{2014}') {
+            label.replace('\u{2014}', "-").into()
+        } else {
+            label
+        },
         icon: match &command {
             DockCommand::Activate(Action::SoundSettings) => "vol",
             DockCommand::Activate(Action::NetworkSettings) => "globe",
@@ -124,7 +129,8 @@ fn add_row(
             _ => "apps",
         },
         image: match &command {
-            DockCommand::Activate(Action::App(_) | Action::External(_) | Action::Window(_)) => {
+            DockCommand::SelectTab(..)
+            | DockCommand::Activate(Action::App(_) | Action::External(_) | Action::Window(_)) => {
                 image
             }
             _ => None,
@@ -275,6 +281,19 @@ impl Shell {
                 }
                 let mut count = 0;
                 for task in self.tasks.iter().rev().filter(|task| task.app == Some(app)) {
+                    if let TaskId::Native(window) = task.window {
+                        if !task.tabs.is_empty() {
+                            for (i, (tab, title)) in task.tabs.iter().enumerate() {
+                                row!(
+                                    format!("{}. {}", i + 1, title).into(),
+                                    DockCommand::SelectTab(window, *tab),
+                                    i == 0
+                                );
+                            }
+                            count += 1;
+                            continue;
+                        }
+                    }
                     let name = if task.title.trim().is_empty() {
                         app.name().to_owned()
                     } else {
@@ -562,6 +581,7 @@ fn external_menu_closes_only_the_windows_in_its_group() {
     });
     shell.preferences.current.external_pins.push("chat".into());
     let task = |window, class: &str| Task {
+        tabs: Default::default(),
         window,
         class: Some(class.into()),
         title: "Chat".into(),
@@ -630,4 +650,57 @@ fn dock_rows_use_the_app_image_and_action_symbols() {
         items.iter().map(|i| i.icon).collect::<Vec<_>>(),
         ["apps", "apps", "plus", "eye-off", "pin", "close"]
     );
+}
+
+#[test]
+fn terminal_menu_targets_tabs_in_the_right_window() {
+    let size = (1280, 720).into();
+    let mut shell = Shell::new(
+        std::path::Path::new("../../distro/common/background.png"),
+        false,
+    )
+    .unwrap();
+    shell.size = size;
+    let task = |id| super::Task {
+        window: TaskId::Native(id),
+        tabs: vec![(3, "Build".into()), (9, "Docs".into())].into(),
+        class: None,
+        title: "Build".into(),
+        app: Some(App::Terminal),
+        preview: None,
+        icon: None,
+        active: false,
+        minimized: true,
+    };
+    shell.update_tasks(vec![task(1), task(2)], &[], size);
+    let button = shell
+        .dock_controls(size)
+        .into_iter()
+        .find(|c| c.action == Action::DockApp(App::Terminal))
+        .unwrap();
+    let point = shell.dock_bounds(size).unwrap().loc + button.bounds.loc + (15, 15).into();
+    assert!(shell.open_dock_menu(size, point));
+    let viewport = shell.dock_menu_viewport(size);
+    let menu = shell.dock_menu.as_mut().unwrap();
+    let bounds = menu.view.bounds(viewport);
+    let mut targets = Vec::new();
+    for (index, command) in menu.commands.iter().enumerate() {
+        if let DockCommand::SelectTab(window, tab) = command {
+            targets.push((*window, *tab));
+            menu.view.select_index(index);
+            assert_eq!(
+                menu.view.selected_label(),
+                Some(if *tab == 3 { "1. Build" } else { "2. Docs" })
+            );
+        }
+    }
+    targets.sort();
+    assert_eq!(targets, [(1, 3), (1, 9), (2, 3), (2, 9)]);
+    let x = bounds.x as i32 + 15;
+    let y = bounds.y as i32;
+    assert_eq!(
+        shell.dock_menu_pointer(size, (x, y + 16).into()),
+        Some(true)
+    );
+    assert_eq!(shell.dock_menu_pointer(size, (x, y).into()), Some(false));
 }

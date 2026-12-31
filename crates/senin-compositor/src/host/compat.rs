@@ -571,6 +571,7 @@ fn sync_clients(
             skip: false,
             fullscreen: false,
             task: Task {
+                tabs: Default::default(),
                 window: TaskId::X11(window),
                 preview: None,
                 class: window_class(connection, window),

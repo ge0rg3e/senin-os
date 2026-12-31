@@ -38,7 +38,21 @@ enum Update {
     Close,
 }
 
+fn clean_title(text: &str) -> String {
+    let mut name: String = text
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .map(|ch| if ch == '\u{2014}' { '-' } else { ch })
+        .take(senin_display::MAX_TITLE)
+        .collect();
+    name.truncate(name.floor_char_boundary(senin_display::MAX_TITLE));
+    name
+}
+
 struct Session {
+    title: String,
+    title_dirty: bool,
     split: Option<split::Split>,
     id: u64,
     pty: Pty,
@@ -55,6 +69,8 @@ impl Session {
         Ok(Self {
             id,
             split: None,
+            title: String::new(),
+            title_dirty: true,
             pty: Pty::spawn(id, grid.pty_size(), tx)?,
             parser: vt100::Parser::new_with_callbacks(
                 grid.rows,
@@ -101,6 +117,23 @@ struct Terminal {
 }
 
 impl Terminal {
+    fn refresh_titles(&mut self) {
+        for tab in &mut self.sessions {
+            if !std::mem::take(&mut tab.title_dirty) {
+                continue;
+            }
+            let title = &tab.parser.callbacks().title;
+            tab.title = if title.is_empty() {
+                clean_title(&tab.pty.process_title())
+            } else {
+                title.clone()
+            };
+            if tab.title.is_empty() {
+                tab.title = "Terminal".into();
+            }
+        }
+    }
+
     fn click_at(&self, point: (i32, i32)) -> Option<Click> {
         let pane = self.pane(self.active);
         let cell = pane.grid(self.size).link_cell(pane.local(point))?;
@@ -455,6 +488,12 @@ impl Terminal {
                     session.pty.send(bytes);
                 }
             }
+            Message::Display(Ok(Event::SelectTab(id))) => {
+                if let Some(i) = self.sessions.iter().position(|tab| tab.id == id) {
+                    return self.tool(Tool::Tab(i), stream);
+                }
+                return Ok(Update::Keep);
+            }
             Message::Display(Ok(Event::Key { key, modifiers })) => {
                 if let Some(size) = self.size.zoom(key, modifiers) {
                     if self.size == size {
@@ -541,15 +580,19 @@ impl Terminal {
                 tab.parser.callbacks_mut().light =
                     self.settings.get(senin_display::Setting::LightTheme) != 0;
                 tab.parser.process(&bytes);
+                let changed = std::mem::take(&mut tab.parser.callbacks_mut().title_changed);
+                tab.title_dirty = true;
                 for reply in tab.parser.callbacks_mut().replies.drain(..) {
                     tab.pty.send(reply);
                 }
                 if id != self.sessions[self.active].id {
-                    return Ok(if self.visible().any(|i| self.sessions[i].id == id) {
-                        Update::Repaint
-                    } else {
-                        Update::Keep
-                    });
+                    return Ok(
+                        if changed || self.visible().any(|i| self.sessions[i].id == id) {
+                            Update::Repaint
+                        } else {
+                            Update::Keep
+                        },
+                    );
                 }
                 self.selection = None;
                 self.selecting = false;
@@ -605,13 +648,26 @@ fn scroll(screen: &mut vt100::Screen, lines: i32, (col, row): (u16, u16)) -> Opt
 
 #[derive(Default)]
 struct Replies {
+    title_changed: bool,
+    title: String,
     light: bool,
     replies: Vec<Vec<u8>>,
     links: links::Links,
 }
 
 impl vt100::Callbacks for Replies {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        let title = clean_title(&String::from_utf8_lossy(title));
+        self.title_changed |= self.title != title;
+        self.title = title;
+    }
+
     fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        // Preserve semicolons in OSC 0 and OSC 2 titles split by the parser.
+        if let [b"0" | b"2", parts @ ..] = params {
+            self.set_window_title(screen, &parts.join(&b';'));
+            return;
+        }
         // TUI clients query the default colors before choosing a theme.
         if let [code @ (b"10" | b"11"), b"?"] = params {
             if self.replies.len() < 32 {
@@ -724,11 +780,35 @@ fn main() -> Result<(), Error> {
         }
     });
 
+    let supports_tabs = senin_display::supports(senin_display::TERMINAL_TABS_VERSION);
+    let mut last_title = String::new();
+    let mut last_tabs = Vec::new();
     let mut previous = damage::PreviousFrame::default();
     let mut dirty = true;
     let mut next_frame = Instant::now();
     loop {
         if dirty && Instant::now() >= next_frame {
+            terminal.refresh_titles();
+            let title = &terminal.sessions[terminal.active].title;
+            if title != &last_title {
+                senin_display::title(&mut stream, title)?;
+                last_title.clone_from(title);
+            }
+            if supports_tabs
+                && (last_tabs.len() != terminal.sessions.len()
+                    || terminal
+                        .sessions
+                        .iter()
+                        .zip(&last_tabs)
+                        .any(|(tab, (id, name))| tab.id != *id || tab.title != *name))
+            {
+                last_tabs = terminal
+                    .sessions
+                    .iter()
+                    .map(|tab| (tab.id, tab.title.clone()))
+                    .collect();
+                senin_display::terminal_tabs(&mut stream, &last_tabs)?;
+            }
             let frame = renderer.draw(&terminal);
             if let Err(error) = previous.present(&mut stream, terminal.config, frame) {
                 if disconnected(&error) {
@@ -771,6 +851,22 @@ fn disconnected(error: &io::Error) -> bool {
 mod tests {
     use super::*;
     use std::num::NonZeroU16;
+
+    #[test]
+    fn tab_titles_follow_program_requests_and_clear() {
+        let mut parser = vt100::Parser::new_with_callbacks(
+            4.try_into().unwrap(),
+            20.try_into().unwrap(),
+            0,
+            Replies::default(),
+        );
+        parser.process(b"\x1b]0;Build; debug\x07");
+        assert_eq!(parser.callbacks().title, "Build; debug");
+        parser.process("A\x1b]2;Codex \u{2014} proiect\x07".as_bytes());
+        assert_eq!(parser.callbacks().title, "Codex - proiect");
+        parser.process(b"\x1b]2;\x07");
+        assert!(parser.callbacks().title.is_empty());
+    }
 
     #[test]
     fn reports_theme_colors_on_request() {

@@ -16,6 +16,8 @@
 | Focus label | 10 | Version 12. Up to 256 bytes of UTF-8 describing the focused control. Empty clears the label. Send only when focused with Screen Reader enabled. Never include secret input. |
 | File drag | 11 | Version 4 and later. NUL-separated paths with an optional trailing NUL, up to 64 KiB. |
 | File drag with preview | 12 | Version 4 and later. Two bytes for the pointer x and y within a 112 × 96 premultiplied RGBA8 tile, the tile pixels in row order, then one absolute Unix path without a terminator. The whole request payload is limited to 64 KiB. The compositor accepts a drag only from the focused client holding the primary button grab. |
+| Menu cursor | 13 | Requires `SENIN_DISPLAY_VERSION` >= 18. One byte selects the normal surface cursor (0), arrow (1), or pointing hand (2). Restore 0 when closing the menu. |
+| Terminal tabs | 14 | Requires `SENIN_DISPLAY_VERSION` >= 19. Senin Terminal sends up to 256 ordered records. Each contains a unique `u64` tab ID, a `u16` byte length and up to 256 bytes of UTF-8 title without control characters. Each snapshot replaces the previous list for this window. |
 
 | Server event | Opcode | Payload |
 | --- | ---: | --- |
@@ -32,6 +34,9 @@
 | Settings | 26 | Version 6 and later. `u8` preference bits, `u8` display scale percentage (zero before version 9 or if unavailable), `u8` status bits, and `u16` desktop width, height, and display refresh rate in Hz. A zero refresh rate indicates that the backend could not report it. Version 10 appends six input bytes. Version 11 appends eight desktop preference bytes. Byte 0 is the legacy Keep Dock Visible preference. The taskbar always reserves its work area. Byte 1 selects an accent from 0 to 4. Byte 2 enables larger labels. Bytes 3 through 6 select the modifier presets for Quick Settings, notifications, the keyboard and magnifier. Byte 7 selects the dock date format (0 US, 1 Romanian, 2 UK, 3 ISO 8601) via setting 20. Version 13 extends byte 1 with accent 5, byte 2 with 90% text (2), and byte 7 with the short day and month format (4). It appends two boolean bytes for compact spacing (setting 22) and disabled shadows (setting 23). For versions 11 and 12 the compositor sends 23 bytes and substitutes 0 for unsupported options. Version 13 receives 25 bytes. |
 | Middle click | 27 | Version 15 and later. `i32` content-local x and y. |
 | Copy files | 28 | Version 17 and later. Same payload as File drop. Copy only, with no move or Trash action. |
+| Select tab | 29 | Terminal receives a `u64` tab ID from its published list. Ignore IDs for closed tabs. |
+
+The compositor advertises optional extensions through `SENIN_DISPLAY_VERSION` when launching native clients. Keep the existing Hello version and skip unsupported extensions if this variable is missing or too low.
 
 The first configure accepts Hello. Present with that serial and size maps the window. On resize the server sends a new configure and may display the previous content clipped to the new bounds until it receives a matching frame. Superseded frames are discarded. Disconnecting destroys the window. The desktop sends key presses to the focused client. Pointer coordinates may be negative during a grab or when leaving the window. The current limits are 12 simultaneous connections and 2560 × 1600 pixels per surface. Named-key values and envelope limits are defined in the [Rust wire codec](../crates/senin-display/src/lib.rs).
 

@@ -122,7 +122,7 @@ pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a
         .env_remove("WAYLAND_SOCKET")
         .env(
             "SENIN_DISPLAY_VERSION",
-            senin_display::MENU_CURSOR_VERSION.to_string(),
+            senin_display::TERMINAL_TABS_VERSION.to_string(),
         )
         .env(DISPLAY_ENV, socket);
     if let Some(display) = shell::WAYLAND_DISPLAY.get() {

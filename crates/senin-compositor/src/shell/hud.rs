@@ -751,6 +751,7 @@ fn grouped_hover_switch_and_close_target() {
     shell.size = size;
     let tasks = (1..=3)
         .map(|id| Task {
+            tabs: Default::default(),
             window: TaskId::X11(id),
             preview: Some(std::sync::Arc::new(Preview::new(
                 (640, 400).into(),

@@ -254,6 +254,7 @@ mod tests {
         });
         shell.update_tasks(
             vec![Task {
+                tabs: Default::default(),
                 window: TaskId::Native(42),
                 class: Some("Discord".into()),
                 app: None,

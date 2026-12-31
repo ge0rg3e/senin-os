@@ -891,6 +891,7 @@ fn keyboard_overlays_override_hidden_client_cursor() {
     let id = TaskId::X11(1);
     shell.update_tasks(
         vec![Task {
+            tabs: Default::default(),
             window: id,
             preview: None,
             app: None,

@@ -284,7 +284,7 @@ impl Renderer {
                     header.tab(
                         a,
                         if paired { "split" } else { "term" },
-                        &terminal.sessions[i].pty.process_title(),
+                        &terminal.sessions[i].title,
                         terminal.active == i,
                         terminal.visible().contains(&i) || target == Some(i),
                     );

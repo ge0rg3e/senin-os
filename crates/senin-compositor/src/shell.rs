@@ -347,6 +347,7 @@ pub(crate) enum TaskId {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Task {
+    pub tabs: std::sync::Arc<[(u64, String)]>,
     pub window: TaskId,
     pub preview: Option<std::sync::Arc<Preview>>,
     pub class: Option<String>,
@@ -3173,6 +3174,7 @@ mod tests {
         let mut tasks: Vec<_> = [1, 2]
             .into_iter()
             .map(|id| Task {
+                tabs: Default::default(),
                 window: TaskId::Native(id),
                 class: Some("example".into()),
                 app: None,

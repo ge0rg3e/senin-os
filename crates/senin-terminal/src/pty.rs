@@ -126,11 +126,17 @@ impl Pty {
             };
             active = child;
         }
-        std::fs::read_to_string(format!("/proc/{active}/comm"))
+        let name = std::fs::read_to_string(format!("/proc/{active}/comm"))
             .map(|name| name.trim().to_owned())
             .ok()
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Terminal".into())
+            .unwrap_or_else(|| "Terminal".into());
+        if let Ok(path) = std::fs::read_link(format!("/proc/{active}/cwd")) {
+            if let Some(dir) = path.file_name() {
+                return format!("{name} · {}", dir.to_string_lossy());
+            }
+        }
+        name
     }
 
     pub fn resize(&self, size: PtySize) -> Result<(), Error> {

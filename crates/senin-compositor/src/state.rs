@@ -1490,6 +1490,7 @@ impl Desktop {
                     .iter()
                     .filter(|w| w.peer.frame.is_some() && !w.peer.picker)
                     .map(|window| Task {
+                        tabs: window.peer.tabs.clone(),
                         window: TaskId::Native(window.id),
                         preview: None,
                         icon: None,
@@ -1596,6 +1597,20 @@ impl Desktop {
                 _ => ExternalCommand::Frame(id, action),
             }),
             DockCommand::Activate(action) => self.apply(action),
+            DockCommand::SelectTab(id, tab) => {
+                let Some(window) = self.window_mut(id) else {
+                    return;
+                };
+                if window
+                    .peer
+                    .tabs
+                    .iter()
+                    .any(|(existing, _)| *existing == tab)
+                {
+                    window.peer.send(Event::SelectTab(tab));
+                    self.apply(Action::Window(TaskId::Native(id)));
+                }
+            }
             DockCommand::CloseWindow(TaskId::Native(id)) => self.close(id),
             DockCommand::CloseWindow(TaskId::X11(id)) => {
                 self.external_commands.push(ExternalCommand::Close(id))

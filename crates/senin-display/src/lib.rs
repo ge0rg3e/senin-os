@@ -25,6 +25,42 @@ pub const MIDDLE_CLICK_VERSION: u32 = 15;
 pub const POINTER_MODIFIERS_VERSION: u32 = 16;
 pub const COPY_DROP_VERSION: u32 = 17;
 pub const MENU_CURSOR_VERSION: u32 = 18;
+pub const TERMINAL_TABS_VERSION: u32 = 19;
+const MAX_TABS: usize = 256;
+const MAX_TAB_BYTES: usize = MAX_TABS * (10 + MAX_TITLE);
+
+/// Send a snapshot ordered like the tab strip. IDs survive reordering.
+pub fn terminal_tabs(stream: &mut impl Write, tabs: &[(u64, String)]) -> io::Result<()> {
+    let mut payload = Vec::new();
+    for (id, name) in tabs.iter().take(MAX_TABS) {
+        let name = &name[..name.floor_char_boundary(MAX_TITLE)];
+        payload.extend(id.to_le_bytes());
+        payload.extend((name.len() as u16).to_le_bytes());
+        payload.extend(name.as_bytes());
+    }
+    stream.write_all(&header(14, payload.len()))?;
+    stream.write_all(&payload)
+}
+
+fn decode_tabs(mut bytes: &[u8]) -> io::Result<Vec<(u64, String)>> {
+    let mut tabs = Vec::new();
+    while !bytes.is_empty() {
+        let (prefix, rest) = bytes.split_at_checked(10).ok_or_else(invalid)?;
+        let id = u64::from_le_bytes(prefix[..8].try_into().unwrap());
+        let len = u16::from_le_bytes([prefix[8], prefix[9]]) as usize;
+        if tabs.len() >= MAX_TABS || len > MAX_TITLE || tabs.iter().any(|(old, _)| *old == id) {
+            return Err(invalid());
+        }
+        let (title, tail) = rest.split_at_checked(len).ok_or_else(invalid)?;
+        let title = std::str::from_utf8(title).map_err(|_| invalid())?;
+        if title.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        tabs.push((id, title.to_owned()));
+        bytes = tail;
+    }
+    Ok(tabs)
+}
 
 pub fn supports(version: u32) -> bool {
     std::env::var("SENIN_DISPLAY_VERSION")
@@ -189,6 +225,7 @@ impl Region {
 pub enum Request<'a> {
     Hello(u32),
     MenuCursor(Option<bool>),
+    TerminalTabs(Vec<(u64, String)>),
     FocusLabel(&'a str),
     Title(&'a str),
     Present {
@@ -225,6 +262,7 @@ pub enum WindowAction {
 #[derive(Clone, Debug)]
 pub enum Event {
     Configure(Configure),
+    SelectTab(u64),
     Focus(bool),
     Motion {
         x: i32,
@@ -266,6 +304,10 @@ impl Event {
     pub fn encode(self) -> Vec<u8> {
         let mut bytes = vec![0; HEADER];
         let tag = match self {
+            Self::SelectTab(id) => {
+                bytes.extend(id.to_le_bytes());
+                29
+            }
             Self::Configure(config) => {
                 for value in [config.serial, config.width, config.height] {
                     bytes.extend(value.to_le_bytes());
@@ -380,6 +422,9 @@ impl Event {
         let bytes = payload.get_mut(..length).ok_or_else(invalid)?;
         stream.read_exact(bytes)?;
         match (head[0], bytes.len()) {
+            (29, 8) => Ok(Self::SelectTab(u64::from_le_bytes(
+                bytes.try_into().unwrap(),
+            ))),
             (16, 12) => {
                 let config = Configure {
                     serial: number(&bytes[..4])?,
@@ -462,6 +507,7 @@ impl RequestReader {
                     7 => length == 2,
                     10 => length <= MAX_TITLE,
                     13 => length == 1,
+                    14 => length <= MAX_TAB_BYTES,
                     8 => {
                         (REGION_HEADER + 4..=MAX_PAYLOAD + REGION_HEADER - 4).contains(&length)
                             && length.is_multiple_of(4)
@@ -503,6 +549,7 @@ impl RequestReader {
         let bytes = &self.bytes[HEADER..self.filled];
         match self.bytes[0] {
             1 => Ok(Request::Hello(number(bytes)?)),
+            14 => decode_tabs(bytes).map(Request::TerminalTabs),
             13 => Ok(Request::MenuCursor(match bytes[0] {
                 0 => None,
                 1 => Some(false),
@@ -998,4 +1045,23 @@ mod tests {
         assert!(reader.request().is_err());
         assert!(file_drag_preview(&mut bytes, path, [0, 0], &tile[4..]).is_err());
     }
+}
+
+#[test]
+fn tab_snapshot_and_selection_round_trip() {
+    let mut data = Vec::new();
+    terminal_tabs(&mut data, &[(9, "Docs".into()), (4, "Ș".repeat(200))]).unwrap();
+    let mut reader = RequestReader::default();
+    let mut budget = data.len();
+    assert!(reader.receive(&mut data.as_slice(), &mut budget).unwrap());
+    let Request::TerminalTabs(tabs) = reader.request().unwrap() else {
+        panic!()
+    };
+    assert_eq!(tabs, [(9, "Docs".into()), (4, "Ș".repeat(128))]);
+    assert!(decode_tabs(&data[5..data.len() - 1]).is_err());
+    assert!(decode_tabs(&[0; 20]).is_err());
+    assert!(matches!(
+        Event::read_from(&mut Event::SelectTab(9).encode().as_slice()).unwrap(),
+        Event::SelectTab(9)
+    ));
 }

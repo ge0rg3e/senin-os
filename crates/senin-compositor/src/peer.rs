@@ -46,6 +46,7 @@ pub(crate) struct Peer {
     sent: usize,
     dropped: bool,
     pub title: String,
+    pub tabs: std::sync::Arc<[(u64, String)]>,
     pub menu_cursor: Option<bool>,
     pub portal_picker: bool,
     pub picker: bool,
@@ -136,6 +137,7 @@ impl Peer {
             sent: 0,
             dropped: false,
             title: "Application".into(),
+            tabs: Default::default(),
             menu_cursor: None,
             portal_picker,
             picker: portal_picker,
@@ -358,6 +360,10 @@ impl Peer {
                 }
                 (Some(_), Request::MenuCursor(cursor)) if self.context_input => {
                     self.menu_cursor = cursor;
+                    changed = true;
+                }
+                (Some(_), Request::TerminalTabs(tabs)) if self.app == Some(App::Terminal) => {
+                    self.tabs = tabs.into();
                     changed = true;
                 }
                 (Some(_), Request::Title(title)) => {
