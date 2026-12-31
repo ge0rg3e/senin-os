@@ -142,7 +142,7 @@ impl Terminal {
     fn tab_space(&self) -> (f32, f32) {
         let w = self.config.width as f32;
         let start = if w < 590. { 44. } else { 123. };
-        let end = w - if w >= 422. { 274. } else { 206. };
+        let end = w - if w >= 422. { 206. } else { 138. };
         (start, end)
     }
 
@@ -158,13 +158,10 @@ impl Terminal {
 
     fn tools(&self) -> Vec<(Area, Tool)> {
         let w = self.config.width as f32;
-        let mut items = vec![
-            (Area::new(w - 202., 6., 32., 32.), Tool::Search),
-            (Area::new(w - 168., 6., 32., 32.), Tool::Copy),
-        ];
+        let mut items = Vec::new();
         if w >= 422. {
-            items.push((Area::new(w - 270., 6., 32., 32.), Tool::Split(false)));
-            items.push((Area::new(w - 236., 6., 32., 32.), Tool::Split(true)));
+            items.push((Area::new(w - 202., 6., 32., 32.), Tool::Split(false)));
+            items.push((Area::new(w - 168., 6., 32., 32.), Tool::Split(true)));
         }
         let (mut x, end) = self.tab_space();
         // Keep both members of the active pair in the visible tab strip.

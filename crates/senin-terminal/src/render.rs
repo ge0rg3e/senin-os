@@ -283,17 +283,8 @@ impl Renderer {
                     }
                 }
                 Tool::Close(_) => {}
-                _ => header.icon(
-                    a.x + 16.,
-                    HEADER_HEIGHT / 2.,
-                    17.,
-                    match tool {
-                        Tool::Copy => "copy",
-                        Tool::Search => "search",
-                        _ => "plus",
-                    },
-                    MUTED,
-                ),
+                Tool::New => header.icon(a.x + 16., HEADER_HEIGHT / 2., 17., "plus", MUTED),
+                Tool::Copy | Tool::Search => {} // Keyboard shortcuts only.
             }
         }
         if let Some(q) = &terminal.search {
