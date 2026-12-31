@@ -5,7 +5,7 @@ use crate::{
     geometry::{Rectangle, Size},
     peer::Peer,
     render::Surface,
-    state::Desktop,
+    state::{Desktop, Scroll},
     Error,
 };
 use rustix::event::{PollFd, PollFlags};
@@ -171,7 +171,7 @@ impl Drop for Pending {
 enum Input {
     Pointer(Event),
     Navigation(u32, bool),
-    Wheel { x: i32, y: i32, v120: i32 },
+    Scroll { x: i32, y: i32, scroll: Scroll },
     Focus(bool),
     Key(u8, bool),
 }
@@ -325,11 +325,11 @@ impl View {
         NavigationPress(self.events.clone(), surface, button)
     }
 
-    pub fn wheel(&self, point: crate::geometry::Point, v120: i32) {
-        self.queue(Input::Wheel {
+    pub fn scroll(&self, point: crate::geometry::Point, scroll: Scroll) {
+        self.queue(Input::Scroll {
             x: point.x,
             y: point.y,
-            v120,
+            scroll,
         });
     }
 
@@ -1044,17 +1044,57 @@ impl smithay::wayland::tablet_manager::TabletSeatHandler for Protocol {}
 smithay::delegate_cursor_shape!(Protocol);
 // Keep libinput's native sign and fractional detents. Smithay emits
 // axis_discrete for pointer versions 5–7 and axis_value120 from version 8.
-fn wheel_frame(time: u32, v120: i32) -> AxisFrame {
-    AxisFrame::new(time)
-        .source(AxisSource::Wheel)
-        .v120(Axis::Vertical, v120)
-        .value(Axis::Vertical, f64::from(v120) / 8.0)
+fn scroll_frame(time: u32, scroll: Scroll) -> AxisFrame {
+    let frame = AxisFrame::new(time);
+    match scroll {
+        Scroll::Wheel {
+            horizontal,
+            vertical,
+        } => {
+            let mut frame = frame.source(AxisSource::Wheel);
+            for (axis, units) in [(Axis::Horizontal, horizontal), (Axis::Vertical, vertical)] {
+                if units != 0 {
+                    frame = frame.v120(axis, units).value(axis, f64::from(units) / 8.);
+                }
+            }
+            frame
+        }
+        #[cfg(any(feature = "drm-backend", test))]
+        Scroll::Finger {
+            horizontal,
+            vertical,
+        }
+        | Scroll::Continuous {
+            horizontal,
+            vertical,
+        } => {
+            let mut frame = frame.source(if matches!(scroll, Scroll::Finger { .. }) {
+                AxisSource::Finger
+            } else {
+                AxisSource::Continuous
+            });
+            for (axis, value) in [(Axis::Horizontal, horizontal), (Axis::Vertical, vertical)] {
+                frame = match value {
+                    Some(0.) => frame.stop(axis),
+                    Some(distance) => frame.value(axis, distance),
+                    None => frame,
+                };
+            }
+            frame
+        }
+    }
 }
 
 #[test]
 fn wheel_direction_matches_native_clients() {
     for (steps, distance) in [(-120, -15.), (240, 30.), (30, 3.75)] {
-        let frame = wheel_frame(1, steps);
+        let frame = scroll_frame(
+            1,
+            Scroll::Wheel {
+                horizontal: 0,
+                vertical: steps,
+            },
+        );
         assert!(matches!(frame.source, Some(AxisSource::Wheel)));
         assert_eq!(frame.axis, (0., distance));
         assert_eq!(frame.v120, Some((0, steps)));
@@ -1389,7 +1429,7 @@ impl Server {
                         }
                         continue;
                     }
-                    Input::Wheel { x, y, v120 } => {
+                    Input::Scroll { x, y, scroll } => {
                         // A window or popup can move under a stationary mouse.
                         let location = (f64::from(x), f64::from(y)).into();
                         if pointer.current_focus().as_ref() != Some(&surface)
@@ -1406,7 +1446,7 @@ impl Server {
                             );
                             pointer.frame(p);
                         }
-                        pointer.axis(p, wheel_frame(time, v120));
+                        pointer.axis(p, scroll_frame(time, scroll));
                         pointer.frame(p);
                         continue;
                     }

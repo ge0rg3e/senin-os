@@ -346,8 +346,7 @@ impl Tree {
 pub(crate) enum PointerAction {
     Motion,
     Button(bool),
-    Scroll(i32),
-    Wheel(i32),
+    Scroll(Scroll),
     Context,
     Middle,
 }
@@ -402,7 +401,7 @@ impl View {
                 | Event::MiddleClick { x, y }
                 | Event::ContextMenu { x, y },
             )
-            | Input::Wheel { x, y, .. } => (x, y),
+            | Input::Scroll { x, y, .. } => (x, y),
             _ => return root.clone(),
         };
         let point = Point::from((*x, *y));
@@ -499,13 +498,12 @@ impl View {
             },
             PointerAction::Middle => Event::MiddleClick { x, y },
             PointerAction::Context => Event::ContextMenu { x, y },
-            PointerAction::Wheel(v120) => {
+            PointerAction::Scroll(scroll) => {
                 self.events
                     .borrow_mut()
-                    .push((surface, Input::Wheel { x, y, v120 }));
+                    .push((surface, Input::Scroll { x, y, scroll }));
                 return true;
             }
-            PointerAction::Scroll(lines) => Event::Scroll { lines },
         };
         self.events
             .borrow_mut()

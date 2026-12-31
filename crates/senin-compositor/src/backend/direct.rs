@@ -33,7 +33,7 @@ use crate::{
     render::{Canvas, Image, Scene},
     state::{
         capture::{Selection, Shortcut},
-        ClipboardRequest, Desktop,
+        ClipboardRequest, Desktop, Scroll,
     },
     windows::ResizeCursor,
     Error,
@@ -182,14 +182,23 @@ impl Direct {
         }
     }
 
-    fn scroll(&mut self, desktop: &mut Desktop, lines: f64, wheel: Option<i32>) {
+    fn scroll(&mut self, desktop: &mut Desktop, scroll: Scroll) {
         if self.selection.is_some() {
             return;
         }
+        let lines = match scroll {
+            Scroll::Wheel { vertical, .. } => -f64::from(vertical) / 120.,
+            Scroll::Finger { vertical, .. } | Scroll::Continuous { vertical, .. } => {
+                if vertical == Some(0.) {
+                    self.scroll = 0.;
+                }
+                -vertical.unwrap_or_default() / 12.
+            }
+        };
         self.scroll += lines;
         let steps = self.scroll.trunc();
         self.scroll -= steps;
-        desktop.scroll_input(steps as i32, wheel);
+        desktop.scroll_input(steps as i32, scroll);
     }
 
     fn input(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
@@ -347,14 +356,40 @@ impl Direct {
                     }
                 }
                 Event::Pointer(PointerEvent::ScrollWheel(event)) => {
-                    let v120 = event.scroll_value_v120(Axis::Vertical);
-                    self.scroll(desktop, -v120 / 120.0, Some(v120.round() as i32))
+                    let value = |axis| {
+                        if event.has_axis(axis) {
+                            event.scroll_value_v120(axis).round() as i32
+                        } else {
+                            0
+                        }
+                    };
+                    self.scroll(
+                        desktop,
+                        Scroll::Wheel {
+                            horizontal: value(Axis::Horizontal),
+                            vertical: value(Axis::Vertical),
+                        },
+                    );
                 }
                 Event::Pointer(PointerEvent::ScrollFinger(event)) => {
-                    self.scroll(desktop, -event.scroll_value(Axis::Vertical) / 12.0, None)
+                    let value = |axis| event.has_axis(axis).then(|| event.scroll_value(axis));
+                    self.scroll(
+                        desktop,
+                        Scroll::Finger {
+                            horizontal: value(Axis::Horizontal),
+                            vertical: value(Axis::Vertical),
+                        },
+                    );
                 }
                 Event::Pointer(PointerEvent::ScrollContinuous(event)) => {
-                    self.scroll(desktop, -event.scroll_value(Axis::Vertical) / 12.0, None)
+                    let value = |axis| event.has_axis(axis).then(|| event.scroll_value(axis));
+                    self.scroll(
+                        desktop,
+                        Scroll::Continuous {
+                            horizontal: value(Axis::Horizontal),
+                            vertical: value(Axis::Vertical),
+                        },
+                    );
                 }
                 _ => {}
             }

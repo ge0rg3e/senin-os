@@ -27,6 +27,26 @@ use crate::{
     windows::{Control, Corners, Edges, Hit, Mode, MoveDrag, ResizeCursor, Row, Window, WindowId},
 };
 
+// Wheel values are signed fractions of a detent in units of 1/120.
+// For smooth motion, None means absent and Some(0.) ends that axis.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Scroll {
+    Wheel {
+        horizontal: i32,
+        vertical: i32,
+    },
+    #[cfg(any(feature = "drm-backend", all(test, feature = "wayland-backend")))]
+    Finger {
+        horizontal: Option<f64>,
+        vertical: Option<f64>,
+    },
+    #[cfg(any(feature = "drm-backend", all(test, feature = "wayland-backend")))]
+    Continuous {
+        horizontal: Option<f64>,
+        vertical: Option<f64>,
+    },
+}
+
 pub(crate) mod capture;
 mod lifecycle;
 
@@ -35,7 +55,7 @@ mod lifecycle;
 const MAX_NATIVE_PEERS: usize = 12;
 const MAX_WAYLAND_TOPLEVELS: usize = 64;
 
-#[cfg(any(feature = "drm-backend", test))]
+#[cfg(any(feature = "drm-backend", all(test, feature = "wayland-backend")))]
 fn text_window_cursor(client_y: i32) -> &'static str {
     if client_y < senin_ui::HEADER_HEIGHT as i32 {
         "default"
@@ -3028,30 +3048,42 @@ impl Desktop {
 
     pub fn scroll(&mut self, lines: i32) {
         // Senin uses positive lines for up. Wayland uses positive values for down.
-        self.scroll_input(lines, Some(lines.saturating_mul(-120)));
+        self.scroll_input(
+            lines,
+            Scroll::Wheel {
+                horizontal: 0,
+                vertical: lines.saturating_mul(-120),
+            },
+        );
     }
 
-    pub fn scroll_input(&mut self, lines: i32, wheel_v120: Option<i32>) {
+    pub fn scroll_input(&mut self, lines: i32, scroll: Scroll) {
         if self.switching() || self.greeter.is_some() {
             return;
         }
-        #[cfg(feature = "wayland-backend")]
-        {
-            use crate::wayland::PointerAction;
-            let action = match wheel_v120 {
-                Some(0) => return,
-                Some(v120) => PointerAction::Wheel(v120),
-                None if lines == 0 => return,
-                None => PointerAction::Scroll(lines),
-            };
-            if self.popup_pointer(action) {
-                return;
+        let empty = match scroll {
+            Scroll::Wheel {
+                horizontal,
+                vertical,
+            } => horizontal == 0 && vertical == 0,
+            #[cfg(any(feature = "drm-backend", all(test, feature = "wayland-backend")))]
+            Scroll::Finger {
+                horizontal,
+                vertical,
             }
-        }
-        // Native clients and shell controls only accept whole steps.
-        if lines == 0 && wheel_v120.is_none() {
+            | Scroll::Continuous {
+                horizontal,
+                vertical,
+            } => horizontal.is_none() && vertical.is_none(),
+        };
+        if empty {
             return;
         }
+        #[cfg(feature = "wayland-backend")]
+        if self.popup_pointer(crate::wayland::PointerAction::Scroll(scroll)) {
+            return;
+        }
+        // Native clients and shell controls only accept whole steps.
         let point = self.pointer;
         if self.history_open() {
             if lines != 0 {
@@ -3092,8 +3124,8 @@ impl Desktop {
         };
         if let Some(window) = target.and_then(|id| self.window_mut(id)) {
             #[cfg(feature = "wayland-backend")]
-            if let (Some(view), Some(v120)) = (window.peer.wayland_view(), wheel_v120) {
-                view.wheel(window.client_point(point), v120);
+            if let Some(view) = window.peer.wayland_view() {
+                view.scroll(window.client_point(point), scroll);
                 return;
             }
             if lines != 0 {
