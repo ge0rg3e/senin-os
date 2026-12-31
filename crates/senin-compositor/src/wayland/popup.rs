@@ -34,6 +34,14 @@ struct Popup {
     grabbed: bool,
 }
 
+impl Pending {
+    fn accepts_input(&self, local: Point) -> bool {
+        self.input_region
+            .as_ref()
+            .is_none_or(|region| region.contains((local.x, local.y)))
+    }
+}
+
 impl Popup {
     fn layout(&self, origin: Point) -> Option<(Rectangle, Rectangle)> {
         let size = self.frame.as_ref()?.size;
@@ -209,7 +217,20 @@ impl Tree {
                 state.registered = true;
                 Server::prepare(state, sample, desktop);
                 desktop.redraw |= std::mem::take(&mut state.metadata);
+                // Region-only commits need a sampling pass even without damage.
+                desktop.redraw |= !sample && state.input_dirty && !state.blocked;
                 if sample && !state.blocked {
+                    // Smithay may already have the next commit while its
+                    // acquire fence still keeps the previous image visible.
+                    if std::mem::take(&mut state.input_dirty) {
+                        state.input_region = with_states(surface, |s| {
+                            s.cached_state
+                                .get::<SurfaceAttributes>()
+                                .current()
+                                .input_region
+                                .clone()
+                        });
+                    }
                     match state.apply(surface, frame) {
                         Ok(changed) => desktop.redraw |= changed,
                         Err(_) => {
@@ -347,14 +368,7 @@ impl View {
                 .as_ref()
                 .is_some_and(|frame| Rectangle::from_size(frame.size).contains(local))
                 && child.surface.is_alive()
-                && with_states(&child.surface, |s| {
-                    s.cached_state
-                        .get::<SurfaceAttributes>()
-                        .current()
-                        .input_region
-                        .as_ref()
-                        .is_none_or(|region| region.contains((local.x, local.y)))
-                })
+                && child.state.borrow().accepts_input(local)
         });
         let surface = if let Some(child) = child {
             *x = x.saturating_sub(child.offset.x);
@@ -407,8 +421,9 @@ impl View {
         let origin = self.popups.origin.get();
         let hit = items.iter().rev().find_map(|p| {
             let (bounds, clip) = p.layout(origin)?;
-            clip.contains(point)
-                .then_some((p.role.wl_surface().clone(), point - bounds.loc))
+            let local = point - bounds.loc;
+            (clip.contains(point) && p.state.borrow().accepts_input(local))
+                .then(|| (p.role.wl_surface().clone(), local))
         });
         // Release the implicit pointer grab even when the client removed its
         // popup on press or the pointer crossed the popup edge.

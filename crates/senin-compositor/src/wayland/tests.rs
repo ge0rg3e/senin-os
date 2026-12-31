@@ -17,7 +17,7 @@ use wayland_client::{
     delegate_noop,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm,
+        wl_buffer, wl_callback, wl_compositor, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
         wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
     },
     Connection, Dispatch, QueueHandle,
@@ -111,6 +111,7 @@ fn check_wheel_events(client: &Client) {
 }
 
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
+delegate_noop!(Client: ignore wl_region::WlRegion);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
 delegate_noop!(Client: ignore wl_subcompositor::WlSubcompositor);
 delegate_noop!(Client: ignore wl_subsurface::WlSubsurface);
@@ -658,6 +659,10 @@ mod gpu {
                 if independent {
                     role.set_desync();
                 }
+                let region = compositor.create_region(q, ());
+                region.add(0, 0, 100, 480);
+                child.set_input_region(Some(&region));
+                region.destroy();
                 role.set_position(160, 0);
                 child.attach(Some(child_buffer), 0, 0);
                 child.frame(q, ());
@@ -778,6 +783,22 @@ mod gpu {
                     )
                     .unwrap();
                 if delayed && desktop.focused_client().is_some() && !verified {
+                    use smithay::reexports::wayland_server::Resource;
+                    let view = &server.protocol.views[0];
+                    let hits_child = |x| {
+                        let mut event =
+                            crate::wayland::Input::Pointer(senin_display::Event::Motion {
+                                x,
+                                y: 240,
+                            });
+                        view.pointer_surface(&mut event).id() != view.top.wl_surface().id()
+                    };
+                    if gate.is_none() || holding {
+                        assert_eq!(hits_child(500), !(holding && independent));
+                    } else {
+                        assert!(hits_child(259));
+                        assert!(!hits_child(260));
+                    }
                     let at = |x: usize| local.pixels[240 * 640 + x];
                     if holding {
                         assert_eq!(feedback.callbacks, usize::from(independent && held == 0));
@@ -905,6 +926,10 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
             );
             if index == 1 {
                 menu_shell.set_window_geometry(2, 2, 60, 60);
+                let region = compositor.create_region(q, ());
+                region.add(22, 16, 10, 10);
+                menu.set_input_region(Some(&region));
+                region.destroy();
             } else {
                 top.set_min_size(372, 299);
                 top.set_max_size(372, 299);
@@ -966,6 +991,8 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
                     );
                     assert_eq!(bright.pixels[i], 0x222222);
                     assert_eq!(bright.pixels[(y * scene.size.w + x) as usize], 0xffffff);
+                    assert!(!server.protocol.views[0]
+                        .popup_pointer(pos - (1, 0).into(), super::PointerAction::Motion));
                     desktop.motion(pos);
                     desktop.button(true);
                     desktop.button(false);

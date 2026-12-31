@@ -40,7 +40,7 @@ use smithay::{
         buffer::BufferHandler,
         compositor::{
             with_states, BufferAssignment, CompositorClientState, CompositorHandler,
-            CompositorState, Damage, SurfaceAttributes,
+            CompositorState, Damage, RegionAttributes, SurfaceAttributes,
         },
         output::OutputHandler,
         selection::data_device::{
@@ -106,6 +106,8 @@ struct Pending {
     respond_to_mode: bool,
     action: Option<crate::peer::Action>,
     geometry: Option<Rectangle>,
+    input_region: Option<RegionAttributes>,
+    input_dirty: bool,
     ready: bool,
     sample: bool,
     minimized_at: Option<Instant>,
@@ -732,6 +734,7 @@ impl CompositorHandler for Protocol {
         };
         let mut state = pending.borrow_mut();
         state.ready = true;
+        state.input_dirty = true;
         state.metadata |= !state.registered;
         state.callbacks.append(&mut callbacks);
         if let Some(assignment) = buffer {
