@@ -1628,18 +1628,13 @@ impl Desktop {
             self.apply(Action::ToggleWindow(task.window));
             return;
         }
-        let mut current = self
+        let target = self
             .windows
             .iter()
             .rev()
-            .filter(|window| !window.peer.picker && window.peer.app == Some(app));
-        let target = current
-            .clone()
-            .find(|window| window.visible())
-            .or_else(|| current.next());
+            .find(|w| !w.peer.picker && w.peer.frame.is_some() && w.peer.app == Some(app));
         match target.map(|window| window.id) {
-            Some(id) if self.focused == Some(id) && !self.activate_desktop => self.minimize(id),
-            Some(id) => self.focus(Some(id)),
+            Some(id) => self.apply(Action::ToggleWindow(TaskId::Native(id))),
             None => self.apply(Action::App(app)),
         }
     }
@@ -1758,7 +1753,9 @@ impl Desktop {
                     .as_ref()
                     .and_then(|shell| shell.external_window(&path))
                 {
-                    self.apply(Action::ToggleWindow(id));
+                    // Start and desktop launches always show the application.
+                    // Taskbar clicks already carry an explicit ToggleWindow.
+                    self.apply(Action::Window(id));
                     return;
                 }
                 let mut command = std::process::Command::new("/usr/bin/gio");
@@ -1780,8 +1777,12 @@ impl Desktop {
             }
             Action::DockApp(app) => self.dock_app(app),
             Action::ShowDesktop => self.show_desktop(),
+            // activate_desktop requests an X11 host raise. Direct sessions
+            // never consume it, so it cannot tell us which app has focus.
             Action::ToggleWindow(TaskId::Native(id))
-                if self.focused == Some(id) && !self.activate_desktop =>
+                if self.focused == Some(id)
+                    && !self.external_active()
+                    && !self.external_dock_blocked() =>
             {
                 self.minimize(id)
             }
@@ -3412,4 +3413,26 @@ impl Desktop {
         self.redraw = false;
         self.drag_moved = false;
     }
+}
+
+#[cfg(all(test, feature = "wayland-backend"))]
+#[test]
+fn taskbar_toggle_after_picker_restores_the_same_window() {
+    crate::wayland::tests::with_floating_client("brave-browser", 282, |desktop, server, bounds| {
+        let id = desktop.focused.unwrap();
+        desktop.activate_desktop = true;
+        for action in [
+            Action::DockApp(App::Browser),
+            Action::ToggleWindow(TaskId::Native(id)),
+        ] {
+            desktop.apply(action.clone());
+            assert!(desktop.focused_wayland_bounds().is_none());
+            desktop.apply(action);
+            assert_eq!(desktop.focused_wayland_bounds(), Some(bounds));
+            desktop.apply(Action::Window(TaskId::Native(id)));
+            assert_eq!(desktop.focused_wayland_bounds(), Some(bounds));
+        }
+        // Restoring schedules the next sample after minimization suppressed callbacks.
+        server.dispatch(desktop, true).unwrap();
+    });
 }

@@ -761,12 +761,18 @@ impl Shell {
         })
     }
 
-    pub(crate) fn external_window(&self, path: &Path) -> Option<TaskId> {
-        self.tasks.iter().rev().find_map(|task| {
-            self.installed_for(task)
-                .filter(|app| app.path == path)
-                .map(|_| task.window)
+    // Taskbar order is stable across focus changes. Select the most recently
+    // focused member of a group, including a window we just minimized.
+    fn recent_task(&self, matches: impl Fn(&Task) -> bool) -> Option<TaskId> {
+        self.switcher_recent.iter().copied().find(|id| {
+            self.tasks
+                .iter()
+                .any(|task| task.window == *id && matches(task))
         })
+    }
+
+    pub(crate) fn external_window(&self, path: &Path) -> Option<TaskId> {
+        self.recent_task(|task| self.installed_for(task).is_some_and(|app| app.path == path))
     }
 
     fn grouped_tasks(&self, action: &Action) -> Vec<Task> {
@@ -1995,6 +2001,7 @@ impl Shell {
             return (true, None);
         }
         let original = self.pressed.take();
+        let taskbar = self.dock_drag.is_some();
         if let Some(drag) = self.dock_drag.take().filter(|drag| drag.image.is_some()) {
             if let Some(target) = action {
                 self.move_dock_button(&drag.action, &target);
@@ -2007,6 +2014,13 @@ impl Shell {
             consumed,
             action
                 .filter(|action| Some(action) == original.as_ref())
+                .map(|action| match &action {
+                    Action::External(path) if taskbar => self
+                        .external_window(path)
+                        .map(Action::ToggleWindow)
+                        .unwrap_or(action),
+                    _ => action,
+                })
                 .and_then(|action| self.activate(action)),
         )
     }
@@ -3135,6 +3149,54 @@ fn corner_coverage(radius: i32, dx: i32, dy: i32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_taskbar_click_targets_recent_window_not_last_icon() {
+        let mut shell = Shell::new(Path::new("../../distro/common/background.png"), false).unwrap();
+        let size = (1280, 720).into();
+        shell.size = size;
+        let path = std::path::PathBuf::from("/test/example.desktop");
+        shell.installed.push(desktop_actions::Installed {
+            id: "example".into(),
+            native: false,
+            class: None,
+            path: path.clone(),
+            name: "Example".into(),
+            search: "example".into(),
+            icon: None,
+        });
+        let mut tasks: Vec<_> = [1, 2]
+            .into_iter()
+            .map(|id| Task {
+                window: TaskId::Native(id),
+                class: Some("example".into()),
+                app: None,
+                title: format!("Example {id}"),
+                active: id == 1,
+                minimized: false,
+                preview: None,
+                icon: None,
+            })
+            .collect();
+        for hidden in [false, true] {
+            tasks[0].active = !hidden;
+            tasks[0].minimized = hidden;
+            shell.update_tasks(tasks.clone(), &[], size);
+            let button = shell
+                .dock_controls(size)
+                .into_iter()
+                .find(|c| c.action == Action::External(path.clone()))
+                .unwrap();
+            let point =
+                (shell.dock_bounds(size).unwrap().loc + button.bounds.loc + (15, 15).into())
+                    .to_f64();
+            assert!(shell.click(size, point, true, true).0);
+            assert!(matches!(
+                shell.click(size, point, false, true),
+                (true, Some(Action::ToggleWindow(TaskId::Native(1))))
+            ));
+        }
+    }
 
     #[test]
     fn preview_browser_uses_its_own_display_and_profile() {

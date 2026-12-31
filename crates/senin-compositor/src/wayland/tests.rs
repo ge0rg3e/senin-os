@@ -1530,7 +1530,7 @@ fn stalled_resize_keeps_only_the_latest_target() {
     });
 }
 
-fn with_floating_client(
+pub(crate) fn with_floating_client(
     app_id: &'static str,
     height: i32,
     check: impl FnOnce(&mut Desktop, &mut Server, crate::geometry::Rectangle),
