@@ -77,6 +77,11 @@ pub(super) struct Lease {
 }
 
 impl Lease {
+    #[cfg(test)]
+    pub(super) fn set_test_acquire(&mut self, fd: OwnedFd) {
+        self.acquire = Some(Arc::new(fd));
+    }
+
     pub fn new(texture: Rc<Texture>, buffer: WlBuffer, points: Points) -> io::Result<Rc<Self>> {
         let acquire = points
             .acquire

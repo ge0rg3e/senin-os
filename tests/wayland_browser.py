@@ -40,6 +40,41 @@ def browser_sample(session):
     return result
 
 
+def percentile(ordered, percent):
+    """Nearest rank for a nonempty sorted sample, including short runs."""
+    return ordered[(percent * len(ordered) - 1) // 100]
+
+
+def update_phases(frames):
+    """Report consecutive update gaps, including the one crossing the 5 s boundary."""
+    previous = None
+    boundary = int(frames[0]["start_us"]) + 5_000_000
+    for label, rows in (("first 5 s", [f for f in frames if int(f["start_us"]) < boundary]),
+                        ("after 5 s", [f for f in frames if int(f["start_us"]) >= boundary])):
+        if not rows:
+            continue
+        gaps = []
+        updates = 0
+        for row in rows:
+            if not (int(row["shm_bytes"]) or int(row.get("dma_frames", 0))):
+                continue
+            updates += 1
+            now = int(row["start_us"])
+            if previous is not None:
+                gaps.append((now - previous) / 1000)
+            previous = now
+        longest = f"{max(gaps):.2f} ms" if gaps else "unavailable"
+        text = (f"{label}: {updates}/{len(rows)} paints with updates, "
+                f"max gap {longest}, {sum(g > 25 for g in gaps)} over 25 ms")
+        if all("callbacks" in row for row in rows):
+            sent = sum(int(row["callbacks"]) for row in rows)
+            deferred = sum(int(row["deferred"]) > 0 for row in rows)
+            waiting = sum(int(row["waiting_ack"]) > 0 for row in rows)
+            text += (f", {sent} callbacks sent, {deferred} paints with deferred callbacks, "
+                     f"{waiting} awaiting resize ack")
+        yield text
+
+
 def samples(log):
     # The compositor and client share stderr. A live read can end halfway
     # through a frame or include a client diagnostic between fields.
@@ -140,6 +175,30 @@ def desktop_environment(command, env, root):
     command.extend(["--desktop", str(wallpaper)])
 
 
+def browser_command(browser, root, url, env):
+    profile = root / "profile"
+    if Path(browser).name in ("firefox", "firefox-esr"):
+        profile.mkdir()
+        (profile / "user.js").write_text(
+            'user_pref("browser.shell.checkDefaultBrowser", false);\n'
+            'user_pref("browser.aboutwelcome.enabled", false);\n'
+            'user_pref("browser.startup.homepage_override.mstone", "ignore");\n'
+        )
+        # A fresh Firefox profile maximizes on the 1280x720 test output.
+        # Start floating so a left-edge drag hits the resize grip.
+        (profile / "xulstore.json").write_text(
+            '{"chrome://browser/content/browser.xhtml":{"main-window":'
+            '{"width":"900","height":"600","sizemode":"normal"}}}'
+        )
+        env["MOZ_ENABLE_WAYLAND"] = "1"
+        return [browser, "--no-remote", "--profile", str(profile), url]
+    command = [browser, f"--user-data-dir={profile}", "--no-first-run",
+               "--no-default-browser-check", "--disable-sync", "--ozone-platform=wayland"]
+    if url == "about:blank":
+        return [*command, url]
+    return [*command, "--disable-background-networking", "--mute-audio", f"--app={url}"]
+
+
 def interactive(args, root):
     if args.render_node or args.mode != "stationary" or args.video:
         raise ValueError("the interactive preview picks the host GPU and uses manual input")
@@ -152,9 +211,7 @@ def interactive(args, root):
     if args.desktop:
         desktop_environment(command, env, root)
     else:
-        command.extend(["--", args.browser, "--ozone-platform=wayland",
-                        f"--user-data-dir={root / 'profile'}", "--no-first-run",
-                        "--no-default-browser-check", "--disable-sync", "about:blank"])
+        command.extend(["--", *browser_command(args.browser, root, "about:blank", env)])
     if args.drm:
         # Preserve the last real KMS trace on a failed console check.
         check_console(env)
@@ -230,11 +287,8 @@ def run(args, root):
                     time.sleep(.05)
                 else:
                     raise RuntimeError("Files did not present a native frame")
-            browser = subprocess.Popen([
-                args.browser, f"--user-data-dir={root / 'profile'}", "--no-first-run",
-                "--no-default-browser-check", "--disable-background-networking", "--disable-sync",
-                "--mute-audio", "--ozone-platform=wayland", f"--app={fixture.as_uri()}",
-            ], env=env, start_new_session=True)
+            command = browser_command(args.browser, root, fixture.as_uri(), env)
+            browser = subprocess.Popen(command, env=env, start_new_session=True)
             try:
                 time.sleep(3)
                 initial = browser_sample(browser.pid)
@@ -269,13 +323,16 @@ def run(args, root):
                 gaps = sorted((b - a) / 1000 for a, b in zip(updates, updates[1:]))
                 if not gaps:
                     raise RuntimeError("no consecutive client updates during sample")
-                p95 = gaps[(95 * len(gaps) - 1) // 100]
-                paint = [int(f["paint_us"]) / 1000 for f in frames]
+                paint = sorted(int(f["paint_us"]) / 1000 for f in frames)
                 uploads = sum(int(f["upload_bytes"]) for f in frames)
+                if args.seconds > 5:
+                    for summary in update_phases(frames):
+                        print(summary)
                 print(f"{frames[0]['renderer']} {args.mode} {elapsed:.2f}s, {len(frames)} paints, {len(copies)} with SHM updates, {imported} DMA-BUF updates, "
                       f"{sum(copies)/elapsed/1e6:.1f} MB/s copied, {uploads/elapsed/1e6:.1f} MB/s uploaded, "
                       f"median paint {statistics.median(paint):.2f} ms, "
-                      f"client gaps p95 {p95:.2f} ms, max {gaps[-1]:.2f} ms, "
+                      f"paint p95 {percentile(paint, 95):.2f} ms, p99 {percentile(paint, 99):.2f} ms, max {paint[-1]:.2f} ms, "
+                      f"client gaps p95 {percentile(gaps, 95):.2f} ms, p99 {percentile(gaps, 99):.2f} ms, max {gaps[-1]:.2f} ms, "
                       f"{sum(gap > 25 for gap in gaps)} over 25 ms, "
                       f"Senin CPU {100*(after-before)/elapsed:.1f}%, PSS {pss/1024:.1f} MiB, "
                       f"browser CPU {100*browser_cpu/elapsed:.1f}%, PSS {browser_pss/1024:.1f} MiB")
@@ -296,14 +353,14 @@ def run(args, root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["stationary", "move", "resize"], default="stationary")
-    parser.add_argument("--interactive", action="store_true", help="open Brave in a nested Senin window until closed")
-    parser.add_argument("--with-files", action="store_true", help="benchmark Brave over Files on the headless desktop")
+    parser.add_argument("--interactive", action="store_true", help="open the browser in a nested Senin window until closed")
+    parser.add_argument("--with-files", action="store_true", help="benchmark the browser over Files on the headless desktop")
     parser.add_argument("--desktop", action="store_true", help="open the Senin desktop with a temporary home")
     parser.add_argument("--drm", action="store_true", help="use a separate active Linux VT for interactive KMS output")
     parser.add_argument("--drm-timeout", type=int, default=60, help="stop direct preview after this many seconds")
     parser.add_argument("--dmabuf", action="store_true", help="enable and verify client GPU buffer imports")
     parser.add_argument("--render-node", type=Path, help="use GBM/EGL on a DRM render node")
-    parser.add_argument("--browser", default="brave-browser")
+    parser.add_argument("--browser", default="brave-browser", help="Chromium-based executable, firefox or firefox-esr")
     parser.add_argument("--compositor", default="target/release/senin-compositor")
     parser.add_argument("--video", type=Path, help="optional local clip instead of CSS motion")
     parser.add_argument("--seconds", type=int, default=5)

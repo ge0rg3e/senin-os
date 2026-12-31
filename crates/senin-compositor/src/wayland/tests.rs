@@ -18,7 +18,7 @@ use wayland_client::{
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
         wl_buffer, wl_callback, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface,
+        wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
     },
     Connection, Dispatch, QueueHandle,
 };
@@ -28,6 +28,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 struct Client {
     activation: Option<String>,
     configured: bool,
+    requested: (i32, i32),
     awaiting: Option<xdg_surface::XdgSurface>,
     frames: usize,
     releases: usize,
@@ -111,10 +112,25 @@ fn check_wheel_events(client: &Client) {
 
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
+delegate_noop!(Client: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(Client: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(Client: ignore wl_shm::WlShm);
 delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Client: ignore xdg_wm_base::XdgWmBase);
-delegate_noop!(Client: ignore xdg_toplevel::XdgToplevel);
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+            s.requested = (width, height);
+        }
+    }
+}
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Client {
     fn event(
         _: &mut Self,
@@ -418,25 +434,25 @@ mod gpu {
     #[test]
     #[ignore = "requires a hardware DRM render node with DMA-BUF import and export"]
     fn dma_roundtrip() {
-        check_dma(false, false, false);
+        check_dma(false, Target::Window, false);
     }
 
     #[test]
     #[ignore = "requires GBM scanout allocation and EGL render-node discovery"]
     fn dma_roundtrip_scanout() {
-        check_dma(true, false, false);
+        check_dma(true, Target::Window, false);
     }
 
     #[test]
     #[ignore = "requires hardware DMA-BUF import and export"]
     fn dma_roundtrip_popup() {
-        check_dma(false, true, false);
+        check_dma(false, Target::Popup, false);
     }
 
     #[test]
     #[ignore = "requires GBM/EGL and installed desktop assets"]
     fn dma_roundtrip_previews() {
-        check_dma(false, false, true);
+        check_dma(false, Target::Window, true);
     }
 
     fn check_previews(desktop: &mut Desktop, output: &mut GbmOutput) {
@@ -496,7 +512,38 @@ mod gpu {
         }
     }
 
-    fn check_dma(scanout: bool, as_popup: bool, previews: bool) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Target {
+        Window,
+        Popup,
+        DelayedParent,
+        DelayedChild,
+        IndependentChild,
+    }
+
+    #[test]
+    #[ignore = "requires hardware DMA-BUF import and export"]
+    fn delayed_parent_allows_desynchronized_child_to_draw_in_place() {
+        check_dma(false, Target::IndependentChild, false);
+    }
+
+    #[test]
+    #[ignore = "requires hardware DMA-BUF import and export"]
+    fn delayed_parent_keeps_synchronized_child() {
+        check_dma(false, Target::DelayedParent, false);
+    }
+
+    #[test]
+    #[ignore = "requires hardware DMA-BUF import and export"]
+    fn delayed_child_keeps_synchronized_parent() {
+        check_dma(false, Target::DelayedChild, false);
+    }
+
+    fn check_dma(scanout: bool, target_kind: Target, previews: bool) {
+        let as_popup = target_kind == Target::Popup;
+        let independent = target_kind == Target::IndependentChild;
+        let delayed =
+            independent || matches!(target_kind, Target::DelayedParent | Target::DelayedChild);
         let node =
             std::env::var_os("SENIN_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
         let file = std::fs::OpenOptions::new()
@@ -580,6 +627,60 @@ mod gpu {
             while !state.configured {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
+            if delayed {
+                let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
+                let subs: wl_subcompositor::WlSubcompositor = globals.bind(q, 1..=1, ()).unwrap();
+                let child = compositor.create_surface(q, ());
+                let role = subs.get_subsurface(&child, &surface, q, ());
+                let solid = |color: u32| {
+                    let mut file = tempfile::tempfile().unwrap();
+                    let pixels = color.to_ne_bytes().repeat(640 * 480);
+                    file.write_all(&pixels).unwrap();
+                    let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, q, ());
+                    pool.create_buffer(0, 640, 480, 640 * 4, wl_shm::Format::Xrgb8888, q, ())
+                };
+                role.set_position(320, 0);
+                child.attach(Some(&solid(0x993311)), 0, 0);
+                child.commit();
+                surface.attach(Some(&solid(0x113399)), 0, 0);
+                surface.frame(q, ());
+                surface.commit();
+                while state.frames < 1 {
+                    queue.blocking_dispatch(&mut state).unwrap();
+                }
+                assert_eq!(state.releases, 2);
+                let next = solid(0x33aa11);
+                let (parent_buffer, child_buffer) = if target_kind == Target::DelayedChild {
+                    (&next, &buffer)
+                } else {
+                    (&buffer, &next)
+                };
+                if independent {
+                    role.set_desync();
+                }
+                role.set_position(160, 0);
+                child.attach(Some(child_buffer), 0, 0);
+                child.frame(q, ());
+                child.commit();
+                surface.attach(Some(parent_buffer), 0, 0);
+                surface.frame(q, ());
+                surface.commit();
+                while state.frames < 3 {
+                    queue.blocking_dispatch(&mut state).unwrap();
+                }
+                assert_eq!(state.releases, 3);
+                child.attach(None, 0, 0);
+                child.commit();
+                surface.attach(None, 0, 0);
+                surface.commit();
+                while state.releases < 4 {
+                    queue.blocking_dispatch(&mut state).unwrap();
+                }
+                assert_eq!(state.releases, 4);
+                buffer.destroy();
+                queue.roundtrip(&mut state).unwrap();
+                return;
+            }
             let target = if as_popup {
                 // A contrasting 1px SHM parent ensures the sampled GPU pixel
                 // can come only from the popup, even after clipping.
@@ -633,19 +734,85 @@ mod gpu {
         });
         let start = Instant::now();
         let mut verified = false;
+        let mut local = Canvas::new(size);
+        let mut initial = false;
+        let mut gate = None;
+        let mut held = 0;
         while !client.is_finished() {
             assert!(start.elapsed() < Duration::from_secs(8));
+            if delayed && initial && gate.is_none() {
+                // Ingest the second commit without sampling it. Simulate an
+                // unsignalled acquire fence on the imported GPU buffer.
+                server.dispatch(&mut desktop, false).unwrap();
+                let view = &server.protocol.views[0];
+                let pending = if target_kind == Target::DelayedChild {
+                    let children =
+                        smithay::wayland::compositor::get_children(view.top.wl_surface());
+                    view.popups.child(&children[0]).unwrap()
+                } else {
+                    view.state.clone()
+                };
+                let mut state = pending.borrow_mut();
+                let Some(lease) = &mut state.pending_dma else {
+                    server.flush(false).unwrap();
+                    continue;
+                };
+                server.protocol.dma.as_mut().unwrap().retire().unwrap();
+                let fd = rustix::event::eventfd(0, rustix::event::EventfdFlags::NONBLOCK).unwrap();
+                std::rc::Rc::get_mut(lease)
+                    .unwrap()
+                    .set_test_acquire(fd.try_clone().unwrap());
+                gate = Some(fd);
+            }
             server.dispatch(&mut desktop, true).unwrap();
             desktop.poll(&native).unwrap();
-            let paint = server.sampled && desktop.needs_frame();
+            let holding = gate.is_some() && held < 3;
+            let paint = server.sampled && (desktop.needs_frame() || holding);
             if paint {
-                server.begin_frame().unwrap();
-                let _frame = output.paint(&mut desktop, |_| {}).unwrap();
+                let feedback = server.begin_frame().unwrap();
+                let _frame = output
+                    .paint_with_copy(
+                        &mut desktop,
+                        (scanout || delayed).then_some(&mut local),
+                        |_| {},
+                    )
+                    .unwrap();
+                if delayed && desktop.focused_client().is_some() && !verified {
+                    let at = |x: usize| local.pixels[240 * 640 + x];
+                    if holding {
+                        assert_eq!(feedback.callbacks, usize::from(independent && held == 0));
+                        assert_eq!(feedback.deferred, if independent { 1 } else { 2 });
+                        assert_eq!(desktop.traffic.dma_frames, 0);
+                        held += 1;
+                        if held == 3 {
+                            rustix::io::write(gate.as_ref().unwrap(), &1u64.to_ne_bytes()).unwrap();
+                        }
+                    }
+                    if holding && independent {
+                        assert_eq!([at(80), at(240), at(400)], [0x113399, 0x113399, 0x33aa11]);
+                    } else if gate.is_none() || holding {
+                        assert_eq!([at(80), at(240), at(400)], [0x113399, 0x113399, 0x993311]);
+                        initial = true;
+                    } else {
+                        assert_eq!(feedback.callbacks, if independent { 1 } else { 2 });
+                        let (parent, child) = if target_kind == Target::DelayedChild {
+                            (0x33aa11, 0x2266bb)
+                        } else {
+                            (0x2266bb, 0x33aa11)
+                        };
+                        assert_eq!([at(80), at(240), at(400)], [parent, child, child]);
+                        verified = true;
+                    }
+                }
                 if desktop.focused_client().is_some()
                     && desktop.traffic.dma_frames == 1
                     && !verified
                 {
                     assert_eq!(output.probe().unwrap()[..3], [0x22, 0x66, 0xbb]);
+                    if scanout {
+                        assert_eq!(local.pixels[240 * 640 + 320], 0x2266bb);
+                        assert!(output.take_capture().is_none());
+                    }
                     if previews {
                         drop(_frame);
                         check_previews(&mut desktop, &mut output);
@@ -659,7 +826,11 @@ mod gpu {
         client.join().unwrap();
         assert!(verified);
         assert_eq!(desktop.traffic.dma_frames, 1);
-        assert_eq!(server.collect_bytes(), if as_popup { 4 } else { 0 });
+        if delayed {
+            assert_eq!(held, 3);
+        } else {
+            assert_eq!(server.collect_bytes(), if as_popup { 4 } else { 0 });
+        }
         assert!(server.protocol.dma.as_ref().unwrap().textures.is_empty());
     }
 }
@@ -834,6 +1005,95 @@ fn steam_keeps_a_tall_narrow_friends_window() {
 }
 
 fn check_floating_geometry(app_id: &'static str, height: i32) {
+    with_floating_client(app_id, height, |desktop, _, bounds| {
+        assert_eq!(bounds.size, (350, height).into());
+        let anchor = bounds.loc + (100, 30).into();
+        desktop.motion(anchor);
+        desktop.begin_test_move(anchor);
+        desktop.motion(anchor + (60, 50).into());
+        desktop.button(false);
+        let moved = desktop.focused_wayland_bounds().unwrap();
+        assert_eq!(moved.loc, bounds.loc + (60, 50).into());
+        assert_eq!(moved.size, bounds.size);
+    });
+}
+
+#[test]
+fn seat_pause_releases_modifiers_and_navigation_grabs() {
+    with_floating_client("pause", 282, |desktop, server, bounds| {
+        let keyboard = server.protocol.seat.get_keyboard().unwrap();
+        let pointer = server.protocol.seat.get_pointer().unwrap();
+        let point = bounds.loc + (100, 100).into();
+        for _ in 0..2 {
+            desktop.motion(point);
+            desktop.raw_key(37, true); // Left Ctrl
+            desktop.navigation_button(false, true);
+            server.flush_input().unwrap();
+            assert!(keyboard.modifier_state().ctrl);
+            assert!(pointer.is_grabbed());
+            // Alt can still be queued when Ctrl+Alt+Fn switches the VT.
+            desktop.raw_key(64, true);
+            desktop.pause_seat();
+            server.pause_input().unwrap();
+            assert!(!keyboard.modifier_state().alt);
+            assert!(server.protocol.events.borrow().is_empty());
+            assert!(keyboard.pressed_keys().is_empty());
+            assert!(!keyboard.modifier_state().ctrl);
+            assert!(!pointer.is_grabbed());
+            assert!(server.protocol.last_press.is_none());
+        }
+    });
+}
+
+#[test]
+fn closing_during_a_drag_releases_the_pointer() {
+    for drag in ["move", "resize", "client"] {
+        with_floating_client(drag, 282, |desktop, _, bounds| {
+            let x = if drag == "resize" { 1 } else { 100 };
+            let anchor = bounds.loc + (x, 100).into();
+            desktop.motion(anchor);
+            if drag == "move" {
+                desktop.begin_test_move(anchor);
+            } else {
+                desktop.button(true);
+            }
+            desktop.motion(anchor + (40, 0).into());
+            assert!(desktop.pointer_grab_active(), "{drag}");
+            // The test client disconnects on the frame callback, before
+            // the compositor receives a physical button release.
+        });
+    }
+}
+
+#[test]
+fn stalled_resize_keeps_only_the_latest_target() {
+    with_floating_client("stalled", 282, |desktop, server, bounds| {
+        let anchor = bounds.loc + (1, 100).into();
+        desktop.motion(anchor);
+        desktop.button(true);
+        for step in 1..=100 {
+            desktop.motion(anchor - (step, 0).into());
+            let feedback = server.begin_frame().unwrap();
+            assert_eq!(feedback.callbacks, usize::from(step == 1));
+            if step > 1 {
+                assert_eq!(feedback.waiting_ack, 1);
+                let state = server.protocol.views[0].state.borrow();
+                assert_eq!(state.target, Some((350 + step, 282)));
+            }
+            let current = desktop.focused_wayland_bounds().unwrap();
+            assert_eq!(current.size.w, 350 + step);
+            assert_eq!(current.loc.x + current.size.w, bounds.loc.x + 350);
+        }
+        desktop.button(false);
+        assert!(!desktop.pointer_grab_active());
+    });
+}
+
+fn with_floating_client(
+    app_id: &'static str,
+    height: i32,
+    check: impl FnOnce(&mut Desktop, &mut Server, crate::geometry::Rectangle),
+) {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("wayland");
     let listener =
@@ -844,6 +1104,7 @@ fn check_floating_geometry(app_id: &'static str, height: i32) {
     let native = UnixListener::bind(&path).unwrap();
     native.set_nonblocking(true).unwrap();
     let mut desktop = Desktop::new(path, None, output.size()).unwrap();
+    let (resume, paused) = std::sync::mpsc::channel();
     let client = thread::spawn(move || {
         let conn = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
         let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
@@ -869,6 +1130,9 @@ fn check_floating_geometry(app_id: &'static str, height: i32) {
         root.attach(Some(&buffer), 0, 0);
         root.frame(q, ());
         root.commit();
+        conn.flush().unwrap();
+        // Keep the connection alive without reading or acknowledging configures.
+        paused.recv_timeout(Duration::from_secs(5)).unwrap();
         while state.frames == 0 {
             queue.blocking_dispatch(&mut state).unwrap();
         }
@@ -879,21 +1143,264 @@ fn check_floating_geometry(app_id: &'static str, height: i32) {
         server.dispatch(&mut desktop, true).unwrap();
         desktop.poll(&native).unwrap();
         if let Some(bounds) = desktop.focused_wayland_bounds() {
-            assert_eq!(bounds.size, (350, height).into());
-            let anchor = bounds.loc + (100, 30).into();
-            desktop.motion(anchor);
-            desktop.begin_test_move(anchor);
-            desktop.motion(anchor + (60, 50).into());
-            desktop.button(false);
-            let moved = desktop.focused_wayland_bounds().unwrap();
-            assert_eq!(moved.loc, bounds.loc + (60, 50).into());
-            assert_eq!(moved.size, bounds.size);
+            check(&mut desktop, &mut server, bounds);
             server.begin_frame().unwrap();
             server.flush(true).unwrap();
+            resume.send(()).unwrap();
             break;
         }
         server.flush(false).unwrap();
         thread::sleep(Duration::from_millis(1));
+    }
+    client.join().unwrap();
+    let start = Instant::now();
+    while desktop.focused_client().is_some() {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "disconnect {app_id}"
+        );
+        server.dispatch(&mut desktop, true).unwrap();
+        desktop.poll(&native).unwrap();
+    }
+    assert!(!desktop.pointer_grab_active(), "stale grab after {app_id}");
+}
+
+#[test]
+fn delayed_resize_keeps_the_anchor_until_the_new_buffer_arrives() {
+    let mut output = Headless::new(None, None).unwrap();
+    check_delayed_resize(output.size(), |desktop, canvas| {
+        output.paint(desktop, canvas, None).unwrap();
+    });
+}
+
+#[cfg(feature = "gbm-backend")]
+#[test]
+#[ignore = "requires a hardware DRM render node with GBM/EGL"]
+fn delayed_resize_keeps_the_pattern_across_gbm_swaps() {
+    let node =
+        std::env::var_os("SENIN_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+        .unwrap();
+    let size = Headless::new(None, None).unwrap().size();
+    let mut output = crate::gpu::GbmOutput::new(file, size, false).unwrap();
+    let mut front = None;
+    check_delayed_resize(size, |desktop, canvas| {
+        // Keep the previous buffer locked through the next swap, as on KMS.
+        let back = output
+            .paint_with_copy(desktop, Some(canvas), |_| {})
+            .unwrap();
+        drop(front.replace(back));
+    });
+}
+
+fn check_delayed_resize(
+    size: crate::geometry::Size,
+    mut paint: impl FnMut(&mut Desktop, &mut Canvas),
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("wayland");
+    let listener =
+        smithay::reexports::wayland_server::ListeningSocket::bind_absolute(socket.clone()).unwrap();
+    let mut server = Server::bind("test".into(), listener, size, 60).unwrap();
+    let path = dir.path().join("native");
+    let native = UnixListener::bind(&path).unwrap();
+    native.set_nonblocking(true).unwrap();
+    let mut desktop = Desktop::new(path, None, size).unwrap();
+    let client = thread::spawn(move || {
+        let conn = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let q = &queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
+        let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
+        let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
+        let root = compositor.create_surface(q, ());
+        let subs: wl_subcompositor::WlSubcompositor = globals.bind(q, 1..=1, ()).unwrap();
+        let overlay = compositor.create_surface(q, ());
+        let child = subs.get_subsurface(&overlay, &root, q, ());
+        let shell = base.get_xdg_surface(&root, q, ());
+        let top = shell.get_toplevel(q, ());
+        let mut state = Client::default();
+        root.commit();
+        while !state.configured {
+            queue.blocking_dispatch(&mut state).unwrap();
+        }
+        // Acknowledge every configure but skip drawing all intermediate sizes.
+        for step in 0..=103 {
+            if step == 0 || step == 103 {
+                let (width, generation) = if step == 0 {
+                    (480, 0x44u32)
+                } else {
+                    assert_eq!(state.requested, (600, 320));
+                    (state.requested.0 as usize, 0xbbu32)
+                };
+                let mut file = tempfile::tempfile().unwrap();
+                // Encode the generation, row and column separately. A solid
+                // fill would conceal duplicated rows and stretched edge strips.
+                let mut pixels: Vec<u32> = (0..width * 320)
+                    .map(|i| {
+                        let row = (i / width) as u32 & 255;
+                        let col = (i % width) as u32 * 73 & 255;
+                        generation << 16 | row << 8 | col
+                    })
+                    .collect();
+                // Synchronize a contrasting child with each parent generation.
+                let offset = pixels.len() * 4;
+                let child_width = width / 5;
+                pixels.resize(pixels.len() + child_width * 48, generation << 16 | 0xfe55);
+                let pixels = bytemuck::cast_slice(&pixels);
+                file.write_all(pixels).unwrap();
+                let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, q, ());
+                let w = width as i32;
+                let buffer = pool.create_buffer(0, w, 320, w * 4, wl_shm::Format::Xrgb8888, q, ());
+                let overlay_buffer = pool.create_buffer(
+                    offset as i32,
+                    child_width as i32,
+                    48,
+                    child_width as i32 * 4,
+                    wl_shm::Format::Xrgb8888,
+                    q,
+                    (),
+                );
+                child.set_position(w * 3 / 5, 80);
+                overlay.attach(Some(&overlay_buffer), 0, 0);
+                overlay.damage(0, 0, child_width as i32, 48);
+                overlay.commit();
+                // Force the server to process the synchronized child before
+                // the parent commit arrives in a separate dispatch.
+                queue.roundtrip(&mut state).unwrap();
+                root.attach(Some(&buffer), 0, 0);
+                root.damage(0, 0, w, 320);
+            }
+            // Metadata alone must never let the old frame undo the drag.
+            top.set_title(format!("Frame {step}"));
+            root.frame(q, ());
+            root.commit();
+            while state.frames <= step {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+        }
+    });
+    let mut scene = Canvas::new(size);
+    let mut left = 0;
+    for step in 0..=103 {
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(5), "step {step}");
+            server.dispatch(&mut desktop, true).unwrap();
+            desktop.poll(&native).unwrap();
+            if server
+                .protocol
+                .views
+                .iter()
+                .any(|v| !v.state.borrow().callbacks.is_empty())
+            {
+                break;
+            }
+            server.flush(false).unwrap();
+            thread::yield_now();
+        }
+        let bounds = desktop.focused_wayland_bounds().unwrap();
+        let y = bounds.loc.y + 160;
+        if step == 0 {
+            assert_eq!(bounds.size.w, 480);
+            left = bounds.loc.x;
+            desktop.motion((left + 1, y).into());
+            desktop.button(true);
+        }
+        if step <= 100 {
+            let delta = if step % 2 == 0 { 120 } else { -40 };
+            desktop.motion((left + 1 - delta, y).into());
+        } else if step == 101 {
+            desktop.button(false);
+        }
+        desktop.poll(&native).unwrap();
+        let bounds = desktop.focused_wayland_bounds().unwrap();
+        assert_eq!(bounds.loc.x + bounds.size.w, left + 480, "step {step}");
+        assert_eq!(
+            bounds.size.w,
+            if step < 100 && step % 2 == 1 {
+                440
+            } else {
+                600
+            },
+            "step {step}"
+        );
+        if step == 102 || step == 103 {
+            // Check both edges before and after the final buffer replaces
+            // the scaled one. The pointer must follow the painted child.
+            let pointer = server.protocol.seat.get_pointer().unwrap();
+            let root = server.protocol.views[0].top.wl_surface().clone();
+            for (x, on_child) in [(359, false), (360, true), (479, true), (480, false)] {
+                desktop.motion(bounds.loc + (x, 100).into());
+                server.flush_input().unwrap();
+                let focus = pointer.current_focus().expect("pointer focus");
+                if on_child {
+                    assert_eq!(
+                        smithay::wayland::compositor::get_parent(&focus).as_ref(),
+                        Some(&root)
+                    );
+                } else {
+                    assert_eq!(focus, root);
+                }
+            }
+        }
+        let feedback = server.begin_frame().unwrap();
+        assert_eq!(feedback.callbacks, 1, "step {step}");
+        assert_eq!(feedback.deferred, 0, "step {step}");
+        paint(&mut desktop, &mut scene);
+        let (source, generation) = if step == 103 {
+            (600, 0xbb)
+        } else {
+            (480, 0x44)
+        };
+        let w = bounds.size.w;
+        let h = bounds.size.h;
+        assert_eq!(h, 320);
+        // Independent floating-point reference for horizontal bilinear scaling.
+        let columns: Vec<_> = (0..w)
+            .map(|x| {
+                let at = ((x as f64 + 0.5) * source as f64 / w as f64 - 0.5)
+                    .clamp(0., (source - 1) as f64);
+                let left = at.floor() as u32;
+                let a = ((left * 73) & 255) as f64;
+                let b = (((left + 1) * 73) & 255) as f64;
+                (a + (b - a) * at.fract()).floor() as u32
+            })
+            .collect();
+        for row in 0..h {
+            // Corners blend with the desktop and have separate coverage tests.
+            let radius = crate::windows::CLIENT_RADIUS;
+            let inset = if row < radius || row >= h - radius {
+                radius
+            } else {
+                0
+            };
+            let begin = ((bounds.loc.y + row) * scene.size.w + bounds.loc.x) as usize;
+            for x in inset as usize..(w - inset) as usize {
+                let pixel = scene.pixels[begin + x];
+                if (80..128).contains(&row) && (w * 3 / 5..w * 4 / 5).contains(&(x as i32)) {
+                    assert_eq!(
+                        pixel,
+                        generation << 16 | 0xfe55,
+                        "child at step {step}, {x},{row}"
+                    );
+                    continue;
+                }
+                assert_eq!(
+                    pixel >> 8,
+                    (generation << 8) | (row as u32 & 255),
+                    "step {step} at {x},{row}"
+                );
+                assert!(
+                    (pixel & 255).abs_diff(columns[x]) <= 1,
+                    "column {x} at step {step}, row {row}"
+                );
+            }
+        }
+        server.flush(true).unwrap();
     }
     client.join().unwrap();
 }
