@@ -35,6 +35,7 @@ use wayland_protocols::xdg::{
 
 #[derive(Default)]
 struct Client {
+    close_requests: usize,
     activation: Option<String>,
     decoration: Option<DecorationMode>,
     configured: bool,
@@ -221,6 +222,8 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Client {
     ) {
         if let xdg_toplevel::Event::Configure { width, height, .. } = event {
             s.requested = (width, height);
+        } else if let xdg_toplevel::Event::Close = event {
+            s.close_requests += 1;
         }
     }
 }
@@ -1534,7 +1537,7 @@ pub(crate) fn with_floating_client(
     app_id: &'static str,
     height: i32,
     check: impl FnOnce(&mut Desktop, &mut Server, crate::geometry::Rectangle),
-) {
+) -> usize {
     with_decoration(app_id, height, None, check)
 }
 
@@ -1594,7 +1597,7 @@ fn with_decoration(
     height: i32,
     mode: Option<DecorationMode>,
     check: impl FnOnce(&mut Desktop, &mut Server, crate::geometry::Rectangle),
-) {
+) -> usize {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("wayland");
     let listener =
@@ -1650,6 +1653,7 @@ fn with_decoration(
         if let Some(decoration) = decoration {
             decoration.destroy();
         }
+        state.close_requests
     });
     let start = Instant::now();
     loop {
@@ -1674,7 +1678,7 @@ fn with_decoration(
         );
         thread::sleep(Duration::from_millis(1));
     }
-    client.join().unwrap();
+    let close_requests = client.join().unwrap();
     let start = Instant::now();
     while desktop.focused_client().is_some() {
         assert!(
@@ -1685,6 +1689,7 @@ fn with_decoration(
         desktop.poll(&native).unwrap();
     }
     assert!(!desktop.pointer_grab_active(), "stale grab after {app_id}");
+    close_requests
 }
 
 #[test]

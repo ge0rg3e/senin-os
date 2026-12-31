@@ -3422,3 +3422,20 @@ fn taskbar_toggle_after_picker_restores_the_same_window() {
         server.dispatch(desktop, true).unwrap();
     });
 }
+
+#[cfg(all(test, feature = "wayland-backend"))]
+#[test]
+fn external_menu_delivers_one_wayland_close_and_routes_x11_separately() {
+    let count = crate::wayland::tests::with_floating_client("chat", 282, |desktop, _, _| {
+        let id = desktop.focused.unwrap();
+        desktop.dock_command(DockCommand::CloseWindows(vec![
+            TaskId::Native(id),
+            TaskId::X11(3),
+        ]));
+        assert!(matches!(
+            desktop.external_commands.as_slice(),
+            [ExternalCommand::Close(3)]
+        ));
+    });
+    assert_eq!(count, 1);
+}

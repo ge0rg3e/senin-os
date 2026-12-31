@@ -514,3 +514,63 @@ impl Shell {
         self.invalidate();
     }
 }
+
+#[test]
+fn external_menu_closes_only_the_windows_in_its_group() {
+    use super::{desktop_actions::Installed, Task};
+    let size = (1280, 720).into();
+    let mut shell = Shell::new(
+        std::path::Path::new("../../distro/common/background.png"),
+        false,
+    )
+    .unwrap();
+    shell.size = size;
+    let path = std::path::PathBuf::from("/test/chat.desktop");
+    shell.installed.push(Installed {
+        id: "chat".into(),
+        native: false,
+        class: Some("Chat".into()),
+        path: path.clone(),
+        name: "Chat".into(),
+        search: "chat".into(),
+        icon: None,
+    });
+    shell.preferences.current.external_pins.push("chat".into());
+    let task = |window, class: &str| Task {
+        window,
+        class: Some(class.into()),
+        title: "Chat".into(),
+        app: None,
+        minimized: true,
+        active: false,
+        icon: None,
+        preview: None,
+    };
+    let mut tasks = vec![task(TaskId::Native(99), "other")];
+    let mut expected = Vec::new();
+    for window in [
+        None,
+        Some(TaskId::Native(1)),
+        Some(TaskId::Native(2)),
+        Some(TaskId::X11(3)),
+    ] {
+        if let Some(window) = window {
+            tasks.push(task(window, "chat"));
+            expected.push(window);
+        }
+        shell.update_tasks(tasks.clone(), &[], size);
+        let button = shell
+            .dock_controls(size)
+            .into_iter()
+            .find(|c| c.action == Action::External(path.clone()))
+            .unwrap();
+        let point = shell.dock_bounds(size).unwrap().loc + button.bounds.loc + (15, 15).into();
+        assert!(shell.open_dock_menu(size, point));
+        let menu = shell.dock_menu.take().unwrap();
+        let close = menu.commands.iter().find_map(|command| match command {
+            DockCommand::CloseWindows(ids) => Some(ids),
+            _ => None,
+        });
+        assert!(close == (!expected.is_empty()).then_some(&expected));
+    }
+}
