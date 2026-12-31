@@ -18,7 +18,8 @@ def check_client(root):
     assert os.environ["XDG_SESSION_TYPE"] == "wayland"
     assert not {"DISPLAY", "XAUTHORITY", "GDK_BACKEND", "QT_QPA_PLATFORM",
                 "WAYLAND_SOCKET", "SENIN_X11_APPS",
-                "SENIN_X11_DISPLAY", "SESSION_MANAGER"}.intersection(os.environ)
+                "SENIN_X11_DISPLAY", "SENIN_LOGIN_DISPLAY", "SESSION_MANAGER",
+                "SDL_VIDEODRIVER", "MOZ_ENABLE_WAYLAND", "ELECTRON_OZONE_PLATFORM_HINT"}.intersection(os.environ)
     assert Path(os.environ["SENIN_DISPLAY"]) == root / f"senin-{os.getppid()}.sock"
     assert Path(os.environ["SENIN_DISPLAY"]).is_socket()
     assert os.environ["WAYLAND_DISPLAY"] == f"wayland-senin-{os.getppid()}"
@@ -37,6 +38,13 @@ def check_session(compositor):
         root = Path(directory)
         with headless_session(root) as env:
             assert env["DBUS_SESSION_BUS_ADDRESS"].startswith(f"unix:path={quote(str(root))}/bus,")
+            # Exercise the compositor itself, even when the preview wrapper
+            # has already sanitized its copy of the host environment.
+            env.update(DISPLAY=":99", XAUTHORITY="/host/auth", GDK_BACKEND="x11",
+                       QT_QPA_PLATFORM="xcb", WAYLAND_DISPLAY="host", WAYLAND_SOCKET="42",
+                       SENIN_X11_APPS="1", SENIN_X11_DISPLAY=":99", SENIN_LOGIN_DISPLAY=":98",
+                       SESSION_MANAGER="host", SDL_VIDEODRIVER="x11", MOZ_ENABLE_WAYLAND="0",
+                       ELECTRON_OZONE_PLATFORM_HINT="x11")
             subprocess.run([compositor, "--headless", "--", sys.executable, __file__,
                             "--client", directory], env=env, check=True, timeout=15)
             bus_id = (root / "client-bus-id").read_text()

@@ -285,8 +285,10 @@ fn launch_info(info: AppInfo<'_>, id: &CStr, socket: &OsStr, browser: bool) {
             let display = CString::new(display.as_str()).unwrap();
             (gio.set_var)(context, c"WAYLAND_DISPLAY".as_ptr(), display.as_ptr());
             (gio.set_var)(context, c"XDG_SESSION_TYPE".as_ptr(), c"wayland".as_ptr());
-            (gio.unset_var)(context, c"SENIN_X11_DISPLAY".as_ptr());
-            (gio.unset_var)(context, c"DISPLAY".as_ptr());
+            for name in senin_display::launch::WAYLAND_UNSET {
+                let name = CString::new(*name).unwrap();
+                (gio.unset_var)(context, name.as_ptr());
+            }
         }
         (gio.activate)(info.value, id.as_ptr(), context);
         (gio.unref)(context);

@@ -44,7 +44,7 @@ use std::{
 };
 
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
-use senin_display::DISPLAY_ENV;
+use senin_display::{launch::wayland_client as wayland_client_env, DISPLAY_ENV};
 
 use crate::{render::Canvas, shell::Shell, state::Desktop};
 
@@ -129,16 +129,6 @@ pub(crate) fn native_client<'a>(command: &'a mut Command, socket: &OsStr) -> &'a
         wayland_client_env(command, display);
     }
     command
-}
-
-// Configure children only. A nested compositor still needs its host DISPLAY.
-fn wayland_client_env(command: &mut Command, display: &str) {
-    command
-        .env_remove("DISPLAY")
-        .env_remove("SENIN_X11_DISPLAY")
-        .env_remove("WAYLAND_SOCKET")
-        .env("WAYLAND_DISPLAY", display)
-        .env("XDG_SESSION_TYPE", "wayland");
 }
 
 fn main() -> Result<(), Error> {
@@ -278,10 +268,6 @@ fn main() -> Result<(), Error> {
     if direct && session && !greeter {
         let _ = shell::WAYLAND_SESSION.set(());
     }
-    let _activation = shell::WAYLAND_DISPLAY
-        .get()
-        .filter(|_| session && direct && std::env::var_os("SENIN_LOGIN_ACTIVATION").is_some())
-        .map(|name| activation::Activation::publish(name));
     let mut shell = wallpaper
         .as_deref()
         .map(|path| Shell::new(path, session && !greeter))
@@ -304,6 +290,14 @@ fn main() -> Result<(), Error> {
     }
     socket.report_renderer(host.renderer_name());
     let mut desktop = Desktop::new(socket.path.clone(), shell, host.size())?;
+    // Bind both listeners and initialize the desktop before advertising
+    // this session to applications started by D-Bus or the user manager.
+    let _activation = shell::WAYLAND_DISPLAY
+        .get()
+        .filter(|_| {
+            session && direct && !greeter && std::env::var_os("SENIN_LOGIN_ACTIVATION").is_some()
+        })
+        .map(|name| activation::Activation::publish(name));
     if session && !greeter && wallpaper.is_some() {
         desktop.share.output.reset(desktop.output);
         portal::start(
