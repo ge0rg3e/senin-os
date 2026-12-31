@@ -55,7 +55,7 @@ mod lifecycle;
 const MAX_NATIVE_PEERS: usize = 12;
 const MAX_WAYLAND_TOPLEVELS: usize = 64;
 
-#[cfg(any(feature = "drm-backend", all(test, feature = "wayland-backend")))]
+#[cfg(any(feature = "drm-backend", test))]
 fn text_window_cursor(client_y: i32) -> &'static str {
     if client_y < senin_ui::HEADER_HEIGHT as i32 {
         "default"
