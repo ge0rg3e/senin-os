@@ -2,6 +2,7 @@
 // Use a private runtime, browser profile and DevTools pipe for every trial.
 import {devTools} from './brave_cdp.mjs';
 import {spawn} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
 import {once} from 'node:events';
 import fs from 'node:fs';
 import {setTimeout as wait} from 'node:timers/promises';
@@ -11,7 +12,8 @@ const out = process.env.RESULTS || 'target/desktop-benchmark/wayland-video';
 fs.mkdirSync(out, {recursive:true});
 const seconds = Number(process.env.SECONDS_PER_RUN || 15);
 if(!Number.isSafeInteger(seconds)||seconds<1)throw Error('SECONDS_PER_RUN must be a positive integer');
-const clips = [['nx3bxwcEfv4',68], ['MJUeEMIGgco',110]];
+const local = process.env.VIDEO ? pathToFileURL(fs.realpathSync(process.env.VIDEO)) : null;
+const clips = local ? [['local',0]] : [['nx3bxwcEfv4',68], ['MJUeEMIGgco',110]];
 const modes = process.argv.slice(2);
 const traceRows = path => fs.readFileSync(path,'utf8').split('\n')
   .filter(line=>line.startsWith('frame='))
@@ -19,16 +21,31 @@ const traceRows = path => fs.readFileSync(path,'utf8').split('\n')
 
 const state=`(()=>{
   const p=document.querySelector('#movie_player'),v=document.querySelector('video');
-  if(!p||!v)return {title:document.title};
+  if(!v||(!p && location.protocol!=='file:'))return {title:document.title};
   const q=v.getVideoPlaybackQuality();
   return {visibility:document.visibilityState,t:v.currentTime,rate:v.playbackRate,ready:v.readyState,
     width:v.videoWidth,height:v.videoHeight,paused:v.paused,total:q.totalVideoFrames,
-    dropped:q.droppedVideoFrames,ad:p.classList.contains('ad-showing'),fps:p.getVideoData?.().fps,
-    levels:p.getAvailableQualityLevels?.(),id:p.getVideoData?.().video_id};
+    dropped:q.droppedVideoFrames,ad:p?.classList.contains('ad-showing'),fps:p?.getVideoData?.().fps,
+    levels:p?.getAvailableQualityLevels?.(),id:p ? p.getVideoData?.().video_id : 'local'};
 })()`;
 
 async function load(cdp,clip,offset){
   for(const field of Object.keys(cdp.media))delete cdp.media[field];
+  if(local){
+    const url=new URL('./video_fixture.html',import.meta.url);
+    url.searchParams.set('video',local.href);
+    await cdp.send('Page.navigate',{url:url.href});
+    for(let i=0;i<100;i++){
+      await wait(100);
+      const current=await cdp.ev(state);
+      if(current.t>=3 && !current.paused && current.ready>=3 && cdp.media.kVideoDecoderName){
+        const remaining=await cdp.ev('document.querySelector("video").duration-document.querySelector("video").currentTime');
+        if(remaining<seconds+1)throw Error('extend the local video to cover warmup, sample and sampler shutdown');
+        return;
+      }
+    }
+    throw Error('local playback did not reach warmup');
+  }
   await cdp.send('Page.navigate',{url:'https://www.youtube.com/watch?v='+clip+'&t='+offset+'s'});
   await wait(3500);
   let selected=false, current;
@@ -91,26 +108,42 @@ async function sample(cdp,mode,clip,offset,server,browser,log){
   const start=performance.now();
   const first=await cdp.ev(`(()=>{
     const v=document.querySelector('video');
-    const b=window.bench={waiting:0,resizes:0,heights:new Set()};
+    const b=window.bench={waiting:0,resizes:0,heights:new Set(),decode:[],gaps:[],skipped:0};
     v.onwaiting=()=>b.waiting++;window.onresize=()=>b.resizes++;
-    function tick(){if(window.bench!==b)return;b.heights.add(v.videoHeight);v.requestVideoFrameCallback(tick)}
+    function tick(now,frame){
+      if(window.bench!==b)return;
+      b.heights.add(v.videoHeight);
+      if(Number.isFinite(frame.processingDuration))b.decode.push(frame.processingDuration*1000);
+      if(b.previous){
+        // The browser can submit multiple frames between JS callbacks.
+        const skipped=frame.presentedFrames-b.previous.presentedFrames-1;
+        if(!skipped)b.gaps.push(frame.presentationTime-b.previous.presentationTime);
+        b.skipped+=skipped;
+      }
+      b.previous=frame;
+      v.requestVideoFrameCallback(tick);
+    }
     v.requestVideoFrameCallback(tick);return ${state}
   })()`);
   const index=traceRows(log).length;
   const [code]=await done;
   if(code)throw Error('resource sampler failed');
   const last=await cdp.ev(`(()=>{const b=window.bench;window.bench=null;
-    return {...${state},waiting:b.waiting,resizes:b.resizes,heights:[...b.heights]}})()`);
+    const p95=a=>a.sort((x,y)=>x-y)[Math.ceil(a.length*.95)-1]??null;
+    return {...${state},decodeP95ms:p95(b.decode),submissionGapP95ms:p95(b.gaps),
+      consecutivePairs:b.gaps.length,submissionGapsOver25ms:b.gaps.filter(g=>g>25).length,skippedCallbacks:b.skipped,waiting:b.waiting,resizes:b.resizes,heights:[...b.heights]}})()`);
   const duration=(performance.now()-start)/1000;
   const rows=traceRows(log).slice(index);
   const sum=field=>rows.reduce((n,r)=>n+Number(r[field]),0);
   const total=last.total-first.total,dropped=last.dropped-first.dropped;
-  if([first,last].some(r=>r.id!==clip||r.ad||r.paused||r.width!==1920||r.height!==1080||r.visibility!=='visible'||r.rate!==1)
+  if((local && (sum('shm_bytes')!==0 || (mode==='resize' && !last.resizes))) ||
+    [first,last].some(r=>r.id!==clip||r.ad||r.paused||r.width!==1920||r.height!==1080||r.visibility!=='visible'||r.rate!==1)
     || last.heights.join()!=='1080'||!Number.isFinite(total)||Math.abs(total/duration-60)>2||Math.abs(last.t-first.t-duration)>0.5||!(sum('dma_frames')>=2) ||
     (mode!=='stationary' && new Set(rows.map(r=>r[mode==='move'?'x':'width'])).size<10))
     throw Error('invalid sample '+JSON.stringify({first,last}));
   const record={mode,clip,duration,first,last,total,dropped,media:cdp.media,
-    paints:rows.length,dma:sum('dma_frames'),shm:sum('shm_bytes'),uploads:sum('upload_bytes'),
+    paints:rows.length,callbacks:sum('callbacks'),deferred:sum('deferred'),
+    waitingAck:sum('waiting_ack'),superseded:sum('superseded'),dma:sum('dma_frames'),shm:sum('shm_bytes'),uploads:sum('upload_bytes'),
     ...JSON.parse(resources.trim().split('\n').at(-1))};
   fs.appendFileSync(out+'/samples.jsonl',JSON.stringify(record)+'\n');
   console.log(mode,clip,dropped+'/'+total,'dropped',last.waiting,'waits',record.dma,'DMA updates');
@@ -124,12 +157,18 @@ async function run(mode,clip,offset){
   for(const key of ['DISPLAY','WAYLAND_DISPLAY','WAYLAND_SOCKET','SENIN_DISPLAY','SENIN_HEADLESS_DRAG'])delete env[key];
   if(mode!=='stationary')env.SENIN_HEADLESS_DRAG=mode;
   const log=out+'/'+mode+'-'+clip+'.trace', fd=fs.openSync(log,'w');
-  let server,browser,cdp;
+  let server,browser,cdp,files;
   try{
-    server=spawn('target/release/senin-compositor',['--headless','--dmabuf'],{env,stdio:['ignore','ignore',fd]});
+    server=spawn('target/release/senin-compositor',['--headless','--dmabuf',...(local?['--desktop','distro/common/background.png']:[])],{env,stdio:['ignore','ignore',fd]});
     env.WAYLAND_DISPLAY='wayland-senin-'+server.pid;
     for(let i=0;i<100&&!fs.existsSync(root+'/'+env.WAYLAND_DISPLAY);i++)await wait(50);
     if(!fs.existsSync(root+'/'+env.WAYLAND_DISPLAY))throw Error('preview startup failed, see '+log);
+    if(local){
+      files=spawn('target/release/senin-files',[],{env:{...env,SENIN_DISPLAY:root+'/senin-'+server.pid+'.sock'},stdio:'ignore'});
+      const mapped=()=>traceRows(log).some(r=>Number(r.native_bytes)>0);
+      for(let i=0;i<160&&!mapped();i++)await wait(50);
+      if(!mapped())throw Error('Files did not present a native frame');
+    }
     browser=spawn('/opt/brave.com/brave/brave',['--user-data-dir='+root+'/profile','--no-first-run',
       '--no-default-browser-check','--mute-audio','--ozone-platform=wayland','--disable-sync',
       '--remote-debugging-pipe','--autoplay-policy=no-user-gesture-required','about:blank'],
@@ -141,6 +180,7 @@ async function run(mode,clip,offset){
     if(cdp&&browser.exitCode===null)await cdp.send('Browser.close',{},null).catch(()=>{});
     await wait(800);
     await stop(browser);
+    await stop(files);
     await stop(server);
     fs.closeSync(fd);
     fs.rmSync(root,{recursive:true,force:true,maxRetries:5});
