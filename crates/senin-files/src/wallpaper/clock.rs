@@ -1,9 +1,10 @@
 //! Shared by the wallpaper chooser, desktop and lock screen.
-use fontdue::Font;
 use std::{
     fs, io,
     sync::{Arc, OnceLock},
 };
+use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
+use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -537,8 +538,65 @@ impl Horizon {
     }
 }
 
-fn face(index: u16) -> Option<&'static Font> {
-    static FONTS: [OnceLock<Option<Font>>; 7] = [const { OnceLock::new() }; 7];
+// Keep the original curves until the final scale and fractional position are known.
+struct Outline(PathBuilder);
+impl OutlineBuilder for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to(x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to(x, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.0.quad_to(x1, y1, x, y);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.0.cubic_to(x1, y1, x2, y2, x, y);
+    }
+    fn close(&mut self) {
+        self.0.close();
+    }
+}
+
+struct Lettering {
+    font: Face<'static>,
+    scale: f32,
+    stretch: f32,
+}
+impl Lettering {
+    fn new(index: u16, size: f32, stretch: f32) -> Option<Self> {
+        let font = face(index)?;
+        let scale = size / f32::from(font.units_per_em());
+        Some(Self {
+            font,
+            scale,
+            stretch,
+        })
+    }
+    fn glyph(&self, ch: char) -> GlyphId {
+        self.font.glyph_index(ch).unwrap_or(GlyphId(0))
+    }
+    fn width(&self, ch: char) -> f32 {
+        f32::from(
+            self.font
+                .glyph_hor_advance(self.glyph(ch))
+                .unwrap_or_default(),
+        ) * self.scale
+            * self.stretch
+    }
+    fn draw(&self, mask: &mut Mask, ch: char, x: f32, y: f32) {
+        let mut outline = Outline(PathBuilder::new());
+        self.font.outline_glyph(self.glyph(ch), &mut outline);
+        if let Some(path) = outline.0.finish() {
+            let transform =
+                Transform::from_row(self.scale * self.stretch, 0., 0., -self.scale, x, y);
+            mask.fill_path(&path, FillRule::Winding, true, transform);
+        }
+    }
+}
+fn face(index: u16) -> Option<Face<'static>> {
+    static FONTS: [OnceLock<Option<Vec<u8>>>; 6] = [const { OnceLock::new() }; 6];
+    let index = if index == 6 { 1 } else { index as usize };
     let file = [
         "DejaVuSans-Bold",
         "DejaVuSans",
@@ -546,18 +604,12 @@ fn face(index: u16) -> Option<&'static Font> {
         "DejaVuSerif-Bold",
         "DejaVuSansMono",
         "DejaVuSansMono-Bold",
-        "DejaVuSans",
     ]
-    .get(index as usize)?;
-    FONTS[index as usize]
-        .get_or_init(|| {
-            Font::from_bytes(
-                fs::read(format!("/usr/share/fonts/truetype/dejavu/{file}.ttf")).ok()?,
-                Default::default(),
-            )
-            .ok()
-        })
-        .as_ref()
+    .get(index)?;
+    let bytes = FONTS[index]
+        .get_or_init(|| fs::read(format!("/usr/share/fonts/truetype/dejavu/{file}.ttf")).ok())
+        .as_ref()?;
+    Face::parse(bytes, 0).ok()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -633,7 +685,6 @@ impl Photo {
         let scale = (w / 960.).max(h / 540.);
         let top = h * 0.5 - 270. * scale;
         let normal = (top + scale * base).clamp(h * 0.28, h * 0.45);
-        let face = face(o.font)?;
         let stretch = if o.font == 6 { 0.64 } else { 1. };
         let factor = o.size as f32 / 100.;
         let size = (((normal - 0.096 * h) / 0.75).min(0.224 * w) * factor)
@@ -650,8 +701,9 @@ impl Photo {
         } else {
             time.to_owned()
         };
-        let advance = |c| face.metrics(c, size).advance_width + spacing;
-        let tw = (time.chars().map(advance).sum::<f32>() - spacing) * stretch;
+        let digits = Lettering::new(o.font, size, stretch)?;
+        let advance = |c| digits.width(c) + spacing * stretch;
+        let tw = time.chars().map(advance).sum::<f32>() - spacing * stretch;
         let left = w * 0.035 + (w * 0.93 - tw) * o.x as f32 / 100.;
         let center = left + tw / 2.;
         let px = (h * 0.031 * factor.sqrt()).min(w * 0.045);
@@ -724,76 +776,54 @@ impl Photo {
                 .max(height / 2)
                 .min(height)
         };
-        let mut mask = vec![0u8; width as usize * bottom as usize];
-        let mut put = |x: i32, y: i32, a: f32, clip: bool| {
-            if (0..width).contains(&x) && (0..bottom).contains(&y) {
-                let cover = if clip {
-                    (edge[x as usize] - y as f32).clamp(0., 1.)
-                } else {
-                    1.
-                };
-                let p = &mut mask[(y * width + x) as usize];
-                *p = (*p).max((a * cover) as u8);
-            }
-        };
+        let mut mask = Mask::new(width as u32, bottom as u32)?;
         let mut pen = left;
         for ch in time.chars() {
-            let (m, pixels) = face.rasterize(ch, size);
             if ch == ':' {
-                let rad = size * 0.068 * stretch;
-                let cx = pen + m.advance_width * stretch / 2.;
+                let mut dots = PathBuilder::new();
                 for offset in [0.535, 0.294] {
-                    let cy = baseline - size * offset;
-                    for y in (cy - rad - 1.) as i32..=(cy + rad + 1.) as i32 {
-                        for x in (cx - rad - 1.) as i32..=(cx + rad + 1.) as i32 {
-                            put(
-                                x,
-                                y,
-                                255. * (rad + 0.5
-                                    - (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy))
-                                .clamp(0., 1.),
-                                true,
-                            );
-                        }
-                    }
-                }
-            } else {
-                let x0 = (pen + m.xmin as f32 * stretch).round() as i32;
-                let y0 = baseline.round() as i32 - m.ymin - m.height as i32;
-                for (i, &a) in pixels.iter().enumerate() {
-                    if a != 0 {
-                        put(
-                            x0 + ((i % m.width) as f32 * stretch) as i32,
-                            y0 + (i / m.width) as i32,
-                            a as f32,
-                            true,
-                        );
-                    }
-                }
-            }
-            pen += advance(ch) * stretch;
-        }
-        if o.date == 0 {
-            let font = crate::wallpaper::clock::face(0)?;
-            let length = date
-                .chars()
-                .map(|ch| font.metrics(ch, px).advance_width)
-                .sum::<f32>();
-            let mut x = (center - length / 2.).clamp(0., (w - length).max(0.));
-            let y = (baseline - size * 0.76 - px * 0.75).round() as i32;
-            for ch in date.chars() {
-                let (m, alpha) = font.rasterize(ch, px);
-                for (i, a) in alpha.into_iter().enumerate() {
-                    put(
-                        x.round() as i32 + m.xmin + (i % m.width) as i32,
-                        y - m.ymin - m.height as i32 + (i / m.width) as i32,
-                        a as f32,
-                        false,
+                    dots.push_circle(
+                        pen + digits.width(ch) / 2.,
+                        baseline - size * offset,
+                        size * 0.068 * stretch,
                     );
                 }
-                x += m.advance_width;
+                mask.fill_path(
+                    &dots.finish()?,
+                    FillRule::Winding,
+                    true,
+                    Transform::identity(),
+                );
+            } else {
+                digits.draw(&mut mask, ch, pen, baseline);
+            }
+            pen += advance(ch);
+        }
+        // Clip the antialiased time to the skyline before drawing the date.
+        for (y, row) in mask
+            .data_mut()
+            .chunks_exact_mut(width as usize)
+            .enumerate()
+            .skip(ridge as usize)
+            .take((baseline + size * 0.06 - ridge).ceil() as usize)
+        {
+            for (alpha, &cut) in row.iter_mut().zip(&edge) {
+                if *alpha != 0 {
+                    *alpha = (f32::from(*alpha) * (cut - y as f32).clamp(0., 1.)).round() as u8;
+                }
             }
         }
+        if o.date == 0 {
+            let label = Lettering::new(0, px, 1.)?;
+            let length = date.chars().map(|ch| label.width(ch)).sum::<f32>();
+            let mut x = (center - length / 2.).clamp(0., (w - length).max(0.));
+            let y = baseline - size * 0.76 - px * 0.75;
+            for ch in date.chars() {
+                label.draw(&mut mask, ch, x, y);
+                x += label.width(ch);
+            }
+        }
+        let mask = mask.data();
         let mut pixels = Vec::with_capacity(mask.len() * 4);
         for (y, row) in mask.chunks_exact(width as usize).enumerate() {
             let t = y as f32 / h;

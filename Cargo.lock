@@ -1126,7 +1126,6 @@ name = "senin-files"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
- "fontdue",
  "jpeg-decoder",
  "libc",
  "portable-pty",
@@ -1135,6 +1134,7 @@ dependencies = [
  "senin-display",
  "senin-ui",
  "tiny-skia",
+ "ttf-parser",
  "zeroize",
 ]
 
