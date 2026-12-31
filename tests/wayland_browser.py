@@ -136,7 +136,16 @@ def check_console(env):
 def summarize_kms(path):
     # The initial modeset has no page-flip event. Measure the kernel events
     # independently from the compositor's optional, lossy frame trace.
-    waits = []
+    timings = {
+        "wait_us": "Flip submission to event processing",
+        "present_us": "Flip submission to KMS timestamp",
+        "delivery_us": "KMS timestamp to event processing",
+        "motion_us": "Latest pointer motion dispatch to KMS timestamp",
+        "interval_us": "Interval between KMS flips (includes idle time)",
+    }
+    samples = {key: [] for key in timings}
+    previous = None
+    flips = 0
     imports = copies = retries = 0
     with path.open(errors="replace") as trace:
         for line in trace:
@@ -145,17 +154,28 @@ def summarize_kms(path):
                 imports += int(fields.get("dma_frames", 0))
                 copies += int(fields.get("shm_bytes", 0))
             elif "KMS page flip completed" in line:
-                if match := re.search(r"wait_us=(\d+)", line):
-                    waits.append(int(match[1]))
+                flips += 1
+                plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
+                fields = dict(re.findall(r"\b(\w+_us)=(\d+)", plain))
+                for key in samples.keys() & fields.keys():
+                    samples[key].append(int(fields[key]))
+                # Drivers may report a constant zero sequence. Use successive
+                # timestamps only within a run of valid, increasing values.
+                current = int(fields.get("kms_us", 0))
+                if previous and current > previous:
+                    samples["interval_us"].append(current - previous)
+                previous = current
             elif "deferring busy KMS page flip" in line:
                 retries += 1
-    print(f"{len(waits)} completed KMS flips, {retries} retries, "
+    print(f"{flips} completed KMS flips, {retries} retries, "
           f"{imports} DMA-BUF updates, {copies} SHM bytes")
-    if waits:
-        waits.sort()
-        p95 = waits[(95 * len(waits) - 1) // 100]
-        print(f"Flip submission to event processing, median {statistics.median(waits)/1000:.2f} ms, "
-              f"p95 {p95/1000:.2f} ms")
+    for key, label in timings.items():
+        values = sorted(samples[key])
+        if values:
+            p95 = values[(95 * len(values) - 1) // 100]
+            p99 = values[(99 * len(values) - 1) // 100]
+            print(f"{label}, median {statistics.median(values)/1000:.2f} ms, "
+                  f"p95 {p95/1000:.2f} ms, p99 {p99/1000:.2f} ms ({len(values)} samples)")
 
 
 def direct_preview(command, env, log, duration):
