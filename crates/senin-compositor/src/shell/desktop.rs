@@ -14,6 +14,11 @@ pub(crate) struct Clock {
 }
 
 impl Clock {
+    #[cfg(test)]
+    pub(crate) fn with_minute(self, minute: i32) -> Self {
+        Self { minute, ..self }
+    }
+
     pub fn now() -> Option<Self> {
         let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
         let timestamp = libc::time_t::try_from(seconds).ok()?;

@@ -54,8 +54,11 @@ impl DesktopClock {
             *self = Self::default();
             return None;
         };
-        if !matches!(&self.layer,Some((p,o,s,t,_)) if p==&photo && (*o,*s,*t)==(options,size,clock))
-        {
+        let same_style = self
+            .layer
+            .as_ref()
+            .is_some_and(|(p, o, s, ..)| p == &photo && *o == options && *s == size);
+        if !same_style || self.layer.as_ref().map(|layer| layer.3) != Some(clock) {
             let (height, pixels) = photo.layer(
                 (size.w, size.h),
                 options,
@@ -70,8 +73,11 @@ impl DesktopClock {
                 clock,
                 Image::new((size.w, height).into(), pixels),
             ));
-            self.animation = (!reduced && options.motion != 0).then(Instant::now);
-            self.progress = if self.moving() { 0. } else { 1. };
+            // Time and date refresh the pixels without restarting the entrance.
+            if !same_style {
+                self.animation = (!reduced && options.motion != 0).then(Instant::now);
+                self.progress = if self.moving() { 0. } else { 1. };
+            }
         }
         let image = &self.layer.as_ref()?.4;
         let (w, h) = (image.size.w, image.size.h);
@@ -126,6 +132,39 @@ fn desktop_layer_tracks_preferences_and_motion() {
         .layer(Some(Photo::Fuji), size, clock, options, true)
         .is_none());
 }
+#[test]
+fn minute_changes_preserve_the_clock_entrance() {
+    let mut cache = DesktopClock::default();
+    let clock = Clock::now().unwrap();
+    let render = |cache: &mut DesktopClock, minute| {
+        let (image, bounds, opacity) = cache
+            .layer(
+                Some(Photo::Fuji),
+                (960, 540).into(),
+                Some(clock.with_minute(minute)),
+                Options::default(),
+                false,
+            )
+            .unwrap();
+        (image.id, bounds, opacity)
+    };
+    render(&mut cache, 8);
+    let start = cache.animation.unwrap();
+    cache.advance(start + std::time::Duration::from_millis(200), false);
+    let (id, bounds, alpha) = render(&mut cache, 8);
+    let (next, moved, opacity) = render(&mut cache, 9);
+    assert_ne!(id, next);
+    assert_eq!((moved, opacity), (bounds, alpha));
+    assert_eq!(cache.animation, Some(start));
+
+    cache.advance(start + std::time::Duration::from_secs(1), false);
+    let (_, settled, _) = render(&mut cache, 9);
+    let (last, bounds, opacity) = render(&mut cache, 10);
+    assert_ne!(last, next);
+    assert_eq!((bounds, opacity), (settled, 255));
+    assert!(!cache.moving());
+}
+
 #[test]
 fn profiles_match_the_distributed_jpegs() {
     for (name, photo) in [
