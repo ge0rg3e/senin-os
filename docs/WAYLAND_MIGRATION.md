@@ -2,6 +2,18 @@
 
 **Status** — An [opt-in preview](benchmarks/wayland-headless.md) runs Senin and Wayland clients in one scene. Brave has completed headless motion and resize tests with shared memory and [DMA-BUF](benchmarks/dmabuf.md). The [YouTube motion test](benchmarks/dmabuf.md#youtube-motion-test) also exercises 1080p60 playback during headless drag and resize. The [GBM renderer](benchmarks/gbm.md) has run on a GTX 1050 Ti through a render node. The [first physical preview](benchmarks/dmabuf.md#first-physical-display-run) completed 2,456 KMS flips. A clean VT handoff and Brave playing video while resizing over Files still need verification. The [desktop preview](benchmarks/dmabuf.md#desktop-preview) supports launching native Files and Wayland Brave from Start and switching between them. Brave [menus and fullscreen](benchmarks/dmabuf.md#menus-and-fullscreen) work in the nested preview. An [optional direct login](WAYLAND_LOGIN.md) has passed QEMU login, locking, suspend and rollback tests.
 
+## Progress by milestone, 31 December 2026
+
+| Milestone | Evidence so far | Remaining verification or implementation |
+| --- | --- | --- |
+| Test session | Mixed native and Wayland scene in headless tests | Comparable baseline on the same display and workload |
+| Graphics | [Delayed resize, CPU rendering and DMA-BUF](benchmarks/dmabuf.md#delayed-resize-and-local-video-31-december-2026), [simulated framebuffer rejection](benchmarks/gbm.md#recovery-from-a-rejected-framebuffer) | Physical presentation, input latency, recovery after a real rejection |
+| Desktop | Brave, Files, clipboard, file drops and single-display sharing | Broader GTK, Qt, Firefox, Electron and accessibility coverage |
+| Hardware and gaming | GTX 1050 Ti offscreen tests, single-output mode switching | Multiple outputs, driver matrix, game input and pacing |
+| Legacy apps | Private Steam XWayland launcher | Game compatibility results and general X11 app policy |
+| Session | QEMU login, locking and rollback, [headless seat input reset](WAYLAND_LOGIN.md#input-after-locking-or-switching-consoles) | Physical VT and suspend cycles with imported buffers, upgrade and recovery tests |
+| Distribution | Optional Wayland installation | Switch the ISO, installer and updater, then retire the X11 desktop |
+
 ## First priority: responsive windows with low resource use
 
 Follow the [native rendering plan](NATIVE_RENDERING.md) for the implementation order, measurement method, hardware matrix and proposed performance budgets. Start with a baseline on the current desktop. Run direct GPU tests before broad app integration. A functional Wayland window alone is insufficient to advance.
@@ -50,8 +62,12 @@ Each numbered milestone has a demonstration or a test that must pass before the 
 
 - [x] Honor committed xdg minimum and maximum sizes during floating drags. Route requests from client decorations through the focused pointer grab and signal interactive resize state. Test both limits and opposite-edge anchoring.
 - [ ] Implement xdg-shell toplevels, subsurfaces, popup positioning and grabs, interactive move and resize, decorations, maximize, minimize and fullscreen. Avoid duplicate decorations.
+- [x] [Delay GPU buffer readiness](benchmarks/dmabuf.md#delayed-gpu-buffers) on either the toplevel or a synchronized child. Keep the previous pixels, child position and child input region together and defer both callbacks. Allow a desynchronized child to draw at its previous position while the parent waits.
 - [ ] Track requested, acknowledged and committed geometry separately. On a left-edge drag, anchor the right edge. Coalesce obsolete requests. Present the last complete surface tree until a conforming replacement commits. Apply geometry, damage, input regions and popup transforms together. Release buffers only when all readers finish.
-- [ ] Add a test client that delays drawing, acknowledges multiple configures and skips intermediate sizes. Check captured frames for mixed generations, repeated strips and exposed black areas. Test a client that never responds and one that exits mid-drag.
+- [x] Delay SHM client drawing through 100 left-edge reversals, acknowledge configures and skip intermediate sizes. Check the right edge and final buffer.
+- [x] Hold a Wayland client without acknowledgements through 100 resize steps and verify that only the latest target waits. Check pointer release when a client disconnects during movement, resize or a client drag.
+- [x] Check every row of each captured SHM frame for mixed generations, repeated strips and exposed black areas outside the rounded corner masks.
+- [x] Repeat the [patterned frame check](benchmarks/dmabuf.md#delayed-resize-and-local-video-31-december-2026) on offscreen GBM output with a synchronized child. Verify that pointer focus follows both edges of the scaled child.
 
 **Pass when** the synthetic client survives 100 rapid reversals with zero corrupt frames and reaches the final requested size after release. Repeat the recording scenario with native Wayland Brave and Firefox. Verify the client connection, since a browser can reuse an existing process. Require the R8 performance report and [acceptance budgets](NATIVE_RENDERING.md#2-define-acceptance-before-optimizing) before stage 3.
 

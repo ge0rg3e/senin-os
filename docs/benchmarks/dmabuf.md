@@ -46,9 +46,96 @@ The GTX 1050 Ti delivered 300 DMA-BUF updates and zero browser SHM bytes in each
 
 ### Resize with client size constraints
 
-The mixed SHM fixture commits a 470–940 pixel width range, reverses direction across both limits and checks the resulting width before allowing the app to draw. A separate corner test checks the fixed right and bottom edges. The tests do not yet cover the full delayed-client reversal sequence or a physical drag from client decorations.
+The mixed SHM fixture commits a 470–940 pixel width range, reverses direction across both limits and checks the resulting width before allowing the app to draw. A separate corner test checks the fixed right and bottom edges. A physical drag from client decorations still needs verification.
 
 After adding xdg resize state and size limits, the same offscreen Brave and Files command delivered 300 DMA-BUF updates and zero SHM updates in 5.01 seconds. Median paint took 0.71 ms. Senin used 15.0% CPU and 162.5 MiB PSS. Brave used 97.0% CPU and 344.4 MiB PSS. CPU use was higher than in the earlier sample. These short runs do not establish the cause or measure input-to-display latency.
+
+### Delayed resize and local video, 31 December 2026
+
+Run `cargo test --locked -p senin-compositor --features gbm-backend delayed_resize`.
+The SHM client acknowledges configures and changes its title while skipping intermediate buffers through 100 left-edge reversals. Before the fix, the right edge jumped back 120 pixels after release. The test checks the anchor and width on every frame, then verifies that the final 600×320 buffer replaces the old frame. The pattern encodes the buffer generation, row and column in separate channels. Every row is checked against an independent bilinear reference, excluding the four corner squares where the rounded mask mixes in desktop pixels. Column values allow one level of rounding difference.
+
+The client commits a synchronized child in a separate dispatch before each new parent buffer. The original 480-pixel-wide surface alternates between 440 and 600 pixels on screen. Previously the child stayed at x=288 with a width of 96 while the parent expanded to 600. Both software and accelerated rendering failed on the first frame. Scaling both child edges with the parent places the child at x=360 with a width of 120. The test checks pointer focus immediately inside and outside both edges before and after the replacement buffer arrives.
+
+Run the same pixel checks on CPU and GPU with an accessible render node.
+
+```sh
+SENIN_RENDER_NODE=/dev/dri/renderD128 cargo test --locked -p senin-compositor --features gbm-backend delayed_resize -- --include-ignored --test-threads=1
+```
+
+Both paths passed 104 captured frames each on the GTX 1050 Ti test machine. The GPU test holds the previous front buffer through the next GBM swap and reads pixels before the swap. Both tests use SHM client buffers. Physical scanout and DMA-BUF client synchronization require separate tests.
+
+For the separate Brave-over-Files test, build the release compositor with `gbm-backend` and the release Files binary. From the repository root run
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=60 -t 6 -c:v libvpx-vp9 -threads 4 -row-mt 1 -deadline realtime -cpu-used 7 -b:v 5M target/motion.webm
+for mode in move resize; do
+    python3 tests/wayland_browser.py --video target/motion.webm --with-files --mode "$mode" --dmabuf --render-node /dev/dri/renderD128
+    python3 tests/wayland_browser.py --video target/motion.webm --with-files --mode "$mode"
+done
+```
+
+| Renderer | Motion | Client updates in 5 s | Median paint | p95 update gap | Senin CPU |
+| --- | --- | ---: | ---: | ---: | ---: |
+| GTX 1050 Ti, DMA-BUF | Move | 300 | 0.54 ms | 16.74 ms | 6.0% |
+| GTX 1050 Ti, DMA-BUF | Resize | 300 | 0.69 ms | 16.72 ms | 11.4% |
+| CPU, SHM | Move | 299 | 5.52 ms | 16.85 ms | 38.0% |
+| CPU, SHM | Resize | 299 | 13.34 ms | 17.05 ms | 87.7% |
+
+These are single offscreen samples on NVIDIA 550.163.01. Other tests ran during GPU benchmarking. Each software sample had one update gap above 25 ms. Neither GPU sample had one. Client updates measure buffer delivery. Decoded video drops, physical tearing and input-to-display latency require separate measurements.
+
+### Software rendering after direct ARGB compositing
+
+Profiling the same resize workload showed 9–12 ms spent painting a typical scaled Brave surface. The software renderer now blends premultiplied samples directly into the scene and skips vertical interpolation when the source row is aligned. Fades and glass effects keep the existing rendering path.
+
+The following ranges cover three more five-second runs of each software command above. Each row gives the minimum and maximum of the per-run measurements. CPU percentages use one logical core as 100%.
+
+| Motion | Median paint | Senin CPU | Brave CPU | Client updates | Gaps over 25 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Move | 3.17–3.30 ms | 23.6–25.4% | 170.0–178.6% | 298–299 | 2–3 |
+| Resize | 3.71–5.59 ms | 33.8–42.4% | 184.9–198.8% | 297–301 | 0–3 |
+
+Brave used 160.6% CPU moving and 168.4% resizing in the original single software samples. Its CPU usage increased in the later runs, so the compositor savings overstate the improvement across both processes. Client update gaps still reached 33.85 ms. The benchmark now also prints p95, p99 and maximum paint times and client gaps to track these outliers.
+
+### Firefox ESR and Brave over Files
+
+Use the local video command above with `--browser firefox-esr`. The harness creates a temporary profile, disables remote reuse and starts Firefox in a floating window. A default maximized window prevented the benchmark from reaching the resize grip. The test checks that at least ten different window widths occur during a resize run.
+
+Five-second samples with DMA-BUF enabled on the GTX 1050 Ti yielded the following results. Firefox ESR 153.9.0 used both SHM and DMA-BUF during resize, so both types of update can occur in the same frame.
+
+| Browser | Motion | Paints | Median paint | Longest client update gap | Gaps over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Brave | Resize | 301 | 0.62 ms | 17.11 ms | 0 |
+| Firefox ESR | Move | 301 | 0.53 ms | 99.98 ms | 22 |
+| Firefox ESR | Resize | 301 | 1.93 ms | 166.79 ms | 12 |
+| Firefox ESR | Resize repeat | 301 | 1.71 ms | 166.61 ms | 9 |
+
+The Firefox SHM-only resize run also showed a 150.55 ms gap. The compositor kept painting during the pauses. The longer runs below separate the initial pauses from sustained playback. These traces cannot establish decoded video frame drops or physical presentation latency.
+
+#### Callback timing during sustained resize
+
+Run both browsers with the same local video and a new temporary profile for each trial.
+
+```sh
+for browser in firefox-esr brave-browser; do
+    python3 tests/wayland_browser.py --browser "$browser" --with-files --mode resize \
+        --dmabuf --render-node /dev/dri/renderD128 --video target/motion.webm \
+        --seconds 15 --trace "target/$browser-resize.trace"
+done
+```
+
+The benchmark waits three seconds after launch before measuring. For runs longer than five seconds it reports both phases and the full sample. A gap crossing the boundary belongs to the phase where the next buffer arrived. The trace counts callbacks sent for sampled application windows, popups and subsurfaces. It excludes cursor surfaces. `deferred` counts callbacks waiting for mapping or a ready buffer. `waiting_ack` counts sampled toplevels still awaiting a resize acknowledgement at the start of the frame.
+
+| Browser | Measured interval | Paints with updates | Longest update gap | Paints with deferred callbacks | Paints awaiting resize acknowledgement |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Firefox ESR | First 5 s | 270/301 | 149.87 ms | 0 | 29 |
+| Firefox ESR | Next 10 s | 599/599 | 17.90 ms | 0 | 0 |
+| Brave | First 5 s | 301/301 | 16.90 ms | 0 | 151 |
+| Brave | Next 10 s | 601/601 | 16.93 ms | 0 | 301 |
+
+In a separate 25-second Firefox run with client protocol logging, the largest update gap was 200.06 ms. Firefox dispatched two successive groups of frame callbacks about 205 ms apart even though the compositor timestamps differed by 17 ms. All gaps above 50 ms occurred during the first five measured seconds. The observation narrows the pause to the interval between callback generation and client processing. It does not identify which Firefox startup activity, scheduling delay or transport delay was responsible. A resize acknowledgement can remain outstanding while the client continues submitting video frames, as the Brave trace shows.
+
+After the synchronized child placement fix, a ten-second repeat with the same options produced 601 paints in each browser run. Brave supplied updates on all 601 paints. Firefox supplied updates on 265 of the first 301 paints and all 300 subsequent paints. The longest Firefox gap was 233.40 ms in the initial interval and 17.29 ms afterward. Neither run showed deferred callbacks. The initial Firefox pause remains unresolved.
 
 ## Menus and fullscreen
 
@@ -96,6 +183,22 @@ The hardware tests run with ordinary GBM allocation and again with scanout reque
 The NVIDIA 550.163.01 driver on the GTX 1050 Ti reported 48 usable format and modifier pairs across four 32-bit RGB formats. The importer skips external-only layouts. The driver did not pass the DRM syncobj eventfd probe. These runs used implicit acquire synchronization and EGL native completion fences. Explicit timeline handling still needs a compatible driver test. The preview retains up to three submissions awaiting completion and caches up to 64 live client buffer imports.
 
 The measurements below predate the switch to client-side decorations. The current headless movement test starts a compositor drag directly to avoid clicking a browser tab.
+
+### Delayed GPU buffers
+
+Run the three offscreen regression tests on a render node with DMA-BUF import and export.
+
+```sh
+SENIN_RENDER_NODE=/dev/dri/renderD128 cargo test --locked -p senin-compositor --features gbm-backend -- --ignored --test-threads=1 delayed_parent delayed_child
+```
+
+On the GTX 1050 Ti, delaying either the parent or its synchronized child previously let one frame callback through early. Both cases now hold the previous image across three repaints. The tests sample pixels at x=80, 240 and 400 to distinguish the parent, the area the child will move into and the child itself. When the signal arrives, both callbacks fire and the child moves from x=320 to x=160 with the new buffers. A third test verifies that a desynchronized child can draw new content at x=320 while its parent waits.
+
+Pointer checks cover the same transition. The client narrows the child's input region to 100 pixels. While the synchronized update waits, x=500 still targets the old child. After the move, x=259 targets the child and x=260 targets the parent. The independent child accepts the narrower region as soon as its own image updates. The software popup test also checks that the pixel immediately outside a menu's input region passes through, accounting for the xdg geometry offset.
+
+The tests import a real DMA-BUF and use a test-only eventfd to control when Senin may sample it. They check release counts and texture cleanup. Explicit DRM timeline synchronization and physical presentation still require separate verification.
+
+After this change, the local video resize test over Files ran for 10 seconds per browser. Brave supplied updates on 601/601 paints with a maximum gap of 17.56 ms. Firefox ESR supplied updates on 257/300 paints in the first five seconds with a maximum gap of 233.23 ms, then 300/300 with a maximum gap of 17.21 ms. Neither trace recorded deferred callbacks. The cause of the early Firefox gaps remains open.
 
 ## Local animation
 
