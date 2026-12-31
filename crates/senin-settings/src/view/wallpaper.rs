@@ -1,19 +1,25 @@
 use super::{App, Area, Canvas, Layout, Palette, Target};
-use crate::wallpaper::{preset, Action, Control, PRESETS, STYLES};
+use crate::wallpaper::{selected_style, Action, Control, Gallery, PRESETS, STYLES, TABS};
 
 pub(super) struct Panel {
     heading: Area,
     depth: Area,
     style: Area,
-    advanced: bool,
+    rows: Vec<(Control, Area)>,
+    strip: Area,
+    editor: Area,
     browse: Area,
     preview: Area,
     tiles: [Area; PRESETS.len()],
     pub bottom: f32,
 }
 
+fn segment(a: Area, i: usize) -> Area {
+    let w = (a.w - 6.) / 3.;
+    Area::new(a.x + 3. + i as f32 * w, a.y + 3., w, a.h - 6.)
+}
 impl Panel {
-    pub fn new(x: f32, y: f32, w: f32, advanced: bool) -> Self {
+    pub fn new(x: f32, y: f32, w: f32, g: &Gallery) -> Self {
         let stacked = w < 360.;
         let heading = Area::new(x, y, w, 30.);
         let images = heading.y + heading.h + 10.;
@@ -62,43 +68,97 @@ impl Panel {
         ];
         let browse = tile(1., 1.);
         let style = Area::new(x, photo(0.).y + photo(0.).h + 33., w, 30.);
-        let rows = if advanced {
-            (Control::ALL.len() - 1).div_ceil(if w >= 550. { 2 } else { 1 })
-        } else {
-            0
-        };
+        let strip = Area::new(
+            x,
+            style.y + 38.,
+            w,
+            ((w - 24.) / 4. * 0.5625).clamp(35., 90.),
+        );
+        let editor_top = strip.y
+            + strip.h
+            + if g.options.mode == 2 {
+                32.
+            } else if w < 430. {
+                148.
+            } else {
+                122.
+            };
+        use Control::*;
+        let mut fields = Vec::new();
+        if g.advanced && g.options.mode != 2 {
+            match g.tab {
+                0 => {
+                    fields.extend([Font, Size, Color]);
+                    if g.options.color == 6 {
+                        fields.extend([Red, Green, Blue]);
+                    }
+                    fields.extend([Opacity, Date, Format]);
+                }
+                1 => {
+                    fields.extend([X, Y]);
+                    if g.options.mode == 0 {
+                        fields.push(Depth);
+                    }
+                }
+                _ => {
+                    fields.extend([Dim, Motion]);
+                    if g.options.motion != 0 {
+                        fields.push(Speed);
+                    }
+                }
+            }
+        }
+        let editor = Area::new(
+            x,
+            editor_top,
+            w,
+            if fields.is_empty() {
+                0.
+            } else {
+                58. + fields.len() as f32 * 44. + if g.tab == 1 { 38. } else { 0. }
+            },
+        );
+        let rows = fields
+            .into_iter()
+            .enumerate()
+            .map(|(i, k)| {
+                (
+                    k,
+                    Area::new(x + 14., editor.y + 48. + 44. * i as f32, w - 28., 44.),
+                )
+            })
+            .collect();
         Self {
             style,
-            advanced,
+            strip,
+            editor,
+            rows,
             heading,
             depth,
             browse,
             preview,
             tiles,
-            bottom: style.y + 146. + rows as f32 * 38.,
+            bottom: editor.y + editor.h,
         }
     }
 
-    fn rows(&self) -> impl Iterator<Item = (Control, Area)> {
-        let a = self.style;
-        let columns = if a.w >= 550. { 2 } else { 1 };
-        let width = (a.w + 20.) / columns as f32 - 20.;
-        Control::ALL
-            .into_iter()
-            .filter(|c| *c != Control::Show)
-            .take(if self.advanced { Control::ALL.len() } else { 0 })
-            .enumerate()
-            .map(move |(i, c)| {
-                (
-                    c,
-                    Area::new(
-                        a.x + (i % columns) as f32 * (width + 20.),
-                        a.y + 146. + (i / columns) as f32 * 38.,
-                        width,
-                        32.,
-                    ),
-                )
-            })
+    fn screens(&self) -> Area {
+        let s = self.strip;
+        let width = if s.w < 430. {
+            s.w
+        } else {
+            (s.w - 95.).min(344.)
+        };
+        Area::new(
+            s.x + s.w - width,
+            s.y + s.h + if s.w < 430. { 57. } else { 31. },
+            width,
+            34.,
+        )
+    }
+    fn tabs(&self) -> Area {
+        let a = self.editor;
+        Area::new(a.x + 8., a.y + 8., a.w - 16., 34.)
     }
     fn picture(&self) -> Area {
         let a = self.preview;
@@ -116,44 +176,70 @@ impl Panel {
             out.push((Target::Wallpaper(Action::Pick(i)), area));
         }
         out.push((Target::Wallpaper(Action::Browse), self.browse));
-        out.push((Target::Wallpaper(Action::Position), self.picture()));
-        out.push((
-            Target::Wallpaper(Action::Advanced),
-            Area::new(self.style.x + self.style.w - 86., self.style.y, 86., 29.),
-        ));
-        let a = self.style;
-        for (count, y) in [(STYLES.len(), 38.), (3, 105.)] {
-            let w = (a.w + 5.) / count as f32;
-            for i in 0..count {
-                let action = if count == 3 {
-                    Action::Show(i as u16)
-                } else {
-                    Action::Style(i)
-                };
-                out.push((
-                    Target::Wallpaper(action),
-                    Area::new(a.x + i as f32 * w, a.y + y, w - 5., 32.),
-                ));
+        let mut add = |action, area| out.push((Target::Wallpaper(action), area));
+        let s = self.strip;
+        let step = (s.w + 8.) / STYLES.len() as f32;
+        for i in 0..STYLES.len() {
+            add(
+                Action::Style(i),
+                Area::new(s.x + i as f32 * step, s.y, step - 8., s.h + 24.),
+            );
+        }
+        if app.wallpaper.options.mode == 2 {
+            return;
+        }
+        add(Action::Position, self.picture());
+        let screens = self.screens();
+        for i in 0..3 {
+            add(Action::Show(i), segment(screens, i as usize));
+        }
+        let y = screens.y + 44.;
+        add(
+            Action::Depth,
+            Area::new(s.x, y, (s.w - 105.).min(160.), 32.),
+        );
+        add(Action::Advanced, Area::new(s.x + s.w - 101., y, 101., 32.));
+        if !app.wallpaper.advanced {
+            return;
+        }
+        for i in 0..TABS.len() {
+            add(Action::Tab(i), segment(self.tabs(), i));
+        }
+        for &(control, row) in &self.rows {
+            let end = row.x + row.w;
+            let name = (row.w * 0.32).min(130.);
+            if control == Control::Color {
+                let step = ((row.w - 44.) / 7.).min(34.);
+                for i in 0..7 {
+                    add(
+                        Action::Color(i),
+                        Area::new(end - step * (7 - i) as f32, row.y + 7., step, 30.),
+                    );
+                }
+            } else if control.choices().is_empty() {
+                add(
+                    Action::Slider(control),
+                    Area::new(row.x + name, row.y + 4., row.w - name - 62., 36.),
+                );
+            } else if control == Control::Date {
+                add(
+                    Action::Adjust(control, true),
+                    Area::new(end - 42., row.y + 6., 42., 32.),
+                );
+            } else {
+                for up in [false, true] {
+                    add(
+                        Action::Adjust(control, up),
+                        Area::new(end - if up { 28. } else { 148. }, row.y + 8., 28., 28.),
+                    );
+                }
             }
         }
-        for (control, row) in self.rows() {
-            if control.choices().is_empty() {
-                out.push((
-                    Target::Wallpaper(Action::Slider(control)),
-                    Area::new(row.x + row.w - 114., row.y, 82., row.h),
-                ));
-            }
-            for up in [false, true] {
-                out.push((
-                    Target::Wallpaper(Action::Adjust(control, up)),
-                    Area::new(
-                        row.x + row.w - if up { 28. } else { 146. },
-                        row.y + 2.,
-                        28.,
-                        28.,
-                    ),
-                ));
-            }
+        if app.wallpaper.tab == 1 {
+            add(
+                Action::Center,
+                Area::new(s.x + 10., self.bottom - 44., 115., 32.),
+            );
         }
     }
 
@@ -169,38 +255,49 @@ impl Panel {
         super::section_heading(c, p, self.depth, "Depth wallpapers");
         let g = &app.wallpaper;
         super::section_heading(c, p, self.style, "Clock style");
-        let a = self.style;
-        c.text(
-            Area::new(a.x, a.y + 75., a.w, 26.),
-            "Show on",
-            12.,
-            p.muted,
-            true,
-            false,
-        );
-        for (control, row) in self.rows() {
-            let width = row.w - 150.;
-            let name = if width < 100. && control == Control::Motion {
-                "Motion"
+        let screens = self.screens();
+        let s = self.strip;
+        if g.options.mode != 2 {
+            let label = if s.w < 430. {
+                Area::new(s.x, screens.y - 27., s.w, 25.)
             } else {
-                control.name()
+                Area::new(s.x, screens.y, 84., 34.)
+            };
+            c.text(label, "Show on", 12., p.text, false, false);
+            c.fill(screens, 10., p.main);
+        }
+        if !self.rows.is_empty() {
+            c.fill(self.editor, 14., p.field);
+            c.outline_alpha(self.editor, 14., p.text, 18);
+            c.fill(self.tabs(), 10., p.main);
+        }
+        for (i, &(control, row)) in self.rows.iter().enumerate() {
+            if i != 0 {
+                c.fill_alpha(Area::new(row.x, row.y, row.w, 1.), 0., p.text, 16);
+            }
+            let name = match control {
+                Control::X => "Across",
+                Control::Y => "Vertical",
+                Control::Motion => "Motion",
+                Control::Format => "Format",
+                _ => control.name(),
             };
             c.text(
-                Area::new(row.x, row.y, width, row.h),
+                Area::new(row.x, row.y, 130., row.h),
                 name,
                 12.,
                 p.text,
                 false,
                 false,
             );
-            c.text(
-                Area::new(row.x + row.w - 118., row.y, 90., row.h),
-                &control.label(g.options),
-                12.,
-                p.text,
-                true,
-                true,
-            );
+            if !matches!(control, Control::Color | Control::Date) {
+                let value = if control.choices().is_empty() {
+                    Area::new(row.x + row.w - 54., row.y, 56., row.h)
+                } else {
+                    Area::new(row.x + row.w - 120., row.y, 92., row.h)
+                };
+                c.text(value, &control.label(g.options), 12., p.muted, false, true);
+            }
         }
         let preview = self.picture();
         c.fill(preview, 12., p.card);
@@ -210,7 +307,9 @@ impl Panel {
         c.outline_alpha(preview, 12., p.text, 30);
         c.text(
             Area::new(preview.x, preview.y + preview.h + 3., preview.w, 21.),
-            if g.status.is_empty() {
+            if g.options.mode == 2 && g.status.is_empty() {
+                "Current wallpaper"
+            } else if g.status.is_empty() {
                 "Drag to position clock"
             } else {
                 &g.status
@@ -227,18 +326,136 @@ impl Panel {
             let hot =
                 hover == Some(target) || app.focus == Some(target) || app.pressed == Some(target);
             match action {
+                Action::Style(i) => {
+                    let selected = selected_style(g.options) == Some(i);
+                    let photo = Area::new(a.x, a.y, a.w, a.h - 24.);
+                    if let Some(img) = g.samples.get(i) {
+                        c.photo_rounded(photo, img, 9.);
+                    } else {
+                        c.fill(photo, 9., p.field);
+                    }
+                    c.outline_alpha(
+                        photo,
+                        9.,
+                        if selected || hot { p.blue } else { p.text },
+                        if selected || hot { 255 } else { 24 },
+                    );
+                    if selected && a.w > 78. {
+                        let check = Area::new(a.x + a.w - 20., a.y + 4., 16., 16.);
+                        c.fill(check, 8., p.blue);
+                        c.text(check, "✓", 11., p.main, true, true);
+                    }
+                    c.text(
+                        Area::new(a.x, a.y + photo.h + 2., a.w, 21.),
+                        &g.label(action),
+                        12.,
+                        if selected { p.text } else { p.muted },
+                        selected,
+                        true,
+                    );
+                    continue;
+                }
+                Action::Depth => {
+                    c.text(a, "Depth effect", 12., p.text, false, false);
+                    super::paint_switch(
+                        c,
+                        super::switch_track(a),
+                        p,
+                        if g.options.mode == 0 { 1. } else { 0. },
+                    );
+                    if hot {
+                        c.outline_alpha(a, 8., p.blue, 120);
+                    }
+                    continue;
+                }
+                Action::Center | Action::Advanced => {
+                    if hot {
+                        c.fill(a, 8., p.hover);
+                    }
+                    let label = if action == Action::Advanced {
+                        if g.advanced {
+                            "Advanced  ⌃"
+                        } else {
+                            "Advanced  ⌄"
+                        }
+                    } else {
+                        "Auto position"
+                    };
+                    c.text(a, label, 12., p.blue, true, true);
+                    continue;
+                }
+                Action::Show(_) | Action::Tab(_) => {
+                    let selected = match action {
+                        Action::Show(i) => g.options.show == i,
+                        Action::Tab(i) => g.tab == i,
+                        _ => false,
+                    };
+                    if selected || hot {
+                        c.fill(a, 8., if selected { p.selected } else { p.hover });
+                    }
+                    if hot {
+                        c.outline_alpha(a, 8., p.blue, 145);
+                    }
+                    c.text(
+                        a,
+                        &g.label(action),
+                        11.5,
+                        if selected { p.text } else { p.muted },
+                        selected,
+                        true,
+                    );
+                    continue;
+                }
+                Action::Color(i) => {
+                    let rgb = u32::from_be_bytes([
+                        0,
+                        g.options.red as u8,
+                        g.options.green as u8,
+                        g.options.blue as u8,
+                    ]);
+                    let colors = [
+                        p.main, 0xffffff, 0x080a12, 0xffefd0, 0xb9e8ff, 0xffbcc9, rgb,
+                    ];
+                    let d = (a.w - 6.).min(22.);
+                    let circle = Area::new(a.x + (a.w - d) / 2., a.y + (a.h - d) / 2., d, d);
+                    c.fill(circle, d / 2., colors[i as usize]);
+                    c.outline_alpha(circle, d / 2., p.text, 50);
+                    if i == 0 || i == 6 {
+                        c.text(
+                            circle,
+                            if i == 0 { "A" } else { "+" },
+                            11.,
+                            if i == 0 || g.options.green < 130 {
+                                p.text
+                            } else {
+                                0x101010
+                            },
+                            true,
+                            true,
+                        );
+                    }
+                    if hot || i == g.options.color {
+                        c.outline_alpha(
+                            Area::new(circle.x - 2., circle.y - 2., d + 4., d + 4.),
+                            d / 2. + 2.,
+                            p.blue,
+                            255,
+                        );
+                    }
+                    continue;
+                }
                 Action::Slider(control) => {
                     let (lo, hi) = control.range();
-                    let fraction = (control.value(g.options) - lo) as f32 / (hi - lo) as f32;
-                    let y = a.y + a.h - 4.;
-                    c.fill(Area::new(a.x, y, a.w, 2.), 1., p.field);
-                    c.fill(Area::new(a.x, y, a.w * fraction, 2.), 1., p.blue);
-                    let r = if hot { 4. } else { 3. };
-                    c.fill(
-                        Area::new(a.x + a.w * fraction - r, y + 1. - r, 2. * r, 2. * r),
-                        r,
-                        p.blue,
-                    );
+                    let t = (control.value(g.options) - lo) as f32 / (hi - lo) as f32;
+                    let y = a.y + a.h / 2.;
+                    c.fill(Area::new(a.x, y - 2., a.w, 4.), 2., p.line);
+                    if t > 0. {
+                        c.fill(Area::new(a.x, y - 2., a.w * t, 4.), 2., p.blue);
+                    }
+                    let r = if hot { 8. } else { 6.5 };
+                    let knob = Area::new(a.x + a.w * t - r, y - r, 2. * r, 2. * r);
+                    c.fill(knob, r, 0xffffff);
+                    c.outline_alpha(knob, r, 0x101010, 60);
                     continue;
                 }
                 Action::Position => {
@@ -247,27 +464,27 @@ impl Panel {
                     }
                     continue;
                 }
-                Action::Style(_) | Action::Show(_) | Action::Advanced => {
-                    let selected = match action {
-                        Action::Style(i) => preset(i, g.options) == g.options,
-                        Action::Show(i) => g.options.show == i,
-                        _ => g.advanced,
-                    };
-                    c.fill(a, 8., if hot { p.hover } else { p.field });
-                    if selected || hot {
-                        c.outline_alpha(a, 8., p.blue, if selected { 255 } else { 120 });
+                Action::Adjust(control, up) => {
+                    if hot {
+                        c.fill(a, 8., p.hover);
                     }
-                    c.text(a, &g.label(action), 11.5, p.text, selected, true);
-                    continue;
-                }
-                Action::Adjust(..) => {
-                    c.fill(a, 8., if hot { p.hover } else { p.field });
-                    let label = match action {
-                        Action::Adjust(_, true) => "+",
-                        Action::Adjust(_, false) => "-",
-                        _ => unreachable!(),
-                    };
-                    c.text(a, label, 17., if hot { p.blue } else { p.text }, true, true);
+                    if control == Control::Date {
+                        super::paint_switch(
+                            c,
+                            super::switch_track(a),
+                            p,
+                            if g.options.date == 0 { 1. } else { 0. },
+                        );
+                    } else {
+                        c.text(
+                            a,
+                            if up { "›" } else { "‹" },
+                            19.,
+                            if hot { p.blue } else { p.text },
+                            false,
+                            true,
+                        );
+                    }
                     continue;
                 }
                 _ => {}
@@ -322,7 +539,7 @@ impl Panel {
 
 #[test]
 fn wallpaper_preview_spans_both_rows_on_wide_windows() {
-    let panel = Panel::new(0., 0., 476., false);
+    let panel = Panel::new(0., 0., 476., &Gallery::default());
     let [senin, lagoon, sunset, ..] = panel.tiles;
     assert_eq!(panel.preview.w, 224.);
     assert_eq!(panel.preview.y, senin.y);
@@ -407,6 +624,55 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
             assert!(a.y >= senin_ui::HEADER_HEIGHT && a.y + a.h <= view.height);
             assert!(a.x >= view.side && a.x + a.w <= view.width);
             assert!(view.hit((a.x + 5., a.y + 5.)) == Some(target));
+        }
+    }
+}
+
+#[test]
+fn clock_editor_fits_all_sections() {
+    use senin_display::Configure;
+    let mut app = App::new();
+    app.wallpaper.sample_fuji();
+    app.wallpaper.advanced = true;
+    for width in [238., 680.] {
+        for tab in 0..3 {
+            app.wallpaper.tab = tab;
+            app.wallpaper.options.color = if width < 300. { 6 } else { 0 };
+            app.wallpaper.options.motion = 2;
+            let mut panel = Panel::new(12., 0., width, &app.wallpaper);
+            panel = Panel::new(12., 12. - panel.style.y, width, &app.wallpaper);
+            let mut layout = Layout::new(
+                &app,
+                Configure {
+                    width: 900,
+                    height: 900,
+                    serial: 1,
+                },
+            );
+            layout.controls.clear();
+            panel.controls(&app, &mut layout.controls);
+            for (_, a) in &layout.controls {
+                assert!(a.x >= 12. && a.x + a.w <= 12. + width + 0.01 && a.w > 0.);
+                assert!(a.y + a.h <= panel.bottom);
+            }
+            if let Some(dir) = std::env::var_os("SENIN_CLOCK_PREVIEW") {
+                let fonts = senin_ui::Fonts::load().unwrap();
+                let mut c = Canvas::new(
+                    tiny_skia::Pixmap::new(width as u32 + 24, panel.bottom as u32 + 12).unwrap(),
+                    1.,
+                    &fonts,
+                );
+                let p = Palette::new(app.settings);
+                c.fill(
+                    Area::new(0., 0., width + 24., panel.bottom + 12.),
+                    0.,
+                    p.card,
+                );
+                panel.paint(&mut c, &app, &layout, &p, None);
+                c.pixels
+                    .save_png(std::path::Path::new(&dir).join(format!("editor-{width}-{tab}.png")))
+                    .unwrap();
+            }
         }
     }
 }

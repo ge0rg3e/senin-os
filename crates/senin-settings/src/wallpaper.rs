@@ -1,5 +1,5 @@
 pub use senin_files::wallpaper::clock::{Control, Options, Photo};
-use senin_files::wallpaper::{self, DEFAULT};
+use senin_files::wallpaper::{self, clock::Placement, DEFAULT};
 use std::{
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
@@ -17,35 +17,47 @@ pub enum Action {
     Position,
     Slider(Control),
     Advanced,
+    Tab(usize),
+    Depth,
+    Color(u16),
+    Center,
     Style(usize),
     Show(u16),
     Adjust(Control, bool),
     Pick(usize),
 }
 
+pub const TABS: [&str; 3] = ["Design", "Position", "Effects"];
 pub const STYLES: [&str; 4] = ["Glass", "Bold", "Simple", "Off"];
 pub fn preset(index: usize, current: Options) -> Options {
     let base = Options {
+        mode: current.mode.min(1),
         show: current.show,
         format: current.format,
         ..Default::default()
     };
     match index {
         0 => Options {
+            mode: base.mode,
             show: base.show,
             format: base.format,
             ..Options::glass()
         },
         1 => base,
         2 => Options {
-            mode: 1,
-            size: 55,
+            size: 61,
             font: 1,
-            y: 1,
+            opacity: 90,
             ..base
         },
         _ => Options { mode: 2, ..current },
     }
+}
+pub fn selected_style(o: Options) -> Option<usize> {
+    if o.mode == 2 {
+        return Some(3);
+    }
+    (0..3).find(|&i| preset(i, o).font == o.font)
 }
 pub struct Item {
     pub name: &'static str,
@@ -74,10 +86,14 @@ enum Update {
 #[derive(Default)]
 pub struct Gallery {
     pub advanced: bool,
+    pub tab: usize,
+    pub samples: Vec<Pixmap>,
+    sample_key: Option<(u16, u16, u16)>,
     pub items: Vec<Item>,
     pub options: Options,
     pub preview: Option<Pixmap>,
     profile: Option<Photo>,
+    grab: Option<(Placement, Options, f32, f32)>,
     pub current: Option<Pixmap>,
     pub status: String,
     saving: bool,
@@ -177,7 +193,16 @@ impl Gallery {
         match action {
             Action::Slider(c) => format!("{} {}", c.name(), c.label(self.options)),
             Action::Position => "Position clock".into(),
-            Action::Advanced => if self.advanced { "Less" } else { "Advanced" }.into(),
+            Action::Advanced => "Advanced".into(),
+            Action::Tab(i) => TABS[i].into(),
+            Action::Color(i) => Control::Color.choices()[i as usize].into(),
+            Action::Center => "Auto position".into(),
+            Action::Depth => if self.options.mode == 0 {
+                "Disable depth effect"
+            } else {
+                "Enable depth effect"
+            }
+            .into(),
             Action::Style(i) => STYLES[i].into(),
             Action::Show(i) => Control::Show.choices()[i as usize].into(),
             Action::Adjust(c, up) => format!(
@@ -194,17 +219,13 @@ impl Gallery {
         }
     }
 
-    fn update_preview(&mut self) {
+    fn render_preview(&self, o: Options) -> Option<Pixmap> {
         let (Some(mut image), Some(profile)) = (self.current.clone(), &self.profile) else {
-            return;
+            return None;
         };
-        if let Some((_, bytes)) = profile.layer(
-            (480, 270),
-            self.options,
-            "09:41",
-            "Monday, June 8",
-            self.options.show == 2,
-        ) {
+        if let Some((_, bytes)) =
+            profile.layer((480, 270), o, "09:41", "Monday, June 8", o.show == 2)
+        {
             for (dst, src) in image
                 .data_mut()
                 .chunks_exact_mut(4)
@@ -217,7 +238,17 @@ impl Gallery {
                 }
             }
         }
-        self.preview = Some(image);
+        Some(image)
+    }
+    fn update_preview(&mut self) {
+        self.preview = self.render_preview(self.options);
+        let key = (self.options.mode, self.options.show, self.options.format);
+        if self.sample_key != Some(key) && self.current.is_some() {
+            self.samples = (0..4)
+                .filter_map(|i| self.render_preview(preset(i, self.options)))
+                .collect();
+            self.sample_key = Some(key);
+        }
     }
     fn change(&mut self, options: Options, save: bool) {
         self.options = options;
@@ -229,6 +260,21 @@ impl Gallery {
             }
         }
         self.update_preview();
+    }
+    pub fn grab(&mut self, x: f32, y: f32) {
+        self.grab = self
+            .profile
+            .as_ref()
+            .and_then(|p| {
+                p.preview_layer(
+                    (480, 270),
+                    self.options,
+                    "09:41",
+                    "Monday, June 8",
+                    self.options.show == 2,
+                )
+            })
+            .map(|(_, _, placement)| (placement, self.options, x, y));
     }
     pub fn drag(&mut self, action: Action, x: f32, y: f32, save: bool) {
         if self.saving {
@@ -244,9 +290,11 @@ impl Gallery {
             if matches!(c, Control::Red | Control::Green | Control::Blue) {
                 o.color = 6;
             }
-        } else if o.mode != 2 {
-            o.x = (100. * x.clamp(0., 1.)).round() as u16;
-            o.y = (1. + 99. * y).round().clamp(1., 100.) as u16;
+        } else if let Some((placement, initial, start_x, start_y)) = self.grab {
+            o = placement.moved(initial, x - start_x, y - start_y);
+            if save {
+                self.grab = None;
+            }
         }
         if save || self.options != o {
             self.change(o, save);
@@ -259,6 +307,33 @@ impl Gallery {
         match action {
             Action::Position | Action::Slider(_) => {}
             Action::Advanced => self.advanced = !self.advanced,
+            Action::Tab(i) => self.tab = i,
+            Action::Center => self.change(
+                Options {
+                    x: 50,
+                    y: 0,
+                    ..self.options
+                },
+                true,
+            ),
+            Action::Depth => {
+                let mut o = self.options;
+                o.mode = if o.mode == 0 { 1 } else { 0 };
+                if o.mode == 0 {
+                    o.y = 0;
+                    if o.depth == 0 {
+                        o.depth = 30;
+                    }
+                }
+                self.change(o, true);
+            }
+            Action::Color(color) => self.change(
+                Options {
+                    color,
+                    ..self.options
+                },
+                true,
+            ),
             Action::Style(i) => self.change(preset(i, self.options), true),
             Action::Show(show) => self.change(
                 Options {
@@ -337,6 +412,7 @@ impl Gallery {
             match rx.try_recv() {
                 Ok(Update::Photo(i, img)) => self.items[i].image = Some(img),
                 Ok(Update::Current((img, profile))) => {
+                    self.sample_key = None;
                     self.current = Some(img);
                     self.profile = Some(profile);
                     self.update_preview();
@@ -351,6 +427,7 @@ impl Gallery {
                 }
                 Ok(Update::Chosen(None)) => self.status.clear(),
                 Ok(Update::Applied(name, (img, profile))) => {
+                    self.sample_key = None;
                     self.current = Some(img);
                     self.profile = Some(profile);
                     self.update_preview();
@@ -398,4 +475,34 @@ fn styles_restore_automatic_contrast_and_keep_screen_preference() {
         assert_eq!(preset(i, o), o);
     }
     assert_eq!(preset(3, current).mode, 2);
+}
+
+#[cfg(test)]
+impl Gallery {
+    pub fn sample_fuji(&mut self) {
+        let (img, profile) = preview(Path::new("../../distro/common/depth/Fuji.jpg")).unwrap();
+        self.current = Some(img);
+        self.profile = Some(profile);
+        self.options = Options::glass();
+        self.update_preview();
+    }
+}
+
+#[test]
+fn simple_keeps_depth_and_selection_when_moved() {
+    let mut g = Gallery::default();
+    g.sample_fuji();
+    let simple = preset(2, g.options);
+    assert_eq!(simple.mode, 0);
+    g.change(simple, false);
+    g.grab(0.5, 0.22);
+    g.drag(Action::Position, 0.54, 0.27, false);
+    assert!(g.options.x > 50);
+    assert_eq!(selected_style(g.options), Some(2));
+    assert_ne!(
+        g.preview.as_ref().unwrap().data(),
+        g.current.as_ref().unwrap().data()
+    );
+    assert_eq!(g.samples.len(), 4);
+    assert_eq!(preset(0, Options { mode: 1, ..simple }).mode, 1);
 }

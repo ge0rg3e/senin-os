@@ -253,8 +253,7 @@ impl Layout {
                     }
             }
             Page::Appearance => {
-                wallpaper::Panel::new(x, Page::WALLPAPER_OFFSET as f32, w, app.wallpaper.advanced)
-                    .bottom
+                wallpaper::Panel::new(x, Page::WALLPAPER_OFFSET as f32, w, &app.wallpaper).bottom
                     + 269.
             }
             Page::Account => 186.,
@@ -371,7 +370,7 @@ impl Layout {
                         x,
                         card.y + Page::WALLPAPER_OFFSET as f32,
                         w,
-                        app.wallpaper.advanced,
+                        &app.wallpaper,
                     );
                     gallery.controls(app, &mut controls);
                     let top = gallery.bottom + 24.;
@@ -1023,7 +1022,7 @@ fn pane(
                 card.x,
                 card.y + Page::WALLPAPER_OFFSET as f32,
                 card.w,
-                app.wallpaper.advanced,
+                &app.wallpaper,
             );
             gallery.paint(canvas, app, layout, palette, hover);
             let top = gallery.bottom + 24.;

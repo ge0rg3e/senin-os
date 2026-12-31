@@ -719,6 +719,15 @@ impl App {
             return Ok(false);
         }
         if let Some(target) = self.focus {
+            if let Target::Wallpaper(wallpaper::Action::Slider(control)) = target {
+                if matches!(key, Key::Named(NamedKey::Left | NamedKey::Right)) {
+                    self.wallpaper.activate(wallpaper::Action::Adjust(
+                        control,
+                        key == Key::Named(NamedKey::Right),
+                    ));
+                    return Ok(true);
+                }
+            }
             if matches!(key, Key::Named(NamedKey::Enter) | Key::Text(' ')) {
                 self.activate(stream, target, false)?;
                 self.reveal_focused(layout);
@@ -1001,6 +1010,23 @@ impl App {
                     self.focus = None;
                     self.query_input.reset();
                     self.pressed = target;
+                    if target == Some(Target::Wallpaper(wallpaper::Action::Position)) {
+                        if let Some((_, a)) =
+                            layout.controls.iter().find(|(t, _)| Some(*t) == target)
+                        {
+                            self.wallpaper
+                                .grab((self.pointer.0 - a.x) / a.w, (self.pointer.1 - a.y) / a.h);
+                        }
+                    }
+                    if let Some(Target::Wallpaper(action @ wallpaper::Action::Slider(_))) = target {
+                        self.focus = target;
+                        if let Some((_, a)) =
+                            layout.controls.iter().find(|(t, _)| Some(*t) == target)
+                        {
+                            self.wallpaper
+                                .drag(action, (self.pointer.0 - a.x) / a.w, 0., false);
+                        }
+                    }
                     if let Some(Target::Peripheral(Peripheral::Slider(id))) = target {
                         self.focus = target;
                         self.drag_peripheral(&layout, id);
