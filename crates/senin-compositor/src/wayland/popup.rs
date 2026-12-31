@@ -27,6 +27,7 @@ struct Child {
 struct Popup {
     role: PopupSurface,
     parent: WlSurface,
+    relative: Point,
     state: Rc<RefCell<Pending>>,
     frame: Option<Surface>,
     offset: Point,
@@ -87,12 +88,11 @@ impl Protocol {
                 state.positioner = positioner;
                 state.geometry = geometry;
             });
-            let offset = base + (geometry.loc.x, geometry.loc.y).into();
+            let relative = (geometry.loc.x, geometry.loc.y).into();
             if let Some(token) = token {
-                if let Some(item) = items.iter_mut().find(|item| item.role == role) {
-                    item.offset = offset;
+                // Acknowledging a configure alone does not move a mapped popup.
+                if items.iter().any(|item| item.role == role) {
                     role.send_repositioned(token);
-                    item.state.borrow_mut().metadata = true;
                 }
             } else {
                 // Bound lookup and resource usage for a single popup chain.
@@ -106,7 +106,8 @@ impl Protocol {
                     id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                     parent,
                     role,
-                    offset,
+                    relative,
+                    offset: base + relative,
                     frame: None,
                     state: Default::default(),
                     grabbed: false,
@@ -218,11 +219,11 @@ impl Tree {
                 Server::prepare(state, sample, desktop);
                 desktop.redraw |= std::mem::take(&mut state.metadata);
                 // Region-only commits need a sampling pass even without damage.
-                desktop.redraw |= !sample && state.input_dirty && !state.blocked;
+                desktop.redraw |= !sample && state.commit_pending && !state.blocked;
                 if sample && !state.blocked {
                     // Smithay may already have the next commit while its
                     // acquire fence still keeps the previous image visible.
-                    if std::mem::take(&mut state.input_dirty) {
+                    if std::mem::take(&mut state.commit_pending) {
                         state.input_region = with_states(surface, |s| {
                             s.cached_state
                                 .get::<SurfaceAttributes>()
@@ -241,13 +242,39 @@ impl Tree {
                 }
                 true
             };
-        self.items.borrow_mut().retain_mut(|p| {
-            update(
-                p.role.wl_surface(),
-                &mut p.state.borrow_mut(),
+        let mut items = self.items.borrow_mut();
+        let mut repositioned = false;
+        items.retain_mut(|p| {
+            let mut state = p.state.borrow_mut();
+            let pending = state.commit_pending;
+            let surface = p.role.wl_surface();
+            if !update(
+                surface,
+                &mut state,
                 &mut p.frame,
                 p.role.alive() && p.parent.is_alive(),
-            )
+            ) {
+                return false;
+            }
+            if pending && !state.commit_pending {
+                // Read the configure applied by wl_surface.commit only when
+                // the frame and input region from that commit are sampled.
+                let loc = with_states(surface, |s| {
+                    use smithay::wayland::shell::xdg::XdgPopupSurfaceData;
+                    s.data_map
+                        .get::<XdgPopupSurfaceData>()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .current
+                        .geometry
+                        .loc
+                });
+                let relative = (loc.x, loc.y).into();
+                repositioned |= p.relative != relative;
+                p.relative = relative;
+            }
+            true
         });
         self.children.borrow_mut().retain_mut(|child| {
             use smithay::wayland::compositor::{get_parent, SubsurfaceCachedState};
@@ -269,6 +296,21 @@ impl Tree {
             }
             update(&child.surface, &mut state, &mut child.frame, alive)
         });
+        if repositioned {
+            // Parents precede their menus. Move nested menus with the parent
+            // even when only the parent received a new configure.
+            for index in 0..items.len() {
+                let (parents, rest) = items.split_at_mut(index);
+                let popup = &mut rest[0];
+                let base = parents
+                    .iter()
+                    .find(|p| p.role.wl_surface() == &popup.parent)
+                    .map(|p| p.offset)
+                    .unwrap_or_default();
+                popup.offset = base + popup.relative;
+            }
+            desktop.redraw = true;
+        }
     }
 
     fn each_state(&self, mut f: impl FnMut(&mut Pending)) {

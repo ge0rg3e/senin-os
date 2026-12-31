@@ -107,7 +107,7 @@ struct Pending {
     action: Option<crate::peer::Action>,
     geometry: Option<Rectangle>,
     input_region: Option<RegionAttributes>,
-    input_dirty: bool,
+    commit_pending: bool,
     ready: bool,
     sample: bool,
     minimized_at: Option<Instant>,
@@ -734,7 +734,7 @@ impl CompositorHandler for Protocol {
         };
         let mut state = pending.borrow_mut();
         state.ready = true;
-        state.input_dirty = true;
+        state.commit_pending = true;
         state.metadata |= !state.registered;
         state.callbacks.append(&mut callbacks);
         if let Some(assignment) = buffer {
