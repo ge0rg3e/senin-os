@@ -95,10 +95,7 @@ impl Panel {
                     fields.extend([Opacity, Date, Format]);
                 }
                 1 => {
-                    fields.extend([X, Y]);
-                    if g.options.mode == 0 {
-                        fields.push(Depth);
-                    }
+                    fields.extend([X, Y, Depth]);
                 }
                 _ => {
                     fields.extend([Dim, Motion]);
@@ -194,10 +191,6 @@ impl Panel {
             add(Action::Show(i), segment(screens, i as usize));
         }
         let y = screens.y + 44.;
-        add(
-            Action::Depth,
-            Area::new(s.x, y, (s.w - 105.).min(160.), 32.),
-        );
         add(Action::Advanced, Area::new(s.x + s.w - 101., y, 101., 32.));
         if !app.wallpaper.advanced {
             return;
@@ -353,19 +346,6 @@ impl Panel {
                         selected,
                         true,
                     );
-                    continue;
-                }
-                Action::Depth => {
-                    c.text(a, "Depth effect", 12., p.text, false, false);
-                    super::paint_switch(
-                        c,
-                        super::switch_track(a),
-                        p,
-                        if g.options.mode == 0 { 1. } else { 0. },
-                    );
-                    if hot {
-                        c.outline_alpha(a, 8., p.blue, 120);
-                    }
                     continue;
                 }
                 Action::Center | Action::Advanced => {

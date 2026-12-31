@@ -18,7 +18,6 @@ pub enum Action {
     Slider(Control),
     Advanced,
     Tab(usize),
-    Depth,
     Color(u16),
     Center,
     Style(usize),
@@ -31,14 +30,12 @@ pub const TABS: [&str; 3] = ["Design", "Position", "Effects"];
 pub const STYLES: [&str; 4] = ["Glass", "Bold", "Simple", "Off"];
 pub fn preset(index: usize, current: Options) -> Options {
     let base = Options {
-        mode: current.mode.min(1),
         show: current.show,
         format: current.format,
         ..Default::default()
     };
     match index {
         0 => Options {
-            mode: base.mode,
             show: base.show,
             format: base.format,
             ..Options::glass()
@@ -197,12 +194,6 @@ impl Gallery {
             Action::Tab(i) => TABS[i].into(),
             Action::Color(i) => Control::Color.choices()[i as usize].into(),
             Action::Center => "Auto position".into(),
-            Action::Depth => if self.options.mode == 0 {
-                "Disable depth effect"
-            } else {
-                "Enable depth effect"
-            }
-            .into(),
             Action::Style(i) => STYLES[i].into(),
             Action::Show(i) => Control::Show.choices()[i as usize].into(),
             Action::Adjust(c, up) => format!(
@@ -316,17 +307,6 @@ impl Gallery {
                 },
                 true,
             ),
-            Action::Depth => {
-                let mut o = self.options;
-                o.mode = if o.mode == 0 { 1 } else { 0 };
-                if o.mode == 0 {
-                    o.y = 0;
-                    if o.depth == 0 {
-                        o.depth = 30;
-                    }
-                }
-                self.change(o, true);
-            }
             Action::Color(color) => self.change(
                 Options {
                     color,
@@ -504,5 +484,7 @@ fn simple_keeps_depth_and_selection_when_moved() {
         g.current.as_ref().unwrap().data()
     );
     assert_eq!(g.samples.len(), 4);
-    assert_eq!(preset(0, Options { mode: 1, ..simple }).mode, 1);
+    for i in 0..3 {
+        assert_eq!(preset(i, Options { mode: 2, ..simple }).mode, 0);
+    }
 }

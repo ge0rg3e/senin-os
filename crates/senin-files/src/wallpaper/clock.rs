@@ -125,7 +125,7 @@ impl Control {
             Size => (20, 150),
             Speed => (100, 1600),
             Opacity => (5, 100),
-            Depth => (0, 40),
+            Depth => (1, 40),
             X | Y | Dim => (0, 100),
             _ => (0, self.choices().len() as u16 - 1),
         }
@@ -217,8 +217,15 @@ impl Options {
                 Control::ALL.into_iter().find(|k| k.name() == key),
                 value.parse(),
             ) {
-                k.set(&mut o, n);
+                if k != Control::Depth || n != 0 {
+                    k.set(&mut o, n);
+                }
             }
+        }
+        // Older versions saved the flat clock as mode 1. Keep explicit Off (2).
+        if o.mode == 1 {
+            o.mode = 0;
+            o.y = 0;
         }
         o
     }
@@ -726,7 +733,7 @@ impl Photo {
             .copied()
             .fold(h, f32::min);
         let overlap = size * 0.75 * (o.depth.min(40) as f32 / 100.);
-        let depth = o.mode == 0 && o.depth > 0 && ridge < h;
+        let depth = ridge < h;
         let max_y = if depth {
             max_y.min(ridge + overlap).max(min_y)
         } else {
@@ -745,7 +752,7 @@ impl Photo {
             vertical: ((max_y - min_y) / h).max(0.001),
             y: (baseline - min_y) / h,
         };
-        if o.mode != 0 || o.depth == 0 || baseline - ridge > overlap + 1. {
+        if baseline - ridge > overlap + 1. {
             edge.fill(h);
         }
         let (auto, shade) = match self {
@@ -907,7 +914,6 @@ mod tests {
         let photo = Photo::from_rgb(&[], (480, 270), &rgb).unwrap();
         for x in [0, 100] {
             let o = Options {
-                mode: 1,
                 size: 40,
                 x,
                 ..Default::default()
@@ -918,6 +924,13 @@ mod tests {
             let ink = pixels.chunks_exact(4).find(|p| p[3] == 255).unwrap();
             assert_eq!(ink[2] > 200, x == 0);
         }
+    }
+
+    #[test]
+    fn legacy_flat_clocks_use_depth_but_off_stays_off() {
+        let o = Options::parse("Clock=1\nVertical=27\nOverlap=0");
+        assert_eq!((o.mode, o.y, o.depth), (0, 0, 30));
+        assert_eq!(Options::parse("Clock=2").mode, 2);
     }
 
     #[test]
