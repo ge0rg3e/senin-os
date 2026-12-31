@@ -513,6 +513,11 @@ impl Greeter {
     }
 
     // Never transfer the input buffer, password pixels or a screen capture.
+    pub(crate) fn set_login_background(&mut self, image: &Image) {
+        self.depth = image.depth.clone();
+        self.clock_options = depth::Options::glass();
+    }
+
     pub fn handoff(&self, wallpaper: &Image, font: &Font, output: Size) -> Canvas {
         signing_in(wallpaper, font, output, self.accounts.get(self.selected))
     }
@@ -857,6 +862,35 @@ mod tests {
             g.key(Key::Text(ch), Modifiers::default());
         }
         g
+    }
+
+    #[test]
+    fn public_login_clock_renders_above_credentials() {
+        let mut g = prompt();
+        let image = crate::shell::load_wallpaper(std::path::Path::new(
+            "../../distro/common/depth/Fuji.jpg",
+        ))
+        .unwrap();
+        g.set_login_background(&image);
+        let size = (960, 540).into();
+        let mut scene = Canvas::new(size);
+        scene.wallpaper(&image);
+        let (photo, time) = g.depth_clock(size).unwrap();
+        let before = scene.pixels.clone();
+        depth::draw_lock(&photo, &mut scene, time, g.clock_options);
+        let font =
+            Font::from_bytes(fs::read(crate::shell::FONT).unwrap(), Default::default()).unwrap();
+        let avatar = g.layout(size, &font).avatar;
+        assert!(avatar.loc.y > size.h * 41 / 100);
+        assert!(
+            scene.pixels[..960 * 170]
+                .iter()
+                .zip(before.iter())
+                .filter(|(a, b)| a != b)
+                .count()
+                > 3000
+        );
+        g.draw(&mut scene, &font, size, (0, 0).into());
     }
 
     #[test]
