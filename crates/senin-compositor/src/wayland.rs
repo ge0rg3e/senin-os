@@ -90,15 +90,21 @@ pub(crate) struct ModeRequest {
     pub maximized: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ResizeConfigure {
+    serial: Serial,
+    size: Size,
+}
+
 // An ack allows another configure, but the client may still skip this size.
 // Only a buffer attached after the ack can settle the floating geometry.
 #[derive(Default)]
 enum Resize {
     #[default]
     Idle,
-    AwaitAck(Serial),
-    AwaitBuffer,
-    AwaitSample,
+    AwaitAck(ResizeConfigure),
+    AwaitBuffer(ResizeConfigure),
+    AwaitSample(ResizeConfigure),
 }
 
 #[derive(Default)]
@@ -200,7 +206,10 @@ impl View {
             self.top.send_pending_configure()
         };
         if let Some(serial) = serial {
-            state.resize = Resize::AwaitAck(serial);
+            state.resize = Resize::AwaitAck(ResizeConfigure {
+                serial,
+                size: size.into(),
+            });
         }
         serial.is_some()
     }
@@ -389,7 +398,18 @@ impl View {
                 state.server_decorated = server;
             }
         }
-        Ok(state.apply(self.top.wl_surface(), frame)? || changed)
+        changed |= state.apply(self.top.wl_surface(), frame)?;
+        if state.sample && !state.blocked {
+            if let Resize::AwaitSample(ack) = state.resize {
+                // A floating client is free to commit a different size.
+                // Keep its geometry distinct from the configure it answered.
+                tracing::trace!(serial = ?ack.serial, acknowledged = ?ack.size,
+                    geometry = ?state.geometry, buffer = ?frame.as_ref().map(|f| f.size),
+                    "sampled resize");
+                state.resize = Resize::Idle;
+            }
+        }
+        Ok(changed)
     }
 }
 
@@ -441,9 +461,6 @@ impl Pending {
             });
         }
         if let Some(buffer) = self.buffer.take() {
-            if matches!(self.resize, Resize::AwaitSample) {
-                self.resize = Resize::Idle;
-            }
             #[cfg(feature = "gbm-backend")]
             {
                 self.active_dma = self.pending_dma.take();
@@ -782,8 +799,8 @@ impl CompositorHandler for Protocol {
                                 }
                             }
                         }
-                        if matches!(state.resize, Resize::AwaitBuffer) {
-                            state.resize = Resize::AwaitSample;
+                        if let Resize::AwaitBuffer(ack) = state.resize {
+                            state.resize = Resize::AwaitSample(ack);
                         }
                         state.removed = false;
                         state.buffer = Some(b);
@@ -895,9 +912,17 @@ impl XdgShellHandler for Protocol {
             .find(|view| view.top.wl_surface() == &surface)
         {
             let mut state = view.state.borrow_mut();
-            if matches!(state.resize, Resize::AwaitAck(serial) if config.serial.is_no_older_than(&serial))
-            {
-                state.resize = Resize::AwaitBuffer;
+            if let Resize::AwaitAck(request) = state.resize {
+                if config.serial.is_no_older_than(&request.serial) {
+                    // A later state-only configure may supersede this request.
+                    state.resize = Resize::AwaitBuffer(ResizeConfigure {
+                        serial: config.serial,
+                        size: config
+                            .state
+                            .size
+                            .map_or(request.size, |s| (s.w, s.h).into()),
+                    });
+                }
             }
         }
     }

@@ -1372,16 +1372,17 @@ fn interactive_resize_can_start_between_frames_without_releasing_callbacks() {
         let serial = {
             let state = server.protocol.views[0].state.borrow();
             assert!(state.target.is_none());
-            let super::Resize::AwaitAck(serial) = state.resize else {
+            let super::Resize::AwaitAck(request) = state.resize else {
                 panic!("expected a configure before the frame");
             };
-            serial
+            assert_eq!(request.size, (360, 282).into());
+            request.serial
         };
         for step in [20, 30] {
             desktop.motion(anchor - (step, 0).into());
             server.flush_input().unwrap();
             let state = server.protocol.views[0].state.borrow();
-            assert!(matches!(state.resize, super::Resize::AwaitAck(s) if s == serial));
+            assert!(matches!(state.resize, super::Resize::AwaitAck(s) if s.serial == serial));
             assert_eq!(state.target, Some((350 + step, 282)));
             assert_eq!(state.callbacks.len(), 1);
         }
@@ -1753,6 +1754,17 @@ fn check_delayed_resize(
             "step {step}"
         );
         if step == 102 || step == 103 {
+            let view = &server.protocol.views[0];
+            if step == 102 {
+                let state = view.state.borrow();
+                let super::Resize::AwaitBuffer(ack) = state.resize else {
+                    panic!("expected an ack without the replacement buffer");
+                };
+                assert_eq!(ack.size, (600, 320).into());
+                assert!(state.target.is_none());
+            } else {
+                assert!(matches!(view.state.borrow().resize, super::Resize::Idle));
+            }
             // Check both edges before and after the final buffer replaces
             // the scaled one. The pointer must follow the painted child.
             let pointer = server.protocol.seat.get_pointer().unwrap();
