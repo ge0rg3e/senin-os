@@ -191,7 +191,13 @@ impl Scene for Canvas {
         if surface.pixels.is_empty() {
             return;
         }
-        if surface.premultiplied {
+        if surface.premultiplied
+            && opacity == 255
+            && self.backdrop.is_none()
+            && cfg!(target_endian = "little")
+        {
+            self.draw_argb(bounds, clip, surface.size, &surface.pixels);
+        } else if surface.premultiplied {
             self.blend_bgra(
                 bounds,
                 clip,
@@ -229,6 +235,39 @@ impl Scene for Canvas {
     }
 }
 
+// Pixel-center coordinates in 8-bit fixed point. Use a wide intermediate
+// even for clipped surfaces with large offscreen bounds.
+fn sample_axis(i: i32, src: i32, dst: i32) -> (usize, usize, u32) {
+    let p = ((2 * i64::from(i) + 1) * i64::from(src) * 128 / i64::from(dst) - 128)
+        .clamp(0, i64::from(src - 1) * 256) as usize;
+    (
+        p / 256,
+        (p / 256 + 1).min(src as usize - 1),
+        (p % 256) as u32,
+    )
+}
+
+// Interpolate premultiplied channels in pairs, keeping alpha alongside green.
+fn lerp_argb(a: u32, b: u32, t: u32) -> u32 {
+    let pair = |x: u32, y: u32| {
+        (((x & 0xff00ff) * (256 - t) + (y & 0xff00ff) * t + 0x800080) >> 8) & 0xff00ff
+    };
+    pair(a, b) | (pair(a >> 8, b >> 8) << 8)
+}
+
+fn over_argb(src: u32, dst: u32) -> u32 {
+    match src >> 24 {
+        255 => src & 0xffffff,
+        0 => dst,
+        alpha => {
+            let channel = |shift: u32| {
+                (((src >> shift) & 255) + ((dst >> shift) & 255) * (255 - alpha) / 255).min(255)
+            };
+            (channel(16) << 16) | (channel(8) << 8) | channel(0)
+        }
+    }
+}
+
 impl Canvas {
     pub fn new(size: Size) -> Self {
         Self {
@@ -243,6 +282,55 @@ impl Canvas {
     pub fn scale_from(&mut self, source: &Self) {
         let bounds = Rectangle::from_size(self.size);
         self.resample(bounds, bounds, source.size, &source.pixels, 255);
+    }
+
+    // Composite directly into the scene instead of allocating a scaled
+    // pixmap. Horizontal drags need only one source row per output row.
+    fn draw_argb(&mut self, bounds: Rectangle, clip: Rectangle, size: Size, pixels: &[u32]) {
+        let Some(region) = bounds.intersection(clip) else {
+            return;
+        };
+        let (left, top, right, bottom) = self.clip(region);
+        if left >= right || top >= bottom || size.w < 1 || size.h < 1 {
+            return;
+        }
+        let sw = size.w as usize;
+        let xs: Vec<_> = if size.w == bounds.size.w {
+            Vec::new()
+        } else {
+            (left..right)
+                .map(|x| sample_axis(x - bounds.loc.x, size.w, bounds.size.w))
+                .collect()
+        };
+        for y in top..bottom {
+            let (y0, y1, v) = sample_axis(y - bounds.loc.y, size.h, bounds.size.h);
+            let a = &pixels[y0 * sw..][..sw];
+            let start = (y * self.size.w + left) as usize;
+            let row = &mut self.pixels[start..start + (right - left) as usize];
+            if xs.is_empty() {
+                let x = (left - bounds.loc.x) as usize;
+                if v == 0 {
+                    for (dst, &src) in row.iter_mut().zip(&a[x..]) {
+                        *dst = over_argb(src, *dst);
+                    }
+                } else {
+                    let b = &pixels[y1 * sw..][..sw];
+                    for (i, dst) in row.iter_mut().enumerate() {
+                        *dst = over_argb(lerp_argb(a[x + i], b[x + i], v), *dst);
+                    }
+                }
+            } else if v == 0 {
+                for (dst, &(l, r, u)) in row.iter_mut().zip(&xs) {
+                    *dst = over_argb(lerp_argb(a[l], a[r], u), *dst);
+                }
+            } else {
+                let b = &pixels[y1 * sw..][..sw];
+                for (dst, &(l, r, u)) in row.iter_mut().zip(&xs) {
+                    let src = lerp_argb(lerp_argb(a[l], a[r], u), lerp_argb(b[l], b[r], u), v);
+                    *dst = over_argb(src, *dst);
+                }
+            }
+        }
     }
 
     pub(crate) fn resample(
@@ -260,24 +348,16 @@ impl Canvas {
         if left >= right || top >= bottom || size.w < 1 || size.h < 1 {
             return;
         }
-        let sample = |i: i32, src: i32, dst: i32| {
-            let p = (((2 * i + 1) * src * 128 / dst) - 128).clamp(0, (src - 1) * 256);
-            (
-                (p / 256) as usize,
-                (p / 256 + 1).min(src - 1) as usize,
-                (p % 256) as u32,
-            )
-        };
         let blend = |a: u32, b: u32, t: u32| {
             let channel = |mask| (((a & mask) * (256 - t) + (b & mask) * t) >> 8) & mask;
             channel(0xff00ff) | channel(0xff00)
         };
         let sw = size.w as usize;
         let xs: Vec<_> = (left..right)
-            .map(|x| sample(x - bounds.loc.x, size.w, bounds.size.w))
+            .map(|x| sample_axis(x - bounds.loc.x, size.w, bounds.size.w))
             .collect();
         for y in top..bottom {
-            let (y0, y1, v) = sample(y - bounds.loc.y, size.h, bounds.size.h);
+            let (y0, y1, v) = sample_axis(y - bounds.loc.y, size.h, bounds.size.h);
             let a = &pixels[y0 * sw..][..sw];
             let b = &pixels[y1 * sw..][..sw];
             let start = (y * self.size.w + left) as usize;
@@ -547,6 +627,75 @@ pub(crate) fn rgb(r: u8, g: u8, b: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn argb_scales_premultiplied_color_and_alpha_before_compositing() {
+        let surface = Surface {
+            premultiplied: true,
+            size: (2, 2).into(),
+            pixels: vec![0, 0x80800000, 0xff0000ff, 0xffffffff],
+            ..Default::default()
+        };
+        // Pixel centers on a 3x3 grid are the four corners, four edge
+        // midpoints and the average of all four premultiplied pixels.
+        let expected = [
+            [0x00ff00, 0x40bf00, 0x807f00],
+            [0x007f80, 0x609f80, 0xc0bf80],
+            [0x0000ff, 0x8080ff, 0xffffff],
+        ];
+        for (w, h) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+            let mut canvas = Canvas::new((w, h).into());
+            let bounds = Rectangle::from_size(canvas.size);
+            canvas.fill(bounds, 0x00ff00);
+            canvas.surface(1, bounds, &surface, bounds, 255);
+            for y in 0..h {
+                for x in 0..w {
+                    let col = (x * 2 / (w - 1)) as usize;
+                    let row = (y * 2 / (h - 1)) as usize;
+                    assert_eq!(
+                        canvas.pixels[(y * w + x) as usize],
+                        expected[row][col],
+                        "{w}x{h} at {x},{y}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn argb_clipping_preserves_the_sampling_origin() {
+        let surface = Surface {
+            premultiplied: true,
+            size: (4, 3).into(),
+            pixels: (0..12).map(|i| 0xff000000 | i * 0x111111).collect(),
+            ..Default::default()
+        };
+        for (w, h) in [(4, 3), (7, 3), (4, 5), (7, 5), (3, 2)] {
+            let mut full = Canvas::new((w, h).into());
+            let bounds = Rectangle::from_size(full.size);
+            full.surface(1, bounds, &surface, bounds, 255);
+            let mut clipped = Canvas::new(full.size);
+            let clip = Rectangle::new((1, 0).into(), (w - 2, h - 1).into());
+            clipped.surface(
+                1,
+                Rectangle::new((-1, -1).into(), full.size),
+                &surface,
+                clip,
+                255,
+            );
+            for y in 0..h {
+                for x in 0..w {
+                    let expected = if clip.contains((x, y)) {
+                        full.pixels[((y + 1) * w + x + 1) as usize]
+                    } else {
+                        0
+                    };
+                    assert_eq!(clipped.pixels[(y * w + x) as usize], expected);
+                }
+            }
+        }
+        assert_eq!(sample_axis(8191, 8192, 8192), (8191, 8191, 0));
+    }
 
     #[test]
     fn rounded_clip_preserves_the_background_and_blends_all_four_edges() {
