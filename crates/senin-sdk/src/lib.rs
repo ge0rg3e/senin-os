@@ -1,4 +1,4 @@
-//! Build standalone SeninOS applications using Wayland and Senin widgets.
+//! Build standalone SeninOS applications using the native Senin display protocol.
 //!
 //! ```no_run
 //! fn main() -> senin_sdk::Result {
@@ -8,8 +8,8 @@
 //!     })
 //! }
 //! ```
-mod wayland;
-use senin_ui::{Area, Canvas, Fonts, Pixmap, BG, HOVER, MUTED, SELECT, TEAL, TEXT, WELL};
+mod native;
+use senin_ui::{Area, Canvas, HOVER, MUTED, SELECT, TEAL, TEXT, WELL};
 
 pub type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -19,7 +19,7 @@ pub fn run<S>(id: &str, title: &str, state: S, view: impl Fn(&S, &mut Ui<S>)) ->
     if id.is_empty() || id.contains('\0') || title.contains('\0') {
         return Err("invalid app ID or window title".into());
     }
-    wayland::run(id, title, state, view)
+    native::run(title, state, view)
 }
 
 type Action<S> = Box<dyn Fn(&mut S)>;
@@ -48,7 +48,7 @@ impl<S> Ui<S> {
         Self {
             items: vec![],
             actions: vec![],
-            y: 20.,
+            y: senin_ui::HEADER_HEIGHT + 20.,
             width: width as f32,
         }
     }
@@ -80,10 +80,7 @@ impl<S> Ui<S> {
         })
     }
 
-    fn draw(&self, pixels: Pixmap, fonts: &Fonts, input: &Input) -> Pixmap {
-        let area = Area::new(0., 0., pixels.width() as f32, pixels.height() as f32);
-        let mut canvas = Canvas::new(pixels, 1., fonts);
-        canvas.fill(area, 0., BG);
+    fn draw(&self, canvas: &mut Canvas<'_>, input: &Input) {
         for Item { area, text, kind } in &self.items {
             match kind {
                 Kind::Heading => canvas.text(*area, text, 21., TEXT, true, false),
@@ -106,7 +103,6 @@ impl<S> Ui<S> {
                 }
             }
         }
-        canvas.pixels
     }
 }
 
@@ -167,11 +163,11 @@ mod tests {
         ui.button("Add", |n: &mut i32| *n += 1);
         let mut input = Input::default();
         for e in [
-            Event::Motion(30., 75.),
+            Event::Motion(30., 120.),
             Event::Down,
             Event::Leave,
             Event::Up,
-            Event::Motion(30., 75.),
+            Event::Motion(30., 120.),
             Event::Down,
         ] {
             assert_eq!(input.handle(e, &ui), None);

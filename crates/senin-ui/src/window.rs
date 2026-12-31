@@ -146,6 +146,11 @@ impl WindowControls {
         self.paint_buttons(&mut target, BUTTON_HEIGHT / 2., light);
     }
 
+    /// Paint native controls for clients that provide their own title and icon.
+    pub fn paint_controls(&self, pixels: &mut crate::Pixmap, light: bool) {
+        self.paint_buttons(&mut pixels.as_mut(), BUTTON_HEIGHT / 2., light);
+    }
+
     /// Paint only the controls where the window manager reserves a title strip.
     pub fn paint_frame_buttons(
         target: &mut PixmapMut<'_>,
