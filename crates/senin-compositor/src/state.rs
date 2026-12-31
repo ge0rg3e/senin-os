@@ -907,8 +907,10 @@ impl Desktop {
             #[cfg(feature = "wayland-backend")]
             if let Some(view) = window.peer.wayland_view() {
                 let active = matches!(self.grab, Some(Grab::Resize(id, ..)) if id == window.id);
-                self.redraw |= view.interactive_resize(active, window.bounds.size);
+                self.redraw |= view.interactive_resize(active, window.content().size);
             }
+            #[cfg(feature = "wayland-backend")]
+            let previous_content = window.content().size;
             let had_frame = window.peer.frame.is_some();
             match window.peer.poll(window.content().size, window.bounds.size) {
                 Ok((changed, action)) => {
@@ -917,6 +919,9 @@ impl Desktop {
                     #[cfg(feature = "wayland-backend")]
                     if changed {
                         window.constrain_client_size(!had_frame);
+                        if window.peer.is_wayland() && window.content().size != previous_content {
+                            window.peer.configure(window.content().size);
+                        }
                     }
                     self.redraw |= changed;
                     if let Some(mut damage) = window.peer.damage.take().filter(|_| window.visible())
@@ -2628,7 +2633,7 @@ impl Desktop {
 
             #[cfg(feature = "wayland-backend")]
             let target = if let Some(view) = window.peer.wayland_view() {
-                let (min, max) = view.limits();
+                let (min, max) = window.outer_limits(view);
                 edges.resize_with_limits(start, delta, usable, min, max)
             } else {
                 edges.resize(start, delta, usable)

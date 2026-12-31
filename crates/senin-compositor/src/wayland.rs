@@ -60,6 +60,7 @@ use smithay::{
 use std::{cell::RefCell, io, rc::Rc, sync::Arc, time::Instant};
 
 mod clipboard;
+mod decoration;
 #[cfg(feature = "gbm-backend")]
 mod dma;
 mod file_drop;
@@ -126,6 +127,9 @@ struct Pending {
     metadata: bool,
     limits: (Size, Size),
     // At most one size request awaiting acknowledgement and one latest target.
+    server_decorated: bool,
+    decoration_destroyed: bool,
+    committed_decoration: Option<bool>,
     interactive: bool,
     resize: Resize,
     target: Option<(i32, i32)>,
@@ -391,6 +395,12 @@ impl View {
                 }
             });
             changed = frame.is_some();
+        }
+        if state.sample && !state.blocked && (state.mapped || state.buffer.is_some()) {
+            if let Some(server) = state.committed_decoration.take() {
+                changed |= state.server_decorated != server;
+                state.server_decorated = server;
+            }
         }
         Ok(state.apply(self.top.wl_surface(), frame)? || changed)
     }
@@ -681,6 +691,8 @@ impl CompositorHandler for Protocol {
         let (pending, configured) = if let Some(view) = top {
             let configured = !matches!(buffer, Some(BufferAssignment::NewBuffer(_)))
                 || view.top.ensure_configured();
+            let decoration = view.committed_decoration();
+            view.state.borrow_mut().committed_decoration = Some(decoration);
             let limits = view.committed_limits();
             if limits != view.limits() {
                 let mut state = view.state.borrow_mut();
@@ -1064,6 +1076,7 @@ impl Server {
     fn bind(name: String, socket: ListeningSocket, size: Size, hz: u16) -> Result<Self, Error> {
         let mut display = Display::new()?;
         let dh = display.handle();
+        smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Protocol>(&dh);
         let mut seats = SeatState::new();
         let mut seat = seats.new_wl_seat(&dh, "seat0");
         seat.add_pointer();
@@ -1243,7 +1256,11 @@ impl Server {
             && !state.blocked
             && (state.buffer.is_some()
                 || (state.target.is_some() && !matches!(state.resize, Resize::AwaitAck(_)))
-                || (state.mapped && !state.callbacks.is_empty()));
+                || (state.mapped
+                    && (!state.callbacks.is_empty()
+                        || state
+                            .committed_decoration
+                            .is_some_and(|mode| mode != state.server_decorated))));
     }
     // Give clients a chance to process input while this frame is drawn.
     // Input can arrive even when there is no frame to draw.

@@ -625,7 +625,7 @@ impl Window {
     }
 
     pub fn corners(&self) -> Corners {
-        if self.peer.decorated || self.peer.is_wayland() {
+        if !self.server_decorated() {
             Corners::adaptive(self.mode, self.bounds, self.work)
         } else {
             Corners::default()
@@ -703,7 +703,7 @@ impl Window {
         };
         // GTK can commit the final dialog limits with its first buffer,
         // after we already sent the default size.
-        let (min, max) = view.limits();
+        let (min, max) = self.outer_limits(view);
         let axis = |current: i32, min: i32, max: i32, available: i32| {
             let upper = if max > 0 {
                 max.min(available)
@@ -727,6 +727,7 @@ impl Window {
                 .is_some_and(|id| id.eq_ignore_ascii_case("steam"));
         let preferred = view
             .settled_size(frame.size)
+            .map(|s| self.outer_size(s))
             .filter(|s| {
                 (steam_initial || (s.w <= old.w && s.h <= old.h)) && s.w >= min.w && s.h >= min.h
             })
@@ -785,11 +786,38 @@ impl Window {
         };
         #[cfg(feature = "wayland-backend")]
         if let Some(view) = self.peer.wayland_view() {
-            view.set_mode(self.mode, self.bounds.size);
+            view.set_mode(self.mode, self.content().size);
         }
         if self.peer.config.is_some() {
             self.peer.configure(self.content().size);
         }
+    }
+
+    fn server_decorated(&self) -> bool {
+        #[cfg(feature = "wayland-backend")]
+        if let Some(view) = self.peer.wayland_view() {
+            return view.server_decorated();
+        }
+        !self.peer.decorated
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    fn outer_size(&self, client: Size) -> Size {
+        if !self.server_decorated() {
+            return client;
+        }
+        let add = |v: i32, extra| if v > 0 { v.saturating_add(extra) } else { v };
+        (
+            add(client.w, BORDER * 2),
+            add(client.h, TITLE_HEIGHT + BORDER),
+        )
+            .into()
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    pub fn outer_limits(&self, view: &crate::wayland::View) -> (Size, Size) {
+        let (min, max) = view.limits();
+        (self.outer_size(min), self.outer_size(max))
     }
 
     pub fn content(&self) -> Rectangle {
@@ -797,7 +825,7 @@ impl Window {
     }
 
     fn content_at(&self, bounds: Rectangle) -> Rectangle {
-        if self.mode == Mode::Fullscreen || self.peer.decorated || self.peer.is_wayland() {
+        if self.mode == Mode::Fullscreen || !self.server_decorated() {
             return bounds;
         }
         Rectangle::new(
@@ -838,7 +866,7 @@ impl Window {
                 return Hit::Resize(edges);
             }
         }
-        if !self.peer.decorated && !self.peer.is_wayland() && local.y < TITLE_HEIGHT {
+        if self.server_decorated() && local.y < TITLE_HEIGHT {
             if let Some((control, _)) =
                 Self::controls(self.bounds).find(|(_, bounds)| bounds.contains(point))
             {
@@ -952,6 +980,48 @@ impl Window {
         );
     }
 
+    fn draw_chrome(
+        &self,
+        canvas: &mut impl Scene,
+        font: &Font,
+        active: bool,
+        pointer: Point,
+        bounds: Rectangle,
+    ) {
+        if self.mode != Mode::Fullscreen {
+            canvas.fill(bounds, if active { 0x313d49 } else { 0x262e36 });
+            let title = Rectangle::new(
+                bounds.loc + (12, BORDER).into(),
+                ((bounds.size.w - 133).max(0), TITLE_HEIGHT - BORDER).into(),
+            );
+            canvas.label(font, title, &self.peer.title, 0xf0f2f4, 14.0);
+            for (control, area) in Self::controls(bounds) {
+                if area.contains(pointer) {
+                    canvas.fill(
+                        area,
+                        if control == Control::Close {
+                            0xa54248
+                        } else {
+                            0x465564
+                        },
+                    );
+                }
+                let symbol = match control {
+                    Control::Close => "×",
+                    Control::Maximize => "□",
+                    Control::Minimize => "−",
+                };
+                canvas.label(
+                    font,
+                    Rectangle::new(area.loc + (12, 0).into(), (22, area.size.h).into()),
+                    symbol,
+                    0xf0f2f4,
+                    16.0,
+                );
+            }
+        }
+    }
+
     fn draw_at(
         &self,
         canvas: &mut impl Scene,
@@ -966,12 +1036,16 @@ impl Window {
         #[cfg(feature = "wayland-backend")]
         if let Some(view) = self.peer.wayland_view() {
             if let Some(surface) = &self.peer.frame {
-                let frame = self.surface_bounds(bounds);
-                canvas.rounded(bounds, corners, |canvas| {
-                    canvas.surface(self.id, frame, surface, bounds, 255);
-                    view.draw_children(canvas, frame, surface.size, bounds);
+                let content = self.content_at(bounds);
+                if content != bounds {
+                    self.draw_chrome(canvas, font, active, pointer, bounds);
+                }
+                let frame = self.surface_bounds(content);
+                canvas.rounded(content, corners, |canvas| {
+                    canvas.surface(self.id, frame, surface, content, 255);
+                    view.draw_children(canvas, frame, surface.size, content);
                 });
-                view.draw_popups(canvas, bounds.loc);
+                view.draw_popups(canvas, content.loc);
             }
             return;
         }
@@ -1008,38 +1082,7 @@ impl Window {
             }
             return;
         }
-        if self.mode != Mode::Fullscreen {
-            canvas.fill(bounds, if active { 0x313d49 } else { 0x262e36 });
-            let title = Rectangle::new(
-                bounds.loc + (12, BORDER).into(),
-                ((bounds.size.w - 133).max(0), TITLE_HEIGHT - BORDER).into(),
-            );
-            canvas.label(font, title, &self.peer.title, 0xf0f2f4, 14.0);
-            for (control, area) in Self::controls(bounds) {
-                if area.contains(pointer) {
-                    canvas.fill(
-                        area,
-                        if control == Control::Close {
-                            0xa54248
-                        } else {
-                            0x465564
-                        },
-                    );
-                }
-                let symbol = match control {
-                    Control::Close => "×",
-                    Control::Maximize => "□",
-                    Control::Minimize => "−",
-                };
-                canvas.label(
-                    font,
-                    Rectangle::new(area.loc + (12, 0).into(), (22, area.size.h).into()),
-                    symbol,
-                    0xf0f2f4,
-                    16.0,
-                );
-            }
-        }
+        self.draw_chrome(canvas, font, active, pointer, bounds);
         let content = self.content_at(bounds);
         canvas.fill(content, 0x151b21);
         if let Some(surface) = &self.peer.frame {
