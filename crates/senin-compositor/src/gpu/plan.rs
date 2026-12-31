@@ -18,6 +18,31 @@ pub(super) enum Command {
     Lens(Rectangle, Rectangle),
 }
 
+// Only discard complete layers. Glass samples its backdrop even when the
+// source texture is XRGB. Keep all overlays above the last opaque cover.
+pub(super) fn discard_covered(commands: &mut Vec<Command>, output: Size) {
+    let full = Rectangle::from_size(output);
+    let mut glass = false;
+    let mut first = 0;
+    for (i, command) in commands.iter().enumerate() {
+        match command {
+            Command::Begin(..) => glass = true,
+            Command::End => glass = false,
+            Command::Draw {
+                bounds,
+                opaque: true,
+                rounded: None,
+                color,
+                ..
+            } if !glass && color[3] == 1. && *bounds == full => first = i,
+            _ => {}
+        }
+    }
+    if first != 0 {
+        commands.drain(..first);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Plan {
     pub previous: Vec<Command>,
@@ -110,6 +135,43 @@ mod tests {
             color: [1.; 4],
             opaque: true,
             rounded: None,
+        }
+    }
+
+    #[test]
+    fn fullscreen_cover_keeps_overlays_and_respects_blending() {
+        let size = (1920, 1080).into();
+        let full = Rectangle::from_size(size);
+        let cursor = draw(3, Rectangle::new((10, 20).into(), (24, 24).into()));
+        let mut scene = vec![
+            draw(1, full),
+            Command::Begin(full, GLASS),
+            draw(2, full),
+            Command::End,
+            cursor,
+        ];
+        discard_covered(&mut scene, size);
+        assert_eq!(scene.len(), 5);
+        for case in 0..4 {
+            let mut game = draw(4, full);
+            if let Command::Draw {
+                opaque,
+                color,
+                rounded,
+                ..
+            } = &mut game
+            {
+                match case {
+                    0 => *opaque = false,
+                    1 => color[3] = 0.5,
+                    2 => *rounded = Some((full, [8; 4])),
+                    _ => {}
+                }
+            }
+            let mut commands = vec![draw(1, full), game, cursor];
+            discard_covered(&mut commands, size);
+            assert_eq!(commands.len(), if case == 3 { 2 } else { 3 });
+            assert!(commands.ends_with(&[game, cursor]));
         }
     }
 

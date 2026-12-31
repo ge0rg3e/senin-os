@@ -341,6 +341,7 @@ impl Renderer {
             self.wallpaper(image);
         }
         desktop.render_layers(self, omit);
+        plan::discard_covered(&mut self.commands, self.output);
         #[cfg(feature = "gbm-backend")]
         let before_overlay = self.commands.len();
         overlay(self);
