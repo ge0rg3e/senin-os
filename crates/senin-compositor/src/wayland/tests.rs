@@ -862,23 +862,39 @@ delegate_noop!(Client: ignore xdg_popup::XdgPopup);
 
 #[test]
 fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
+    let mut output = Headless::new(None, None).unwrap();
+    check_popup_reposition(output.size(), |desktop, canvas| {
+        output.paint(desktop, canvas, None).unwrap();
+    });
+}
+
+#[cfg(feature = "gbm-backend")]
+#[test]
+#[ignore = "requires a hardware DRM render node with GBM/EGL"]
+fn popup_reposition_across_gbm_swaps() {
+    with_gbm(|size, paint| check_popup_reposition(size, paint));
+}
+
+fn check_popup_reposition(
+    size: crate::geometry::Size,
+    mut render: impl FnMut(&mut Desktop, &mut Canvas),
+) {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("wayland");
     let listener =
         smithay::reexports::wayland_server::ListeningSocket::bind_absolute(socket.clone()).unwrap();
-    let mut output = Headless::new(None, None).unwrap();
-    let mut server = Server::bind("test".into(), listener, output.size(), 60).unwrap();
+    let mut server = Server::bind("test".into(), listener, size, 60).unwrap();
     let path = dir.path().join("native");
     let native = UnixListener::bind(&path).unwrap();
     native.set_nonblocking(true).unwrap();
-    let mut desktop = Desktop::new(path, None, output.size()).unwrap();
-    let mut scene = Canvas::new(Default::default());
+    let mut desktop = Desktop::new(path, None, size).unwrap();
+    let mut scene = Canvas::new(size);
     let client = thread::spawn(move || {
         let conn = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
         let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
         let q = &queue.handle();
         let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
-        let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
+        let base: xdg_wm_base::XdgWmBase = globals.bind(q, 3..=3, ()).unwrap();
         let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
         let mut file = tempfile::tempfile().unwrap();
         let mut parent_pixels = vec![0xff222222u32; 64 * 64];
@@ -941,16 +957,66 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
         }
-        popup.unwrap().destroy();
+        let popup = popup.unwrap();
+        // A submenu must follow its parent without needing its own redraw.
+        let sub = compositor.create_surface(q, ());
+        let sub_shell = base.get_xdg_surface(&sub, q, ());
+        let positioner = base.create_positioner(q, ());
+        positioner.set_size(64, 64);
+        positioner.set_anchor_rect(0, 70, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        let submenu = sub_shell.get_popup(Some(&menu_shell), &positioner, q, ());
+        positioner.destroy();
+        state.configured = false;
+        sub.commit();
+        while !state.configured {
+            queue.blocking_dispatch(&mut state).unwrap();
+        }
+        let pixels = pool.create_buffer(64 * 64 * 4, 64, 64, 256, wl_shm::Format::Argb8888, q, ());
+        sub.attach(Some(&pixels), 0, 0);
+        sub.commit();
+
+        // Let two parent frames pass after acknowledging reposition requests.
+        // Neither request takes effect until the menu itself commits.
+        for (index, x) in [262, 162].into_iter().enumerate() {
+            let positioner = base.create_positioner(q, ());
+            positioner.set_size(60, 60);
+            positioner.set_anchor_rect(x, 20, 1, 1);
+            positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+            positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+            state.configured = false;
+            popup.reposition(&positioner, index as u32 + 1);
+            positioner.destroy();
+            while !state.configured {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+            root.frame(q, ());
+            root.commit();
+            while state.frames < 3 + index {
+                queue.blocking_dispatch(&mut state).unwrap();
+            }
+        }
+        // A position-only commit can reuse the previous buffer.
+        menu.frame(q, ());
+        menu.commit();
+        while state.frames < 5 {
+            queue.blocking_dispatch(&mut state).unwrap();
+        }
+        submenu.destroy();
+        sub_shell.destroy();
+        sub.destroy();
+        popup.destroy();
         menu_shell.destroy();
         menu.destroy();
         root.frame(q, ());
         root.commit();
-        while state.frames < 3 {
+        while state.frames < 6 {
             queue.blocking_dispatch(&mut state).unwrap();
         }
     });
     let start = Instant::now();
+    let mut callbacks = 0;
     let mut shown = false;
     let mut removed = false;
     while !client.is_finished() {
@@ -959,13 +1025,37 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
         desktop.poll(&native).unwrap();
         let paint = desktop.needs_frame();
         if paint {
-            server.begin_frame().unwrap();
-            output.paint(&mut desktop, &mut scene, None).unwrap();
+            callbacks += server.begin_frame().unwrap().callbacks;
+            render(&mut desktop, &mut scene);
             if let Some(parent) = desktop.focused_wayland_bounds() {
                 assert_eq!(parent.size, (372, 299).into());
                 let pos = parent.loc + (382, 34).into();
                 let color = scene.pixels[(pos.y * scene.size.w + pos.x) as usize];
                 assert_eq!(server.protocol.views.len(), 1);
+                let moved = pos - (200, 0).into();
+                let moved_color = scene.pixels[(moved.y * scene.size.w + moved.x) as usize];
+                if (3..=5).contains(&callbacks) {
+                    let view = &server.protocol.views[0];
+                    let committed = callbacks == 5;
+                    for (point, hit) in [
+                        (pos, !committed),
+                        (pos - (100, 0).into(), false),
+                        (moved, committed),
+                    ] {
+                        for target in [point, point + (0, 70).into()] {
+                            let pixel = scene.pixels[(target.y * scene.size.w + target.x) as usize];
+                            assert_eq!(
+                                pixel == 0xabcdef,
+                                hit,
+                                "callback {callbacks}, point {target:?}"
+                            );
+                            assert_eq!(
+                                view.popup_pointer(target, super::PointerAction::Motion),
+                                hit
+                            );
+                        }
+                    }
+                }
                 if color == 0xabcdef && !shown {
                     assert!(!parent.contains(pos));
                     let y = parent.loc.y + parent.size.h / 2;
@@ -976,7 +1066,9 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
                     );
                     let corner = parent.loc + (362, 20).into();
                     let i = (corner.y * scene.size.w + corner.x) as usize;
-                    assert_eq!(&scene.pixels[i..i + 2], &[0x222222, 0x901010]);
+                    assert_eq!(scene.pixels[i], 0x222222);
+                    // The CPU truncates 34 * 127 / 255, GLES rounds to nearest.
+                    assert!(matches!(scene.pixels[i + 1], 0x901010 | 0x911111));
                     // Dark, neutral pixels would pick up the bright desktop
                     // if the shell applied its glass effect to this client.
                     let mut bright = Canvas::new(scene.size);
@@ -1009,7 +1101,7 @@ fn popup_outside_parent_is_drawn_and_dismissed_without_a_window() {
                             })
                         )));
                     shown = true;
-                } else if shown && color != 0xabcdef {
+                } else if shown && callbacks == 6 && color != 0xabcdef && moved_color != 0xabcdef {
                     removed = true;
                 }
             }
@@ -1204,6 +1296,12 @@ fn delayed_resize_keeps_the_anchor_until_the_new_buffer_arrives() {
 #[test]
 #[ignore = "requires a hardware DRM render node with GBM/EGL"]
 fn delayed_resize_keeps_the_pattern_across_gbm_swaps() {
+    with_gbm(|size, paint| check_delayed_resize(size, paint));
+}
+
+#[cfg(feature = "gbm-backend")]
+fn with_gbm(check: impl FnOnce(crate::geometry::Size, &mut dyn FnMut(&mut Desktop, &mut Canvas))) {
+    let size = Headless::new(None, None).unwrap().size();
     let node =
         std::env::var_os("SENIN_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
     let file = std::fs::OpenOptions::new()
@@ -1211,10 +1309,10 @@ fn delayed_resize_keeps_the_pattern_across_gbm_swaps() {
         .write(true)
         .open(node)
         .unwrap();
-    let size = Headless::new(None, None).unwrap().size();
     let mut output = crate::gpu::GbmOutput::new(file, size, false).unwrap();
     let mut front = None;
-    check_delayed_resize(size, |desktop, canvas| {
+    // The locked buffer must be dropped before its GBM surface.
+    check(size, &mut |desktop, canvas| {
         // Keep the previous buffer locked through the next swap, as on KMS.
         let back = output
             .paint_with_copy(desktop, Some(canvas), |_| {})
