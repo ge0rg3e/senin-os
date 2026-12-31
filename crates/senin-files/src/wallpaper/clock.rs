@@ -190,8 +190,8 @@ impl Default for Options {
             dim: 50,
             date: 0,
             format: 0,
-            motion: 0,
-            speed: 360,
+            motion: 2,
+            speed: 800,
         }
     }
 }

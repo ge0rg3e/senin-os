@@ -274,9 +274,10 @@ impl Gallery {
         let mut o = self.options;
         if let Action::Slider(c) = action {
             let (lo, hi) = c.range();
+            let step = if c == Control::Speed { 50 } else { 1 };
             c.set(
                 &mut o,
-                lo + ((hi - lo) as f32 * x.clamp(0., 1.)).round() as u16,
+                lo + step * (((hi - lo) / step) as f32 * x.clamp(0., 1.)).round() as u16,
             );
             if matches!(c, Control::Red | Control::Green | Control::Blue) {
                 o.color = 6;
@@ -452,6 +453,7 @@ fn styles_restore_automatic_contrast_and_keep_screen_preference() {
     for i in 0..3 {
         let o = preset(i, current);
         assert_eq!((o.color, o.show, o.format, o.x), (0, 1, 1, 50));
+        assert_eq!((o.motion, o.speed), (2, 800));
         assert_eq!(preset(i, o), o);
     }
     assert_eq!(preset(3, current).mode, 2);

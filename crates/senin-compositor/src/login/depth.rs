@@ -93,10 +93,7 @@ impl DesktopClock {
 fn desktop_layer_tracks_preferences_and_motion() {
     let mut cache = DesktopClock::default();
     let clock = Clock::now();
-    let mut options = Options {
-        motion: 2,
-        ..Default::default()
-    };
+    let mut options = Options::default();
     let size = (960, 540).into();
     let (img, _, opacity) = cache
         .layer(Some(Photo::Fuji), size, clock, options, false)
@@ -104,7 +101,11 @@ fn desktop_layer_tracks_preferences_and_motion() {
     let id = img.id;
     assert_eq!(opacity, 0);
     assert!(cache.moving());
-    cache.advance(Instant::now(), true);
+    let start = cache.animation.unwrap();
+    cache.advance(start + std::time::Duration::from_millis(799), false);
+    assert!(cache.moving());
+    cache.advance(start + std::time::Duration::from_millis(800), false);
+    assert!(!cache.moving());
     let (img, _, opacity) = cache
         .layer(Some(Photo::Fuji), size, clock, options, false)
         .unwrap();
