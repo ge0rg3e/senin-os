@@ -136,7 +136,8 @@ unsafe fn show_files(b: &Backend, method: &CStr, params: Ptr) -> Option<()> {
     }
     if method == c"OpenDeb" {
         let path = local_path(a, &a.string(urls.1, 0))?;
-        if count != 1 || !path.extension()?.eq_ignore_ascii_case("deb") {
+        let ext = path.extension()?;
+        if count != 1 || !(ext.eq_ignore_ascii_case("deb") || ext.eq_ignore_ascii_case("senin")) {
             return None;
         }
         crate::shell::App::Software.launch_with(

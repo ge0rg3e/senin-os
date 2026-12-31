@@ -187,7 +187,7 @@ fn file_types() -> &'static std::collections::HashMap<String, FileIcon> {
         for (keys, mime) in [
             (".txt .log", "text-plain"),
             (".pdf", "application-pdf"),
-            (".deb", "application-x-deb"),
+            (".deb .senin", "application-x-deb"),
             (".zip", "application-zip"),
             (".tar.gz .tgz", "application-x-compressed-tar"),
             (".json", "application-json"),
@@ -221,6 +221,7 @@ mod tests {
             ("main.rs", "text-rust"),
             ("drizzle.config.ts", "text-x-typescript"),
             ("package.DEB", "application-x-deb"),
+            ("package.SENIN", "application-x-deb"),
             ("file.TAR.GZ", "application-x-compressed-tar"),
             ("plain.txt", "text-x-generic"),
             ("file.unrecognized-extension", "application-octet-stream"),

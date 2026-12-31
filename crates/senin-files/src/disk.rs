@@ -83,7 +83,7 @@ fn command_for(path: &Path, display: Option<Display>) -> io::Result<Command> {
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default();
-    if extension.eq_ignore_ascii_case("deb") {
+    if extension.eq_ignore_ascii_case("deb") || extension.eq_ignore_ascii_case("senin") {
         let mut command = Command::new(super::bundled_program("senin-software"));
         command.arg("--deb").arg(path);
         return Ok(command);
@@ -234,15 +234,17 @@ fn documents_open_in_their_associated_app() -> io::Result<()> {
         command_for(&note, display.clone())?.get_program(),
         "/usr/bin/gio"
     );
-    let deb = dir.join("My App.DEB");
-    fs::write(&deb, b"invalid archive")?;
-    for session in [None, display.clone()] {
-        let cmd = command_for(&deb, session)?;
-        assert!(Path::new(cmd.get_program()).ends_with("senin-software"));
-        assert_eq!(
-            cmd.get_args().collect::<Vec<_>>(),
-            [std::ffi::OsStr::new("--deb"), deb.as_os_str()]
-        );
+    for name in ["My App.DEB", "My App.Senin"] {
+        let deb = dir.join(name);
+        fs::write(&deb, b"invalid archive")?;
+        for session in [None, display.clone()] {
+            let cmd = command_for(&deb, session)?;
+            assert!(Path::new(cmd.get_program()).ends_with("senin-software"));
+            assert_eq!(
+                cmd.get_args().collect::<Vec<_>>(),
+                [std::ffi::OsStr::new("--deb"), deb.as_os_str()]
+            );
+        }
     }
     let page = dir.join("page.HTML");
     fs::write(&page, "<p>Example</p>")?;
