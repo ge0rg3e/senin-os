@@ -1082,6 +1082,7 @@ dependencies = [
  "libloading",
  "libm",
  "libseat",
+ "resvg",
  "rustix 1.1.6",
  "senin-audio",
  "senin-display",

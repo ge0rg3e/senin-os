@@ -59,18 +59,29 @@ pub(super) fn desktop_icon(id: &str) -> Option<Vec<u8>> {
     let desktop = roots.iter().find_map(|root| {
         fs::read_to_string(root.join("applications").join(format!("{id}.desktop"))).ok()
     })?;
-    let icon = desktop
+    launcher_icon(&desktop, id)
+}
+
+pub(super) fn entry_value<'a>(desktop: &'a str, key: &str) -> Option<&'a str> {
+    desktop
         .lines()
         .map(str::trim)
         .skip_while(|line| *line != "[Desktop Entry]")
         .skip(1)
         .take_while(|line| !line.starts_with('['))
-        .find_map(|line| line.strip_prefix("Icon=").map(str::trim))?;
+        .find_map(|line| line.strip_prefix(key).map(str::trim))
+        .filter(|value| !value.is_empty())
+}
+
+pub(super) fn launcher_icon(desktop: &str, id: &str) -> Option<Vec<u8>> {
+    let icon = entry_value(desktop, "Icon=").unwrap_or(id);
     let path = Path::new(icon);
     if path.is_absolute() {
-        return load_icon(path);
+        load_icon(path)
+    } else {
+        named_icon(icon, icon_roots())
     }
-    named_icon(icon, roots)
+    .or_else(|| (icon != id).then(|| named_icon(id, icon_roots())).flatten())
 }
 
 // Notification clients can supply arbitrary paths. Only search known icon directories.
@@ -83,29 +94,89 @@ fn named_icon(icon: &str, roots: Vec<PathBuf>) -> Option<Vec<u8>> {
     if Path::new(icon).file_name()?.to_str()? != icon {
         return None;
     }
-    let name = if icon.ends_with(".png") {
-        icon.into()
-    } else {
-        format!("{icon}.png")
-    };
+    let stem = icon
+        .strip_suffix(".png")
+        .or_else(|| icon.strip_suffix(".svg"))
+        .unwrap_or(icon);
+    let png = format!("{stem}.png");
+    let svg = format!("{stem}.svg");
     for root in roots {
+        let theme = root.join("icons/hicolor");
         for size in [48, 64, 96, 128, 256, 512, 32, 24, 16] {
-            let path = root
-                .join(format!("icons/hicolor/{size}x{size}/apps"))
-                .join(&name);
-            if let Some(icon) = load_icon(&path) {
+            if let Some(icon) = load_icon(&theme.join(format!("{size}x{size}/apps")).join(&png)) {
                 return Some(icon);
             }
         }
-        if let Some(icon) = load_icon(&root.join("pixmaps").join(&name)) {
-            return Some(icon);
+        for path in [
+            theme.join("scalable/apps").join(&svg),
+            root.join("pixmaps").join(&png),
+            root.join("pixmaps").join(&svg),
+            root.join("icons").join(&png),
+            root.join("icons").join(&svg),
+        ] {
+            if let Some(icon) = load_icon(&path) {
+                return Some(icon);
+            }
         }
     }
     None
 }
 
 fn load_icon(path: &Path) -> Option<Vec<u8>> {
-    load_sized(path, TILE_SIZE)
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+    {
+        return load_sized(path, TILE_SIZE);
+    }
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    // A launcher icon must be self-contained. Never follow SVG file references.
+    use resvg::usvg;
+    let mut options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            resolve_data: Box::new(|_, _, _| None),
+        },
+        ..Default::default()
+    };
+    let svg = fs::read_to_string(path).ok()?;
+    if svg.contains("<text") {
+        static FONTS: std::sync::OnceLock<std::sync::Arc<usvg::fontdb::Database>> =
+            std::sync::OnceLock::new();
+        options.fontdb = FONTS
+            .get_or_init(|| {
+                let mut db = usvg::fontdb::Database::new();
+                for path in [
+                    super::FONT,
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+                ] {
+                    if let Ok(data) = fs::read(path) {
+                        db.load_font_data(data);
+                    }
+                }
+                db.set_sans_serif_family("DejaVu Sans");
+                db.set_serif_family("DejaVu Serif");
+                std::sync::Arc::new(db)
+            })
+            .clone();
+        options.font_family = "DejaVu Sans".into();
+    }
+    let tree = usvg::Tree::from_str(&svg, &options).ok()?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let d = TILE_SIZE as f32;
+    let scale = d / w.max(h);
+    let transform = tiny_skia::Transform::from_scale(scale, scale)
+        .post_translate((d - w * scale) * 0.5, (d - h * scale) * 0.5);
+    let mut tile = tiny_skia::Pixmap::new(TILE_SIZE as u32, TILE_SIZE as u32)?;
+    resvg::render(&tree, transform, &mut tile.as_mut());
+    let mut pixels = tile.take();
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    pixels.chunks_exact(4).any(|p| p[3] != 0).then_some(pixels)
 }
 
 fn load_sized(path: &Path, size: i32) -> Option<Vec<u8>> {
