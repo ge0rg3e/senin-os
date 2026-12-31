@@ -19,7 +19,15 @@ pub(crate) struct Pty {
 // Native clients receive the compatibility display separately. Programs
 // inside the PTY use DISPLAY for X11 services such as image paste.
 fn configure_display(command: &mut CommandBuilder) {
-    if command.get_env("DISPLAY").is_none() {
+    if command
+        .get_env("WAYLAND_DISPLAY")
+        .is_some_and(|d| !d.is_empty())
+    {
+        for name in senin_display::launch::WAYLAND_UNSET {
+            command.env_remove(name);
+        }
+        command.env("XDG_SESSION_TYPE", "wayland");
+    } else if command.get_env("DISPLAY").is_none() {
         if let Some(display) = command
             .get_env("SENIN_X11_DISPLAY")
             .filter(|d| !d.is_empty())
@@ -151,6 +159,33 @@ impl Drop for Pty {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn wayland_pty_does_not_restore_a_host_display() {
+        let mut command = CommandBuilder::new("sh");
+        command.env_clear();
+        command.env("WAYLAND_DISPLAY", "wayland-test");
+        command.env("SENIN_DISPLAY", "/private/native");
+        command.env("DISPLAY", ":42");
+        command.env("SENIN_X11_DISPLAY", ":17");
+        command.env("WAYLAND_SOCKET", "12");
+        configure_display(&mut command);
+        assert_eq!(
+            command.get_env("WAYLAND_DISPLAY"),
+            Some(OsStr::new("wayland-test"))
+        );
+        assert_eq!(
+            command.get_env("SENIN_DISPLAY"),
+            Some(OsStr::new("/private/native"))
+        );
+        assert_eq!(
+            command.get_env("XDG_SESSION_TYPE"),
+            Some(OsStr::new("wayland"))
+        );
+        for name in senin_display::launch::WAYLAND_UNSET {
+            assert!(command.get_env(name).is_none());
+        }
+    }
 
     #[test]
     fn pty_uses_the_session_display_only_when_needed() {

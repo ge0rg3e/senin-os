@@ -79,7 +79,9 @@ impl Target {
             let mut command = match self {
                 Self::Web(url) => {
                     let mut cmd = Command::new("/usr/bin/gio");
-                    if let Some(display) = env::var_os("SENIN_X11_DISPLAY") {
+                    if let Some(display) = senin_display::launch::wayland_display() {
+                        senin_display::launch::wayland_client(&mut cmd, display);
+                    } else if let Some(display) = env::var_os("SENIN_X11_DISPLAY") {
                         cmd.env("DISPLAY", display);
                     }
                     cmd.env_remove(senin_display::DISPLAY_ENV)

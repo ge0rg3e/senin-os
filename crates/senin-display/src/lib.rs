@@ -2,6 +2,7 @@
 
 use std::io::{self, Read, Write};
 
+pub mod launch;
 mod settings;
 
 pub use settings::{

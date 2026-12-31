@@ -54,8 +54,7 @@ pub(crate) struct Entry {
 }
 
 pub(crate) fn document_command(path: &Path) -> io::Result<Command> {
-    let display = std::env::var_os("WAYLAND_DISPLAY")
-        .filter(|s| !s.is_empty())
+    let display = senin_display::launch::wayland_display()
         .map(Display::Wayland)
         .or_else(|| std::env::var_os("SENIN_X11_DISPLAY").map(Display::X11));
     command_for(path, display)
@@ -127,10 +126,7 @@ fn command_for(path: &Path, display: Option<Display>) -> io::Result<Command> {
             command.env("DISPLAY", name).env_remove("WAYLAND_DISPLAY");
         }
         Display::Wayland(name) => {
-            command
-                .env("WAYLAND_DISPLAY", name)
-                .env_remove("DISPLAY")
-                .env_remove("WAYLAND_SOCKET");
+            senin_display::launch::wayland_client(&mut command, name);
         }
     }
     Ok(command)
@@ -258,7 +254,10 @@ fn documents_open_in_their_associated_app() -> io::Result<()> {
         env[std::ffi::OsStr::new("WAYLAND_DISPLAY")],
         Some(std::ffi::OsStr::new("wayland-senin"))
     );
-    assert_eq!(env[std::ffi::OsStr::new("DISPLAY")], None);
+    for name in senin_display::launch::WAYLAND_UNSET {
+        assert_eq!(env[std::ffi::OsStr::new(name)], None);
+    }
+    assert_eq!(env[std::ffi::OsStr::new(senin_display::DISPLAY_ENV)], None);
     assert!(
         Path::new(command_for(&dir.join("video.mkv"), None)?.get_program())
             .ends_with("senin-media")
