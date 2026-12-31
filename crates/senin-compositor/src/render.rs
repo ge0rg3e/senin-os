@@ -255,6 +255,26 @@ fn lerp_argb(a: u32, b: u32, t: u32) -> u32 {
     pair(a, b) | (pair(a >> 8, b >> 8) << 8)
 }
 
+// Browser surfaces often use alpha only around their edges. Check short
+// runs so opaque interiors can be written without reading the background.
+fn composite_argb_row(dst: &mut [u32], src: &[u32]) {
+    debug_assert_eq!(dst.len(), src.len());
+    const RUN: usize = 32;
+    for (out, input) in dst.chunks_mut(RUN).zip(src.chunks(RUN)) {
+        if input.len() == RUN
+            && input.iter().fold(u32::MAX, |mask, pixel| mask & pixel) >> 24 == 255
+        {
+            for (dst, src) in out.iter_mut().zip(input) {
+                *dst = src & 0xffffff;
+            }
+        } else {
+            for (dst, &src) in out.iter_mut().zip(input) {
+                *dst = over_argb(src, *dst);
+            }
+        }
+    }
+}
+
 fn over_argb(src: u32, dst: u32) -> u32 {
     match src >> 24 {
         255 => src & 0xffffff,
@@ -310,9 +330,7 @@ impl Canvas {
             if xs.is_empty() {
                 let x = (left - bounds.loc.x) as usize;
                 if v == 0 {
-                    for (dst, &src) in row.iter_mut().zip(&a[x..]) {
-                        *dst = over_argb(src, *dst);
-                    }
+                    composite_argb_row(row, &a[x..x + row.len()]);
                 } else {
                     let b = &pixels[y1 * sw..][..sw];
                     for (i, dst) in row.iter_mut().enumerate() {
@@ -627,6 +645,30 @@ pub(crate) fn rgb(r: u8, g: u8, b: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_runs_and_mixed_alpha_match_scalar_compositing() {
+        for width in [1, 31, 32, 33, 64, 97] {
+            let background: Vec<u32> = (0..width as u32).map(|i| i * 0x010203).collect();
+            for position in 0..=width {
+                let mut src: Vec<u32> = (0..width as u32)
+                    .map(|i| 0xff000000 | i * 0x020103)
+                    .collect();
+                if position < width {
+                    src[position] = if position % 2 == 0 { 0 } else { 0x80402010 };
+                }
+                let mut actual = background.clone();
+                composite_argb_row(&mut actual, &src);
+                for i in 0..width {
+                    assert_eq!(
+                        actual[i],
+                        over_argb(src[i], background[i]),
+                        "width {width}, position {position}, pixel {i}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn argb_scales_premultiplied_color_and_alpha_before_compositing() {
