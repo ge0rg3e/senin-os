@@ -1,4 +1,5 @@
 mod bus;
+pub(super) mod failure;
 use super::{assets, Action, App, Image, Key, NamedKey, Panel, Point, Rectangle, Shell, Size};
 use std::{
     collections::VecDeque,

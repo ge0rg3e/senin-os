@@ -48,7 +48,8 @@ pub(crate) use start::image as ui_image;
 
 pub(crate) use desktop::Clock;
 pub(crate) use desktop_actions::{
-    launch as launch_desktop_action, launch_external as launch_external_desktop_action,
+    launch as launch_desktop_action, launch_entry,
+    launch_external as launch_external_desktop_action,
 };
 use desktop_files::DesktopFiles;
 pub(crate) use dock_menu::{DockCommand, FrameAction};
@@ -286,8 +287,9 @@ impl App {
                 }
                 std::thread::spawn(move || {
                     if let Ok(status) = child.wait() {
+                        notifications::failure::exited(self.name(), pid, status);
                         if browser {
-                            if WAYLAND_SESSION.get().is_some() {
+                            if status.success() && WAYLAND_SESSION.get().is_some() {
                                 notifications::browser_exit(
                                     BROWSER.name,
                                     status.success(),
@@ -301,7 +303,10 @@ impl App {
                     }
                 });
             }
-            Err(error) => tracing::warn!(%error, executable, "could not launch application"),
+            Err(error) => {
+                notifications::failure::launch_failed(self.name(), &error);
+                tracing::warn!(%error, executable, "could not launch application");
+            }
         }
     }
 }
