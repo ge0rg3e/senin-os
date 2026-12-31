@@ -33,7 +33,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-r
     libseat1 libinput10 libgbm1 libxkbcommon0
 install -d "$dest" "$units/greetd.service.d" /usr/local/sbin
 install -d /usr/local/share/senin/wallpapers
-for asset in Fuji.jpg Lavaredo.jpg Monument.jpg CREDITS.md; do
+for asset in Fuji.jpg Lavaredo.jpg Monument.jpg Alpenglow.jpg CREDITS.md; do
     install -m644 "$source/../common/depth/$asset" /usr/local/share/senin/wallpapers/
 done
 for notice in README.md CREDITS.md LICENSE; do

@@ -20,7 +20,9 @@ fn segment(a: Area, i: usize) -> Area {
 impl Panel {
     pub fn new(x: f32, y: f32, w: f32, g: &Gallery) -> Self {
         let stacked = w < 360.;
-        let heading = Area::new(x, y, w, 30.);
+        let button_w = if w < 275. { 94. } else { 146. };
+        let heading = Area::new(x, y, w - button_w - 12., 30.);
+        let browse = Area::new(x + w - button_w, y, button_w, 30.);
         let images = heading.y + heading.h + 10.;
         let tile_w = if stacked {
             (w - 10.) / 2.
@@ -47,9 +49,9 @@ impl Panel {
                 tile_h,
             )
         };
-        let tiles = [tile(0., 0.), tile(1., 0.), tile(0., 1.)];
-        let browse = tile(1., 1.);
-        let style = Area::new(x, browse.y + browse.h + 33., w, 30.);
+        let tiles = std::array::from_fn(|i| tile((i % 2) as f32, (i / 2) as f32));
+        let last = tiles[PRESETS.len() - 1];
+        let style = Area::new(x, last.y + last.h + 33., w, 30.);
         let strip = Area::new(
             x,
             style.y + 38.,
@@ -471,20 +473,29 @@ impl Panel {
                 }
             } else {
                 c.fill(a, 9., if hot { p.hover } else { p.field });
-                c.icon(
-                    a.x + a.w * 0.5,
-                    a.y + a.h * 0.5,
-                    24.,
-                    "plus",
+                c.outline_alpha(
+                    a,
+                    9.,
                     if hot { p.blue } else { p.text },
+                    if hot { 200 } else { 30 },
                 );
+                c.icon(a.x + 16., a.y + a.h / 2., 15., "plus", p.blue);
+                let label = if a.w < 120. {
+                    "Browse…"
+                } else {
+                    "Choose a picture"
+                };
+                c.text(
+                    Area::new(a.x + 24., a.y, a.w - 28., a.h),
+                    label,
+                    12.,
+                    p.text,
+                    true,
+                    true,
+                );
+                continue;
             }
-            let label = g.label(action);
-            let text = if action == Action::Browse && c.label_width(&label, 11.5) > a.w {
-                "Browse…"
-            } else {
-                &label
-            };
+            let text = &g.label(action);
             c.text(
                 Area::new(a.x, a.y + a.h + 3., a.w, 21.),
                 text,
@@ -578,8 +589,10 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
         let browse = picks[PRESETS.len()].1;
         assert_eq!(fuji.x, monument.x);
         assert_eq!(fuji.y, lavaredo.y);
-        assert_eq!(browse.x, lavaredo.x);
-        assert_eq!(browse.y, monument.y);
+        let alpenglow = picks[3].1;
+        assert_eq!(alpenglow.x, lavaredo.x);
+        assert_eq!(alpenglow.y, monument.y);
+        assert!(browse.y + browse.h < fuji.y);
         assert!(fuji.y + fuji.h < monument.y);
         assert!(fuji.x + fuji.w < lavaredo.x);
         for &(target, _) in picks {
