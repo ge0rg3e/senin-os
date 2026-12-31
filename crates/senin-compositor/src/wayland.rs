@@ -1,6 +1,7 @@
 //! Opt-in xdg-shell frontend. The desktop owns placement, stacking and drawing.
 //! Only the protocol thread touches views. Keep one pending SHM attachment per view.
 use crate::{
+    frame_trace::FrameFeedback,
     geometry::{Rectangle, Size},
     peer::Peer,
     render::Surface,
@@ -88,6 +89,17 @@ pub(crate) struct ModeRequest {
     pub maximized: Option<bool>,
 }
 
+// An ack allows another configure, but the client may still skip this size.
+// Only a buffer attached after the ack can settle the floating geometry.
+#[derive(Default)]
+enum Resize {
+    #[default]
+    Idle,
+    AwaitAck(Serial),
+    AwaitBuffer,
+    AwaitSample,
+}
+
 #[derive(Default)]
 struct Pending {
     mode: ModeRequest,
@@ -113,10 +125,21 @@ struct Pending {
     limits: (Size, Size),
     // At most one size request awaiting acknowledgement and one latest target.
     interactive: bool,
-    resizing: Option<Serial>,
+    resize: Resize,
     target: Option<(i32, i32)>,
 }
 impl Pending {
+    fn send_callbacks(&mut self, time: u32, feedback: &mut FrameFeedback) {
+        if !self.mapped || self.blocked {
+            feedback.deferred += self.callbacks.len();
+            return;
+        }
+        feedback.callbacks += self.callbacks.len();
+        for callback in self.callbacks.drain(..) {
+            callback.done(time);
+        }
+    }
+
     fn release(&mut self) {
         if let Some(buffer) = self.buffer.take() {
             #[cfg(feature = "gbm-backend")]
@@ -228,7 +251,7 @@ impl View {
         let state = self.state.borrow();
         // An older frame can still be visible while the client is handling
         // a compositor resize. Never use that frame to undo the resize.
-        if state.interactive || state.resizing.is_some() || state.target.is_some() {
+        if state.interactive || !matches!(state.resize, Resize::Idle) || state.target.is_some() {
             return None;
         }
         // A one-pixel backing surface can be a placeholder for a popup.
@@ -356,6 +379,20 @@ impl View {
 }
 
 impl Pending {
+    #[cfg(feature = "gbm-backend")]
+    fn check_acquire(&mut self, surface: &WlSurface, dma: &mut dma::Dma) {
+        self.blocked = match &self.pending_dma {
+            Some(lease) => match dma.available(lease) {
+                Ok(ready) => !ready,
+                Err(_) => {
+                    surface.post_error(0u32, "failed acquire fence");
+                    true
+                }
+            },
+            None => false,
+        };
+    }
+
     fn apply(&mut self, wl_surface: &WlSurface, frame: &mut Option<Surface>) -> io::Result<bool> {
         let mut changed = false;
         if !self.sample || self.blocked {
@@ -372,6 +409,9 @@ impl Pending {
         changed |= geometry != self.geometry;
         self.geometry = geometry;
         if let Some(buffer) = self.buffer.take() {
+            if matches!(self.resize, Resize::AwaitSample) {
+                self.resize = Resize::Idle;
+            }
             #[cfg(feature = "gbm-backend")]
             {
                 self.active_dma = self.pending_dma.take();
@@ -713,6 +753,10 @@ impl CompositorHandler for Protocol {
                                 }
                             }
                         }
+                        if matches!(state.resize, Resize::AwaitBuffer) {
+                            state.resize = Resize::AwaitSample;
+                        }
+                        state.removed = false;
                         state.buffer = Some(b);
                     } else {
                         release_unused(b);
@@ -822,11 +866,9 @@ impl XdgShellHandler for Protocol {
             .find(|view| view.top.wl_surface() == &surface)
         {
             let mut state = view.state.borrow_mut();
-            if state
-                .resizing
-                .is_some_and(|serial| config.serial.is_no_older_than(&serial))
+            if matches!(state.resize, Resize::AwaitAck(serial) if config.serial.is_no_older_than(&serial))
             {
-                state.resizing = None;
+                state.resize = Resize::AwaitBuffer;
             }
         }
     }
@@ -1160,54 +1202,28 @@ impl Server {
                 state.sample = false;
                 continue;
             }
-            Self::prepare(
-                &mut state,
-                v.top.wl_surface(),
-                sample,
-                desktop,
-                #[cfg(feature = "gbm-backend")]
-                &mut self.protocol.dma,
-            );
+            #[cfg(feature = "gbm-backend")]
+            if let Some(dma) = &mut self.protocol.dma {
+                state.check_acquire(v.top.wl_surface(), dma);
+                v.popups.check_acquires(&mut state, dma);
+            }
+            Self::prepare(&mut state, sample, desktop);
+            let parent_blocked = state.blocked;
             drop(state);
-            v.popups.update(
-                desktop,
-                sample,
-                #[cfg(feature = "gbm-backend")]
-                &mut self.protocol.dma,
-            );
+            v.popups.update(desktop, sample, parent_blocked);
         }
         Ok(())
     }
-    fn prepare(
-        state: &mut Pending,
-        surface: &WlSurface,
-        sample: bool,
-        desktop: &mut Desktop,
-        #[cfg(feature = "gbm-backend")] dma: &mut Option<dma::Dma>,
-    ) {
-        #[cfg(not(feature = "gbm-backend"))]
-        let _ = surface;
+    fn prepare(state: &mut Pending, sample: bool, desktop: &mut Desktop) {
         #[cfg(feature = "gbm-backend")]
-        if let Some(dma) = dma {
-            state.blocked = match &state.pending_dma {
-                Some(lease) => match dma.available(lease) {
-                    Ok(ready) => !ready,
-                    Err(_) => {
-                        surface.post_error(0u32, "failed acquire fence");
-                        true
-                    }
-                },
-                None => false,
-            };
-            if sample && !state.blocked && state.pending_dma.is_some() {
-                desktop.traffic.dma_frames += 1;
-            }
+        if sample && !state.blocked && state.pending_dma.is_some() {
+            desktop.traffic.dma_frames += 1;
         }
         state.sample = sample;
         desktop.redraw |= state.registered
             && !state.blocked
             && (state.buffer.is_some()
-                || (state.target.is_some() && state.resizing.is_none())
+                || (state.target.is_some() && !matches!(state.resize, Resize::AwaitAck(_)))
                 || (state.mapped && !state.callbacks.is_empty()));
     }
     // Give clients a chance to process input while this frame is drawn.
@@ -1402,7 +1418,8 @@ impl Server {
     // Once the current buffers have been sampled, let clients prepare the
     // next frame in parallel with composition. A frame callback never grants
     // permission to reuse a buffer. GPU leases retire only after submission.
-    pub fn begin_frame(&mut self) -> Result<(), Error> {
+    pub fn begin_frame(&mut self) -> Result<FrameFeedback, Error> {
+        let mut feedback = FrameFeedback::default();
         debug_assert!(self.sampled);
         let time = self.start.elapsed().as_millis() as u32;
         let p = &mut self.protocol;
@@ -1417,25 +1434,24 @@ impl Server {
             if let Some(last) = &mut state.minimized_at {
                 *last = Instant::now();
             }
-            v.popups.send_frame_callbacks(time);
-            if state.resizing.is_none() {
-                if let Some(size) = state.target.take() {
-                    v.top.with_pending_state(|s| s.size = Some(size.into()));
-                    state.resizing = if std::mem::take(&mut state.respond_to_mode) {
-                        Some(v.top.send_configure())
-                    } else {
-                        v.top.send_pending_configure()
-                    };
+            v.popups.send_frame_callbacks(time, &mut feedback);
+            if matches!(state.resize, Resize::AwaitAck(_)) {
+                feedback.waiting_ack += 1;
+            } else if let Some(size) = state.target.take() {
+                v.top.with_pending_state(|s| s.size = Some(size.into()));
+                let serial = if std::mem::take(&mut state.respond_to_mode) {
+                    Some(v.top.send_configure())
+                } else {
+                    v.top.send_pending_configure()
+                };
+                if let Some(serial) = serial {
+                    state.resize = Resize::AwaitAck(serial);
                 }
             }
-            if !state.mapped || state.blocked {
-                continue;
-            }
-            for callback in state.callbacks.drain(..) {
-                callback.done(time);
-            }
+            state.send_callbacks(time, &mut feedback);
         }
-        Ok(self.display.flush_clients()?)
+        self.display.flush_clients()?;
+        Ok(feedback)
     }
 
     pub fn flush(&mut self, painted: bool) -> Result<(), Error> {

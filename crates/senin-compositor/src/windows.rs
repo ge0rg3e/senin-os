@@ -969,7 +969,7 @@ impl Window {
                 let frame = self.surface_bounds(bounds);
                 canvas.rounded(bounds, corners, |canvas| {
                     canvas.surface(self.id, frame, surface, bounds, 255);
-                    view.draw_children(canvas, frame.loc, bounds);
+                    view.draw_children(canvas, frame, surface.size, bounds);
                 });
                 view.draw_popups(canvas, bounds.loc);
             }

@@ -163,31 +163,51 @@ impl Tree {
             }
         }
     }
-    pub(super) fn update(
-        &self,
-        desktop: &mut Desktop,
-        sample: bool,
-        #[cfg(feature = "gbm-backend")] dma: &mut Option<dma::Dma>,
-    ) {
+    #[cfg(feature = "gbm-backend")]
+    pub(super) fn check_acquires(&self, parent: &mut Pending, dma: &mut dma::Dma) {
+        use smithay::wayland::compositor::{get_parent, is_sync_subsurface};
+        for popup in self.items.borrow().iter() {
+            if popup.role.alive() && popup.parent.is_alive() {
+                popup
+                    .state
+                    .borrow_mut()
+                    .check_acquire(popup.role.wl_surface(), dma);
+            }
+        }
+        // Check every fence before sampling any member of the parent commit.
+        // A child late in the list can hold back all synchronized siblings.
+        let children = self.children.borrow();
+        let live = || {
+            children
+                .iter()
+                .filter(|c| c.surface.is_alive() && get_parent(&c.surface).is_some())
+        };
+        for child in live() {
+            let mut state = child.state.borrow_mut();
+            state.check_acquire(&child.surface, dma);
+            parent.blocked |= state.blocked && is_sync_subsurface(&child.surface);
+        }
+        if parent.blocked {
+            for child in live().filter(|c| is_sync_subsurface(&c.surface)) {
+                child.state.borrow_mut().blocked = true;
+            }
+        }
+    }
+
+    pub(super) fn update(&self, desktop: &mut Desktop, sample: bool, parent_blocked: bool) {
         desktop.redraw |= self.dirty.replace(false);
         let mut update =
             |surface: &WlSurface, state: &mut Pending, frame: &mut Option<Surface>, alive: bool| {
-                if !alive || state.removed {
+                if !alive || (state.removed && !state.blocked) {
                     desktop.redraw |= frame.is_some();
-                    return false;
+                    // Keep the old image until we sample the removal.
+                    return alive && !sample;
                 }
                 if !state.ready {
                     return true;
                 }
                 state.registered = true;
-                Server::prepare(
-                    state,
-                    surface,
-                    sample,
-                    desktop,
-                    #[cfg(feature = "gbm-backend")]
-                    dma,
-                );
+                Server::prepare(state, sample, desktop);
                 desktop.redraw |= std::mem::take(&mut state.metadata);
                 if sample && !state.blocked {
                     match state.apply(surface, frame) {
@@ -212,7 +232,8 @@ impl Tree {
             use smithay::wayland::compositor::{get_parent, SubsurfaceCachedState};
             let alive = child.surface.is_alive() && get_parent(&child.surface).is_some();
             let mut state = child.state.borrow_mut();
-            if alive {
+            // Even a desynchronized child's position belongs to the parent.
+            if alive && !parent_blocked {
                 let pos = with_states(&child.surface, |s| {
                     s.cached_state
                         .get::<SubsurfaceCachedState>()
@@ -221,7 +242,9 @@ impl Tree {
                 });
                 let offset = (pos.x, pos.y).into();
                 state.metadata |= child.offset != offset;
-                child.offset = offset;
+                if sample {
+                    child.offset = offset;
+                }
             }
             update(&child.surface, &mut state, &mut child.frame, alive)
         });
@@ -239,14 +262,8 @@ impl Tree {
     pub(super) fn leases(&self, leases: &mut Vec<Rc<dma::Lease>>) {
         self.each_state(|state| leases.extend(state.active_dma.clone()));
     }
-    pub(super) fn send_frame_callbacks(&self, time: u32) {
-        self.each_state(|state| {
-            if state.mapped && !state.blocked {
-                for cb in state.callbacks.drain(..) {
-                    cb.done(time);
-                }
-            }
-        });
+    pub(super) fn send_frame_callbacks(&self, time: u32, feedback: &mut FrameFeedback) {
+        self.each_state(|state| state.send_callbacks(time, feedback));
     }
     pub(super) fn mapped(&self) -> usize {
         self.items
@@ -269,6 +286,29 @@ pub(crate) enum PointerAction {
     Wheel(i32),
     Context,
     Middle,
+}
+
+// Window::client_point rounds down when mapping input into surface space.
+// Round both child edges up on the way out so adjacent children share a
+// boundary and every covered output pixel maps back into the same child.
+fn child_bounds(parent: Rectangle, source: Size, offset: Point, size: Size) -> Option<Rectangle> {
+    let axis = |origin: i32, dst: i32, src: i32, start: i32, length: i32| {
+        if src <= 0 || dst <= 0 {
+            return None;
+        }
+        // Subsurface positions are signed, client-provided coordinates.
+        let edge = |n: i64| {
+            let at = i64::from(origin) - (-n * i64::from(dst)).div_euclid(i64::from(src));
+            i32::try_from(at).ok()
+        };
+        let left = edge(i64::from(start))?;
+        let right = edge(i64::from(start) + i64::from(length))?;
+        let width = right.checked_sub(left)?;
+        (width > 0).then_some((left, width))
+    };
+    let (x, w) = axis(parent.loc.x, parent.size.w, source.w, offset.x, size.w)?;
+    let (y, h) = axis(parent.loc.y, parent.size.h, source.h, offset.y, size.h)?;
+    Some(Rectangle::new((x, y).into(), (w, h).into()))
 }
 
 impl View {
@@ -298,7 +338,10 @@ impl View {
             if let Some(owner) = grab.as_ref() {
                 return owner == &child.surface && owner.is_alive();
             }
-            let local = point - child.offset;
+            let local = Point::from((
+                point.x.saturating_sub(child.offset.x),
+                point.y.saturating_sub(child.offset.y),
+            ));
             child
                 .frame
                 .as_ref()
@@ -314,8 +357,8 @@ impl View {
                 })
         });
         let surface = if let Some(child) = child {
-            *x -= child.offset.x;
-            *y -= child.offset.y;
+            *x = x.saturating_sub(child.offset.x);
+            *y = y.saturating_sub(child.offset.y);
             &child.surface
         } else {
             root
@@ -326,10 +369,18 @@ impl View {
         surface.clone()
     }
 
-    pub fn draw_children(&self, scene: &mut impl Scene, origin: Point, clip: Rectangle) {
+    pub fn draw_children(
+        &self,
+        scene: &mut impl Scene,
+        parent: Rectangle,
+        source: Size,
+        clip: Rectangle,
+    ) {
         for child in self.popups.children.borrow().iter() {
             if let Some(frame) = &child.frame {
-                let bounds = Rectangle::new(origin + child.offset, frame.size);
+                let Some(bounds) = child_bounds(parent, source, child.offset, frame.size) else {
+                    continue;
+                };
                 if let Some(visible) = clip.intersection(bounds) {
                     scene.surface(child.id, bounds, frame, visible, 255);
                 }
@@ -400,5 +451,29 @@ impl View {
             .borrow_mut()
             .push((surface, Input::Pointer(event)));
         true
+    }
+}
+
+#[test]
+fn scaled_child_edges_match_input_with_fractional_and_negative_offsets() {
+    let source = (7, 5).into();
+    for size in [(4, 3), (7, 5), (11, 8)] {
+        let parent = Rectangle::new((-2, 9).into(), size.into());
+        for offset in [(-2, -1), (1, 1), (5, 3)] {
+            let child = child_bounds(parent, source, offset.into(), (3, 3).into()).unwrap();
+            for y in 0..size.1 {
+                for x in 0..size.0 {
+                    let local = (x * 7 / size.0 - offset.0, y * 5 / size.1 - offset.1);
+                    assert_eq!(
+                        child.contains(parent.loc + (x, y).into()),
+                        (0..3).contains(&local.0) && (0..3).contains(&local.1)
+                    );
+                }
+            }
+        }
+    }
+    let parent = Rectangle::from_size((14, 10).into());
+    for x in [i32::MIN, i32::MAX] {
+        assert!(child_bounds(parent, source, (x, 0).into(), (1, 1).into()).is_none());
     }
 }

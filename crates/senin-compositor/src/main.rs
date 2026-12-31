@@ -414,7 +414,7 @@ fn main() -> Result<(), Error> {
         if paint {
             #[cfg(feature = "wayland-backend")]
             if let Some(s) = &mut server {
-                s.begin_frame()?;
+                desktop.traffic.feedback = s.begin_frame()?;
             }
             let damage = desktop.advance_shell(frame_start);
             crate::latency::mark("callbacks-shell");

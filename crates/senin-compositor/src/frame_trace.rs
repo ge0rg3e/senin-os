@@ -7,12 +7,20 @@ use std::{
 };
 
 #[derive(Default)]
+pub(crate) struct FrameFeedback {
+    pub callbacks: usize,
+    pub deferred: usize,
+    pub waiting_ack: usize,
+}
+
+#[derive(Default)]
 pub(crate) struct Traffic {
     pub native_bytes: u64,
     pub shm_bytes: u64,
     pub dma_frames: u64,
     pub upload_bytes: u64,
     pub wayland_commits: u64,
+    pub feedback: FrameFeedback,
     pub popups: usize,
     pub superseded: u64,
 }
@@ -41,7 +49,8 @@ impl Trace {
                 let t = s.traffic;
                 let line = format!(
                     "frame={} start_us={} paint_us={} renderer={} native_bytes={} \
-                     shm_bytes={} dma_frames={} upload_bytes={} wayland_commits={} superseded={} popups={} x={} height={} width={}\n",
+                     shm_bytes={} dma_frames={} upload_bytes={} wayland_commits={} \
+                     callbacks={} deferred={} waiting_ack={} superseded={} popups={} x={} height={} width={}\n",
                     s.id,
                     s.start_us,
                     s.paint_us,
@@ -50,6 +59,9 @@ impl Trace {
                     t.shm_bytes,t.dma_frames,
                     t.upload_bytes,
                     t.wayland_commits,
+                    t.feedback.callbacks,
+                    t.feedback.deferred,
+                    t.feedback.waiting_ack,
                     t.superseded,
                     t.popups,
                     s.bounds.loc.x,
