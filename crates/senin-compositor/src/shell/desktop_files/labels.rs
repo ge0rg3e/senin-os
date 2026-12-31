@@ -1,5 +1,6 @@
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(super) const FONT_SIZE: f32 = 13.;
 pub(super) const LINE: i32 = 17;
 pub(super) const WIDTH: i32 = 120;
 
@@ -40,8 +41,20 @@ pub(super) fn lines(
                 .map(|i| &name[i..])
                 .filter(|ext| ext.len() > 1 && measure(ext) + measure("…") < width)
                 .unwrap_or("");
+            // Keep a trailing identifier when it distinguishes similarly named files.
+            let stem = rest.strip_suffix(suffix).unwrap_or(rest);
+            let suffix = stem
+                .rsplit_once(['-', '_', ' '])
+                .filter(|(prefix, _)| measure(prefix) + measure("…") + measure(suffix) > width)
+                .map(|(_, tail)| tail)
+                .filter(|tail| {
+                    !tail.is_empty()
+                        && tail.chars().all(|c| c.is_ascii_digit())
+                        && measure(tail) + measure(suffix) + measure("…") < width * 0.75
+                })
+                .map_or_else(|| suffix.to_owned(), |tail| format!("{tail}{suffix}"));
             let mut last = String::new();
-            let mut used = measure("…") + measure(suffix);
+            let mut used = measure("…") + measure(&suffix);
             for cluster in rest.graphemes(true) {
                 used += measure(cluster);
                 if used > width {
@@ -49,7 +62,10 @@ pub(super) fn lines(
                 }
                 last.push_str(cluster);
             }
-            lines.push(format!("{}…{suffix}", last.trim_end()));
+            lines.push(format!(
+                "{}…{suffix}",
+                last.trim_end_matches([' ', '-', '_', '.'])
+            ));
             return (lines, true);
         }
         lines.push(rest[..end].trim_end().to_owned());
@@ -68,14 +84,22 @@ mod tests {
     #[test]
     fn timestamp_and_extension() {
         assert_eq!(
-            lines("2026-12-28 17-11-40.mp4", 17., true, measure).0,
-            ["2026-12-28", "17-11-40.mp4"]
+            lines("2000-01-01 00-00-00.mp4", 17., true, measure).0,
+            ["2000-01-01", "00-00-00.mp4"]
         );
-        let name = "yurasoop-minimal-tech-ambient-519878.mp3";
+        let name = "abcdefgh-abcdefg-abcd-abcdefg-123456.mp3";
         let (short, clipped) = lines(name, 17., true, measure);
         assert!(clipped);
-        assert_eq!(short, ["yurasoop-minimal-", "tech-ambient….mp3"]);
+        assert_eq!(short, ["abcdefgh-abcdefg-", "abcd-abcdefg….mp3"]);
         assert_eq!(lines(name, 17., false, measure).0.concat(), name);
+        let (short, clipped) = lines(
+            "abcdefgh-abcd-abcdefghi-jklm-no-12345.jpg",
+            16.,
+            true,
+            measure,
+        );
+        assert!(clipped);
+        assert_eq!(short, ["abcdefgh-abcd-", "abcdef…12345.jpg"]);
     }
 
     #[test]
@@ -85,8 +109,8 @@ mod tests {
     }
 }
 
-// Dilate the glyph alpha by one pixel. Taking the maximum avoids piling up
-// shadows between adjacent strokes and keeps colored emoji intact.
+// A soft halo with slightly more weight below the baseline keeps the
+// letter counters open. Composite once so adjacent strokes never stack.
 pub(super) fn outlined(dst: &mut [u8], stride: i32, origin: super::Point, glyphs: &[u8]) {
     const W: usize = WIDTH as usize;
     const H: usize = LINE as usize;
@@ -96,9 +120,16 @@ pub(super) fn outlined(dst: &mut [u8], stride: i32, origin: super::Point, glyphs
             continue;
         }
         let (x, y) = (i % W, i / W);
-        for j in y.saturating_sub(1)..=(y + 1).min(H - 1) {
-            for k in x.saturating_sub(1)..=(x + 1).min(W - 1) {
-                let weight = if k != x && j != y { 134 } else { 200 };
+        const HALO: [[u16; 5]; 5] = [
+            [0, 6, 12, 6, 0],
+            [8, 42, 76, 42, 8],
+            [20, 94, 144, 94, 20],
+            [24, 98, 152, 98, 24],
+            [10, 38, 56, 38, 10],
+        ];
+        for j in y.saturating_sub(2)..=(y + 2).min(H - 1) {
+            for k in x.saturating_sub(2)..=(x + 2).min(W - 1) {
+                let weight = HALO[j + 2 - y][k + 2 - x];
                 let alpha = (u16::from(pixel[3]) * weight / 255) as u8;
                 outline[j * W + k] = outline[j * W + k].max(alpha);
             }
@@ -123,20 +154,18 @@ pub(super) fn outlined(dst: &mut [u8], stride: i32, origin: super::Point, glyphs
 }
 
 #[test]
-fn desktop_outline_surrounds_text_without_changing_the_background_beyond_one_pixel() {
+fn desktop_halo_fades_without_darkening_the_glyph_or_distant_pixels() {
     let mut glyphs = vec![0; (WIDTH * LINE * 4) as usize];
     let center = (WIDTH as usize * 6 + 30) * 4;
     glyphs[center..center + 4].fill(255);
-    for bg in [0, 255] {
-        let mut pixels = vec![bg; glyphs.len()];
-        outlined(&mut pixels, WIDTH, (0, 0).into(), &glyphs);
-        assert_eq!(pixels[center], 255);
-        for step in [4, WIDTH as usize * 4] {
-            for index in [center - step, center + step] {
-                assert!(pixels[index] < 60);
-                assert!(pixels[index + 3] >= 200);
-            }
-            assert_eq!(pixels[center + 2 * step], bg);
-        }
+    let mut pixels = vec![0; glyphs.len()];
+    outlined(&mut pixels, WIDTH, (0, 0).into(), &glyphs);
+    assert_eq!(&pixels[center..center + 4], &[255; 4]);
+    let a = |i: usize| pixels[i + 3];
+    for step in [4, WIDTH as usize * 4] {
+        assert!(a(center + step) < 180 && a(center + step) > a(center + 2 * step));
+        assert!(a(center + 2 * step) > 0);
+        assert_eq!(a(center + 3 * step), 0);
     }
+    assert!(a(center + WIDTH as usize * 4) > a(center - WIDTH as usize * 4));
 }

@@ -20,7 +20,7 @@ use senin_ui::{Area, Canvas, ContextMenu, Fonts, MenuInput, MenuItem};
 use senin_files::{icons::IconSize as FileSize, thumbnails};
 
 mod labels;
-use labels::{LINE, WIDTH};
+use labels::{FONT_SIZE, LINE, WIDTH};
 const ART_TOP: i32 = 3;
 
 type GridCell = (usize, usize);
@@ -1414,7 +1414,7 @@ impl Shell {
     }
 
     fn label_lines(&self, name: &str, width: i32, compact: bool) -> (Vec<String>, bool) {
-        let px = self.label_size(12., LINE);
+        let px = self.label_size(FONT_SIZE, LINE);
         labels::lines(name, (width - 6) as f32, compact, |s| {
             senin_ui::emoji::symbols(s)
                 .map(|symbol| symbol.advance(&self.font, px, 1.))
@@ -1471,9 +1471,9 @@ impl Shell {
                     Rectangle::new((2, 4 + i as i32 * LINE).into(), (width, LINE).into()),
                     line,
                     LabelStyle {
-                        size: 12.,
+                        size: FONT_SIZE,
                         centered: true,
-                        color: [244, 247, 251, 255],
+                        color: [255; 4],
                     },
                 );
             }
@@ -1579,7 +1579,7 @@ impl Shell {
             // Leave room for two-line names and the rename field. Short labels
             // share a compact minimum width so adjacent folders line up.
             let highlight = if count == 1 {
-                let px = self.label_size(12., LINE);
+                let px = self.label_size(FONT_SIZE, LINE);
                 let text: f32 = senin_ui::emoji::symbols(&lines[0])
                     .map(|symbol| symbol.advance(&self.font, px, 1.))
                     .sum();
@@ -1599,8 +1599,8 @@ impl Shell {
             );
         }
         let style = LabelStyle {
-            size: 12.,
-            color: [244, 247, 251, 255],
+            size: FONT_SIZE,
+            color: [255; 4],
             centered: true,
         };
         if let Some(edit) = edit {
