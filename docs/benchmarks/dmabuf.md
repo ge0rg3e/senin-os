@@ -201,7 +201,20 @@ From a separate active Linux text console, log in as the normal desktop user and
 python3 tests/wayland_browser.py --interactive --drm --dmabuf --trace target/kms-preview.log
 ```
 
-Move and resize the browser during playback. Inspect the trace for nonzero dma_frames and completed KMS page flips with sequence, kms_us and wait_us. Static windows may produce no flips. The wait includes event dispatch time. Set --drm-timeout to change the preview duration.
+Move and resize the browser during playback. Inspect the trace for nonzero dma_frames and completed KMS page flips with sequence, kms_us and wait_us. Static windows may produce no flips. Set --drm-timeout to change the preview duration.
+
+The summary reports the median, p95, p99 and sample count for each available timing. The initial modeset produces no flip event. Intervals use successive positive, increasing KMS timestamps even when the sequence stays zero. Idle periods can lengthen intervals, so use continuous motion for pacing tests.
+
+| Trace field | Interval |
+| --- | --- |
+| wait_us | Start of the successful page flip call to processing its completion on the compositor thread |
+| present_us | Start of that call to the kernel flip timestamp |
+| delivery_us | Kernel flip timestamp to processing the event |
+| motion_us | Latest pointer motion handled by Senin that changed the rounded cursor position for this buffer to the kernel flip timestamp |
+
+The last three fields require a kernel timestamp within the measured monotonic interval. The motion field also requires a position change. A busy retry keeps the original motion sample. Motion arriving after submission belongs to a later buffer. This measurement excludes input device and kernel queue delays before Senin dispatches the event, application response time for later buffers and panel response time. It cannot establish end-to-end input latency.
+
+Earlier asynchronous builds started the wait timer when the compositor collected the worker result. That could omit most of a refresh interval. Keep those historical measurements separate from traces using the worker start time.
 
 This mode requires accelerated GBM scanout and discovers the corresponding render node through EGL. Losing the seat or failing presentation ends the DMA-BUF preview so the desktop can release imported textures before EGL teardown. Screenshot shortcuts are disabled in this mode. Omit --dmabuf to test SHM clients with CPU fallback. Neither mode replaces the installed session.
 
