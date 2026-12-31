@@ -31,7 +31,20 @@ pub(super) struct DesktopAction {
     pub name: String,
 }
 
+type LaunchManager = unsafe extern "C" fn(
+    *mut c_void,
+    *mut GList,
+    *mut c_void,
+    i32,
+    Option<unsafe extern "C" fn(*mut c_void)>,
+    *mut c_void,
+    unsafe extern "C" fn(*mut c_void, libc::pid_t, *mut c_void),
+    *mut c_void,
+    *mut *mut c_void,
+) -> i32;
+
 struct Gio {
+    launch_manager: LaunchManager,
     all: unsafe extern "C" fn() -> *mut GList,
     free_list: unsafe extern "C" fn(*mut GList),
     visible: unsafe extern "C" fn(*mut c_void) -> i32,
@@ -61,6 +74,9 @@ impl Gio {
             unsafe {
                 let library = Library::new("libgio-2.0.so.0").ok()?;
                 Some(Self {
+                    launch_manager: *library
+                        .get(b"g_desktop_app_info_launch_uris_as_manager")
+                        .ok()?,
                     all: *library.get(b"g_app_info_get_all").ok()?,
                     free_list: *library.get(b"g_list_free").ok()?,
                     visible: *library.get(b"g_app_info_should_show").ok()?,
@@ -292,5 +308,142 @@ fn launch_info(info: AppInfo<'_>, id: &CStr, socket: &OsStr, browser: bool) {
         }
         (gio.activate)(info.value, id.as_ptr(), context);
         (gio.unref)(context);
+    }
+}
+
+// GIO expands desktop entry fields and handles D-Bus activation. Asking it
+// for the actual child PID avoids reporting "gio launch" as the application.
+fn launch_children(
+    path: &std::path::Path,
+    socket: Option<&std::path::Path>,
+) -> std::io::Result<(String, Vec<libc::pid_t>)> {
+    use std::{io, ptr};
+    let gio = Gio::get().ok_or_else(|| io::Error::other("GIO unavailable"))?;
+    let info = gio
+        .info_from_filename(path)
+        .ok_or_else(|| io::Error::other("Invalid desktop entry or missing program"))?;
+    let mut children = Vec::new();
+    unsafe extern "C" fn started(_: *mut c_void, pid: libc::pid_t, data: *mut c_void) {
+        if pid > 0 {
+            // GIO calls this synchronously during launch, once per child.
+            unsafe {
+                (*data.cast::<Vec<libc::pid_t>>()).push(pid);
+            }
+        }
+    }
+    let mut env = std::process::Command::new("gio");
+    if let Some(socket) = socket {
+        crate::native_client(&mut env, socket.as_os_str());
+    } else {
+        env.env_remove(senin_display::DISPLAY_ENV);
+        if let Some(display) = super::WAYLAND_DISPLAY.get() {
+            crate::wayland_client_env(&mut env, display);
+        }
+    }
+    // The info owns its name. The launch context copies each environment
+    // string, and the callback data remains live through the synchronous call.
+    unsafe {
+        let name = (gio.display_name)(info.value);
+        let name = if name.is_null() {
+            "Application".into()
+        } else {
+            CStr::from_ptr(name).to_string_lossy().into_owned()
+        };
+        let context = (gio.new_context)();
+        for (key, value) in env.get_envs() {
+            let key = CString::new(key.as_bytes()).unwrap();
+            if let Some(value) = value {
+                let value = CString::new(value.as_bytes()).unwrap();
+                (gio.set_var)(context, key.as_ptr(), value.as_ptr());
+            } else {
+                (gio.unset_var)(context, key.as_ptr());
+            }
+        }
+        const DO_NOT_REAP_CHILD: i32 = 1 << 1;
+        const SEARCH_PATH: i32 = 1 << 2;
+        let ok = (gio.launch_manager)(
+            info.value,
+            ptr::null_mut(),
+            context,
+            DO_NOT_REAP_CHILD | SEARCH_PATH,
+            None,
+            ptr::null_mut(),
+            started,
+            ptr::from_mut(&mut children).cast(),
+            ptr::null_mut(),
+        );
+        (gio.unref)(context);
+        if ok == 0 && children.is_empty() {
+            return Err(io::Error::other("Desktop launcher failed"));
+        }
+        Ok((name, children))
+    }
+}
+
+fn wait_child(pid: libc::pid_t) -> std::io::Result<std::process::ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
+    let mut status = 0;
+    loop {
+        // Only wait on the exact child returned by GIO, on a worker thread.
+        if unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+            return Ok(std::process::ExitStatus::from_raw(status));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+pub(crate) fn launch_entry(path: &std::path::Path, socket: Option<&std::path::Path>) {
+    use super::notifications::failure;
+    match launch_children(path, socket) {
+        Ok((name, children)) => {
+            for pid in children {
+                match wait_child(pid) {
+                    Ok(status) => failure::exited(&name, pid as u32, status),
+                    Err(error) => {
+                        tracing::warn!(%error,pid,"could not read application exit status")
+                    }
+                }
+            }
+        }
+        Err(error) => {
+            let name = path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .unwrap_or("Application");
+            failure::launch_failed(name, &error);
+            tracing::warn!(%error, name, "could not launch application");
+        }
+    }
+}
+
+#[test]
+fn desktop_entry_reports_real_child_exit_status() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.desktop");
+    for (command, expected) in [
+        ("/bin/true", 0),
+        ("/bin/false", 1),
+        (
+            "/bin/sh -c \"ulimit -c 0 && kill -ABRT \\\\$\\\\$\"",
+            -libc::SIGABRT,
+        ),
+    ] {
+        std::fs::write(
+            &path,
+            format!("[Desktop Entry]\nType=Application\nName=Probe\nExec={command}\n"),
+        )
+        .unwrap();
+        let (name, children) = launch_children(&path, None).unwrap();
+        assert_eq!(name, "Probe");
+        assert_eq!(children.len(), 1);
+        let status = wait_child(children[0]).unwrap();
+        assert_eq!(
+            status.code().unwrap_or_else(|| -status.signal().unwrap()),
+            expected
+        );
     }
 }

@@ -1758,21 +1758,9 @@ impl Desktop {
                     self.apply(Action::Window(id));
                     return;
                 }
-                let mut command = std::process::Command::new("/usr/bin/gio");
-                command.arg("launch").arg(&path);
-                if native_entry {
-                    crate::native_client(&mut command, self.socket.as_os_str());
-                } else {
-                    command.env_remove(senin_display::DISPLAY_ENV);
-                    if let Some(display) = crate::shell::WAYLAND_DISPLAY.get() {
-                        crate::wayland_client_env(&mut command, display);
-                    }
-                }
+                let socket = native_entry.then(|| self.socket.clone());
                 std::thread::spawn(move || {
-                    let result = command.status();
-                    if !matches!(result, Ok(status) if status.success()) {
-                        tracing::warn!(?path, "could not launch application");
-                    }
+                    crate::shell::launch_entry(&path, socket.as_deref());
                 });
             }
             Action::DockApp(app) => self.dock_app(app),
