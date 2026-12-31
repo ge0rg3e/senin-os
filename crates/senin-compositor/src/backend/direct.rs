@@ -449,6 +449,11 @@ impl Direct {
         } else {
             #[cfg(feature = "wayland-backend")]
             if let Some((image, hotspot)) = &desktop.cursor_bitmap {
+                if let Some(cursor) =
+                    cursor::legacy_shape(image, *hotspot).and_then(|name| self.theme.get(name))
+                {
+                    return Some(cursor);
+                }
                 return Some(cursor::Cursor {
                     image: image.clone(),
                     hotspot: *hotspot,
