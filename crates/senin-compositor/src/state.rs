@@ -24,7 +24,7 @@ use crate::{
         launch_desktop_action, launch_external_desktop_action, Action, App, DockCommand, Panel,
         Shell, Task, TaskId, FONT,
     },
-    windows::{Control, Edges, Hit, Mode, MoveDrag, ResizeCursor, Row, Window, WindowId},
+    windows::{Control, Corners, Edges, Hit, Mode, MoveDrag, ResizeCursor, Row, Window, WindowId},
 };
 
 pub(crate) mod capture;
@@ -541,7 +541,7 @@ impl Desktop {
         }
         self.top()
             .filter(|window| window.id == id)
-            .map(|window| (id, window.bounds, window.corners()))
+            .map(|window| (id, window.bounds, self.window_corners(window)))
     }
 
     pub fn drag_lift(&self) -> u8 {
@@ -654,7 +654,12 @@ impl Desktop {
     pub fn drag_layer(&self, id: WindowId) -> Option<Canvas> {
         let window = self.top().filter(|window| window.id == id)?;
         let mut layer = Canvas::new(window.bounds.size);
-        window.draw_layer(&mut layer, &self.font, self.focused == Some(id));
+        window.draw_layer(
+            &mut layer,
+            &self.font,
+            self.focused == Some(id),
+            self.window_corners(window),
+        );
         Some(layer)
     }
 
@@ -771,9 +776,25 @@ impl Desktop {
         }
     }
 
+    fn window_corners(&self, window: &Window) -> Corners {
+        let corners = window.corners();
+        if corners == Corners::default() {
+            return corners;
+        }
+        let neighbors = self
+            .windows
+            .iter()
+            .filter(|w| w.id != window.id && w.visible())
+            .map(|w| self.visual_bounds(w))
+            .chain(self.external_frames.iter().map(|(_, bounds, _)| *bounds));
+        corners.adjoining(window.bounds, neighbors)
+    }
+
     pub fn native_regions(&self, id: WindowId) -> Vec<Rectangle> {
         if let Some(window) = self.windows.iter().find(|w| w.id == id && w.visible()) {
-            return window.corners().regions(self.visual_bounds(window));
+            return self
+                .window_corners(window)
+                .regions(self.visual_bounds(window));
         }
         self.lifecycle
             .as_ref()
@@ -800,11 +821,12 @@ impl Desktop {
         for task in self.stack().rev() {
             match task {
                 TaskId::Native(id) => {
-                    if let Some(w) = self
-                        .windows
-                        .iter()
-                        .find(|w| w.id == id && w.visible() && w.contains(point))
-                    {
+                    if let Some(w) = self.windows.iter().find(|w| {
+                        w.id == id
+                            && w.visible()
+                            && w.bounds.contains(point)
+                            && self.window_corners(w).contains(w.bounds, point)
+                    }) {
                         return Some(w);
                     }
                 }
@@ -3154,6 +3176,7 @@ impl Desktop {
             } else {
                 window.draw(
                     scene,
+                    self.window_corners(window),
                     self.shell.as_ref().is_none_or(Shell::shadows),
                     &self.font,
                     self.focused == Some(window.id),

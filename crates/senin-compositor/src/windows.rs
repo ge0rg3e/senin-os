@@ -35,8 +35,7 @@ impl Corners {
     }
 
     fn adaptive(mode: Mode, bounds: Rectangle, work: Rectangle) -> Self {
-        // Snapped windows share straight seams, including the inner corners.
-        if mode != Mode::Floating {
+        if matches!(mode, Mode::Maximized | Mode::Fullscreen) {
             return Self::default();
         }
         let left = bounds.loc.x <= work.loc.x;
@@ -59,6 +58,36 @@ impl Corners {
             top: pair(top),
             bottom: pair(bottom),
         }
+    }
+
+    // A neighbor must reach the corner along a shared edge. A gap, overlap,
+    // or a single diagonal point of contact leaves the curve exposed.
+    pub fn adjoining(
+        mut self,
+        bounds: Rectangle,
+        neighbors: impl Iterator<Item = Rectangle>,
+    ) -> Self {
+        let left = bounds.loc.x;
+        let right = left + bounds.size.w;
+        let top = bounds.loc.y;
+        let bottom = top + bounds.size.h;
+        for other in neighbors {
+            let x = other.loc.x;
+            let y = other.loc.y;
+            let end_x = x + other.size.w;
+            let end_y = y + other.size.h;
+            for (i, side) in [left == end_x, right == x].into_iter().enumerate() {
+                let col = if i == 0 { left } else { right - 1 };
+                let aligned = (x..end_x).contains(&col);
+                if (side && (y..end_y).contains(&top)) || (aligned && top == end_y) {
+                    self.top[i] = 0;
+                }
+                if (side && (y..end_y).contains(&(bottom - 1))) || (aligned && bottom == y) {
+                    self.bottom[i] = 0;
+                }
+            }
+        }
+        self
     }
 
     fn inner(self) -> Self {
@@ -603,10 +632,6 @@ impl Window {
         }
     }
 
-    pub fn contains(&self, point: Point) -> bool {
-        self.corners().contains(self.bounds, point)
-    }
-
     #[cfg(feature = "wayland-backend")]
     pub fn apply_mode_request(
         &mut self,
@@ -896,26 +921,33 @@ impl Window {
     pub fn draw(
         &self,
         canvas: &mut impl Scene,
+        corners: Corners,
         shadows: bool,
         font: &Font,
         active: bool,
         pointer: Point,
         resizing: bool,
     ) {
-        let corners = self.corners();
         if shadows && corners != Corners::default() {
             paint_shadow(canvas, self.bounds, self.shadow_strength(active), corners);
         }
-        self.draw_at(canvas, font, active, pointer, self.bounds, resizing);
+        self.draw_at(
+            canvas,
+            font,
+            active,
+            pointer,
+            (self.bounds, corners),
+            resizing,
+        );
     }
 
-    pub fn draw_layer(&self, canvas: &mut Canvas, font: &Font, active: bool) {
+    pub fn draw_layer(&self, canvas: &mut Canvas, font: &Font, active: bool, corners: Corners) {
         self.draw_at(
             canvas,
             font,
             active,
             (-1, -1).into(),
-            Rectangle::from_size(self.bounds.size),
+            (Rectangle::from_size(self.bounds.size), corners),
             false,
         );
     }
@@ -926,7 +958,7 @@ impl Window {
         font: &Font,
         active: bool,
         pointer: Point,
-        bounds: Rectangle,
+        (bounds, corners): (Rectangle, Corners),
         resizing: bool,
     ) {
         // Clip the client and its subsurfaces to the same shape as input.
@@ -935,7 +967,7 @@ impl Window {
         if let Some(view) = self.peer.wayland_view() {
             if let Some(surface) = &self.peer.frame {
                 let frame = self.surface_bounds(bounds);
-                canvas.rounded(bounds, self.corners(), |canvas| {
+                canvas.rounded(bounds, corners, |canvas| {
                     canvas.surface(self.id, frame, surface, bounds, 255);
                     view.draw_children(canvas, frame.loc, bounds);
                 });
@@ -956,7 +988,6 @@ impl Window {
         if self.peer.decorated && self.mode != Mode::Fullscreen {
             // Clip the original surface one pixel inside the outline, without
             // rescaling it or asking the client for a new frame on every move.
-            let corners = self.corners();
             canvas.rounded(bounds, corners, |canvas| {
                 canvas.fill(bounds, if active { 0x404143 } else { 0x3c3d3f });
             });
@@ -1099,8 +1130,15 @@ mod tests {
                 let mode = Mode::Tiled { right, row };
                 let bounds = mode.placement(output, work);
                 let corners = Corners::adaptive(mode, bounds, work);
-                assert_eq!(corners.regions(bounds), vec![bounds]);
-                assert_eq!(corners.radii(bounds.size), [0; 4]);
+                let inner = usize::from(!right);
+                assert_eq!(corners.top[inner], if row == Row::Top { 0 } else { r });
+                assert_eq!(
+                    corners.bottom[inner],
+                    if row == Row::Bottom { 0 } else { r }
+                );
+                let neighbor = Mode::Tiled { right: !right, row }.placement(output, work);
+                let joined = corners.adjoining(bounds, std::iter::once(neighbor));
+                assert_eq!(joined.regions(bounds), vec![bounds]);
             }
         }
         for mode in [Mode::Maximized, Mode::Fullscreen] {
@@ -1130,6 +1168,26 @@ mod tests {
                 bottom: [r, 0]
             }
         );
+    }
+
+    #[test]
+    fn only_corners_on_shared_edges_are_square() {
+        let bounds = Rectangle::new((100, 100).into(), (200, 200).into());
+        let r = CLIENT_RADIUS;
+        for (x, y, expected) in [
+            (0, 100, [0, r, r, r]),
+            (300, 200, [r, r, r, 0]),
+            (200, 0, [r, 0, r, r]),
+            (100, 300, [r, r, 0, r]),
+            (0, 150, [r; 4]),
+            (0, 0, [r; 4]),
+            (301, 100, [r; 4]),
+            (299, 100, [r; 4]),
+        ] {
+            let other = Rectangle::new((x, y).into(), (100, 100).into());
+            let corners = Corners::uniform(r).adjoining(bounds, std::iter::once(other));
+            assert_eq!(corners.radii(bounds.size), expected, "neighbor at {x},{y}");
+        }
     }
 
     #[test]
