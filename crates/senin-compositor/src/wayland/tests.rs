@@ -517,9 +517,16 @@ mod gpu {
     enum Target {
         Window,
         Popup,
+        DelayedPopup,
         DelayedParent,
         DelayedChild,
         IndependentChild,
+    }
+
+    #[test]
+    #[ignore = "requires hardware DMA-BUF import and export"]
+    fn delayed_popup_keeps_pixels_geometry_and_input_until_acquire() {
+        check_dma(false, Target::DelayedPopup, false);
     }
 
     #[test]
@@ -541,7 +548,8 @@ mod gpu {
     }
 
     fn check_dma(scanout: bool, target_kind: Target, previews: bool) {
-        let as_popup = target_kind == Target::Popup;
+        let delayed_popup = target_kind == Target::DelayedPopup;
+        let as_popup = delayed_popup || target_kind == Target::Popup;
         let independent = target_kind == Target::IndependentChild;
         let delayed =
             independent || matches!(target_kind, Target::DelayedParent | Target::DelayedChild);
@@ -598,7 +606,7 @@ mod gpu {
             let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
             let q = &queue.handle();
             let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
-            let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
+            let base: xdg_wm_base::XdgWmBase = globals.bind(q, 3..=3, ()).unwrap();
             let dma: ZwpLinuxDmabufV1 = globals.bind(q, 3..=3, ()).unwrap();
             let surface = compositor.create_surface(q, ());
             let shell = base.get_xdg_surface(&surface, q, ());
@@ -628,29 +636,29 @@ mod gpu {
             while !state.configured {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
+            let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
+            let solid = |w: i32, h: i32, color: u32| {
+                let mut file = tempfile::tempfile().unwrap();
+                let pixels = color.to_ne_bytes().repeat((w * h) as usize);
+                file.write_all(&pixels).unwrap();
+                let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, q, ());
+                pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, q, ())
+            };
             if delayed {
-                let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
                 let subs: wl_subcompositor::WlSubcompositor = globals.bind(q, 1..=1, ()).unwrap();
                 let child = compositor.create_surface(q, ());
                 let role = subs.get_subsurface(&child, &surface, q, ());
-                let solid = |color: u32| {
-                    let mut file = tempfile::tempfile().unwrap();
-                    let pixels = color.to_ne_bytes().repeat(640 * 480);
-                    file.write_all(&pixels).unwrap();
-                    let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, q, ());
-                    pool.create_buffer(0, 640, 480, 640 * 4, wl_shm::Format::Xrgb8888, q, ())
-                };
                 role.set_position(320, 0);
-                child.attach(Some(&solid(0x993311)), 0, 0);
+                child.attach(Some(&solid(640, 480, 0x993311)), 0, 0);
                 child.commit();
-                surface.attach(Some(&solid(0x113399)), 0, 0);
+                surface.attach(Some(&solid(640, 480, 0x113399)), 0, 0);
                 surface.frame(q, ());
                 surface.commit();
                 while state.frames < 1 {
                     queue.blocking_dispatch(&mut state).unwrap();
                 }
                 assert_eq!(state.releases, 2);
-                let next = solid(0x33aa11);
+                let next = solid(640, 480, 0x33aa11);
                 let (parent_buffer, child_buffer) = if target_kind == Target::DelayedChild {
                     (&next, &buffer)
                 } else {
@@ -687,13 +695,11 @@ mod gpu {
                 return;
             }
             let target = if as_popup {
-                // A contrasting 1px SHM parent ensures the sampled GPU pixel
-                // can come only from the popup, even after clipping.
-                let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
-                let mut file = tempfile::tempfile().unwrap();
-                file.write_all(&[0x33, 0x22, 0x11, 0xff]).unwrap();
-                let pool = shm.create_pool(file.as_fd(), 4, q, ());
-                let bg = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Xrgb8888, q, ());
+                let bg = if delayed_popup {
+                    solid(640, 480, 0x112233)
+                } else {
+                    solid(1, 1, 0x112233)
+                };
                 surface.attach(Some(&bg), 0, 0);
                 surface.frame(q, ());
                 surface.commit();
@@ -703,28 +709,63 @@ mod gpu {
                 assert_eq!(state.releases, 1);
                 let child = compositor.create_surface(q, ());
                 let menu = base.get_xdg_surface(&child, q, ());
-                let pos = base.create_positioner(q, ());
-                pos.set_size(size.w, size.h);
-                pos.set_anchor_rect(0, 0, 1, 1);
-                pos.set_anchor(xdg_positioner::Anchor::TopLeft);
-                pos.set_gravity(xdg_positioner::Gravity::BottomRight);
-                let _popup = menu.get_popup(Some(&shell), &pos, q, ());
+                let position = |x, y, w, h| {
+                    let pos = base.create_positioner(q, ());
+                    pos.set_size(w, h);
+                    pos.set_anchor_rect(x, y, 1, 1);
+                    pos.set_anchor(xdg_positioner::Anchor::TopLeft);
+                    pos.set_gravity(xdg_positioner::Gravity::BottomRight);
+                    pos
+                };
+                let pos = if delayed_popup {
+                    position(40, 40, 120, 100)
+                } else {
+                    position(0, 0, size.w, size.h)
+                };
+                let popup = menu.get_popup(Some(&shell), &pos, q, ());
                 pos.destroy();
                 state.configured = false;
                 child.commit();
                 while !state.configured {
                     queue.blocking_dispatch(&mut state).unwrap();
                 }
+                if delayed_popup {
+                    child.attach(Some(&solid(120, 100, 0x993311)), 0, 0);
+                    child.frame(q, ());
+                    child.commit();
+                    while state.frames < 2 {
+                        queue.blocking_dispatch(&mut state).unwrap();
+                    }
+                    assert_eq!(state.releases, 2);
+                    state.configured = false;
+                    let pos = position(320, 40, 160, 100);
+                    popup.reposition(&pos, 1);
+                    pos.destroy();
+                    while !state.configured {
+                        queue.blocking_dispatch(&mut state).unwrap();
+                    }
+                    menu.set_window_geometry(10, 10, 160, 100);
+                    let region = compositor.create_region(q, ());
+                    region.add(30, 0, 40, 110);
+                    child.set_input_region(Some(&region));
+                    region.destroy();
+                }
                 child
             } else {
                 surface.clone()
             };
-            let releases = state.releases;
-            let frames = state.frames;
+            let releases = state.releases + usize::from(delayed_popup);
+            let frames = state.frames + 1 + usize::from(delayed_popup);
+            if delayed_popup {
+                // A blocked menu must not stall a new parent frame.
+                surface.attach(Some(&solid(640, 480, 0x33aa11)), 0, 0);
+                surface.frame(q, ());
+                surface.commit();
+            }
             target.attach(Some(&buffer), 0, 0);
             target.frame(q, ());
             target.commit();
-            while state.frames == frames {
+            while state.frames < frames {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
             assert_eq!(state.releases, releases);
@@ -745,12 +786,15 @@ mod gpu {
         let mut held = 0;
         while !client.is_finished() {
             assert!(start.elapsed() < Duration::from_secs(8));
-            if delayed && initial && gate.is_none() {
+            if (delayed || delayed_popup) && initial && gate.is_none() {
                 // Ingest the second commit without sampling it. Simulate an
                 // unsignalled acquire fence on the imported GPU buffer.
                 server.dispatch(&mut desktop, false).unwrap();
                 let view = &server.protocol.views[0];
-                let pending = if target_kind == Target::DelayedChild {
+                let pending = if delayed_popup {
+                    let role = &server.protocol.shell.popup_surfaces()[0];
+                    view.popups.lookup(role.wl_surface()).unwrap().0
+                } else if target_kind == Target::DelayedChild {
                     let children =
                         smithay::wayland::compositor::get_children(view.top.wl_surface());
                     view.popups.child(&children[0]).unwrap()
@@ -778,10 +822,48 @@ mod gpu {
                 let _frame = output
                     .paint_with_copy(
                         &mut desktop,
-                        (scanout || delayed).then_some(&mut local),
+                        (scanout || delayed || delayed_popup).then_some(&mut local),
                         |_| {},
                     )
                     .unwrap();
+                if delayed_popup && server.popup_count() == 1 && !verified {
+                    let view = &server.protocol.views[0];
+                    let ready = gate.is_some() && !holding;
+                    let origin = desktop.focused_wayland_bounds().unwrap().loc;
+                    let point = |x| origin + (x, 80).into();
+                    let at = |x| {
+                        let p = point(x);
+                        local.pixels[(p.y * size.w + p.x) as usize]
+                    };
+                    let hit =
+                        |x| view.popup_pointer(point(x), crate::wayland::PointerAction::Motion);
+                    assert_eq!(hit(80), !ready);
+                    assert!(!hit(339));
+                    assert_eq!(hit(340), ready);
+                    assert_eq!(hit(379), ready);
+                    assert!(!hit(380));
+                    if ready {
+                        assert_eq!(
+                            [at(80), at(319), at(320), at(479), at(480)],
+                            [0x33aa11, 0x33aa11, 0x2266bb, 0x2266bb, 0x33aa11]
+                        );
+                        assert_eq!((feedback.callbacks, feedback.deferred), (1, 0));
+                        verified = true;
+                    } else {
+                        let bg = if holding { 0x33aa11 } else { 0x112233 };
+                        assert_eq!(
+                            [at(39), at(40), at(159), at(160), at(340)],
+                            [bg, 0x993311, 0x993311, bg, bg]
+                        );
+                        initial = true;
+                        if holding {
+                            assert_eq!(
+                                (feedback.callbacks, feedback.deferred),
+                                (usize::from(held == 0), 1)
+                            );
+                        }
+                    }
+                }
                 if delayed && desktop.focused_client().is_some() && !verified {
                     use smithay::reexports::wayland_server::Resource;
                     let view = &server.protocol.views[0];
@@ -803,11 +885,6 @@ mod gpu {
                     if holding {
                         assert_eq!(feedback.callbacks, usize::from(independent && held == 0));
                         assert_eq!(feedback.deferred, if independent { 1 } else { 2 });
-                        assert_eq!(desktop.traffic.dma_frames, 0);
-                        held += 1;
-                        if held == 3 {
-                            rustix::io::write(gate.as_ref().unwrap(), &1u64.to_ne_bytes()).unwrap();
-                        }
                     }
                     if holding && independent {
                         assert_eq!([at(80), at(240), at(400)], [0x113399, 0x113399, 0x33aa11]);
@@ -825,7 +902,15 @@ mod gpu {
                         verified = true;
                     }
                 }
-                if desktop.focused_client().is_some()
+                if holding {
+                    assert_eq!(desktop.traffic.dma_frames, 0);
+                    held += 1;
+                    if held == 3 {
+                        rustix::io::write(gate.as_ref().unwrap(), &1u64.to_ne_bytes()).unwrap();
+                    }
+                }
+                if !delayed_popup
+                    && desktop.focused_client().is_some()
                     && desktop.traffic.dma_frames == 1
                     && !verified
                 {
@@ -847,7 +932,7 @@ mod gpu {
         client.join().unwrap();
         assert!(verified);
         assert_eq!(desktop.traffic.dma_frames, 1);
-        if delayed {
+        if delayed || delayed_popup {
             assert_eq!(held, 3);
         } else {
             assert_eq!(server.collect_bytes(), if as_popup { 4 } else { 0 });
