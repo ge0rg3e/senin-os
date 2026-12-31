@@ -1594,9 +1594,7 @@ impl Desktop {
             }
             DockCommand::CloseWindows(windows) => {
                 for window in windows {
-                    if let TaskId::X11(id) = window {
-                        self.external_commands.push(ExternalCommand::Close(id));
-                    }
+                    self.dock_command(DockCommand::CloseWindow(window));
                 }
             }
             DockCommand::PinExternal(id, pinned) => {

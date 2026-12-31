@@ -216,15 +216,11 @@ impl Shell {
                 }
                 let (label, command) = external_pin(app);
                 row!(label.into(), command, true);
+                // Use the same group as the taskbar previews, including
+                // minimized Wayland windows represented by native task IDs.
                 let windows: Vec<_> = self
-                    .tasks
-                    .iter()
-                    .filter(|task| {
-                        matches!(task.window, TaskId::X11(_))
-                            && self
-                                .installed_for(task)
-                                .is_some_and(|candidate| candidate.path == path)
-                    })
+                    .grouped_tasks(&Action::External(path))
+                    .into_iter()
                     .map(|task| task.window)
                     .collect();
                 if !windows.is_empty() {
