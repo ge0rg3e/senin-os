@@ -90,6 +90,19 @@ enum Grab {
     DesktopSelection(Point),
 }
 
+impl Grab {
+    fn owner(&self) -> Option<WindowId> {
+        match self {
+            Self::Move(id, ..)
+            | Self::Resize(id, ..)
+            | Self::Control(id, ..)
+            | Self::Client(id, ..)
+            | Self::Files(id, ..) => Some(*id),
+            Self::DesktopEntry(..) | Self::DesktopSelection(..) => None,
+        }
+    }
+}
+
 pub(crate) struct Desktop {
     pub output: Size,
     pub redraw: bool,
@@ -943,7 +956,13 @@ impl Desktop {
             }
             TaskId::X11(_) => true,
         });
-        if matches!(self.grab, Some(Grab::Files(id, ..) | Grab::Resize(id, ..)) if !self.windows.iter().any(|w| w.id == id))
+        // An app can disconnect before the physical button is released.
+        // A closing animation in the stack cannot own a pointer grab.
+        if self
+            .grab
+            .as_ref()
+            .and_then(Grab::owner)
+            .is_some_and(|id| !self.windows.iter().any(|w| w.id == id))
         {
             self.grab = None;
             self.redraw = true;
