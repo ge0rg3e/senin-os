@@ -1640,6 +1640,12 @@ impl Desktop {
                     self.dock_command(DockCommand::CloseWindow(window));
                 }
             }
+            DockCommand::Uninstall(path) => {
+                App::Software.launch_with(
+                    self.socket.as_os_str(),
+                    [std::ffi::OsStr::new("--uninstall"), path.as_os_str()],
+                );
+            }
             DockCommand::PinStart(key, pinned) => {
                 if let Some(shell) = &mut self.shell {
                     shell.set_start_pin(key, pinned);

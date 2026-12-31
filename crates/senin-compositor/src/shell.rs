@@ -3193,6 +3193,7 @@ mod tests {
         shell.size = size;
         let path = std::path::PathBuf::from("/test/example.desktop");
         shell.installed.push(desktop_actions::Installed {
+            removable: false,
             id: "example".into(),
             native: false,
             class: None,

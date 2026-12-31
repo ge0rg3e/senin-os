@@ -1087,6 +1087,7 @@ dependencies = [
  "senin-display",
  "senin-files",
  "senin-gio",
+ "senin-software",
  "senin-ui",
  "senin-update",
  "signal-hook",

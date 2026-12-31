@@ -32,6 +32,7 @@ pub(crate) enum DockCommand {
     CloseApp(App),
     CloseWindows(Vec<TaskId>),
     PinStart(String, bool),
+    Uninstall(std::path::PathBuf),
     Pin(App, bool),
     PinExternal(String, bool),
     Custom(App, CString),
@@ -116,6 +117,7 @@ fn add_row(
             DockCommand::Pin(..) | DockCommand::PinExternal(..) | DockCommand::PinStart(..) => {
                 "pin"
             }
+            DockCommand::Uninstall(_) => "trash",
             DockCommand::CloseWindow(..)
             | DockCommand::CloseApp(..)
             | DockCommand::CloseWindows(..) => "close",
@@ -189,6 +191,10 @@ impl Shell {
     pub(crate) fn open_dock_menu(&mut self, size: Size, point: Point) -> bool {
         let mut items = Vec::new();
         let mut commands = Vec::new();
+        let from_start = self.launcher.open
+            && self
+                .panel_bounds(size)
+                .is_some_and(|panel| panel.contains(point));
         let action = self.action_at(size, point.to_f64());
         let image = action
             .as_ref()
@@ -249,6 +255,13 @@ impl Shell {
                 row!(label.into(), command, true);
                 let (label, command) = external_pin(app);
                 row!(label.into(), command, false);
+                if app.removable && from_start {
+                    row!(
+                        "Uninstall".into(),
+                        DockCommand::Uninstall(path.clone()),
+                        true
+                    );
+                }
                 // Use the same group as the taskbar previews, including
                 // minimized Wayland windows represented by native task IDs.
                 let windows: Vec<_> = self
@@ -383,11 +396,7 @@ impl Shell {
             }
             _ => return false,
         }
-        if !self.launcher.open
-            || !self
-                .panel_bounds(size)
-                .is_some_and(|panel| panel.contains(point))
-        {
+        if !from_start {
             self.close_app_panels();
         }
         self.show_menu(point, items, commands);
@@ -534,7 +543,8 @@ impl Shell {
                     if self.launcher.open
                         && matches!(
                             command,
-                            DockCommand::Activate(_)
+                            DockCommand::Uninstall(_)
+                                | DockCommand::Activate(_)
                                 | DockCommand::Custom(..)
                                 | DockCommand::CustomExternal(..)
                                 | DockCommand::SelectTab(..)
@@ -609,6 +619,7 @@ fn external_menu_closes_only_the_windows_in_its_group() {
     shell.size = size;
     let path = std::path::PathBuf::from("/test/chat.desktop");
     shell.installed.push(Installed {
+        removable: false,
         id: "chat".into(),
         native: false,
         class: Some("Chat".into()),
@@ -759,6 +770,13 @@ fn start_context_preserves_search_until_launch() {
     let point = panel.loc + shell.menu_controls(size, panel.size)[0].bounds.loc + (15, 15).into();
     assert!(shell.open_dock_menu(size, point));
     assert!(shell.launcher.open && shell.pointer_menu_open());
+    assert!(!shell
+        .dock_menu
+        .as_ref()
+        .unwrap()
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd, DockCommand::Uninstall(_))));
     shell.dock_menu_key(size, Key::Named(NamedKey::Escape));
     assert!(shell.launcher.open && !shell.dock_menu_open());
     assert_eq!(shell.launcher.query, "terminal");
@@ -784,6 +802,7 @@ fn start_pins_page_external_apps_without_replacing_defaults() {
     shell.advance_panel(std::time::Instant::now(), true);
     let path = std::path::PathBuf::from("/test/chat.desktop");
     shell.installed.push(super::desktop_actions::Installed {
+        removable: false,
         id: "chat".into(),
         native: false,
         class: None,
@@ -809,6 +828,13 @@ fn start_pins_page_external_apps_without_replacing_defaults() {
         .commands
         .iter()
         .any(|cmd| matches!(cmd,DockCommand::PinExternal(id,true) if id=="chat")));
+    assert!(!menu
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd, DockCommand::Uninstall(_))));
+    shell.installed.last_mut().unwrap().removable = true;
+    assert!(shell.open_dock_menu(size, point));
+    assert!(shell.dock_menu.as_ref().unwrap().commands.iter().any(|cmd|matches!(cmd,DockCommand::Uninstall(path) if path == std::path::Path::new("/test/chat.desktop"))));
     shell.preferences.current.start_pins.pop();
     assert_eq!(shell.pin_page(), 0);
     assert!(shell.home_results()[0].0 == Action::App(App::Files));

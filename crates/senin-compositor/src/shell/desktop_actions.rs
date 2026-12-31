@@ -17,6 +17,7 @@ struct GList {
 }
 
 pub(super) struct Installed {
+    pub removable: bool,
     pub id: String,
     pub native: bool,
     pub class: Option<String>,
@@ -149,6 +150,7 @@ impl AppInfo<'_> {
             let name = CStr::from_ptr(name).to_string_lossy().into_owned();
             let class = (self.gio.startup_class)(self.value);
             Some(Installed {
+                removable: false,
                 id: id.to_owned(),
                 native,
                 class: (!class.is_null())
@@ -203,6 +205,11 @@ pub(super) fn installed() -> Vec<Installed> {
             node = (*node).next;
         }
         (gio.free_list)(list);
+    }
+    // Resolve package ownership on the existing launcher scan worker.
+    let index = senin_software::removal::Installations::scan();
+    for app in &mut apps {
+        app.removable = index.resolve(&app.path).is_some();
     }
     apps.sort_by(|a, b| a.search.cmp(&b.search));
     apps
