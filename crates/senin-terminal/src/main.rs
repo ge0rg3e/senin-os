@@ -453,6 +453,9 @@ impl Terminal {
                 }
             }
             Message::Display(Ok(Event::Key { key, modifiers })) => {
+                if let Some(i) = keyboard::tab_index(key, modifiers, self.sessions.len()) {
+                    return self.tool(Tool::Tab(i), stream);
+                }
                 if let Some(q) = &mut self.search {
                     match key {
                         Key::Named(NamedKey::Escape) => self.search = None,

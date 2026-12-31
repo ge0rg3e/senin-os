@@ -1,5 +1,16 @@
 use senin_display::{Key, Modifiers, NamedKey};
 
+pub(crate) fn tab_index(key: Key, mods: Modifiers, count: usize) -> Option<usize> {
+    if !mods.alt || mods.ctrl || mods.shift || mods.logo {
+        return None;
+    }
+    let Key::Text(digit @ '1'..='9') = key else {
+        return None;
+    };
+    let index = (digit as u8 - b'1') as usize;
+    (index < count).then_some(index)
+}
+
 pub(crate) fn paste(text: &str, bracketed: bool) -> Vec<u8> {
     let text = text.replace("\r\n", "\n");
     let mut bytes = Vec::with_capacity(text.len() + 12);
@@ -86,6 +97,23 @@ fn editing(code: u8, parameter: u8) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alt_digits_select_existing_tabs_only() {
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(tab_index(Key::Text('1'), alt, 3), Some(0));
+        assert_eq!(tab_index(Key::Text('9'), alt, 10), Some(8));
+        assert_eq!(tab_index(Key::Text('4'), alt, 3), None);
+        assert_eq!(tab_index(Key::Text('0'), alt, 10), None);
+        assert_eq!(tab_index(Key::Text('2'), Default::default(), 3), None);
+        assert_eq!(
+            tab_index(Key::Text('2'), Modifiers { ctrl: true, ..alt }, 3),
+            None
+        );
+    }
 
     #[test]
     fn encodes_interrupt_unicode_and_cursor_modes() {
