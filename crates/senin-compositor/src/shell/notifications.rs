@@ -601,22 +601,14 @@ impl Shell {
 
     fn notice_icon(&self, c: &mut senin_ui::Canvas<'_>, n: &Notice, area: senin_ui::Area) {
         use senin_ui::TEAL;
-        let tile = match self.notice_target(&n.source) {
-            Some(action @ Action::App(_)) => assets::tile(&action, self.browser_icon.as_deref()),
-            Some(Action::External(path)) => self
-                .installed
-                .iter()
-                .find(|a| a.path == path)
-                .and_then(|a| a.icon.as_deref()),
-            Some(Action::Window(id)) => self
-                .tasks
-                .iter()
-                .find(|t| t.window == id)
-                .and_then(|t| t.icon.as_deref()),
-            _ => None,
-        };
-        if let Some(icon) = tile
-            .or(n.source.icon.as_deref())
+        if let Some(icon) = n
+            .source
+            .icon
+            .as_deref()
+            .or_else(|| {
+                self.notice_target(&n.source)
+                    .and_then(|action| self.artwork(&action))
+            })
             .and_then(assets::tile_pixmap)
         {
             c.photo(area, &icon);

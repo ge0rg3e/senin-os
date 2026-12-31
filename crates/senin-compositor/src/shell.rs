@@ -14,6 +14,7 @@ use crate::{
     windows::{Window, WindowId},
 };
 
+mod app_icons;
 mod assets;
 pub(crate) use assets::{argb_icon, TILE_SIZE};
 mod desktop;
@@ -447,6 +448,7 @@ pub struct Shell {
     launcher: Launcher,
     recent: start::Recent,
     installed: Vec<desktop_actions::Installed>,
+    app_icons: app_icons::Cache,
     scan: Option<std::sync::mpsc::Receiver<Vec<desktop_actions::Installed>>>,
     browser_available: bool,
     browser_icon: Option<Vec<u8>>,
@@ -590,6 +592,7 @@ impl Shell {
             launcher: Launcher::new(),
             recent: Default::default(),
             installed: Vec::new(),
+            app_icons: Default::default(),
             scan: None,
             browser_available,
             browser_icon: browser_available
@@ -717,15 +720,24 @@ impl Shell {
                 }
             }
             self.tasks = tasks;
-            self.refresh_group_preview(output, windows);
-            if let Some(selected) = self.selection() {
-                self.show_switcher(selected, output, windows);
-            }
+            self.update_icons();
+            self.refresh_task_previews(output, windows);
             let mut starting = std::mem::take(&mut self.starting);
             starting.retain(|(action, _)| !self.running(action));
             self.starting = starting;
             self.update_task_buttons();
             self.invalidate();
+        }
+    }
+
+    pub(crate) fn refresh_task_previews(
+        &mut self,
+        output: Size,
+        windows: &[crate::windows::Window],
+    ) {
+        self.refresh_group_preview(output, windows);
+        if let Some(selected) = self.selection() {
+            self.show_switcher(selected, output, windows);
         }
     }
 
@@ -948,22 +960,23 @@ impl Shell {
 
     fn artwork(&self, action: &Action) -> Option<&[u8]> {
         match action {
-            Action::External(path) => self
-                .installed
-                .iter()
-                .find(|app| &app.path == path)
-                .and_then(|app| app.icon.as_deref()),
-            Action::ToggleWindow(id) => {
-                self.tasks
-                    .iter()
-                    .find(|task| task.window == *id)
-                    .and_then(|task| {
-                        // Electron splash windows can advertise a generic X11 icon.
-                        self.installed_for(task)
-                            .and_then(|app| app.icon.as_deref())
-                            .or(task.icon.as_deref())
+            Action::External(path) => {
+                let app = self.installed.iter().find(|app| &app.path == path)?;
+                app.icon
+                    .as_deref()
+                    .or_else(|| {
+                        self.tasks
+                            .iter()
+                            .find(|task| self.installed_for(task).is_some_and(|a| a.path == *path))
+                            .and_then(|task| self.task_artwork(task))
                     })
+                    .or_else(|| self.app_icons.get(&app.id))
             }
+            Action::ToggleWindow(id) | Action::Window(id) => self
+                .tasks
+                .iter()
+                .find(|task| task.window == *id)
+                .and_then(|task| self.task_artwork(task)),
             _ => assets::tile(action, self.browser_icon.as_deref()),
         }
     }
@@ -1129,10 +1142,20 @@ impl Shell {
     }
 
     pub fn poll_apps(&mut self) -> bool {
-        let Some(scan) = &self.scan else { return false };
+        let icons_changed = self.app_icons.poll();
+        if icons_changed {
+            self.invalidate();
+        }
+        let Some(scan) = &self.scan else {
+            return icons_changed;
+        };
         match scan.try_recv() {
-            Ok(apps) => self.installed = apps,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Ok(apps) => {
+                self.installed = apps;
+                self.app_icons.reset();
+                self.update_icons();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return icons_changed,
             Err(_) => tracing::warn!("application scan failed"),
         }
         self.scan = None;
@@ -3238,6 +3261,7 @@ mod tests {
         let path = std::path::PathBuf::from("/test/example.desktop");
         shell.installed.push(desktop_actions::Installed {
             removable: false,
+            aliases: Vec::new(),
             id: "example".into(),
             native: false,
             class: None,

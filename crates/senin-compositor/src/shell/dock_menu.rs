@@ -620,6 +620,7 @@ fn external_menu_closes_only_the_windows_in_its_group() {
     let path = std::path::PathBuf::from("/test/chat.desktop");
     shell.installed.push(Installed {
         removable: false,
+        aliases: Vec::new(),
         id: "chat".into(),
         native: false,
         class: Some("Chat".into()),
@@ -803,6 +804,7 @@ fn start_pins_page_external_apps_without_replacing_defaults() {
     let path = std::path::PathBuf::from("/test/chat.desktop");
     shell.installed.push(super::desktop_actions::Installed {
         removable: false,
+        aliases: Vec::new(),
         id: "chat".into(),
         native: false,
         class: None,

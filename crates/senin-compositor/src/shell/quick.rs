@@ -117,7 +117,7 @@ impl Shell {
                 self.tasks
                     .iter()
                     .find(|task| task.class.as_deref().is_some_and(matches))
-                    .and_then(|task| task.icon.as_deref())
+                    .and_then(|task| self.task_artwork(task))
             })?;
         assets::tile_pixmap(tile)
     }

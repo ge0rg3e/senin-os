@@ -21,6 +21,7 @@ pub(super) struct Installed {
     pub id: String,
     pub native: bool,
     pub class: Option<String>,
+    pub aliases: Vec<String>,
     pub path: PathBuf,
     pub name: String,
     pub search: String,
@@ -149,7 +150,9 @@ impl AppInfo<'_> {
             let id = id.to_str().ok()?.strip_suffix(".desktop")?;
             let name = CStr::from_ptr(name).to_string_lossy().into_owned();
             let class = (self.gio.startup_class)(self.value);
+            let desktop = std::fs::read_to_string(&path).unwrap_or_default();
             Some(Installed {
+                aliases: super::app_icons::aliases(&desktop, id),
                 removable: false,
                 id: id.to_owned(),
                 native,
@@ -158,7 +161,7 @@ impl AppInfo<'_> {
                 path,
                 search: format!("{name} {id}").to_lowercase(),
                 name,
-                icon: assets::desktop_icon(id),
+                icon: assets::launcher_icon(&desktop, id),
             })
         }
     }

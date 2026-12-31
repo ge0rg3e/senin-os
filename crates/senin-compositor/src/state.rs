@@ -938,7 +938,12 @@ impl Desktop {
             self.redraw |= shell.desktop_files.hover_label(point, Instant::now());
         }
         let image = self.poll_capture();
-        self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_apps);
+        if let Some(shell) = self.shell.as_mut() {
+            if shell.poll_apps() {
+                shell.refresh_task_previews(self.output, &self.windows);
+                self.redraw = true;
+            }
+        }
         self.redraw |= self.shell.as_mut().is_some_and(Shell::poll_preferences);
         let mut mapped = None;
         let mut actions = Vec::new();

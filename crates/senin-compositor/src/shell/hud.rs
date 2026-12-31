@@ -394,15 +394,7 @@ impl Shell {
             } else {
                 Rectangle::new((x + 12, y + 42).into(), PREVIEW)
             };
-            let tile = self
-                .installed_for(task)
-                .and_then(|app| app.icon.as_deref())
-                .or(task.icon.as_deref())
-                .or_else(|| {
-                    task.app.and_then(|app| {
-                        assets::tile(&Action::App(app), self.browser_icon.as_deref())
-                    })
-                });
+            let tile = self.task_artwork(task);
             let native = match task.window {
                 TaskId::Native(id) => windows
                     .iter()
