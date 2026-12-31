@@ -158,6 +158,17 @@ The table starts after three seconds of warmup. The harness now reports the larg
 
 A separate Firefox profile recorded network activity, remote settings and experiment processing on the browser main thread during startup. The comparison suggests that background activity contributes to the later gaps. It does not isolate a single task or explain the initial pause. No measured Firefox run in the table deferred callbacks. Offline mode is a diagnostic control for local content only. Physical display timing and decoded video drops remain unmeasured.
 
+#### Does resizing trigger the initial Firefox pause?
+
+Three alternating stationary and resize trials used the same local video over Files, Firefox offline mode and four seconds of measurement after the three-second warmup. The table shows the largest warmup gap in each trial, including the first measured update.
+
+| Headless setup | Stationary (ms) | Resize (ms) |
+| --- | --- | --- |
+| Previous setup with an unused bus address | 226.47, 204.90, 205.78 | 150.34, 149.96, 166.90 |
+| [Private session bus](wayland-headless.md#session-isolation) | 205.17, 198.75, 210.37 | 166.75, 149.91, 150.14 |
+
+The pause occurred even without a drag and persisted with a working session bus. These trials do not identify its cause. In separate five-second Brave resize checks with the private bus, the browser supplied updates on 300/300 measured paints alone and 301/301 over Files. The largest measured gaps were 17.24 ms and 17.92 ms respectively.
+
 ## Menus and fullscreen
 
 In Brave, open the main menu, choose New Tab, then right-click the page and press Escape. Press F11 twice to enter fullscreen and return to the previous window. Senin sends F11 to the focused Wayland client. The client can request fullscreen independently, including from a video player. Fullscreen uses the entire single output. Normal maximization reserves space for the taskbar.

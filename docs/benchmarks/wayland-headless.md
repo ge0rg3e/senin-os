@@ -4,9 +4,11 @@ Senin can run a native client and a Wayland xdg-shell client in one compositor w
 
 ## Run locally
 
-Build on Linux with the normal compositor dependencies, libxkbcommon development files and XKB keyboard data. The test creates private sockets. Brave needs its normal sandbox and a writable temporary directory.
+Build on Linux with the normal compositor dependencies, libxkbcommon development files and XKB keyboard data. Install `python3`, `dbus-daemon` and `dbus-bin` for the headless session checks. The test creates private sockets. Brave needs its normal sandbox and a writable temporary directory.
 
 ```sh
+cargo build --locked -p senin-compositor --features wayland-backend
+python3 tests/wayland_session.py
 cargo test --locked -p senin-compositor --features wayland-backend mixed_scene_without_x11
 cargo build --locked --release -p senin-compositor --features wayland-backend
 for mode in stationary move resize; do
@@ -15,6 +17,12 @@ done
 ```
 
 For an interactive nested preview on the current X11 desktop, run the release binary with `--wayland -- PROGRAM [ARG ...]`. Use `--headless` in place of `--wayland` for the private CPU output. Both modes print the Senin and Wayland display names. The child receives both sockets in its environment, with the host display removed. Use a separate profile for single-instance apps. Neither option starts a login session.
+
+## Session isolation
+
+Each headless browser run uses a temporary home and XDG directories, a mode-0700 runtime directory and a private session bus. The bus has no service directories, so desktop services such as portals cannot auto-start. The harness clears inherited X11 and Wayland connection settings. The compositor creates fresh Wayland and native sockets under the runtime directory. The interactive nested preview still needs its host display.
+
+`tests/wayland_session.py` starts two sessions with deliberately stale display and bus settings. In each session a client launched by the compositor checks its environment and both sockets and asks D-Bus for its ID. The test verifies that the IDs differ and the bus sockets disappear on shutdown. Both sessions passed on Debian 13 with the Wayland-only debug binary and with the GBM release binary. The installed login path is unchanged.
 
 ## Mixed-client responsiveness
 

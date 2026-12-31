@@ -6,7 +6,7 @@
 
 | Milestone | Evidence so far | Remaining verification or implementation |
 | --- | --- | --- |
-| Test session | Mixed native and Wayland scene in headless tests | Comparable baseline on the same display and workload |
+| Test session | [Private headless sessions](benchmarks/wayland-headless.md#session-isolation) and mixed native and Wayland scenes | Comparable baseline on the same display and workload |
 | Graphics | [Delayed resize, CPU rendering and DMA-BUF](benchmarks/dmabuf.md#delayed-resize-and-local-video-31-december-2026), [simulated framebuffer rejection](benchmarks/gbm.md#recovery-from-a-rejected-framebuffer) | Physical presentation, input latency, recovery after a real rejection |
 | Desktop | Brave, Files, clipboard, file drops and single-display sharing | Broader GTK, Qt, Firefox, Electron and accessibility coverage |
 | Hardware and gaming | GTX 1050 Ti offscreen tests, single-output mode switching | Multiple outputs, driver matrix, game input and pacing |
@@ -51,7 +51,7 @@ Each numbered milestone has a demonstration or a test that must pass before the 
 ### 1. Establish a baseline and an isolated test session
 
 - [ ] Record the current X11 behavior with a local video in Brave over Files. Repeat left- and right-edge drags, rapid reversals, maximize, restore and Alt+Tab. Use a fixed test page with a visible frame counter and contrasting edges. Save resolution, scale, refresh, renderer, driver, browser version and hardware acceleration status.
-- [ ] Add a feature-gated Wayland listener and a headless output for automated tests. Use an isolated home, mode-0700 runtime directory, private D-Bus and unique socket. Keep the test client environment free of inherited X11 display variables. Leave the installed login path unchanged.
+- [x] Add a feature-gated Wayland listener and a headless output for automated tests. Use an isolated home, mode-0700 runtime directory, private D-Bus and unique socket. Keep the test client environment free of inherited X11 display variables. Leave the installed login path unchanged.
 - [x] [Map a shared-memory Wayland test window beside a native Senin test window](benchmarks/wayland-headless.md#mixed-client-responsiveness). Exercise configure, commit, frame callbacks, buffer release and client disconnect. A stalled or malformed client must leave the other window responsive.
 
 **Pass when** CI can build the existing desktop and the experimental configuration and demonstrate both window types in the same captured scene without Xvfb or Openbox. Complete R1–R3 in order. Collect baseline measurements in the first PR.
