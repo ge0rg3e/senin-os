@@ -1,0 +1,10 @@
+[package]
+name = "senin-sdk"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+senin-ui = { path = "../senin-ui" }
+smithay-client-toolkit = { version = "0.20", default-features = false, features = ["xkbcommon"] }
+wayland-client = "0.31"

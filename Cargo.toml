@@ -4,6 +4,7 @@ members = [
     "crates/senin-display",
     "crates/senin-gio",
     "crates/senin-ui",
+    "crates/senin-sdk",
     "crates/senin-compositor",
     "crates/senin-files",
     "crates/senin-terminal",
