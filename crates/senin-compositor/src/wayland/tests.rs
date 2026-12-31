@@ -200,6 +200,7 @@ fn mixed_scene_without_x11() {
     let mut desktop = Desktop::new(path.clone(), None, output.size()).unwrap();
     let mut scene = Canvas::new(Default::default());
     let (submitted, next_buffer) = std::sync::mpsc::channel();
+    let (painted, wait_for_native) = std::sync::mpsc::channel();
     let client = thread::spawn(move || {
         let mut stream = UnixStream::connect(path).unwrap();
         senin_display::hello(&mut stream).unwrap();
@@ -303,18 +304,42 @@ fn mixed_scene_without_x11() {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
             assert_eq!(state.releases, i * 4);
-            surface.attach(None, 0, 0);
-            surface.commit();
-            queue.roundtrip(&mut state).unwrap();
-            state.configured = false;
+            if i == 1 {
+                surface.attach(None, 0, 0);
+                surface.commit();
+                queue.roundtrip(&mut state).unwrap();
+                state.configured = false;
+            }
         }
+        // Leave the Wayland window mapped without reading any more
+        // events while the native client submits another frame.
+        let mut present = |color: [u8; 4]| {
+            senin_display::present(&mut stream, c, &color.repeat((c.width * c.height) as usize))
+                .unwrap();
+            wait_for_native
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
+        };
+        present([0x19, 0x7b, 0xde, 255]);
+        // A protocol error must disconnect only the offending client.
+        surface.set_buffer_scale(0);
+        let error = queue.roundtrip(&mut state).unwrap_err();
+        assert!(
+            matches!(error,
+                wayland_client::DispatchError::Backend(wayland_client::backend::WaylandError::Protocol(ref e))
+                if e.object_interface == "wl_surface" && e.code == wl_surface::Error::InvalidScale as u32
+            ),
+            "{error:?}"
+        );
+        present([0x32, 0xc8, 0x51, 255]);
     });
     let start = Instant::now();
     let mut mixed = false;
     let mut copied = 0;
     let mut expecting_patch = false;
     let mut next_color = 0;
-    while !client.is_finished() {
+    let mut frames = 0;
+    while frames < 4 {
         assert!(
             start.elapsed() < Duration::from_secs(8),
             "timeout after {} commits",
@@ -409,10 +434,35 @@ fn mixed_scene_without_x11() {
                 }
             );
             expecting_patch = !expecting_patch;
+            frames += 1;
         }
         copied += bytes;
         server.flush(paint).unwrap();
         thread::sleep(Duration::from_millis(1));
+    }
+    for (expected, mapped) in [(0x197bde, true), (0x32c851, false)] {
+        let start = Instant::now();
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "native frame {expected:x}"
+            );
+            server.dispatch(&mut desktop, true).unwrap();
+            desktop.poll(&native).unwrap();
+            let paint = desktop.needs_frame();
+            if paint {
+                server.begin_frame().unwrap();
+                output.paint(&mut desktop, &mut scene, None).unwrap();
+            }
+            server.flush(paint).unwrap();
+            if paint && scene.pixels.contains(&expected) {
+                assert_eq!(server.protocol.views.len(), usize::from(mapped));
+                assert_eq!(scene.pixels.contains(&next_color), mapped);
+                painted.send(()).unwrap();
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
     }
     client.join().unwrap();
     assert_eq!(desktop.traffic.superseded, 2);
