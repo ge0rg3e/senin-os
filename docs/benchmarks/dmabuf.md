@@ -151,6 +151,16 @@ The nested desktop test exercises Brave's application menu and context menu, the
 
 Popup positioning follows the parent's window geometry and the client's requested constraints. Nested menu grabs and repositioning still need broader application testing. The preview does not implement exclusive display modes or pointer confinement for games.
 
+### Popup repositioning
+
+The software and offscreen GBM tests use an xdg-shell v3 menu with a submenu. The client acknowledges two reposition requests, moving the requested x coordinate from 362 to 262 and then 162. It redraws the main window after each acknowledgement. Both menus must stay at the original position until the menu commits. A position-only commit then moves both menus by 200 pixels without attaching another buffer. The tests check pixels and pointer targeting at all three locations. Before the fix, the first parent redraw already showed the menu in the wrong place.
+
+Both tests passed on 31 December 2026. The GBM test uses SHM client buffers and reads back the composed scene on the GTX 1050 Ti. It does not exercise a delayed DMA-BUF fence on the popup itself.
+
+```sh
+cargo test --locked -p senin-compositor --features gbm-backend -- --include-ignored --test-threads=1 popup_outside popup_reposition
+```
+
 ## Direct display preview
 
 From a separate active Linux text console, log in as the normal desktop user and run the following in the repository after the release build. This takes over the display on that console. The launcher creates a disposable Brave profile and asks Senin to exit after 60 seconds. Close Brave to exit earlier. The terminal shortcut Ctrl+C is unavailable while the direct compositor owns the console.
