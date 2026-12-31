@@ -2712,6 +2712,44 @@ impl Desktop {
         }
     }
 
+    #[cfg(feature = "wayland-backend")]
+    pub(crate) fn allows_pointer_capture(&self) -> bool {
+        self.greeter.is_none()
+            && !self.switching()
+            && !self.history_open()
+            && !self.external_active()
+            && !self.dragging_files()
+            && !self.shell.as_ref().is_some_and(Shell::panel_needs_keys)
+    }
+
+    #[cfg(feature = "wayland-backend")]
+    pub(crate) fn relative_motion(
+        &self,
+        delta: (f64, f64),
+        raw: (f64, f64),
+        utime: u64,
+        next: Point,
+    ) -> bool {
+        if !self.allows_pointer_capture() {
+            return false;
+        }
+        let Some(w) = self
+            .hit(self.pointer)
+            .filter(|w| Some(w.id) == self.focused && w.content().contains(self.pointer))
+        else {
+            return false;
+        };
+        w.peer.wayland_view().is_some_and(|v| {
+            v.relative_motion(
+                delta,
+                raw,
+                utime,
+                w.client_point(next),
+                w.content().contains(next),
+            )
+        })
+    }
+
     pub fn motion(&mut self, point: Point) {
         if point == self.pointer {
             return;

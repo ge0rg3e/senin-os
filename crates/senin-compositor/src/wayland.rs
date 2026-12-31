@@ -66,6 +66,7 @@ mod dma;
 mod file_drop;
 mod popup;
 mod receive;
+mod relative;
 pub(crate) use popup::PointerAction;
 
 #[derive(Default)]
@@ -169,6 +170,7 @@ impl Drop for Pending {
 }
 
 enum Input {
+    Relative(smithay::input::pointer::RelativeMotionEvent),
     Pointer(Event),
     Navigation(u32, bool),
     Scroll { x: i32, y: i32, scroll: Scroll },
@@ -189,6 +191,7 @@ impl NavigationPress {
 
 #[derive(Clone)]
 pub(crate) struct View {
+    pointer: smithay::input::pointer::PointerHandle<Protocol>,
     top: ToplevelSurface,
     popups: Rc<popup::Tree>,
     state: Rc<RefCell<Pending>>,
@@ -896,6 +899,7 @@ impl XdgShellHandler for Protocol {
     }
     fn new_toplevel(&mut self, top: ToplevelSurface) {
         self.views.push(View {
+            pointer: self.seat.get_pointer().unwrap(),
             top,
             popups: Default::default(),
             state: Default::default(),
@@ -1253,7 +1257,11 @@ impl Server {
             .get_pointer()
             .and_then(|p| p.current_focus());
         let mut bitmap = None;
+        let locked = self
+            .protocol
+            .sync_constraint(desktop.allows_pointer_capture());
         let cursor = match (&self.protocol.cursor, focus) {
+            _ if locked => None,
             (_, None) => Some("default"),
             (CursorImageStatus::Hidden, _) => None,
             (CursorImageStatus::Named(icon), _) => Some(icon.name()),
@@ -1364,6 +1372,7 @@ impl Server {
         self.send_input();
         self.protocol
             .release_keys(self.start.elapsed().as_millis() as u32);
+        self.protocol.sync_constraint(false);
         self.protocol.last_press = None;
         self.display.flush_clients()?;
         Ok(())
@@ -1377,11 +1386,21 @@ impl Server {
         if let Some(pointer) = p.seat.get_pointer() {
             for (surface, input) in events {
                 let event = match input {
+                    Input::Relative(event) => {
+                        if pointer.current_focus().as_ref() == Some(&surface)
+                            && keyboard.current_focus().as_ref() == Some(&surface)
+                        {
+                            pointer.relative_motion(p, Some((surface, (0., 0.).into())), &event);
+                            pointer.frame(p);
+                        }
+                        continue;
+                    }
                     Input::Focus(active) => {
                         if !active {
                             if keyboard.current_focus() != Some(surface.clone()) {
                                 continue;
                             }
+                            p.sync_constraint(false);
                             p.release_keys(time);
                         }
                         keyboard.set_focus(

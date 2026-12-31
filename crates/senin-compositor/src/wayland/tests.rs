@@ -1,4 +1,5 @@
 mod decorations;
+mod relative;
 use super::Server;
 use crate::{
     backend::{Backend, Headless},
@@ -36,6 +37,7 @@ use wayland_protocols::xdg::{
 #[derive(Default)]
 struct Client {
     close_requests: usize,
+    relative: relative::Events,
     activation: Option<String>,
     decoration: Option<DecorationMode>,
     configured: bool,
@@ -1598,12 +1600,25 @@ fn with_decoration(
     mode: Option<DecorationMode>,
     check: impl FnOnce(&mut Desktop, &mut Server, crate::geometry::Rectangle),
 ) -> usize {
+    with_input_client(app_id, height, mode, None, check)
+}
+
+fn with_input_client(
+    app_id: &'static str,
+    height: i32,
+    mode: Option<DecorationMode>,
+    relative: Option<relative::Capture>,
+    check: impl FnOnce(&mut Desktop, &mut Server, crate::geometry::Rectangle),
+) -> usize {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("wayland");
     let listener =
         smithay::reexports::wayland_server::ListeningSocket::bind_absolute(socket.clone()).unwrap();
     let output = Headless::new(None, None).unwrap();
     let mut server = Server::bind("test".into(), listener, output.size(), 60).unwrap();
+    if relative.is_some() {
+        server.enable_relative_pointer();
+    }
     let path = dir.path().join("native");
     let native = UnixListener::bind(&path).unwrap();
     native.set_nonblocking(true).unwrap();
@@ -1626,6 +1641,9 @@ fn with_decoration(
             d.set_mode(mode);
             d
         });
+        if let Some(capture) = relative {
+            relative::bind(&globals, q, &root, capture);
+        }
         let mut state = Client::default();
         root.commit();
         while !state.configured {
@@ -1649,6 +1667,9 @@ fn with_decoration(
         paused.recv_timeout(Duration::from_secs(5)).unwrap();
         while state.frames == 0 {
             queue.blocking_dispatch(&mut state).unwrap();
+        }
+        if let Some(capture) = relative {
+            capture.verify(state.relative);
         }
         if let Some(decoration) = decoration {
             decoration.destroy();

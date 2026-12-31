@@ -307,11 +307,21 @@ impl Direct {
                     }
                 }
                 Event::Pointer(PointerEvent::Motion(event)) => {
-                    self.pointer_motion(
-                        desktop,
-                        self.pointer.x + event.dx(),
-                        self.pointer.y + event.dy(),
-                    );
+                    let x = self.pointer.x + event.dx();
+                    let y = self.pointer.y + event.dy();
+                    #[cfg(feature = "wayland-backend")]
+                    if self.selection.is_none() {
+                        use input::event::pointer::PointerEventTrait;
+                        if desktop.relative_motion(
+                            (event.dx(), event.dy()),
+                            (event.dx_unaccelerated(), event.dy_unaccelerated()),
+                            event.time_usec(),
+                            (x.round() as i32, y.round() as i32).into(),
+                        ) {
+                            continue;
+                        }
+                    }
+                    self.pointer_motion(desktop, x, y);
                 }
                 Event::Pointer(PointerEvent::MotionAbsolute(event)) => {
                     self.pointer_motion(

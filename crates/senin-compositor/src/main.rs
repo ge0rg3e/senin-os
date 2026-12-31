@@ -247,6 +247,12 @@ fn main() -> Result<(), Error> {
     let mut server = preview
         .then(|| wayland::Server::new(host.size(), host.refresh_hz()))
         .transpose()?;
+    #[cfg(feature = "wayland-backend")]
+    if direct && !greeter {
+        if let Some(server) = &server {
+            server.enable_relative_pointer();
+        }
+    }
     #[cfg(feature = "gbm-backend")]
     if session && direct && !greeter && host.uses_egl() {
         if let Err(error) = host.enable_dma(server.as_mut().unwrap()) {

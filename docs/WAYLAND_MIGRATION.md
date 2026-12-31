@@ -89,6 +89,8 @@ Each numbered milestone has a demonstration or a test that must pass before the 
 - [ ] Add relative pointer motion, pointer capture and confinement. Test fullscreen, Alt+Tab, focus loss and recovery at 60 Hz and high refresh. Enable direct scanout only for eligible frames and resume composition for overlays, capture and unsupported buffers. Evaluate VRR separately.
 - [ ] Test mode rollback, hotplug, mixed scaling, multiple monitors, VT switching, suspend and resume. Verify software graphics on a machine without working GPU acceleration. A missing KMS device needs console recovery.
 
+The direct Wayland session now advertises relative motion and pointer constraints. Run `cargo test --locked -p senin-compositor --features gbm-backend wayland::tests::relative` for lock, confinement, focus loss and pause coverage. An isolated Xwayland Satellite test also confirmed pointer lock and forwarded relative events. In-game rotation, switching back into a game and frame pacing still need a live session check.
+
 **Pass when** resize correctness holds on CPU and GPU, the GPU path introduces no routine full-frame CPU readback, and repeated benchmarks show no unexplained frame pacing or latency regression. Include the GTX 1050 Ti with driver 550.163.01, a newer supported NVIDIA driver, older Intel integrated graphics and AMD Mesa. Report unsupported combinations explicitly.
 
 ### 5. Decide the scope of legacy application support
