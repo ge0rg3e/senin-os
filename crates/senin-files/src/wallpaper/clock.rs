@@ -506,9 +506,47 @@ impl Horizon {
             y = prev[x * H + y] as usize;
         }
         if strength < 30 * W as i32 {
-            rows.clear();
+            return profile;
         }
-        profile.rows = rows;
+        // Refine only a narrow band around the coarse seam at source resolution.
+        // This keeps fine rock edges without running a full 4K path search.
+        let (sw, sh) = (width as usize, height as usize);
+        let radius = (2 * sh).div_ceil(H);
+        let band = 2 * radius + 1;
+        let mut back = vec![0u16; sw * band];
+        let mut scores = vec![0i32; sh];
+        let mut next = vec![0i32; sh];
+        let mut previous = 0..sh;
+        for x in 0..sw {
+            let u = x * W / sw;
+            let v = (u + 1).min(W - 1);
+            let f = x * W % sw;
+            let estimate = (rows[u] as usize * (sw - f) + rows[v] as usize * f) * sh / (sw * H);
+            let lo = estimate.saturating_sub(radius).max(1);
+            let hi = (estimate + radius + 1).min(sh);
+            for y in lo..hi {
+                let at = (y * sw + x) * 3;
+                let contrast = (0..3)
+                    .map(|c| i32::from(rgb[at + c].abs_diff(rgb[at + c - sw * 3])))
+                    .sum::<i32>();
+                let (score, source) = previous
+                    .clone()
+                    .map(|j| (scores[j] - 32 * y.abs_diff(j) as i32, j))
+                    .max()
+                    .unwrap();
+                next[y] =
+                    score + contrast.min(255) - 24 * y.abs_diff(estimate) as i32 / radius as i32;
+                back[x * band + y % band] = source as u16;
+            }
+            previous = lo..hi;
+            std::mem::swap(&mut scores, &mut next);
+        }
+        let mut y = previous.max_by_key(|&j| scores[j]).unwrap();
+        profile.rows.resize(sw, 0);
+        for x in (0..sw).rev() {
+            profile.rows[x] = y as u16;
+            y = back[x * band + y % band] as usize;
+        }
         profile
     }
     fn brightness(&self, w: f32, h: f32, left: f32, top: f32, tw: f32, th: f32) -> f32 {
@@ -537,10 +575,37 @@ impl Horizon {
         let sw = self.width as f32;
         let sh = self.height as f32;
         let scale = (w / sw).max(h / sh);
-        let u = ((x - w / 2.) / (scale * sw) + 0.5).clamp(0., 1.) * (self.rows.len() - 1) as f32;
+        let u = (((x - w / 2.) / (scale * sw) + 0.5) * sw - 0.5).clamp(0., sw - 1.);
         let a = self.rows[u as usize] as f32;
         let b = self.rows[u.ceil() as usize] as f32;
-        h / 2. + ((a + (b - a) * u.fract()) / 270. - 0.5) * sh * scale
+        h / 2. + ((a + (b - a) * u.fract()) / sh - 0.5) * sh * scale
+    }
+}
+
+// A separable 1-2-1 filter softens large numerals by less than a pixel.
+// Keep only three rows of coverage, even at 4K.
+fn smooth_ink(mask: &mut Mask, x: std::ops::Range<usize>, y: std::ops::Range<usize>) {
+    let stride = mask.width() as usize;
+    if x.len() < 3 || y.len() < 3 {
+        return;
+    }
+    let mut rows = vec![0u16; 3 * x.len()];
+    let pixels = mask.data_mut();
+    for (n, j) in y.enumerate() {
+        let src = &pixels[j * stride + x.start..j * stride + x.end];
+        let row = &mut rows[n % 3 * x.len()..][..x.len()];
+        for (p, w) in row[1..].iter_mut().zip(src.windows(3)) {
+            *p = u16::from(w[0]) + 2 * u16::from(w[1]) + u16::from(w[2]);
+        }
+        if n < 2 {
+            continue;
+        }
+        let line = |delta: usize| &rows[((n - delta) % 3) * x.len()..][..x.len()];
+        let (a, b, c) = (line(2), line(1), line(0));
+        let out = &mut pixels[(j - 1) * stride + x.start..(j - 1) * stride + x.end];
+        for i in 1..x.len() - 1 {
+            out[i] = ((a[i] + 2 * b[i] + c[i] + 8) >> 4) as u8;
+        }
     }
 }
 
@@ -695,26 +760,12 @@ impl Photo {
         let size = (((normal - 0.096 * h) / 0.75).min(0.224 * w) * factor)
             .min(h * if lock { 0.44 } else { 0.68 })
             .min(w * 0.30 / stretch);
-        let spacing = if o.font == 6 {
-            -0.045 * size
-        } else {
-            -0.07 * size
-        };
         let time = if o.format == 1 {
             let (hh, mm) = time.split_once(':')?;
             format!("{:02}:{mm}", (hh.parse::<u32>().ok()? + 11) % 12 + 1)
         } else {
             time.to_owned()
         };
-        let digits = Lettering::new(o.font, size, stretch)?;
-        let advance = |c| digits.width(c) + spacing * stretch;
-        let tw = time.chars().map(advance).sum::<f32>() - spacing * stretch;
-        let left = w * 0.035 + (w * 0.93 - tw) * o.x as f32 / 100.;
-        let center = left + tw / 2.;
-        let px = (h * 0.031 * factor.sqrt()).min(w * 0.045);
-        let date_margin = if o.date == 0 { px * 1.95 } else { 0. };
-        let min_y = h * 0.025 + size * 0.76 + date_margin;
-        let max_y = (if lock { h * 0.44 } else { h * 0.94 }).max(min_y);
         let mut edge: Vec<f32> = (0..width)
             .map(|x| {
                 let x = x as f32 + 0.5;
@@ -724,13 +775,39 @@ impl Photo {
                 }
             })
             .collect();
-        // Keep a single continuous silhouette. Never switch clipping on and off
-        // per column, which cuts vertical strips through individual digits.
-        let ridge = edge[left.max(0.) as usize..((left + tw).ceil() as usize).min(edge.len())]
-            .iter()
-            .copied()
-            .fold(h, f32::min);
-        let overlap = size * 0.75 * (o.depth.min(40) as f32 / 100.);
+        let mut digits = Lettering::new(o.font, size, stretch)?;
+        let tracking = if o.font == 6 { -0.045 } else { -0.07 };
+        let natural_width = time.chars().map(|ch| digits.width(ch)).sum::<f32>()
+            + tracking * size * stretch * time.chars().count().saturating_sub(1) as f32;
+        let measure = |tw: f32| {
+            let left = w * 0.035 + (w * 0.93 - tw) * o.x as f32 / 100.;
+            let ridge = edge[left.max(0.) as usize..((left + tw).ceil() as usize).min(edge.len())]
+                .iter()
+                .copied()
+                .fold(h, f32::min);
+            (left, ridge)
+        };
+        let px = (h * 0.031 * factor.sqrt()).min(w * 0.045);
+        let date_margin = if o.date == 0 { px * 1.95 } else { 0. };
+        let overlap_fraction = 0.75 * (o.depth.min(40) as f32 / 100.);
+        // Fit the digits and date together above the highest point under the clock.
+        // Narrowing the span can only move that point down, so one pass suffices.
+        let (_, peak) = measure(natural_width);
+        let fit = if peak >= 0.105 * h && peak < h {
+            ((peak - h * 0.025) / (size * (0.76 - overlap_fraction) + date_margin)).clamp(0.25, 1.)
+        } else {
+            1.
+        };
+        digits.scale *= fit;
+        let size = size * fit;
+        let px = px * fit;
+        let tw = natural_width * fit;
+        let advance = |c| digits.width(c) + tracking * size * stretch;
+        let (left, ridge) = measure(tw);
+        let center = left + tw / 2.;
+        let min_y = h * 0.025 + size * 0.76 + date_margin * fit;
+        let max_y = (if lock { h * 0.44 } else { h * 0.94 }).max(min_y);
+        let overlap = size * overlap_fraction;
         let depth = ridge < h;
         let max_y = if depth {
             max_y.min(ridge + overlap).max(min_y)
@@ -739,7 +816,7 @@ impl Photo {
         };
         let baseline = if o.y != 0 {
             min_y + (max_y - min_y) * (o.y - 1) as f32 / 99.
-        } else if depth && ridge > h * 0.14 && ridge < h * 0.59 {
+        } else if depth && ridge >= h * 0.105 && ridge < max_y {
             ridge + overlap.min(size * 0.18)
         } else {
             normal
@@ -804,6 +881,14 @@ impl Photo {
             }
             pen += advance(ch);
         }
+        // Smooth only the digit coverage, leaving the photograph and date untouched.
+        if size >= 100. {
+            let x0 = (left - 4.).max(0.) as usize;
+            let x1 = ((left + tw + 4.).ceil() as usize).min(width as usize);
+            let y0 = (baseline - size * 0.82 - 4.).max(0.) as usize;
+            let y1 = ((baseline + size * 0.05 + 4.).ceil() as usize).min(bottom as usize);
+            smooth_ink(&mut mask, x0..x1, y0..y1);
+        }
         // Clip the antialiased time to the skyline before drawing the date.
         for (y, row) in mask
             .data_mut()
@@ -863,6 +948,56 @@ mod tests {
             assert!(photo.ridge().windows(2).all(|p| p[0].0 < p[1].0));
         }
     }
+    #[test]
+    fn auto_fit_keeps_high_custom_peaks_in_front_of_the_time() {
+        let mut rgb = vec![175; 480 * 270 * 3];
+        for (i, p) in rgb.chunks_exact_mut(3).enumerate() {
+            if i / 480 >= 53 + (i % 480).abs_diff(258) / 3 {
+                p.fill(25);
+            }
+        }
+        let photo = Photo::from_rgb(&[], (480, 270), &rgb).unwrap();
+        let Photo::Custom(horizon) = &photo else {
+            panic!()
+        };
+        for o in [Options::default(), Options::glass()] {
+            for lock in [false, true] {
+                let (_, pixels) = photo
+                    .layer((960, 540), o, "21:07", "Thursday", lock)
+                    .unwrap();
+                let mut ink = 0;
+                let mut contact = 0;
+                for (i, p) in pixels.chunks_exact(4).enumerate() {
+                    if p[3] == 0 {
+                        continue;
+                    }
+                    let distance =
+                        horizon.edge((i % 960) as f32 + 0.5, 960., 540.) - (i / 960) as f32;
+                    assert!(distance >= 0.);
+                    if distance < 2. {
+                        contact += 1;
+                    }
+                    ink += 1;
+                }
+                assert!(
+                    ink > 2000 && contact > 5,
+                    "{ink} visible, {contact} at foreground"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn large_digits_have_soft_edges_and_opaque_interiors() {
+        let mut mask = Mask::new(32, 16).unwrap();
+        for row in mask.data_mut().chunks_exact_mut(32) {
+            row[12..].fill(255);
+        }
+        smooth_ink(&mut mask, 0..32, 0..16);
+        let edge = &mask.data()[8 * 32 + 9..8 * 32 + 15];
+        assert_eq!(edge, &[0, 0, 64, 191, 255, 255]);
+    }
+
     #[test]
     fn fuji_never_splits_digits_at_the_overlap_limit() {
         let o = Options {
