@@ -98,6 +98,7 @@ install -Dm644 "$repo/distro/common/50-senin-refresh.rules" "$root/usr/share/pol
 install -m 755 "$repo/distro/vm/senin-session" "$repo/distro/vm/senin-xclient" "$repo/distro/common/senin-dev" "$bins/"
 install -Dm 644 "$repo/distro/common/background.png" "$root/usr/local/share/senin/wallpaper.png"
 install -d "$root/usr/local/share/senin/wallpapers"
+install -m 644 "$repo/distro/common/depth/"{*.jpg,CREDITS.md} "$root/usr/local/share/senin/wallpapers/"
 install -Dm 644 "$repo/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 install -Dm 644 "$repo/distro/vm/greetd.toml" "$root/etc/greetd/config.toml"
 theme=$root/usr/share/plymouth/themes/senin

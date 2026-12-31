@@ -3,6 +3,7 @@ use crate::wallpaper::{Action, PRESETS};
 
 pub(super) struct Panel {
     heading: Area,
+    depth: Area,
     browse: Area,
     preview: Area,
     tiles: [Area; PRESETS.len()],
@@ -39,14 +40,32 @@ impl Panel {
                 tile_h,
             )
         };
-        let tiles = [tile(0., 0.), tile(1., 0.), tile(0., 1.)];
+        let depth = Area::new(x, top + 2. * tile_h + 62., w, 30.);
+        let width = (w - 20.) / 3.;
+        let photo = |i: f32| {
+            Area::new(
+                x + i * (width + 10.),
+                depth.y + 36.,
+                width,
+                (width * 0.5625).round(),
+            )
+        };
+        let tiles = [
+            tile(0., 0.),
+            tile(1., 0.),
+            tile(0., 1.),
+            photo(0.),
+            photo(1.),
+            photo(2.),
+        ];
         let browse = tile(1., 1.);
         Self {
             heading,
+            depth,
             browse,
             preview,
             tiles,
-            bottom: top + 2. * tile_h + 54.,
+            bottom: photo(0.).y + photo(0.).h + 24.,
         }
     }
 
@@ -71,6 +90,7 @@ impl Panel {
         hover: Option<Target>,
     ) {
         super::section_heading(c, p, self.heading, "Wallpaper");
+        super::section_heading(c, p, self.depth, "Depth clock on lock screen");
         let g = &app.wallpaper;
         let preview = self.preview;
         c.fill(preview, 12., p.card);
@@ -147,7 +167,7 @@ impl Panel {
 #[test]
 fn wallpaper_preview_spans_both_rows_on_wide_windows() {
     let panel = Panel::new(0., 0., 476.);
-    let [senin, lagoon, sunset] = panel.tiles;
+    let [senin, lagoon, sunset, ..] = panel.tiles;
     assert_eq!(panel.preview.w, 224.);
     assert_eq!(panel.preview.y, senin.y);
     assert_eq!(panel.preview.y + panel.preview.h, sunset.y + sunset.h);
@@ -191,14 +211,15 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
             .iter()
             .filter(|(t, _)| matches!(t, Target::Wallpaper(_)))
             .collect();
-        assert_eq!(picks.len(), 4);
-        for (i, name) in ["Senin", "Lagoon", "Sunset"].iter().enumerate() {
+        assert_eq!(picks.len(), PRESETS.len() + 1);
+        for (i, name) in PRESETS.iter().enumerate() {
             let action = Action::Pick(i);
             assert!(picks[i].0 == Target::Wallpaper(action));
             assert_eq!(app.wallpaper.label(action), *name);
         }
-        assert!(picks[3].0 == Target::Wallpaper(Action::Browse));
-        let [senin, lagoon, sunset, browse] = std::array::from_fn(|i| picks[i].1);
+        assert!(picks[PRESETS.len()].0 == Target::Wallpaper(Action::Browse));
+        let [senin, lagoon, sunset] = std::array::from_fn(|i| picks[i].1);
+        let browse = picks.last().unwrap().1;
         assert_eq!(senin.x, sunset.x);
         assert_eq!(senin.y, lagoon.y);
         assert_eq!(browse.x, lagoon.x);

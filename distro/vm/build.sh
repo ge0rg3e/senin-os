@@ -51,6 +51,7 @@ install -Dm644 "$assets/distro/common/senin-refresh.service" "$root/usr/lib/syst
 install -Dm644 "$assets/distro/common/50-senin-refresh.rules" "$root/usr/share/polkit-1/rules.d/50-senin-refresh.rules"
 install -Dm 644 "$assets/distro/common/background.png" "$root/usr/local/share/senin/wallpaper.png"
 install -d "$root/usr/local/share/senin/wallpapers"
+install -m 644 "$assets/distro/common/depth/"{*.jpg,CREDITS.md} "$root/usr/local/share/senin/wallpapers/"
 install -Dm 644 "$assets/icons/logo.png" "$root/usr/local/share/pixmaps/senin.png"
 bash "$(dirname "$0")/senin-install-login" "$root"
 sh "$assets/distro/common/senin-system-identity" "$root"

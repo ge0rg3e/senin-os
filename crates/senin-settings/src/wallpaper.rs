@@ -8,7 +8,7 @@ use std::{
 };
 use tiny_skia::Pixmap;
 
-pub const PRESETS: [&str; 3] = ["Senin", "Lagoon", "Sunset"];
+pub const PRESETS: [&str; 6] = ["Senin", "Lagoon", "Sunset", "Fuji", "Lavaredo", "Monument"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
