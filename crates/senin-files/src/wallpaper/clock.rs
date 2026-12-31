@@ -560,6 +560,27 @@ fn face(index: u16) -> Option<&'static Font> {
         .as_ref()
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    horizontal: f32,
+    vertical: f32,
+    y: f32,
+}
+impl Placement {
+    pub fn moved(self, mut o: Options, dx: f32, dy: f32) -> Options {
+        if dx != 0. {
+            o.x = (o.x as f32 + 100. * dx / self.horizontal)
+                .round()
+                .clamp(0., 100.) as u16;
+        }
+        if dy != 0. {
+            o.y = (1. + 99. * (self.y + dy) / self.vertical)
+                .round()
+                .clamp(1., 100.) as u16;
+        }
+        o
+    }
+}
 impl Photo {
     pub fn from_rgb(bytes: &[u8], size: (i32, i32), rgb: &[u8]) -> Option<Self> {
         if size.0 <= 0 || size.1 <= 0 || rgb.len() != size.0 as usize * size.1 as usize * 3 {
@@ -585,12 +606,25 @@ impl Photo {
     // Create a premultiplied BGRA overlay for both rendering backends.
     pub fn layer(
         &self,
-        (width, height): (i32, i32),
+        size: (i32, i32),
         o: Options,
         time: &str,
         date: &str,
         lock: bool,
     ) -> Option<(i32, Vec<u8>)> {
+        self.preview_layer(size, o, time, date, lock)
+            .map(|(height, pixels, _)| (height, pixels))
+    }
+    // Return the rendered position and available travel for direct manipulation.
+
+    pub fn preview_layer(
+        &self,
+        (width, height): (i32, i32),
+        o: Options,
+        time: &str,
+        date: &str,
+        lock: bool,
+    ) -> Option<(i32, Vec<u8>, Placement)> {
         if width <= 0 || height <= 0 || o.mode == 2 || o.show == if lock { 1 } else { 2 } {
             return None;
         }
@@ -624,11 +658,6 @@ impl Photo {
         let date_margin = if o.date == 0 { px * 1.95 } else { 0. };
         let min_y = h * 0.025 + size * 0.76 + date_margin;
         let max_y = (if lock { h * 0.44 } else { h * 0.94 }).max(min_y);
-        let mut baseline = if o.y == 0 {
-            normal
-        } else {
-            min_y + (max_y - min_y) * (o.y - 1) as f32 / 99.
-        };
         let mut edge: Vec<f32> = (0..width)
             .map(|x| {
                 let x = x as f32 + 0.5;
@@ -645,25 +674,35 @@ impl Photo {
             .copied()
             .fold(h, f32::min);
         let overlap = size * 0.75 * (o.depth.min(40) as f32 / 100.);
-        if o.mode == 0 && o.depth > 0 && ridge < h {
-            if o.y == 0 && ridge > h * 0.14 && ridge < h * 0.59 {
-                baseline = ridge + overlap.min(size * 0.18);
-            }
-            if baseline <= ridge + size * 0.52 {
-                baseline = baseline.min(ridge + overlap);
-            }
+        let depth = o.mode == 0 && o.depth > 0 && ridge < h;
+        let max_y = if depth {
+            max_y.min(ridge + overlap).max(min_y)
+        } else {
+            max_y
+        };
+        let baseline = if o.y != 0 {
+            min_y + (max_y - min_y) * (o.y - 1) as f32 / 99.
+        } else if depth && ridge > h * 0.14 && ridge < h * 0.59 {
+            ridge + overlap.min(size * 0.18)
+        } else {
+            normal
         }
-        baseline = baseline.clamp(min_y, max_y);
+        .clamp(min_y, max_y);
+        let placement = Placement {
+            horizontal: ((w * 0.93 - tw) / w).max(0.001),
+            vertical: ((max_y - min_y) / h).max(0.001),
+            y: (baseline - min_y) / h,
+        };
         if o.mode != 0 || o.depth == 0 || baseline - ridge > overlap + 1. {
             edge.fill(h);
         }
         let (auto, shade) = match self {
             Self::Custom(profile) if o.color == 0 => {
                 let light = profile.brightness(w, h, left, baseline - size * 0.75, tw, size * 0.65);
-                if light >= 158. {
+                if light >= 204. {
                     (0x101c30, 0.)
                 } else {
-                    (0xfffcf6, ((light - 70.) * 0.95).clamp(0., 85.))
+                    (0xfffcf6, ((light - 82.) * 0.93).clamp(0., 110.))
                 }
             }
             _ => (auto, shade),
@@ -776,7 +815,7 @@ impl Photo {
                 ]);
             }
         }
-        Some((bottom, pixels))
+        Some((bottom, pixels, placement))
     }
 }
 
