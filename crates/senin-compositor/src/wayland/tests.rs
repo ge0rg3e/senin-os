@@ -686,7 +686,7 @@ mod gpu {
             let dma: ZwpLinuxDmabufV1 = globals.bind(q, 3..=3, ()).unwrap();
             let surface = compositor.create_surface(q, ());
             let shell = base.get_xdg_surface(&surface, q, ());
-            let _top = shell.get_toplevel(q, ());
+            let top = shell.get_toplevel(q, ());
             let params = dma.create_params(q, ());
             for (i, (fd, offset, stride)) in planes.iter().enumerate() {
                 params.add(
@@ -747,6 +747,11 @@ mod gpu {
                 region.add(0, 0, 100, 480);
                 child.set_input_region(Some(&region));
                 region.destroy();
+                let root_region = compositor.create_region(q, ());
+                root_region.add(0, 0, 80, 480);
+                surface.set_input_region(Some(&root_region));
+                root_region.destroy();
+                top.set_min_size(120, 80);
                 role.set_position(160, 0);
                 child.attach(Some(child_buffer), 0, 0);
                 child.frame(q, ());
@@ -951,6 +956,14 @@ mod gpu {
                             });
                         view.pointer_surface(&mut event).id() != view.top.wl_surface().id()
                     };
+                    let ready = gate.is_some() && !holding;
+                    assert_eq!(view.limits().0.w, if ready { 120 } else { 0 });
+                    assert!(view.accepts_input((79, 240).into()));
+                    assert_eq!(view.accepts_input((80, 240).into()), !ready);
+                    // An input-enabled child still accepts events in a hole
+                    // in its parent's region.
+                    assert!(view.accepts_input((259, 240).into()));
+                    assert_eq!(view.accepts_input((260, 240).into()), !ready);
                     if gate.is_none() || holding {
                         assert_eq!(hits_child(500), !(holding && independent));
                     } else {
@@ -1674,6 +1687,17 @@ fn check_delayed_resize(
                 root.attach(Some(&buffer), 0, 0);
                 root.damage(0, 0, w, 320);
             }
+            if step == 102 {
+                // Commit only a region against the old 480-pixel image. The
+                // hole should be scaled to [200, 300) in the 600-pixel view.
+                let region = compositor.create_region(q, ());
+                region.add(0, 0, 480, 320);
+                region.subtract(160, 0, 80, 320);
+                root.set_input_region(Some(&region));
+                region.destroy();
+            } else if step == 103 {
+                root.set_input_region(None);
+            }
             // Metadata alone must never let the old frame undo the drag.
             top.set_title(format!("Frame {step}"));
             root.frame(q, ());
@@ -1733,6 +1757,16 @@ fn check_delayed_resize(
             // the scaled one. The pointer must follow the painted child.
             let pointer = server.protocol.seat.get_pointer().unwrap();
             let root = server.protocol.views[0].top.wl_surface().clone();
+            for x in [199, 200, 299, 300] {
+                desktop.motion(bounds.loc + (x, 100).into());
+                server.flush_input().unwrap();
+                let hole = step == 102 && (200..300).contains(&x);
+                assert_eq!(
+                    pointer.current_focus().as_ref(),
+                    (!hole).then_some(&root),
+                    "step {step}, x {x}"
+                );
+            }
             for (x, on_child) in [(359, false), (360, true), (479, true), (480, false)] {
                 desktop.motion(bounds.loc + (x, 100).into());
                 server.flush_input().unwrap();
