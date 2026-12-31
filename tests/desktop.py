@@ -46,7 +46,7 @@ def test_adaptive_corners(runtime):
             neighbor.frame(other)
             until(lambda: matches(0, 0, w, h, (True, True, True, False)), "only upper edge shared")
             run("xdotool", "key", "super+ctrl+Down")
-            neighbor.frame(other)
+            # Moving between equal-sized quarters sends no resize configure.
             until(lambda: matches(0, 0, w, h, (True, False, True, True)), "only lower edge shared")
         until(lambda: matches(0, 0, w, h, exposed), "corners restored after neighbor closes")
         run("xdotool", "key", "super+Up")
