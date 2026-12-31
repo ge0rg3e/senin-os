@@ -1181,10 +1181,10 @@ impl Shell {
             || self.session_motion.active(self.power_popup_open())
             || self
                 .context_motion
-                .active(self.desktop_files.has_menu() || self.frame_menu_open())
+                .active(self.desktop_files.has_menu() || self.pointer_menu_open())
             || self
                 .dock_menu_motion
-                .active(self.dock_menu.is_some() && !self.frame_menu_open())
+                .active(self.dock_menu.is_some() && !self.pointer_menu_open())
     }
 
     pub fn motion_active(&self) -> bool {
@@ -1242,12 +1242,12 @@ impl Shell {
         self.session_motion
             .advance(self.power_popup_open(), now, instant);
         self.context_motion.advance(
-            self.desktop_files.has_menu() || self.frame_menu_open(),
+            self.desktop_files.has_menu() || self.pointer_menu_open(),
             now,
             instant,
         );
         self.dock_menu_motion.advance_taskbar(
-            self.dock_menu.is_some() && !self.frame_menu_open(),
+            self.dock_menu.is_some() && !self.pointer_menu_open(),
             now,
             instant,
         );
@@ -2330,7 +2330,7 @@ impl Shell {
     }
 
     pub fn panels(&mut self, size: Size<i32>) -> Vec<Panel<'_>> {
-        let frame_menu = self.frame_menu_open();
+        let pointer_menu = self.pointer_menu_open();
         if self.size != size {
             self.size = size;
             if self.quick_bounds(size).is_none() {
@@ -2426,8 +2426,8 @@ impl Shell {
             } else {
                 None
             };
-        // Window menus open at the pointer, like desktop context menus.
-        let (dock_context, frame_context) = if frame_menu {
+        // Start and window menus appear above their parent at the pointer.
+        let (dock_context, frame_context) = if pointer_menu {
             (None, dock_context)
         } else {
             (dock_context, None)

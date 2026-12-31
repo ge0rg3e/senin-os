@@ -179,6 +179,7 @@ impl Shell {
             commands.push(DockCommand::Frame(id, action));
             previous = Some(group);
         }
+        self.close_app_panels();
         self.show_menu(point, items, commands);
     }
 
@@ -364,12 +365,18 @@ impl Shell {
             }
             _ => return false,
         }
+        if !self.launcher.open
+            || !self
+                .panel_bounds(size)
+                .is_some_and(|panel| panel.contains(point))
+        {
+            self.close_app_panels();
+        }
         self.show_menu(point, items, commands);
         true
     }
 
     fn show_menu(&mut self, point: Point, items: Vec<MenuItem<usize>>, commands: Vec<DockCommand>) {
-        self.close_app_panels();
         self.desktop_files.close_menu();
         let view = ContextMenu::new((point.x as f32, point.y as f32), items);
         self.dock_menu = Some(DockMenu {
@@ -505,7 +512,19 @@ impl Shell {
                     }
                     None
                 } else {
-                    self.dock_menu.take()?.commands.into_iter().nth(index)
+                    let command = self.dock_menu.take()?.commands.into_iter().nth(index)?;
+                    if self.launcher.open
+                        && matches!(
+                            command,
+                            DockCommand::Activate(_)
+                                | DockCommand::Custom(..)
+                                | DockCommand::CustomExternal(..)
+                                | DockCommand::SelectTab(..)
+                        )
+                    {
+                        self.close_app_panels();
+                    }
+                    Some(command)
                 }
             }
             MenuInput::Dismiss => {
@@ -516,13 +535,14 @@ impl Shell {
         }
     }
 
-    pub(super) fn frame_menu_open(&self) -> bool {
-        matches!(
-            self.dock_menu
-                .as_ref()
-                .and_then(|menu| menu.commands.first()),
-            Some(DockCommand::Frame(..))
-        )
+    pub(super) fn pointer_menu_open(&self) -> bool {
+        (self.launcher.open && self.dock_menu.is_some())
+            || matches!(
+                self.dock_menu
+                    .as_ref()
+                    .and_then(|menu| menu.commands.first()),
+                Some(DockCommand::Frame(..))
+            )
     }
 
     pub(crate) fn dock_menu_open(&self) -> bool {
@@ -703,4 +723,31 @@ fn terminal_menu_targets_tabs_in_the_right_window() {
         Some(true)
     );
     assert_eq!(shell.dock_menu_pointer(size, (x, y).into()), Some(false));
+}
+
+#[test]
+fn start_context_preserves_search_until_launch() {
+    let size = (1280, 720).into();
+    let mut shell = Shell::new(
+        std::path::Path::new("../../distro/common/background.png"),
+        false,
+    )
+    .unwrap();
+    shell.size = size;
+    shell.toggle_start();
+    shell.advance_panel(std::time::Instant::now(), true);
+    shell.launcher.query = "terminal".into();
+    let panel = shell.panel_bounds(size).unwrap();
+    let point = panel.loc + shell.menu_controls(size, panel.size)[0].bounds.loc + (15, 15).into();
+    assert!(shell.open_dock_menu(size, point));
+    assert!(shell.launcher.open && shell.pointer_menu_open());
+    shell.dock_menu_key(size, Key::Named(NamedKey::Escape));
+    assert!(shell.launcher.open && !shell.dock_menu_open());
+    assert_eq!(shell.launcher.query, "terminal");
+    assert!(shell.open_dock_menu(size, point));
+    assert!(matches!(
+        shell.dock_menu_input(0, MenuInput::Activate(0)),
+        Some(DockCommand::Activate(Action::App(App::Terminal)))
+    ));
+    assert!(!shell.launcher.open);
 }
