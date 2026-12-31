@@ -381,7 +381,9 @@ impl App {
             }
             Target::Wallpaper(action) => {
                 self.wallpaper.activate(action);
-                self.focus = None;
+                if !matches!(action, wallpaper::Action::Adjust(..)) {
+                    self.focus = None;
+                }
             }
             Target::Service(index) => {
                 self.services.activate(self.page, index);
@@ -914,6 +916,33 @@ impl App {
                 }
                 return Ok(true);
             }
+        }
+        if matches!(
+            self.pressed,
+            Some(Target::Wallpaper(
+                wallpaper::Action::Position | wallpaper::Action::Slider(_)
+            ))
+        ) && matches!(
+            event,
+            Event::Motion { .. } | Event::Button { pressed: false, .. }
+        ) {
+            let save = matches!(event, Event::Button { .. });
+            if let Some((Target::Wallpaper(action), a)) = layout
+                .controls
+                .iter()
+                .find(|(t, _)| Some(*t) == self.pressed)
+            {
+                self.wallpaper.drag(
+                    *action,
+                    (self.pointer.0 - a.x) / a.w,
+                    (self.pointer.1 - a.y) / a.h,
+                    save,
+                );
+            }
+            if save {
+                self.pressed = None;
+            }
+            return Ok(true);
         }
         if let Some(Target::Peripheral(Peripheral::Slider(id))) = self.pressed {
             if matches!(

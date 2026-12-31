@@ -40,7 +40,9 @@ impl Page {
         if self != Self::Appearance || query.is_empty() {
             return 0;
         }
-        if "wallpaper background pictures photos images downloads fundal".contains(&query) {
+        if "wallpaper background pictures photos images downloads fundal clock depth font"
+            .contains(&query)
+        {
             Self::WALLPAPER_OFFSET
         } else if "transparency reduce motion reduced motion animations".contains(&query) {
             // Layout clamps to the last row for the current window size.
@@ -100,7 +102,7 @@ impl Page {
             Self::Updates => "system updates senin desktop operating system os packages security apt drivers graphics firmware nvidia intel amd rollback roll back",
             Self::Account => "profile user username local account home",
             Self::General => "desktop icons taskbar clock time 24 hour accessibility large text font size screen reader speech voice lock sleep suspend idle inactivity",
-            Self::Appearance => "theme dark light transparency reduce motion reduced motion animations accent color spacing layout text size wallpaper background pictures photos images downloads fundal",
+            Self::Appearance => "theme dark light transparency reduce motion reduced motion animations accent color spacing layout text size wallpaper background pictures photos images downloads fundal clock depth font",
             Self::Network => "network settings internet wi-fi wifi ethernet lan wired wireless connection adapter ip address dns gateway dhcp subnet ipv4 ipv6 mtu mac autoconnect",
             Self::Sound=>"sound speaker volume audio microphone mute output input headphones speakers mixer playback recording",Self::Bluetooth=>"bluetooth pair scan wireless headphones mouse",
             Self::Printers=>"print printer cups default queue",

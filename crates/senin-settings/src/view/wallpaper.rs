@@ -1,9 +1,10 @@
 use super::{App, Area, Canvas, Layout, Palette, Target};
-use crate::wallpaper::{Action, PRESETS};
+use crate::wallpaper::{Action, Control, PRESETS};
 
 pub(super) struct Panel {
     heading: Area,
     depth: Area,
+    style: Area,
     browse: Area,
     preview: Area,
     tiles: [Area; PRESETS.len()],
@@ -59,16 +60,41 @@ impl Panel {
             photo(2.),
         ];
         let browse = tile(1., 1.);
+        let style = Area::new(x, photo(0.).y + photo(0.).h + 33., w, 30.);
+        let rows = Control::ALL.len().div_ceil(if w >= 550. { 2 } else { 1 });
         Self {
+            style,
             heading,
             depth,
             browse,
             preview,
             tiles,
-            bottom: photo(0.).y + photo(0.).h + 24.,
+            bottom: style.y + 38. + rows as f32 * 38.,
         }
     }
 
+    fn rows(&self) -> impl Iterator<Item = (Control, Area)> {
+        let a = self.style;
+        let columns = if a.w >= 550. { 2 } else { 1 };
+        let width = (a.w + 20.) / columns as f32 - 20.;
+        Control::ALL.into_iter().enumerate().map(move |(i, c)| {
+            (
+                c,
+                Area::new(
+                    a.x + (i % columns) as f32 * (width + 20.),
+                    a.y + 38. + (i / columns) as f32 * 38.,
+                    width,
+                    32.,
+                ),
+            )
+        })
+    }
+    fn picture(&self) -> Area {
+        let a = self.preview;
+        let w = a.w.min(a.h * 16. / 9.);
+        let h = w * 9. / 16.;
+        Area::new(a.x + (a.w - w) / 2., a.y + (a.h - h) / 2., w, h)
+    }
     pub fn controls(&self, app: &App, out: &mut Vec<(Target, Area)>) {
         for (i, &area) in self
             .tiles
@@ -79,6 +105,30 @@ impl Panel {
             out.push((Target::Wallpaper(Action::Pick(i)), area));
         }
         out.push((Target::Wallpaper(Action::Browse), self.browse));
+        out.push((Target::Wallpaper(Action::Position), self.picture()));
+        out.push((
+            Target::Wallpaper(Action::Reset),
+            Area::new(self.style.x + self.style.w - 68., self.style.y, 68., 29.),
+        ));
+        for (control, row) in self.rows() {
+            if control.choices().is_empty() {
+                out.push((
+                    Target::Wallpaper(Action::Slider(control)),
+                    Area::new(row.x + row.w - 114., row.y, 82., row.h),
+                ));
+            }
+            for up in [false, true] {
+                out.push((
+                    Target::Wallpaper(Action::Adjust(control, up)),
+                    Area::new(
+                        row.x + row.w - if up { 28. } else { 146. },
+                        row.y + 2.,
+                        28.,
+                        28.,
+                    ),
+                ));
+            }
+        }
     }
 
     pub fn paint(
@@ -90,18 +140,43 @@ impl Panel {
         hover: Option<Target>,
     ) {
         super::section_heading(c, p, self.heading, "Wallpaper");
-        super::section_heading(c, p, self.depth, "Depth clock on desktop and lock screen");
+        super::section_heading(c, p, self.depth, "Depth wallpapers");
         let g = &app.wallpaper;
-        let preview = self.preview;
+        super::section_heading(c, p, self.style, "Clock style");
+        for (control, row) in self.rows() {
+            let width = row.w - 150.;
+            let name = if width < 100. && control == Control::Motion {
+                "Motion"
+            } else {
+                control.name()
+            };
+            c.text(
+                Area::new(row.x, row.y, width, row.h),
+                name,
+                12.,
+                p.text,
+                false,
+                false,
+            );
+            c.text(
+                Area::new(row.x + row.w - 118., row.y, 90., row.h),
+                &control.label(g.options),
+                12.,
+                p.text,
+                true,
+                true,
+            );
+        }
+        let preview = self.picture();
         c.fill(preview, 12., p.card);
-        if let Some(img) = &g.current {
+        if let Some(img) = g.preview.as_ref().or(g.current.as_ref()) {
             c.photo_rounded(preview, img, 12.);
         }
         c.outline_alpha(preview, 12., p.text, 30);
         c.text(
             Area::new(preview.x, preview.y + preview.h + 3., preview.w, 21.),
             if g.status.is_empty() {
-                "Current background"
+                "Drag to position clock"
             } else {
                 &g.status
             },
@@ -116,6 +191,46 @@ impl Panel {
             };
             let hot =
                 hover == Some(target) || app.focus == Some(target) || app.pressed == Some(target);
+            match action {
+                Action::Slider(control) => {
+                    let (lo, hi) = control.range();
+                    let fraction = (control.value(g.options) - lo) as f32 / (hi - lo) as f32;
+                    let y = a.y + a.h - 4.;
+                    c.fill(Area::new(a.x, y, a.w, 2.), 1., p.field);
+                    c.fill(Area::new(a.x, y, a.w * fraction, 2.), 1., p.blue);
+                    let r = if hot { 4. } else { 3. };
+                    c.fill(
+                        Area::new(a.x + a.w * fraction - r, y + 1. - r, 2. * r, 2. * r),
+                        r,
+                        p.blue,
+                    );
+                    continue;
+                }
+                Action::Position => {
+                    if hot {
+                        c.outline_alpha(a, 12., p.blue, 225);
+                    }
+                    continue;
+                }
+                Action::Adjust(..) | Action::Reset => {
+                    c.fill(a, 8., if hot { p.hover } else { p.field });
+                    let label = match action {
+                        Action::Adjust(_, true) => "+",
+                        Action::Adjust(_, false) => "-",
+                        _ => "Reset",
+                    };
+                    c.text(
+                        a,
+                        label,
+                        if action == Action::Reset { 12. } else { 17. },
+                        if hot { p.blue } else { p.text },
+                        true,
+                        true,
+                    );
+                    continue;
+                }
+                _ => {}
+            }
             if let Action::Pick(i) = action {
                 let item = &g.items[i];
                 c.fill(a, 9., p.card);
@@ -211,7 +326,16 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
             .iter()
             .filter(|(t, _)| matches!(t, Target::Wallpaper(_)))
             .collect();
-        assert_eq!(picks.len(), PRESETS.len() + 1);
+        assert_eq!(
+            picks.len(),
+            PRESETS.len()
+                + 3
+                + Control::ALL.len() * 2
+                + Control::ALL
+                    .iter()
+                    .filter(|c| c.choices().is_empty())
+                    .count()
+        );
         for (i, name) in PRESETS.iter().enumerate() {
             let action = Action::Pick(i);
             assert!(picks[i].0 == Target::Wallpaper(action));
@@ -219,7 +343,7 @@ fn appearance_search_reveals_wallpaper_and_all_choices_are_reachable() {
         }
         assert!(picks[PRESETS.len()].0 == Target::Wallpaper(Action::Browse));
         let [senin, lagoon, sunset] = std::array::from_fn(|i| picks[i].1);
-        let browse = picks.last().unwrap().1;
+        let browse = picks[PRESETS.len()].1;
         assert_eq!(senin.x, sunset.x);
         assert_eq!(senin.y, lagoon.y);
         assert_eq!(browse.x, lagoon.x);
