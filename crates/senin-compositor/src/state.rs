@@ -148,6 +148,7 @@ pub(crate) struct Desktop {
     pub(crate) socket: PathBuf,
     font: Font,
     shell: Option<Shell>,
+    lock_wallpaper: Option<Image>,
     wallpaper: Option<Vec<u32>>,
     windows: Vec<Window>,
     lifecycle: Option<lifecycle::Transition>,
@@ -218,6 +219,7 @@ impl Desktop {
             socket,
             font: Font::from_bytes(std::fs::read(FONT)?, FontSettings::default())?,
             shell,
+            lock_wallpaper: None,
             wallpaper: None,
             windows: Vec::new(),
             lifecycle: None,
@@ -3223,8 +3225,19 @@ impl Desktop {
         self.shell.as_ref()?.glass_style()
     }
 
+    #[cfg(feature = "drm-backend")]
+    pub(crate) fn lock_prompt(&self, size: Size) -> Result<Self, crate::Error> {
+        // Share only the immutable wallpaper, never a desktop frame or live shell.
+        let mut prompt = Self::new(self.socket.clone(), None, size)?;
+        prompt.lock_wallpaper = self.wallpaper().cloned();
+        prompt.greeter = Some(login::unlock::session_prompt()?);
+        Ok(prompt)
+    }
+
     pub fn wallpaper(&self) -> Option<&Image> {
-        self.shell.as_ref().map(Shell::wallpaper)
+        self.lock_wallpaper
+            .as_ref()
+            .or_else(|| self.shell.as_ref().map(Shell::wallpaper))
     }
 
     pub(crate) fn render_windows(
@@ -3479,4 +3492,34 @@ fn external_menu_delivers_one_wayland_close_and_routes_x11_separately() {
         ));
     });
     assert_eq!(count, 1);
+}
+
+#[cfg(feature = "drm-backend")]
+#[test]
+#[ignore = "requires installed desktop fonts and a local login account"]
+fn isolated_prompt_renders_dimmed_wallpaper_across_resize() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = crate::shell::Shell::new(
+        std::path::Path::new("../../distro/common/background.png"),
+        false,
+    )
+    .unwrap();
+    let size = (1280, 720).into();
+    let desktop = Desktop::new(dir.path().join("test"), Some(shell), size).unwrap();
+    let mut prompt = desktop.lock_prompt(size).unwrap();
+    assert!(prompt.shell.is_none());
+    let image = desktop.wallpaper().unwrap();
+    assert_eq!(prompt.wallpaper().unwrap().id, image.id);
+    for size in [size, (1024, 768).into()] {
+        prompt.resize(size);
+        let mut expected = Canvas::new(size);
+        expected.wallpaper(image);
+        crate::login::dim(&mut expected, size);
+        let mut frame = Canvas::new(size);
+        for _ in 0..2 {
+            prompt.render(&mut frame, None);
+            assert_eq!(frame.pixels[0], expected.pixels[0]);
+            assert_ne!(frame.pixels[0], 0x171c25);
+        }
+    }
 }

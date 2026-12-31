@@ -42,8 +42,7 @@ impl Direct {
         }
         // This desktop has no shell, clients, display socket or clipboard handlers.
         // Leave the user desktop parked until PAM reports success.
-        let mut prompt = Desktop::new(desktop.socket.clone(), None, self.size)?;
-        prompt.greeter = Some(crate::login::unlock::session_prompt()?);
+        let mut prompt = desktop.lock_prompt(self.size)?;
         prompt.motion(self.point());
         let mut canvas = Canvas::new(self.size);
         let mut presented = false;
