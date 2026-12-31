@@ -14,7 +14,7 @@ impl drm::control::Device for FlipCard {}
 
 pub(super) struct Worker {
     requests: Option<SyncSender<framebuffer::Handle>>,
-    results: Receiver<io::Result<()>>,
+    results: Receiver<io::Result<Instant>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -36,7 +36,7 @@ impl Worker {
                     let start = Instant::now();
                     let result = flip(fb);
                     let elapsed = start.elapsed();
-                    if replies.send(result).is_err() {
+                    if replies.send(result.map(|()| start)).is_err() {
                         break;
                     }
                     crate::latency::record_stall(elapsed);
@@ -63,7 +63,7 @@ impl Worker {
             .map_err(|_| io::Error::other("KMS worker unavailable"))
     }
 
-    pub fn poll(&self) -> io::Result<Option<io::Result<()>>> {
+    pub fn poll(&self) -> io::Result<Option<io::Result<Instant>>> {
         match self.results.try_recv() {
             Ok(result) => Ok(Some(result)),
             Err(TryRecvError::Empty) => Ok(None),
@@ -87,6 +87,29 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+#[test]
+fn successful_flip_reports_the_start_of_the_driver_call() {
+    let (entered, waiting) = sync_channel(1);
+    let worker = Worker::spawn(move |_| {
+        entered.send(Instant::now()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let before = Instant::now();
+    worker
+        .submit(framebuffer::Handle::from(
+            std::num::NonZeroU32::new(1).unwrap(),
+        ))
+        .unwrap();
+    let inside = waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+    let start = worker
+        .results
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    assert!(before <= start && start <= inside);
 }
 
 #[test]

@@ -150,6 +150,16 @@ impl Direct {
         (self.pointer.x.round() as i32, self.pointer.y.round() as i32).into()
     }
 
+    fn pointer_motion(&mut self, desktop: &mut Desktop, x: f64, y: f64) {
+        let before = self.point();
+        self.position(desktop, x, y);
+        if self.point() != before {
+            if let Some(active) = &mut self.active {
+                active.display.pointer_motion(self.last_input);
+            }
+        }
+    }
+
     fn position(&mut self, desktop: &mut Desktop, x: f64, y: f64) {
         let before = self.point();
         self.pointer = (
@@ -288,14 +298,14 @@ impl Direct {
                     }
                 }
                 Event::Pointer(PointerEvent::Motion(event)) => {
-                    self.position(
+                    self.pointer_motion(
                         desktop,
                         self.pointer.x + event.dx(),
                         self.pointer.y + event.dy(),
                     );
                 }
                 Event::Pointer(PointerEvent::MotionAbsolute(event)) => {
-                    self.position(
+                    self.pointer_motion(
                         desktop,
                         event.absolute_x_transformed(self.size.w as u32),
                         event.absolute_y_transformed(self.size.h as u32),

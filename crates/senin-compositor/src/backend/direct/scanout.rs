@@ -54,7 +54,7 @@ fn flip_delays(wait: Duration, event: Duration, now: Duration) -> Option<(Durati
     Some((wait.checked_sub(delivery)?, delivery))
 }
 
-fn report_slow_flip(wait: Duration, event: Duration) {
+fn measured_delays(wait: Duration, event: Duration) -> Option<(Duration, Duration)> {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -62,8 +62,12 @@ fn report_slow_flip(wait: Duration, event: Duration) {
     // SAFETY: the kernel writes one timespec to our local variable.
     let ok = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } == 0;
     let now = Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32);
+    flip_delays(wait, event, now).filter(|_| ok)
+}
+
+fn report_slow_flip(wait: Duration, delays: Option<(Duration, Duration)>) {
     let wait_us = wait.as_micros();
-    if let Some((present, delivery)) = flip_delays(wait, event, now).filter(|_| ok) {
+    if let Some((present, delivery)) = delays {
         crate::latency::report(format_args!(
             "event=kms-delay wait_us={wait_us} present_us={} delivery_us={}",
             present.as_micros(),
@@ -141,6 +145,43 @@ fn copy_to_linear(
     Ok(())
 }
 
+// Timing starts at the driver call. The watchdog still starts when the seat
+// learns that the call succeeded, even if the driver or event loop stalled.
+#[derive(Clone, Copy)]
+struct FlipClock {
+    submitted: Instant,
+    armed: Instant,
+}
+
+impl FlipClock {
+    fn new(submitted: Instant) -> Self {
+        Self {
+            submitted,
+            armed: Instant::now(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct MotionTiming {
+    pending: Option<Instant>,
+    submitted: Option<Instant>,
+}
+
+impl MotionTiming {
+    // Retries resubmit the same pixels. Motion during a retry or in-flight
+    // flip belongs to the next newly drawn buffer.
+    fn submit(&mut self) {
+        self.submitted = self.pending.take();
+    }
+
+    fn elapsed(&self, observed: Instant, delivery: Duration) -> Option<Duration> {
+        observed
+            .checked_duration_since(self.submitted?)?
+            .checked_sub(delivery)
+    }
+}
+
 pub(super) struct Scanout {
     connector: connector::Handle,
     previous: crtc::Info,
@@ -150,7 +191,8 @@ pub(super) struct Scanout {
     front: Option<Frame>,
     worker: submit::Worker,
     submitting: Option<(Frame, u8, Option<Instant>)>,
-    flip: Option<(Frame, Instant)>,
+    flip: Option<(Frame, FlipClock)>,
+    motion: MotionTiming,
     retry: Option<Retry<Frame>>,
     #[cfg(feature = "gbm-backend")]
     gpu: Option<crate::gpu::GbmOutput>,
@@ -325,6 +367,7 @@ impl Scanout {
             buffers: Vec::with_capacity(2),
             front: None,
             flip: None,
+            motion: MotionTiming::default(),
             retry: None,
             #[cfg(feature = "gbm-backend")]
             gpu: None,
@@ -403,6 +446,10 @@ impl Scanout {
         modes::hz(self.mode)
     }
 
+    pub fn pointer_motion(&mut self, dispatched: Instant) {
+        self.motion.pending = Some(dispatched);
+    }
+
     pub fn can_present(&self) -> bool {
         self.submitting.is_none() && self.flip.is_none() && self.retry.is_none()
     }
@@ -439,7 +486,7 @@ impl Scanout {
             self.try_submit(retry.frame, retry.attempts, Some(retry.started))?;
             return Ok(false);
         }
-        let Some(started) = self.flip.as_ref().map(|(_, started)| *started) else {
+        let Some(clock) = self.flip.as_ref().map(|(_, clock)| *clock) else {
             return Ok(false);
         };
         if poll(
@@ -457,9 +504,16 @@ impl Scanout {
                 let Some((next, _)) = self.flip.take() else {
                     break;
                 };
-                let wait = started.elapsed();
-                if wait >= Duration::from_millis(50) {
-                    report_slow_flip(wait, event.duration);
+                let observed = Instant::now();
+                let wait = observed.duration_since(clock.submitted);
+                let slow = wait >= Duration::from_millis(50);
+                let delays = if slow || tracing::enabled!(tracing::Level::TRACE) {
+                    measured_delays(wait, event.duration)
+                } else {
+                    None
+                };
+                if slow {
+                    report_slow_flip(wait, delays);
                 }
                 if let Some(old) = self.front.replace(next) {
                     drop(old);
@@ -467,6 +521,11 @@ impl Scanout {
                 #[cfg(feature = "gbm-backend")]
                 self.retiring.take();
                 tracing::trace!(
+                    present_us = delays.map(|(p, _)| p.as_micros() as u64),
+                    delivery_us = delays.map(|(_, d)| d.as_micros() as u64),
+                    motion_us = delays
+                        .and_then(|(_, d)| self.motion.elapsed(observed, d))
+                        .map(|d| d.as_micros() as u64),
                     sequence = event.frame,
                     kms_us = event.duration.as_micros() as u64,
                     wait_us = wait.as_micros() as u64,
@@ -474,10 +533,10 @@ impl Scanout {
                 );
             }
         }
-        if self.flip.is_some() && started.elapsed() > FLIP_TIMEOUT {
+        if self.flip.is_some() && clock.armed.elapsed() > FLIP_TIMEOUT {
             crate::latency::report(format_args!(
                 "event=kms-timeout wait_us={}",
-                started.elapsed().as_micros()
+                clock.submitted.elapsed().as_micros()
             ));
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -490,11 +549,12 @@ impl Scanout {
     // logind preserves the open DRM file across a pause. Keep the GBM device
     // and EGL imports attached to it. Never show the old desktop on re-entry.
     pub fn resume_locked(&mut self) -> io::Result<()> {
+        self.motion = MotionTiming::default();
         // Finish the old ioctl before replacing its framebuffer. Retain the
         // buffer through the synchronous modeset even if the flip succeeded.
         if let Some((frame, _, _)) = self.submitting.take() {
             self.worker.drain();
-            self.flip = Some((frame, Instant::now()));
+            self.flip = Some((frame, FlipClock::new(Instant::now())));
         }
         self.ensure_cpu_buffers()?;
         // A synchronous modeset retires any flip left in flight on the old VT.
@@ -696,6 +756,7 @@ impl Scanout {
     }
 
     fn submit(&mut self, frame: Frame) -> io::Result<()> {
+        self.motion.submit();
         self.try_submit(frame, 0, None)
     }
 
@@ -724,12 +785,13 @@ impl Scanout {
                 .mode()
                 .is_some_and(|old| same_timing(old, self.mode))
         {
+            let submitted = Instant::now();
             match self
                 .card
                 .page_flip(self.previous.handle(), fb, PageFlipFlags::EVENT, None)
             {
                 Ok(()) => {
-                    self.flip = Some((frame, Instant::now()));
+                    self.flip = Some((frame, FlipClock::new(submitted)));
                     crate::latency::report(format_args!("event=login-display action=page-flip"));
                     return Ok(());
                 }
@@ -744,13 +806,16 @@ impl Scanout {
                 self.previous.mode().map(|m| (m.size(), modes::hz(m))),
                 (self.mode.size(), modes::hz(self.mode))
             ));
-            self.card.set_crtc(
-                self.previous.handle(),
-                Some(fb),
-                (0, 0),
-                &[self.connector],
-                Some(self.mode),
-            )
+            let submitted = Instant::now();
+            self.card
+                .set_crtc(
+                    self.previous.handle(),
+                    Some(fb),
+                    (0, 0),
+                    &[self.connector],
+                    Some(self.mode),
+                )
+                .map(|()| submitted)
         } else {
             self.worker.submit(fb)?;
             self.submitting = Some((frame, attempts, busy_since));
@@ -765,35 +830,41 @@ impl Scanout {
         attempts: u8,
         busy_since: Option<Instant>,
         initial: bool,
-        result: io::Result<()>,
+        result: io::Result<Instant>,
     ) -> io::Result<()> {
-        if let Err(error) = result {
-            let frame = if initial {
-                frame
-            } else {
-                let now = Instant::now();
-                match retry_busy(frame, &error, attempts, busy_since.unwrap_or(now), now) {
-                    Ok(retry) => {
-                        if retry.attempts == 6 {
-                            crate::latency::report(format_args!(
-                                "event=kms-busy wait_us={}",
-                                now.duration_since(retry.started).as_micros()
-                            ));
+        let submitted = match result {
+            Ok(start) => start,
+            Err(error) => {
+                let frame = if initial {
+                    frame
+                } else {
+                    let now = Instant::now();
+                    match retry_busy(frame, &error, attempts, busy_since.unwrap_or(now), now) {
+                        Ok(retry) => {
+                            if retry.attempts == 6 {
+                                crate::latency::report(format_args!(
+                                    "event=kms-busy wait_us={}",
+                                    now.duration_since(retry.started).as_micros()
+                                ));
+                            }
+                            tracing::debug!(
+                                attempt = retry.attempts,
+                                "deferring busy KMS page flip"
+                            );
+                            self.retry = Some(retry);
+                            return Ok(());
                         }
-                        tracing::debug!(attempt = retry.attempts, "deferring busy KMS page flip");
-                        self.retry = Some(retry);
-                        return Ok(());
+                        Err(frame) => frame,
                     }
-                    Err(frame) => frame,
-                }
-            };
-            crate::latency::report(format_args!(
-                "event=kms-failed initial={initial} attempts={attempts} error={error}"
-            ));
-            tracing::error!(initial, attempts, %error, "KMS submission failed");
-            drop(frame);
-            return Err(error);
-        }
+                };
+                crate::latency::report(format_args!(
+                    "event=kms-failed initial={initial} attempts={attempts} error={error}"
+                ));
+                tracing::error!(initial, attempts, %error, "KMS submission failed");
+                drop(frame);
+                return Err(error);
+            }
+        };
         if let Some(started) = busy_since.filter(|_| attempts >= 6) {
             crate::latency::report(format_args!(
                 "event=kms-recovered attempts={attempts} wait_us={}",
@@ -803,7 +874,7 @@ impl Scanout {
         if initial {
             self.front = Some(frame);
         } else {
-            self.flip = Some((frame, Instant::now()));
+            self.flip = Some((frame, FlipClock::new(submitted)));
         }
         Ok(())
     }
@@ -847,6 +918,24 @@ impl Drop for Scanout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_is_tied_to_the_drawn_buffer_until_the_next_submission() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let mut motion = MotionTiming::default();
+        motion.pending = Some(start);
+        motion.pending = Some(start + ms(2));
+        motion.submit();
+        motion.pending = Some(start + ms(21));
+        // A later input event arrived before the earlier flip was processed.
+        assert_eq!(motion.elapsed(start + ms(24), ms(8)), Some(ms(14)));
+        motion.submit();
+        assert_eq!(motion.elapsed(start + ms(24), ms(8)), None);
+        assert_eq!(motion.elapsed(start + ms(35), ms(3)), Some(ms(11)));
+        motion.submit();
+        assert_eq!(motion.elapsed(start + ms(50), ms(1)), None);
+    }
 
     #[test]
     fn slow_flip_distinguishes_display_wait_from_late_event_delivery() {
