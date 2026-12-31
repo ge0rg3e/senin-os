@@ -63,3 +63,21 @@ The [control series](opaque-runs-control.csv) ran four Wayland sessions in the o
 | Median of per-drag p95 paint times | 10.85 ms | 10.33 ms |
 
 All 32 actions completed and all 320 width and anchor samples matched. The improvement in the control series came mostly from right-edge drags. With two sessions per build and variation across runs, the size of any sustained playback benefit is uncertain. Scaled drawing during resize and maximize remains a priority for profiling.
+
+## Scaling during resize
+
+Commit `565a55d` packs four channels into separate 16-bit lanes during horizontal and two-axis interpolation in the CPU renderer. Vertical-only scaling retains the previous calculation. The regression test compares all 65,536 pairs of interpolation weights with the previous two-pass rounding for six color pairs, including partially transparent pixels.
+
+In an isolated timing check, a 1200 × 820 opaque ARGB surface scaled to 1920 × 1036 in 10.04 ms versus 13.26 ms previously. Scaling to 1170 × 820 took 2.81 ms versus 3.29 ms. These are medians of 31 draws per size using an optimized standalone build of the drawing routine. They exclude client work, display upload and presentation.
+
+The [playback comparison](scaled-argb-control.csv) used the same nested software workload above. The session order was old, new, new, old. Old used the renderer from `7a38818`, and new used `565a55d`. Each build ran 16 actions.
+
+| Measurement | Old | New |
+| --- | ---: | ---: |
+| Median per-drag p95 paint time | 10.43 ms | 10.18 ms |
+| Median per-maximize/restore p95 paint time | 18.73 ms | 16.82 ms |
+| Resize drops | 66/663 (9.95%) | 75/659 (11.38%) |
+| Maximize and restore drops | 50/435 (11.49%) | 45/434 (10.37%) |
+| All drops | 119/1379 (8.63%) | 127/1373 (9.25%) |
+
+All 320 samples matched the requested width and fixed opposite edge. The faster scaling calculation did not establish smoother playback. Resize and overall frame loss rose in this small sample. Measure the timing of client commits, callbacks and presentation alongside painting before drawing conclusions about the remaining frame loss.
