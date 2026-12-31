@@ -414,8 +414,34 @@ impl Desktop {
         matches!(self.grab, Some(Grab::Resize(..)))
     }
 
+    pub fn menu_pointer(&self) -> Option<bool> {
+        if self.greeter.is_some() || self.switching() || self.history_open() || self.grab.is_some()
+        {
+            return None;
+        }
+        if let Some(shell) = &self.shell {
+            if let Some(clickable) = shell
+                .dock_menu_pointer(self.output, self.pointer)
+                .or_else(|| shell.desktop_files.menu_pointer(self.output, self.pointer))
+            {
+                return Some(clickable);
+            }
+            if self.shell_visible() && shell.pointer_over(self.output, self.pointer.to_f64()) {
+                return None;
+            }
+        }
+        let window = self.hit(self.pointer)?;
+        if matches!(window.hit(self.pointer), Hit::Contents) {
+            return window.peer.menu_cursor;
+        }
+        None
+    }
+
     #[cfg(feature = "drm-backend")]
     pub fn shell_cursor(&mut self) -> Option<&'static str> {
+        if let Some(clickable) = self.menu_pointer() {
+            return Some(if clickable { "pointer" } else { "default" });
+        }
         // Keyboard overlays can take pointer input without a Wayland leave.
         // Preserve the client's requested shape for when the overlay closes.
         if self.greeter.is_some() || self.switching() || self.history_open() {

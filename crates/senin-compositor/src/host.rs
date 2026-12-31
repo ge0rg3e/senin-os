@@ -679,8 +679,12 @@ impl Host {
             } else {
                 desktop.resize_cursor()
             };
-            self.resize_cursors
-                .set(&self.connection, self.window, shape)?;
+            self.resize_cursors.set(
+                &self.connection,
+                self.window,
+                shape,
+                self.selection.is_none() && desktop.menu_pointer() == Some(true),
+            )?;
         }
         Ok(())
     }

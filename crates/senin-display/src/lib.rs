@@ -24,6 +24,35 @@ pub const IDLE_VERSION: u32 = 14;
 pub const MIDDLE_CLICK_VERSION: u32 = 15;
 pub const POINTER_MODIFIERS_VERSION: u32 = 16;
 pub const COPY_DROP_VERSION: u32 = 17;
+pub const MENU_CURSOR_VERSION: u32 = 18;
+
+pub fn supports(version: u32) -> bool {
+    std::env::var("SENIN_DISPLAY_VERSION")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v >= version)
+}
+
+/// None restores the normal surface cursor when a menu closes.
+#[derive(Default)]
+pub struct MenuCursor(Option<bool>);
+
+impl MenuCursor {
+    pub fn update(&mut self, stream: &mut impl Write, clickable: Option<bool>) -> io::Result<()> {
+        if self.0 != clickable {
+            self.0 = clickable;
+            if supports(MENU_CURSOR_VERSION) {
+                stream.write_all(&header(13, 1))?;
+                stream.write_all(&[match clickable {
+                    None => 0,
+                    Some(false) => 1,
+                    Some(true) => 2,
+                }])?;
+            }
+        }
+        Ok(())
+    }
+}
 /// Picker role is independent of the protocol capabilities.
 pub const PICKER_HELLO: u32 = POINTER_MODIFIERS_VERSION | (1 << 31);
 pub const DRAG_WIDTH: u32 = 112;
@@ -159,6 +188,7 @@ impl Region {
 #[derive(Debug)]
 pub enum Request<'a> {
     Hello(u32),
+    MenuCursor(Option<bool>),
     FocusLabel(&'a str),
     Title(&'a str),
     Present {
@@ -431,6 +461,7 @@ impl RequestReader {
                     6 => length == 0,
                     7 => length == 2,
                     10 => length <= MAX_TITLE,
+                    13 => length == 1,
                     8 => {
                         (REGION_HEADER + 4..=MAX_PAYLOAD + REGION_HEADER - 4).contains(&length)
                             && length.is_multiple_of(4)
@@ -472,6 +503,12 @@ impl RequestReader {
         let bytes = &self.bytes[HEADER..self.filled];
         match self.bytes[0] {
             1 => Ok(Request::Hello(number(bytes)?)),
+            13 => Ok(Request::MenuCursor(match bytes[0] {
+                0 => None,
+                1 => Some(false),
+                2 => Some(true),
+                _ => return Err(invalid()),
+            })),
             10 => Ok(Request::FocusLabel(
                 std::str::from_utf8(bytes).map_err(|_| invalid())?,
             )),

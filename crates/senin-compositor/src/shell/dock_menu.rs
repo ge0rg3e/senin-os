@@ -375,6 +375,19 @@ impl Shell {
         )
     }
 
+    pub(crate) fn dock_menu_pointer(&self, size: Size, point: Point) -> Option<bool> {
+        let viewport = self.dock_menu_viewport(size);
+        let point = (point.x as f32, point.y as f32);
+        let mut menu = self.dock_menu.as_ref()?;
+        let Some(depth) = menu.hit(viewport, point) else {
+            return Some(false);
+        };
+        for _ in 0..depth {
+            menu = menu.child.as_deref()?;
+        }
+        Some(menu.view.clickable(menu.view.bounds(viewport), point))
+    }
+
     pub(crate) fn dock_menu_motion(&mut self, size: Size, point: Point) -> bool {
         let viewport = self.dock_menu_viewport(size);
         let Some(menu) = &mut self.dock_menu else {

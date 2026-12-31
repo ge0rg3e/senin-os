@@ -2800,6 +2800,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if let Some(error) = open_error {
         files.status = Some(format!("Could not open file. {error}"));
     }
+    let mut menu_cursor = senin_display::MenuCursor::default();
     loop {
         let animating = files.menu.is_some() && files.menu_started.is_some();
         let wait = files
@@ -2852,6 +2853,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
+        menu_cursor.update(
+            &mut stream,
+            files
+                .menu
+                .as_ref()
+                .map(|(menu, _)| menu.clickable(menu.bounds(files.menu_viewport()), files.pointer)),
+        )?;
         speech.update(&mut stream, || files.spoken_focus())?;
         if redraw {
             if let Err(error) = files.frame(&mut stream) {

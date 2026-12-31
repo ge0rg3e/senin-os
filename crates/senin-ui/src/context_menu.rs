@@ -198,6 +198,10 @@ impl<A: Copy> ContextMenu<A> {
         true
     }
 
+    pub fn clickable(&self, bounds: Area, point: (f32, f32)) -> bool {
+        matches!(self.click(bounds, point), MenuInput::Activate(_))
+    }
+
     pub fn click(&self, bounds: Area, point: (f32, f32)) -> MenuInput<A> {
         if !bounds.contains(point) {
             return MenuInput::Dismiss;
@@ -329,6 +333,10 @@ mod tests {
         };
         let mut menu = ContextMenu::new((395.0, 291.0), [item(1, false), item(2, true)]);
         let bounds = menu.bounds(Area::new(0.0, 0.0, 400.0, 300.0));
+        assert!(!menu.clickable(bounds, (bounds.x + 10., bounds.y + 1.)));
+        assert!(!menu.clickable(bounds, (bounds.x + 10., bounds.y + 10.)));
+        assert!(menu.clickable(bounds, (bounds.x + 10., bounds.y + ROW + 10.)));
+        assert!(!menu.clickable(bounds, (bounds.x - 1., bounds.y + ROW + 10.)));
         assert_eq!(bounds.x + bounds.w, 400.0);
         assert_eq!(bounds.y + bounds.h, 300.0);
         assert!(matches!(

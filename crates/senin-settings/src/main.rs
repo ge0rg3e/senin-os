@@ -1075,6 +1075,7 @@ fn main() -> Result<(), Error> {
         }
     });
 
+    let mut menu_cursor = senin_display::MenuCursor::default();
     let mut frames = Frames::default();
     let mut next_frame = Instant::now();
     'display: loop {
@@ -1164,6 +1165,12 @@ fn main() -> Result<(), Error> {
                 Err(error) => return Err(error.into()),
             }
         }
+        menu_cursor.update(
+            &mut stream,
+            app.menu
+                .as_ref()
+                .map(|menu| menu.view.clickable(menu.bounds, app.pointer)),
+        )?;
         let Some(config) = app.config.filter(|_| app.settings_loaded) else {
             continue;
         };

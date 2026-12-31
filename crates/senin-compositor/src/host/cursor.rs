@@ -137,6 +137,7 @@ pub(super) struct ResizeCursors {
     vertical: u32,
     nwse: u32,
     nesw: u32,
+    pointer: u32,
     current: u32,
 }
 
@@ -176,6 +177,7 @@ impl ResizeCursors {
             vertical: load("ns-resize", 116)?,
             nwse: load("nwse-resize", 14)?,
             nesw: load("nesw-resize", 12)?,
+            pointer: load("pointer", 60)?,
             current: x11rb::NONE,
         })
     }
@@ -185,12 +187,14 @@ impl ResizeCursors {
         c: &RustConnection,
         window: Window,
         shape: Option<ResizeCursor>,
+        pointer: bool,
     ) -> Result<(), Error> {
         let cursor = match shape {
             Some(ResizeCursor::Horizontal) => self.horizontal,
             Some(ResizeCursor::Vertical) => self.vertical,
             Some(ResizeCursor::NwSe) => self.nwse,
             Some(ResizeCursor::NeSw) => self.nesw,
+            None if pointer => self.pointer,
             None => x11rb::NONE,
         };
         if self.current != cursor {

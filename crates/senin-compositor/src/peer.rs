@@ -46,6 +46,7 @@ pub(crate) struct Peer {
     sent: usize,
     dropped: bool,
     pub title: String,
+    pub menu_cursor: Option<bool>,
     pub portal_picker: bool,
     pub picker: bool,
     pub focus_label: String,
@@ -135,6 +136,7 @@ impl Peer {
             sent: 0,
             dropped: false,
             title: "Application".into(),
+            menu_cursor: None,
             portal_picker,
             picker: portal_picker,
             focus_label: String::new(),
@@ -353,6 +355,10 @@ impl Peer {
                 }
                 (Some(_), Request::FocusLabel(text)) if self.accessible => {
                     self.focus_label = text.chars().filter(|ch| !ch.is_control()).collect();
+                }
+                (Some(_), Request::MenuCursor(cursor)) if self.context_input => {
+                    self.menu_cursor = cursor;
+                    changed = true;
                 }
                 (Some(_), Request::Title(title)) => {
                     self.title = title.chars().filter(|ch| !ch.is_control()).collect();

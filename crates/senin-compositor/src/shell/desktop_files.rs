@@ -780,6 +780,14 @@ impl DesktopFiles {
         });
     }
 
+    pub fn menu_pointer(&self, size: Size, point: Point) -> Option<bool> {
+        let menu = self.menu.as_ref()?;
+        Some(menu.view.clickable(
+            menu.view.bounds(menu_viewport(size)),
+            (point.x as f32, point.y as f32),
+        ))
+    }
+
     pub fn menu_motion(&mut self, size: Size, point: Point) -> bool {
         let Some(menu) = &mut self.menu else {
             return false;
