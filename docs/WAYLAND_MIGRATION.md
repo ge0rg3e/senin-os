@@ -52,7 +52,7 @@ Each numbered milestone has a demonstration or a test that must pass before the 
 
 - [ ] Record the current X11 behavior with a local video in Brave over Files. Repeat left- and right-edge drags, rapid reversals, maximize, restore and Alt+Tab. Use a fixed test page with a visible frame counter and contrasting edges. Save resolution, scale, refresh, renderer, driver, browser version and hardware acceleration status.
 - [ ] Add a feature-gated Wayland listener and a headless output for automated tests. Use an isolated home, mode-0700 runtime directory, private D-Bus and unique socket. Keep the test client environment free of inherited X11 display variables. Leave the installed login path unchanged.
-- [ ] Map a shared-memory Wayland test window beside a native Senin test window. Exercise configure, commit, frame callbacks, buffer release and client disconnect. A stalled or malformed client must leave the other window responsive.
+- [x] [Map a shared-memory Wayland test window beside a native Senin test window](benchmarks/wayland-headless.md#mixed-client-responsiveness). Exercise configure, commit, frame callbacks, buffer release and client disconnect. A stalled or malformed client must leave the other window responsive.
 
 **Pass when** CI can build the existing desktop and the experimental configuration and demonstrate both window types in the same captured scene without Xvfb or Openbox. Complete R1–R3 in order. Collect baseline measurements in the first PR.
 
@@ -61,7 +61,7 @@ Each numbered milestone has a demonstration or a test that must pass before the 
 - [ ] Complete R4–R6 on physical hardware. Bring EGL/GLES to GBM/KMS, validate buffer import and synchronization, and measure direct presentation, idle load and static dragging before tuning resize behavior.
 
 - [x] Honor committed xdg minimum and maximum sizes during floating drags. Route requests from client decorations through the focused pointer grab and signal interactive resize state. Test both limits and opposite-edge anchoring.
-- [ ] Implement xdg-shell toplevels, subsurfaces, popup positioning and grabs, interactive move and resize, decorations, maximize, minimize and fullscreen. Avoid duplicate decorations. [Position-only menu and submenu moves](benchmarks/dmabuf.md#popup-repositioning) passed on software and offscreen GBM.
+- [ ] Implement xdg-shell toplevels, subsurfaces, popup positioning and grabs, interactive move and resize, decorations, maximize, minimize and fullscreen. Avoid duplicate decorations. [Menu and submenu moves, including a delayed GPU popup](benchmarks/dmabuf.md#popup-repositioning) passed on software and offscreen GBM.
 - [x] [Delay GPU buffer readiness](benchmarks/dmabuf.md#delayed-gpu-buffers) on either the toplevel or a synchronized child. Keep the previous pixels, child position and child input region together and defer both callbacks. Allow a desynchronized child to draw at its previous position while the parent waits.
 - [ ] Track requested, acknowledged and committed geometry separately. On a left-edge drag, anchor the right edge. Coalesce obsolete requests. Present the last complete surface tree until a conforming replacement commits. Apply geometry, damage, input regions and popup transforms together. Release buffers only when all readers finish.
 - [x] Delay SHM client drawing through 100 left-edge reversals, acknowledge configures and skip intermediate sizes. Check the right edge and final buffer.

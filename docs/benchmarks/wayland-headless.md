@@ -16,7 +16,11 @@ done
 
 For an interactive nested preview on the current X11 desktop, run the release binary with `--wayland -- PROGRAM [ARG ...]`. Use `--headless` in place of `--wayland` for the private CPU output. Both modes print the Senin and Wayland display names. The child receives both sockets in its environment, with the host display removed. Use a separate profile for single-instance apps. Neither option starts a login session.
 
+## Mixed-client responsiveness
+
 The automated mixed-client test uses actual socket connections, verifies pixels from both clients, and checks padded SHM rows, unmap and remap, frame callbacks, and release of superseded buffers. It advances the output after two commits, then changes the window width twice while the client waits for a callback. Only the latest attachment is copied. Geometry changes immediately. Senin scales the previous frame until a fresh one arrives. Resize requests retain one unacknowledged size and the latest target.
+
+The test also keeps the Wayland window mapped while its client stops reading events. The native client submits a new frame and waits for the captured scene to show its new color alongside the previous Wayland image. Next the Wayland client requests a buffer scale of zero. The test checks for the specific `wl_surface.invalid_scale` protocol error, verifies that the disconnected window disappears, and confirms that the same native connection can still repaint. This checks a short stall and a protocol error. It does not measure prolonged socket backpressure.
 
 ## Headless browser results
 
