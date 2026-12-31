@@ -1,3 +1,4 @@
+mod decorations;
 use super::Server;
 use crate::{
     backend::{Backend, Headless},
@@ -22,11 +23,20 @@ use wayland_client::{
     },
     Connection, Dispatch, QueueHandle,
 };
-use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::xdg::{
+    decoration::zv1::client::{
+        zxdg_decoration_manager_v1::ZxdgDecorationManagerV1 as DecorationManager,
+        zxdg_toplevel_decoration_v1::{
+            self as decoration, Mode as DecorationMode, ZxdgToplevelDecorationV1 as Decoration,
+        },
+    },
+    shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
+};
 
 #[derive(Default)]
 struct Client {
     activation: Option<String>,
+    decoration: Option<DecorationMode>,
     configured: bool,
     requested: (i32, i32),
     awaiting: Option<xdg_surface::XdgSurface>,
@@ -34,6 +44,22 @@ struct Client {
     releases: usize,
     wheel: [Vec<wl_pointer::Event>; 2],
 }
+delegate_noop!(Client: ignore DecorationManager);
+impl Dispatch<Decoration, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &Decoration,
+        event: decoration::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let decoration::Event::Configure { mode } = event {
+            s.decoration = Some(mode.into_result().unwrap());
+        }
+    }
+}
+
 delegate_noop!(Client: ignore wl_seat::WlSeat);
 impl Dispatch<wl_pointer::WlPointer, usize> for Client {
     fn event(
@@ -1381,6 +1407,66 @@ fn with_floating_client(
     height: i32,
     check: impl FnOnce(&mut Desktop, &mut Server, crate::geometry::Rectangle),
 ) {
+    with_decoration(app_id, height, None, check)
+}
+
+#[test]
+fn server_title_bar_moves_and_minimizes_a_wayland_window() {
+    with_decoration(
+        "server",
+        282,
+        Some(DecorationMode::ServerSide),
+        |desktop, server, bounds| {
+            assert!(server.protocol.views[0].server_decorated());
+            assert_eq!(bounds.size, (360, 321).into());
+            let anchor = bounds.loc + (100, 20).into();
+            desktop.motion(anchor);
+            desktop.button(true);
+            desktop.motion(anchor + (40, 30).into());
+            desktop.button(false);
+            let moved = desktop.focused_wayland_bounds().unwrap();
+            assert_eq!(moved.loc, bounds.loc + (40, 30).into());
+            assert_eq!(moved.size, bounds.size);
+            let click = |desktop: &mut Desktop, x| {
+                desktop.motion(moved.loc + (x, 20).into());
+                desktop.button(true);
+                desktop.button(false);
+            };
+            click(desktop, moved.size.w - 95);
+            assert!(desktop.focused_wayland_bounds().is_none());
+            desktop.activate_wayland(|_| true);
+            assert_eq!(desktop.focused_wayland_bounds(), Some(moved));
+            // Minimize suppresses callbacks until the first sample after restore.
+            server.dispatch(desktop, true).unwrap();
+        },
+    );
+}
+
+#[test]
+fn client_title_bar_does_not_get_an_extra_frame() {
+    with_decoration(
+        "client",
+        282,
+        Some(DecorationMode::ClientSide),
+        |desktop, server, bounds| {
+            assert!(!server.protocol.views[0].server_decorated());
+            assert_eq!(bounds.size, (350, 282).into());
+            let anchor = bounds.loc + (100, 20).into();
+            desktop.motion(anchor);
+            desktop.button(true);
+            desktop.motion(anchor + (40, 30).into());
+            desktop.button(false);
+            assert_eq!(desktop.focused_wayland_bounds(), Some(bounds));
+        },
+    );
+}
+
+fn with_decoration(
+    app_id: &'static str,
+    height: i32,
+    mode: Option<DecorationMode>,
+    check: impl FnOnce(&mut Desktop, &mut Server, crate::geometry::Rectangle),
+) {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("wayland");
     let listener =
@@ -1403,10 +1489,20 @@ fn with_floating_client(
         let shell = base.get_xdg_surface(&root, q, ());
         let top = shell.get_toplevel(q, ());
         top.set_app_id(app_id.into());
+        let decoration = mode.map(|mode| {
+            let manager: DecorationManager = globals.bind(q, 1..=1, ()).unwrap();
+            let d = manager.get_toplevel_decoration(&top, q, ());
+            d.set_mode(mode);
+            d
+        });
         let mut state = Client::default();
         root.commit();
         while !state.configured {
             queue.blocking_dispatch(&mut state).unwrap();
+        }
+        assert_eq!(state.decoration, mode);
+        if mode == Some(DecorationMode::ServerSide) {
+            assert_eq!(state.requested, (890, 581));
         }
         let file = tempfile::tempfile().unwrap();
         let bytes = 360 * (height + 10) * 4;
@@ -1423,6 +1519,9 @@ fn with_floating_client(
         while state.frames == 0 {
             queue.blocking_dispatch(&mut state).unwrap();
         }
+        if let Some(decoration) = decoration {
+            decoration.destroy();
+        }
     });
     let start = Instant::now();
     loop {
@@ -1437,6 +1536,14 @@ fn with_floating_client(
             break;
         }
         server.flush(false).unwrap();
+        thread::sleep(Duration::from_millis(1));
+    }
+    let start = Instant::now();
+    while !client.is_finished() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "missing callback for {app_id}"
+        );
         thread::sleep(Duration::from_millis(1));
     }
     client.join().unwrap();
