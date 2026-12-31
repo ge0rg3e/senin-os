@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import time
 
+FIREFOX = ("firefox", "firefox-esr")
+
 MOTION = """<!doctype html><meta charset=utf-8><title>Senin frame test</title>
 <style>
 body { margin: 0; overflow: hidden }
@@ -43,6 +45,21 @@ def browser_sample(session):
 def percentile(ordered, percent):
     """Nearest rank for a nonempty sorted sample, including short runs."""
     return ordered[(percent * len(ordered) - 1) // 100]
+
+
+def update_times(frames):
+    return [int(row["start_us"]) for row in frames
+            if int(row["shm_bytes"]) or int(row.get("dma_frames", 0))]
+
+
+def startup_summary(warmup, first_update):
+    """Include the gap crossing into the sample without changing sample statistics."""
+    times = update_times(warmup)
+    if not times:
+        return "3 s warmup: no browser buffer updates recorded"
+    longest = max(b - a for a, b in zip(times, times[1:] + [first_update]))
+    return (f"3 s warmup: {len(times)} paints with browser updates, "
+            f"max gap through first measured update {longest / 1000:.2f} ms")
 
 
 def update_phases(frames):
@@ -177,7 +194,7 @@ def desktop_environment(command, env, root):
 
 def browser_command(browser, root, url, env):
     profile = root / "profile"
-    if Path(browser).name in ("firefox", "firefox-esr"):
+    if Path(browser).name in FIREFOX:
         profile.mkdir()
         (profile / "user.js").write_text(
             'user_pref("browser.shell.checkDefaultBrowser", false);\n'
@@ -288,17 +305,20 @@ def run(args, root):
                 else:
                     raise RuntimeError("Files did not present a native frame")
             command = browser_command(args.browser, root, fixture.as_uri(), env)
+            if args.firefox_offline:
+                command.insert(1, "--offline")
+                print("Firefox offline control with a disposable profile")
             browser = subprocess.Popen(command, env=env, start_new_session=True)
             try:
                 time.sleep(3)
                 initial = browser_sample(browser.pid)
                 start = time.monotonic()
                 before, _ = snapshot(server.pid)
-                first = len(samples(log))
+                warmup = samples(log)
                 time.sleep(args.seconds)
                 after, pss = snapshot(server.pid)
                 elapsed = time.monotonic() - start
-                frames = samples(log)[first:]
+                frames = samples(log)[len(warmup):]
                 final = browser_sample(browser.pid)
                 browser_cpu = sum(final[p][0] - initial[p][0] for p in final.keys() & initial.keys())
                 browser_pss = sum(v[1] for v in final.values())
@@ -318,13 +338,13 @@ def run(args, root):
                         raise RuntimeError(f"window did not {args.mode}")
                 # Movement can repaint a stale client texture at full refresh.
                 # Measure the gaps between actual client buffer updates separately.
-                updates = [int(f["start_us"]) for f in frames
-                           if int(f["shm_bytes"]) or int(f.get("dma_frames", 0))]
+                updates = update_times(frames)
                 gaps = sorted((b - a) / 1000 for a, b in zip(updates, updates[1:]))
                 if not gaps:
                     raise RuntimeError("no consecutive client updates during sample")
                 paint = sorted(int(f["paint_us"]) / 1000 for f in frames)
                 uploads = sum(int(f["upload_bytes"]) for f in frames)
+                print(startup_summary(warmup, updates[0]))
                 if args.seconds > 5:
                     for summary in update_phases(frames):
                         print(summary)
@@ -361,6 +381,8 @@ if __name__ == "__main__":
     parser.add_argument("--dmabuf", action="store_true", help="enable and verify client GPU buffer imports")
     parser.add_argument("--render-node", type=Path, help="use GBM/EGL on a DRM render node")
     parser.add_argument("--browser", default="brave-browser", help="Chromium-based executable, firefox or firefox-esr")
+    parser.add_argument("--firefox-offline", action="store_true",
+                        help="run a local headless Firefox benchmark with --offline")
     parser.add_argument("--compositor", default="target/release/senin-compositor")
     parser.add_argument("--video", type=Path, help="optional local clip instead of CSS motion")
     parser.add_argument("--seconds", type=int, default=5)
@@ -368,6 +390,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.desktop:
         args.interactive = True
+    if args.firefox_offline and (args.interactive or Path(args.browser).name not in FIREFOX):
+        parser.error("--firefox-offline requires a headless run with --browser firefox or firefox-esr")
     if args.with_files and args.interactive:
         parser.error("--with-files is for headless benchmarks. Open Files from Start with --desktop.")
     if args.drm and (not args.interactive or args.drm_timeout < 1):
