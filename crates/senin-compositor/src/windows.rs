@@ -896,13 +896,29 @@ impl Window {
         bounds
     }
 
+    pub fn accepts_input(&self, point: Point) -> bool {
+        if !self.bounds.contains(point) {
+            return false;
+        }
+        #[cfg(feature = "wayland-backend")]
+        if let Some(view) = self.peer.wayland_view() {
+            return !self.content().contains(point) || view.accepts_input(self.client_point(point));
+        }
+        true
+    }
+
     pub fn client_point(&self, point: Point) -> Point {
         let content = self.surface_bounds(self.content());
-        let local = point - content.loc;
         let size = self.peer.frame.as_ref().map_or(content.size, |f| f.size);
+        let scale = |pos: i32, origin: i32, src: i32, dst: i32| {
+            let local = i64::from(pos) - i64::from(origin);
+            (local * i64::from(src))
+                .div_euclid(i64::from(dst.max(1)))
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+        };
         (
-            (local.x * size.w).div_euclid(content.size.w.max(1)),
-            (local.y * size.h).div_euclid(content.size.h.max(1)),
+            scale(point.x, content.loc.x, size.w, content.size.w),
+            scale(point.y, content.loc.y, size.h, content.size.h),
         )
             .into()
     }
@@ -1045,7 +1061,7 @@ impl Window {
                     canvas.surface(self.id, frame, surface, content, 255);
                     view.draw_children(canvas, frame, surface.size, content);
                 });
-                view.draw_popups(canvas, content.loc);
+                view.draw_popups(canvas, content.loc, self.content().loc);
             }
             return;
         }

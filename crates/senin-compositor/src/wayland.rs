@@ -230,19 +230,6 @@ impl View {
         self.state.borrow().limits
     }
 
-    fn committed_limits(&self) -> (Size, Size) {
-        with_states(self.top.wl_surface(), |states| {
-            let mut cached = states
-                .cached_state
-                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
-            let state = cached.current();
-            (
-                (state.min_size.w, state.min_size.h).into(),
-                (state.max_size.w, state.max_size.h).into(),
-            )
-        })
-    }
-
     pub fn interactive_resize(&self, active: bool, size: Size) -> bool {
         let mut pending = self.state.borrow_mut();
         if pending.interactive == active {
@@ -426,16 +413,33 @@ impl Pending {
         if !self.sample || self.blocked {
             return Ok(false);
         }
-        let geometry = with_states(wl_surface, |states| {
-            states
-                .cached_state
-                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>()
-                .current()
-                .geometry
-                .map(|g| Rectangle::new((g.loc.x, g.loc.y).into(), (g.size.w, g.size.h).into()))
-        });
-        changed |= geometry != self.geometry;
-        self.geometry = geometry;
+        // A newer commit can already be in Smithay while its acquire fence
+        // keeps the previous image on screen. Sample all surface state here,
+        // including commits that only change the input region or size limits.
+        if std::mem::take(&mut self.commit_pending) {
+            with_states(wl_surface, |states| {
+                self.input_region = states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .input_region
+                    .clone();
+                let mut cached = states
+                    .cached_state
+                    .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
+                let xdg = cached.current();
+                let geometry = xdg.geometry.map(|g| {
+                    Rectangle::new((g.loc.x, g.loc.y).into(), (g.size.w, g.size.h).into())
+                });
+                let limits = (
+                    (xdg.min_size.w, xdg.min_size.h).into(),
+                    (xdg.max_size.w, xdg.max_size.h).into(),
+                );
+                changed |= geometry != self.geometry || self.limits != limits;
+                self.geometry = geometry;
+                self.limits = limits;
+            });
+        }
         if let Some(buffer) = self.buffer.take() {
             if matches!(self.resize, Resize::AwaitSample) {
                 self.resize = Resize::Idle;
@@ -693,12 +697,6 @@ impl CompositorHandler for Protocol {
                 || view.top.ensure_configured();
             let decoration = view.committed_decoration();
             view.state.borrow_mut().committed_decoration = Some(decoration);
-            let limits = view.committed_limits();
-            if limits != view.limits() {
-                let mut state = view.state.borrow_mut();
-                state.limits = limits;
-                state.metadata = true;
-            }
             let pending = view.state.clone();
             if matches!(buffer, Some(BufferAssignment::Removed)) {
                 view.popups.dismiss();
@@ -1255,6 +1253,7 @@ impl Server {
         desktop.redraw |= state.registered
             && !state.blocked
             && (state.buffer.is_some()
+                || (!sample && state.commit_pending)
                 || (state.target.is_some() && !matches!(state.resize, Resize::AwaitAck(_)))
                 || (state.mapped
                     && (!state.callbacks.is_empty()

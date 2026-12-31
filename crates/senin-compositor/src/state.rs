@@ -837,7 +837,7 @@ impl Desktop {
                     if let Some(w) = self.windows.iter().find(|w| {
                         w.id == id
                             && w.visible()
-                            && w.bounds.contains(point)
+                            && w.accepts_input(point)
                             && self.window_corners(w).contains(w.bounds, point)
                     }) {
                         return Some(w);

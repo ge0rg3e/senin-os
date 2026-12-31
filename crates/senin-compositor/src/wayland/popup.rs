@@ -24,6 +24,20 @@ struct Child {
     id: u64,
 }
 
+impl Child {
+    fn accepts_input(&self, point: Point) -> bool {
+        let local = Point::from((
+            point.x.saturating_sub(self.offset.x),
+            point.y.saturating_sub(self.offset.y),
+        ));
+        self.frame
+            .as_ref()
+            .is_some_and(|frame| Rectangle::from_size(frame.size).contains(local))
+            && self.surface.is_alive()
+            && self.state.borrow().accepts_input(local)
+    }
+}
+
 struct Popup {
     role: PopupSurface,
     parent: WlSurface,
@@ -218,20 +232,7 @@ impl Tree {
                 state.registered = true;
                 Server::prepare(state, sample, desktop);
                 desktop.redraw |= std::mem::take(&mut state.metadata);
-                // Region-only commits need a sampling pass even without damage.
-                desktop.redraw |= !sample && state.commit_pending && !state.blocked;
                 if sample && !state.blocked {
-                    // Smithay may already have the next commit while its
-                    // acquire fence still keeps the previous image visible.
-                    if std::mem::take(&mut state.commit_pending) {
-                        state.input_region = with_states(surface, |s| {
-                            s.cached_state
-                                .get::<SurfaceAttributes>()
-                                .current()
-                                .input_region
-                                .clone()
-                        });
-                    }
                     match state.apply(surface, frame) {
                         Ok(changed) => desktop.redraw |= changed,
                         Err(_) => {
@@ -375,6 +376,16 @@ fn child_bounds(parent: Rectangle, source: Size, offset: Point, size: Size) -> O
 }
 
 impl View {
+    pub fn accepts_input(&self, point: Point) -> bool {
+        self.state.borrow().accepts_input(point)
+            || self
+                .popups
+                .children
+                .borrow()
+                .iter()
+                .any(|child| child.accepts_input(point))
+    }
+
     // Coordinates here are already in the root surface's coordinate system,
     // including the xdg geometry offset. Follow paint order and respect empty
     // input regions on overlays such as Chromium's fullscreen notice.
@@ -401,16 +412,7 @@ impl View {
             if let Some(owner) = grab.as_ref() {
                 return owner == &child.surface && owner.is_alive();
             }
-            let local = Point::from((
-                point.x.saturating_sub(child.offset.x),
-                point.y.saturating_sub(child.offset.y),
-            ));
-            child
-                .frame
-                .as_ref()
-                .is_some_and(|frame| Rectangle::from_size(frame.size).contains(local))
-                && child.surface.is_alive()
-                && child.state.borrow().accepts_input(local)
+            child.accepts_input(point)
         });
         let surface = if let Some(child) = child {
             *x = x.saturating_sub(child.offset.x);
@@ -444,8 +446,9 @@ impl View {
         }
     }
 
-    pub fn draw_popups(&self, scene: &mut impl Scene, origin: Point) {
-        self.popups.origin.set(origin);
+    pub fn draw_popups(&self, scene: &mut impl Scene, origin: Point, screen_origin: Point) {
+        // A layer or task preview may paint at a different origin.
+        self.popups.origin.set(screen_origin);
         for p in self.popups.items.borrow().iter() {
             if let (Some((bounds, clip)), Some(frame)) = (p.layout(origin), p.frame.as_ref()) {
                 scene.surface(p.id, bounds, frame, clip, 255);
