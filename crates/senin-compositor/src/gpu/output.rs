@@ -100,6 +100,24 @@ impl GbmOutput {
         self.renderer.take_capture()
     }
 
+    // A seat pause or suspend can lose video memory without losing the EGL
+    // context. Keep client DMA-BUF imports alive and rebuild our own pixels.
+    pub fn invalidate_after_resume(&mut self) {
+        use glow::HasContext;
+        let renderer = &mut self.renderer;
+        unsafe {
+            let gl = &renderer.gl;
+            for (_, texture) in renderer.textures.drain() {
+                gl.delete_texture(texture.name);
+            }
+            gl.bind_texture(glow::TEXTURE_2D, Some(renderer.white));
+            super::upload(gl, (1, 1).into(), &[255; 4], true);
+        }
+        // Force a full repair and refresh every cached glass backdrop.
+        renderer.viewport = (0, 0).into();
+        renderer.history = Default::default();
+    }
+
     pub fn name(&self) -> &str {
         &self.renderer.description
     }
@@ -274,4 +292,48 @@ fn resize_preserves_context_and_rolls_back_rejections() {
         );
         front = Some(next);
     }
+}
+
+#[test]
+#[ignore = "requires a hardware DRM render node with GBM/EGL"]
+fn resume_reuploads_unchanged_wallpaper_after_video_memory_loss() {
+    use glow::HasContext;
+    let node =
+        std::env::var_os("SENIN_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+        .unwrap();
+    let size = (320, 240).into();
+    let mut output = GbmOutput::new(file, size, true).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::new(dir.path().join("test"), None, size).unwrap();
+    let image = super::Image::new((2, 2).into(), [0xaa, 0x77, 0x33, 0xff].repeat(4));
+    let render = |output: &mut GbmOutput, desktop: &mut Desktop| {
+        let _frame = output
+            .paint(desktop, |scene| {
+                scene.wallpaper(&image);
+                scene.request_capture();
+            })
+            .unwrap();
+        output.take_capture().unwrap().pixels[120 * 320 + 160]
+    };
+    assert_eq!(render(&mut output, &mut desktop), 0x3377aa);
+    let renderer = &output.renderer;
+    let texture = &renderer.textures[&super::Key::Image(image.id)];
+    unsafe {
+        renderer
+            .gl
+            .bind_texture(glow::TEXTURE_2D, Some(texture.name));
+        super::upload(&renderer.gl, image.size, &[0; 16], true);
+    }
+    desktop.redraw = true;
+    assert_eq!(render(&mut output, &mut desktop), 0);
+    output.invalidate_after_resume();
+    desktop.redraw = false;
+    assert_eq!(render(&mut output, &mut desktop), 0x3377aa);
+    assert_eq!(output.renderer.upload_bytes, 16);
+    assert_eq!(render(&mut output, &mut desktop), 0x3377aa);
+    assert_eq!(output.renderer.upload_bytes, 0);
 }

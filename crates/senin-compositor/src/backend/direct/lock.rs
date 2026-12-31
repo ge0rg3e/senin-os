@@ -56,6 +56,10 @@ impl Direct {
             }
             let (changed, unlocked) = prompt.greeter.as_mut().unwrap().poll();
             if unlocked {
+                // Sleep can leave the seat enabled throughout the lock screen.
+                if let Some(active) = &mut self.active {
+                    active.display.invalidate_after_resume();
+                }
                 break;
             }
             prompt.redraw |= changed;

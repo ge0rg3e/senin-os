@@ -546,9 +546,17 @@ impl Scanout {
         Ok(false)
     }
 
+    pub(super) fn invalidate_after_resume(&mut self) {
+        #[cfg(feature = "gbm-backend")]
+        if let Some(gpu) = &mut self.gpu {
+            gpu.invalidate_after_resume();
+        }
+    }
+
     // logind preserves the open DRM file across a pause. Keep the GBM device
     // and EGL imports attached to it. Never show the old desktop on re-entry.
     pub fn resume_locked(&mut self) -> io::Result<()> {
+        self.invalidate_after_resume();
         self.motion = MotionTiming::default();
         // Finish the old ioctl before replacing its framebuffer. Retain the
         // buffer through the synchronous modeset even if the flip succeeded.
