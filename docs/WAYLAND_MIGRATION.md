@@ -77,7 +77,7 @@ Each numbered milestone has a demonstration or a test that must pass before the 
 - [x] Import the current Wayland selection into Super+V on demand. Verify PNG paste into Files and back into Brave, plus text selection from history.
 - [ ] Route keyboard, pointer, touchpad scrolling, key repeat, layouts, compose, input methods, cursor shapes and clipboard ownership through the focused seat. Exercise file drag and drop in both directions.
 - [ ] Use the shared shell for the dock, Alt+Tab, previews, snapping, focus restoration, modal dialogs and notifications. Keep Senin pickers above applications and out of the taskbar. Preserve Show in folder, selected file highlighting and desktop labels.
-- [ ] Audit `native_client`, app launchers, desktop actions, Terminal PTYs, Files document handlers and D-Bus activation. Remove forced X11 browser flags for Wayland sessions. Publish the correct Wayland socket only after it is ready and clear activation variables on logout.
+- [x] [Audit](WAYLAND_LOGIN.md#launcher-and-activation-checks) `native_client`, app launchers, desktop actions, Terminal PTYs, Files document handlers and D-Bus activation. Remove forced X11 browser flags for Wayland sessions. Publish the correct Wayland socket only after it is ready and clear activation variables on logout.
 - [ ] Test portal file selection, screenshots, PipeWire screen sharing, clipboard history and accessibility. Restrict capture and privileged input operations to authorized paths. Prevent capture of locked or greeter content.
 
 **Pass when** the same interaction suite works across Senin apps, GTK, Qt, Brave, Firefox and an Electron app, including child dialogs, reconnects and closing the parent first.

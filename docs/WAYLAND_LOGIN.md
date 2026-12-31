@@ -17,7 +17,7 @@ Omit `--restart` to restore the previous login on the next boot. If the console 
 Run from the repository root on an installed SeninOS system. This uses a separate directory from the standard updater. Repeat the build and install for future Wayland changes.
 
 ```sh
-sudo apt-get install build-essential fonts-dejavu-core pkg-config libpipewire-0.3-dev libxcb-cursor-dev libclang-dev git zenity
+sudo apt-get install build-essential fonts-dejavu-core pkg-config libpipewire-0.3-dev libxcb-cursor-dev libclang-dev libseat-dev libinput-dev libgbm-dev libxkbcommon-dev libudev-dev git zenity
 cargo build --locked --release --workspace --features senin-compositor/gbm-backend
 distro/common/steam/build target/release
 distro/common/screencast/build target/release/senin-screencast
@@ -159,3 +159,25 @@ unrestricted access to the user's PipeWire server may also see an active node.
 For a local check, install python3-gi, gstreamer1.0-tools and gstreamer1.0-pipewire
 and run `python3 tests/wayland_screencast.py`. Cancel the first prompt and
 approve the second. The test discards the video locally and closes the session.
+
+## Launcher and activation checks
+
+On 31 December 2026 the private session test injected stale X11, toolkit and socket settings into the compositor. Clients in two isolated sessions received distinct live Wayland and native sockets. The launcher, GIO desktop actions, Files document handlers, Terminal links and PTYs share the same list of inherited display settings to remove. Browser commands select the Wayland backend in the direct session.
+
+In a disposable Debian 13 SeninOS guest, the activation test seeded a stale display and descriptor in the user manager. It bound a real Wayland listener, published the session through D-Bus, inspected a newly launched systemd user service and checked cleanup with the user manager still running. A separate direct login test found no Wayland socket at the greeter. Two authenticated logins used different sockets. Sending SIGTERM to the first user compositor restored the greeter, removed the socket and cleared the activation settings while the serial login remained open. The guest used CPU/DRM/KMS with no Xorg, Openbox or Xwayland process in the direct session.
+
+Run the private session test from the repository root with a release GBM build.
+
+```sh
+python3 tests/wayland_session.py target/release/senin-compositor
+```
+
+Run the following test **only in a disposable VM** with a user D-Bus session and systemd user manager. It changes the activation environment. The compiled test binary can also be copied into the guest and invoked with the same environment and test filter.
+
+```sh
+SENIN_DISPOSABLE_VM=1 XDG_CURRENT_DESKTOP=Senin:GNOME \
+    cargo test --locked -p senin-compositor --features gbm-backend -- \
+    --ignored activation_follows_listener_lifetime_in_disposable_vm
+```
+
+A clean VM image built before the dependency change lacked `libseat.so.1`. Its first direct boot failed and disabled the override. On a second unmodified snapshot, the updated installer pulled in `libseat1` before enabling the override. Reboot, direct login, user service activation and software KMS passed without a manual package install. The updated ISO and VM package lists still need fresh image builds.
