@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Senin local video</title>
+<style>
+  body { margin: 0; background: #152034; overflow: hidden }
+  video { display: block; width: 100vw; height: 100vh; object-fit: cover }
+  main { position: fixed; inset: 0; border: 12px solid #0ff; border-right-color: #ff0 }
+  output { position: absolute; background: #152034; color: white; font: bold 28px monospace; padding: 6px }
+  output:nth-child(even) { right: 0 }
+  output:nth-child(n+3) { bottom: 0 }
+</style>
+<video muted autoplay loop></video>
+<main><output></output><output></output><output></output><output></output></main>
+<script>
+  const video = document.querySelector('video');
+  video.src = new URLSearchParams(location.search).get('video');
+  const counters = document.querySelectorAll('output');
+  function count(time, frame) {
+    for (const counter of counters) counter.value = frame.presentedFrames;
+    video.requestVideoFrameCallback(count);
+  }
+  video.requestVideoFrameCallback(count);
+</script>
