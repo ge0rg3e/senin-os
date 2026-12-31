@@ -99,16 +99,6 @@ fn add_row(
     label: Cow<'static, str>,
     command: DockCommand,
     starts_group: bool,
-) {
-    add_row_with_image(items, commands, label, command, starts_group, None);
-}
-
-fn add_row_with_image(
-    items: &mut Vec<MenuItem<usize>>,
-    commands: &mut Vec<DockCommand>,
-    label: Cow<'static, str>,
-    command: DockCommand,
-    starts_group: bool,
     image: Option<Arc<Pixmap>>,
 ) {
     items.push(MenuItem {
@@ -121,9 +111,24 @@ fn add_row_with_image(
             DockCommand::CloseWindow(..)
             | DockCommand::CloseApp(..)
             | DockCommand::CloseWindows(..) => "close",
-            _ => "open",
+            DockCommand::Custom(_, id) | DockCommand::CustomExternal(_, id) => {
+                match id.as_bytes() {
+                    b"new-window" | b"new-tab" | b"new-document" => "plus",
+                    b"new-private-window"
+                    | b"new-incognito-window"
+                    | b"incognito"
+                    | b"private-window" => "eye-off",
+                    _ => "arrow-right",
+                }
+            }
+            _ => "apps",
         },
-        image,
+        image: match &command {
+            DockCommand::Activate(Action::App(_) | Action::External(_) | Action::Window(_)) => {
+                image
+            }
+            _ => None,
+        },
         shortcut: "",
         enabled: true,
         starts_group,
@@ -174,9 +179,22 @@ impl Shell {
     pub(crate) fn open_dock_menu(&mut self, size: Size, point: Point) -> bool {
         let mut items = Vec::new();
         let mut commands = Vec::new();
+        let action = self.action_at(size, point.to_f64());
+        let image = action
+            .as_ref()
+            .and_then(|a| self.artwork(a))
+            .and_then(assets::tile_pixmap)
+            .map(Arc::new);
         macro_rules! row {
             ($label:expr, $command:expr, $starts_group:expr $(,)?) => {
-                add_row(&mut items, &mut commands, $label, $command, $starts_group)
+                add_row(
+                    &mut items,
+                    &mut commands,
+                    $label,
+                    $command,
+                    $starts_group,
+                    image.clone(),
+                )
             };
         }
         let external_pin = |app: &super::desktop_actions::Installed| {
@@ -188,21 +206,15 @@ impl Shell {
             };
             (label, DockCommand::PinExternal(app.id.clone(), !pinned))
         };
-        match self.action_at(size, point.to_f64()) {
+        match action {
             Some(Action::External(path)) => {
                 let Some(app) = self.installed.iter().find(|app| app.path == path) else {
                     return false;
                 };
-                add_row_with_image(
-                    &mut items,
-                    &mut commands,
+                row!(
                     app.name.clone().into(),
                     DockCommand::Activate(Action::External(path.clone())),
-                    false,
-                    app.icon
-                        .as_deref()
-                        .and_then(assets::tile_pixmap)
-                        .map(Arc::new),
+                    false
                 );
                 for (index, action) in desktop_actions::actions_for_path(&path)
                     .into_iter()
@@ -573,4 +585,36 @@ fn external_menu_closes_only_the_windows_in_its_group() {
         });
         assert!(close == (!expected.is_empty()).then_some(&expected));
     }
+}
+
+#[test]
+fn dock_rows_use_the_app_image_and_action_symbols() {
+    let image = Arc::new(Pixmap::new(16, 16).unwrap());
+    let mut items = Vec::new();
+    let mut commands = Vec::new();
+    for command in [
+        DockCommand::Activate(Action::App(App::Browser)),
+        DockCommand::Activate(Action::Window(TaskId::Native(7))),
+        DockCommand::Custom(App::Browser, CString::new("new-window").unwrap()),
+        DockCommand::Custom(App::Browser, CString::new("new-private-window").unwrap()),
+        DockCommand::Pin(App::Browser, false),
+        DockCommand::CloseApp(App::Browser),
+    ] {
+        add_row(
+            &mut items,
+            &mut commands,
+            "Test".into(),
+            command,
+            false,
+            Some(image.clone()),
+        );
+    }
+    assert!(items[..2]
+        .iter()
+        .all(|i| Arc::ptr_eq(i.image.as_ref().unwrap(), &image)));
+    assert!(items[2..].iter().all(|i| i.image.is_none()));
+    assert_eq!(
+        items.iter().map(|i| i.icon).collect::<Vec<_>>(),
+        ["apps", "apps", "plus", "eye-off", "pin", "close"]
+    );
 }
