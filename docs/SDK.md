@@ -1,5 +1,9 @@
 # Senin SDK for Rust
 
+[Coding agent guide](SDK_AI.md)
+
+Use `senin-sdk` as the Cargo package name and `senin_sdk` in Rust code.
+
 A Senin SDK app runs in its own process and connects to the same
 `SENIN_DISPLAY` Unix socket as Senin Terminal and Files. The SDK uses
 `senin-display` for input, settings, window actions and RGBA frames.
@@ -33,7 +37,7 @@ Each component starts with a letter and uses ASCII letters, numbers or underscor
 The last component becomes the initial title. Keep the app ID and desktop
 filename in sync when renaming the app.
 
-## Write the interface
+### Write the Cargo interface
 
 Edit `src/main.rs`. The third argument to `run` is the initial state.
 The view reads that state and builds a vertical list. Button callbacks can
@@ -58,7 +62,7 @@ The SDK supports a single window, live theme and accent updates, headings,
 single-line labels and buttons. Layout is vertical with no scrolling.
 Text entry and multiple windows are still open work.
 
-## Install the example for your user
+### Install the Cargo example for your user
 
 From the generated project, with `~/.local/bin` on your desktop session's PATH,
 run the following commands. Substitute your own binary and desktop file names
