@@ -305,3 +305,14 @@ cargo test --locked -p senin-compositor --features gbm-backend -- --ignored --te
 cargo build --locked --release -p senin-compositor -p senin-files --features gbm-backend
 SENIN_TEST_GTK=1 python3 tests/wayland_desktop.py
 ```
+
+## Input and geometry during delayed resize
+
+On 31 December 2026 both patterned resize tests passed through 100 left-edge reversals. The latest target, the acknowledged configure and the sampled surface remained independent. The client acknowledged 600×320 while the displayed buffer stayed at 480×320. A region-only commit removed columns 160 through 239 from that buffer's input area. In the scaled window, pointer focus stayed on the client at columns 199 and 300 and left at 200 and 299. All four columns accepted input again after the 600×320 replacement arrived. Both the software renderer and offscreen GBM on the GTX 1050 Ti passed the pixel and pointer assertions.
+
+The delayed DMA-BUF tests also changed the root input region and minimum size while the parent or its synchronized child waited on an acquire fence. The old limits and region applied until the new pixels could be sampled. A child still received input inside a hole in the parent. The popup test checked that repositioning, cropping and input moved together. SHM releases follow copying, and imported buffers stay referenced by each outstanding GPU submission until its completion fence signals.
+
+```sh
+cargo test --locked -p senin-compositor --features gbm-backend -- delayed_resize stalled_resize interactive_resize
+cargo test --locked -p senin-compositor --features gbm-backend -- --ignored --test-threads=1 delayed_resize_keeps_the_pattern delayed_popup popup_reposition delayed_parent delayed_child
+```
