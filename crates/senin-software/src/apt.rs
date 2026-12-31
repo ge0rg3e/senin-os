@@ -10,6 +10,7 @@ pub enum Task {
     Driver(Driver),
     Upgrade(Vec<String>),
     Remove(String),
+    Uninstall(crate::removal::Removal),
 }
 impl Task {
     pub fn is_desktop(&self) -> bool {
@@ -24,6 +25,7 @@ impl Task {
             Self::Install(id) => format!("Install {id}?"),
             Self::Upgrade(ids) if ids.len() == 1 => format!("Update {}?", ids[0]),
             Self::Upgrade(ids) => format!("Update {} packages?", ids.len()),
+            Self::Uninstall(target) => format!("Uninstall {}?", target.id()),
             Self::Remove(id) => format!("Remove {id}?"),
         }
     }
@@ -35,11 +37,16 @@ impl Task {
             Self::Install(_) | Self::Driver(_) => "Install",
             Self::Upgrade(_) => "Update",
             Self::Remove(_) => "Remove",
+            Self::Uninstall(_) => "Uninstall",
         }
     }
     fn ids(&self) -> &[String] {
         match self {
-            Self::Refresh | Self::UpdateDesktop | Self::RollbackDesktop | Self::Driver(_) => &[],
+            Self::Uninstall(_)
+            | Self::Refresh
+            | Self::UpdateDesktop
+            | Self::RollbackDesktop
+            | Self::Driver(_) => &[],
             Self::Upgrade(ids) => ids,
             Self::Install(id) | Self::Remove(id) => std::slice::from_ref(id),
         }
@@ -60,7 +67,11 @@ impl Task {
     }
     fn options(&self) -> &'static [&'static str] {
         match self {
-            Self::Refresh | Self::UpdateDesktop | Self::RollbackDesktop | Self::Driver(_) => {
+            Self::Refresh
+            | Self::UpdateDesktop
+            | Self::RollbackDesktop
+            | Self::Driver(_)
+            | Self::Uninstall(_) => {
                 unreachable!("Not an APT operation")
             }
             Self::Install(_) => &["--no-install-recommends", "--no-remove", "install"],
@@ -69,6 +80,9 @@ impl Task {
         }
     }
     pub fn execute(&self) -> io::Result<()> {
+        if let Self::Uninstall(target) = self {
+            return target.execute();
+        }
         if matches!(self, Self::Refresh) {
             let status = Command::new("/usr/bin/systemctl")
                 .args(["--no-ask-password", "start", "senin-refresh.service"])
@@ -124,6 +138,9 @@ impl Task {
             };
         }
         if let Self::Remove(id) = self {
+            if crate::removal::protected(id) {
+                return Err(io::Error::other("This system package cannot be removed."));
+            }
             let plan = Command::new("/usr/bin/apt-get")
                 .env("LC_ALL", "C")
                 .args(["-s", "remove", id])

@@ -45,7 +45,7 @@ impl Package {
         self.installed.is_some()
             && self.desktop
             && !self.native()
-            && !matches!(self.id.as_str(), "openbox" | "brave-origin" | "python3.13")
+            && !crate::removal::protected(&self.id)
     }
     pub fn matches(&self, page: usize, query: &str) -> bool {
         let included = match page {
@@ -104,7 +104,7 @@ pub const PICKS: &[(&str, &str, usize)] = &[
     ("obs-studio", "OBS Studio", 5),
     ("qbittorrent", "qBittorrent", 3),
 ];
-fn driver_package(id: &str) -> bool {
+pub(crate) fn driver_package(id: &str) -> bool {
     [
         "firmware-",
         "xserver-xorg-video-",

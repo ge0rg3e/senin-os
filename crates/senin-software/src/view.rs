@@ -518,7 +518,11 @@ fn overlay(c: &mut Canvas, app: &mut App, w: f32, h: f32) {
         );
         c.text(
             A::new(a.x + 18., a.y + 45., width - 36., 28.),
-            "Review and authorize in Terminal.",
+            if matches!(task, crate::Task::Uninstall(target) if target.local()) {
+                "Remove this application from your account."
+            } else {
+                "Review and authorize in Terminal."
+            },
             12.5,
             MUTED,
             false,

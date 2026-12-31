@@ -404,6 +404,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Ok(apt::interactive(&args, "App Center")?);
     }
+    let uninstall = match args.as_slice() {
+        [flag, path] if flag == "--uninstall" => Some(
+            senin_software::removal::Installations::scan()
+                .resolve(std::path::Path::new(path))
+                .ok_or("Unknown or protected application")?,
+        ),
+        _ => None,
+    };
     let mut stream = UnixStream::connect(
         std::env::var_os(senin_display::DISPLAY_ENV).ok_or("Start App Center from Senin")?,
     )?;
@@ -451,14 +459,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let mut selected = None;
     let (submit, work) = mpsc::channel::<Task>();
+    let mut standalone = uninstall.is_some();
     thread::spawn(move || {
-        let mut result = catalog::load();
+        let mut result = if standalone {
+            let Ok(task) = work.recv() else { return };
+            task.execute().map(|_| Vec::new())
+        } else {
+            catalog::load()
+        };
         while tx.send(Message::Loaded(result)).is_ok() {
             let Ok(task) = work.recv() else { break };
             result = task.execute().and_then(|_| catalog::load());
         }
     });
     let mut app = App::new();
+    if let Some(target) = uninstall {
+        app.busy = false;
+        app.confirm = Some(Task::Uninstall(target));
+    }
     if args == ["--app-updates"] {
         app.activate(Hit::Page(2));
     }
@@ -480,10 +498,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Message::Loaded(result) => {
+                    if standalone && result.is_ok() {
+                        break 'events;
+                    }
+                    standalone = false;
                     app.reload(result);
                     dirty = true;
                     break;
                 }
+            }
+            if standalone && app.confirm.is_none() && !app.busy && app.error.is_none() {
+                break 'events;
             }
             if let Some(task) = app.request.take() {
                 submit.send(task)?;
