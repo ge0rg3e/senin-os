@@ -247,12 +247,34 @@ fn sample_axis(i: i32, src: i32, dst: i32) -> (usize, usize, u32) {
     )
 }
 
-// Interpolate premultiplied channels in pairs, keeping alpha alongside green.
+// Vertical-only scaling uses one weight across the row. The 32-bit pairs
+// are faster here than expanding each pixel to four lanes.
 fn lerp_argb(a: u32, b: u32, t: u32) -> u32 {
     let pair = |x: u32, y: u32| {
         (((x & 0xff00ff) * (256 - t) + (y & 0xff00ff) * t + 0x800080) >> 8) & 0xff00ff
     };
     pair(a, b) | (pair(a >> 8, b >> 8) << 8)
+}
+
+// Keep four 8-bit channels in separate 16-bit lanes across both passes.
+// The largest rounded numerator is 255 * 256 + 128, so lanes never carry.
+const LANES: u64 = 0x00ff_00ff_00ff_00ff;
+fn expand_argb(pixel: u32) -> u64 {
+    let v = u64::from(pixel);
+    ((v << 24) | v) & LANES
+}
+
+fn pack_argb(lanes: u64) -> u32 {
+    (lanes | (lanes >> 24)) as u32
+}
+
+fn interpolate_lanes(x: u64, y: u64, t: u32) -> u64 {
+    let t = u64::from(t);
+    ((x * (256 - t) + y * t + 0x0080_0080_0080_0080) >> 8) & LANES
+}
+
+fn sample_row(row: &[u32], l: usize, r: usize, u: u32) -> u64 {
+    interpolate_lanes(expand_argb(row[l]), expand_argb(row[r]), u)
 }
 
 // Browser surfaces often use alpha only around their edges. Check short
@@ -339,12 +361,16 @@ impl Canvas {
                 }
             } else if v == 0 {
                 for (dst, &(l, r, u)) in row.iter_mut().zip(&xs) {
-                    *dst = over_argb(lerp_argb(a[l], a[r], u), *dst);
+                    *dst = over_argb(pack_argb(sample_row(a, l, r, u)), *dst);
                 }
             } else {
                 let b = &pixels[y1 * sw..][..sw];
                 for (dst, &(l, r, u)) in row.iter_mut().zip(&xs) {
-                    let src = lerp_argb(lerp_argb(a[l], a[r], u), lerp_argb(b[l], b[r], u), v);
+                    let src = pack_argb(interpolate_lanes(
+                        sample_row(a, l, r, u),
+                        sample_row(b, l, r, u),
+                        v,
+                    ));
                     *dst = over_argb(src, *dst);
                 }
             }
@@ -645,6 +671,29 @@ pub(crate) fn rgb(r: u8, g: u8, b: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_scaling_matches_two_pass_channel_rounding() {
+        let pixels = [
+            0, 0xffffffff, 0x01010000, 0x807f4040, 0xff00ff00, 0xffff00ff,
+        ];
+        for u in 0..256 {
+            for i in 0..pixels.len() {
+                let j = (i + 1) % pixels.len();
+                let top = sample_row(&pixels, i, j, u);
+                let bottom = sample_row(&pixels, j, i, u);
+                let a = lerp_argb(pixels[i], pixels[j], u);
+                let b = lerp_argb(pixels[j], pixels[i], u);
+                assert_eq!(pack_argb(top), a);
+                for v in 0..256 {
+                    assert_eq!(
+                        pack_argb(interpolate_lanes(top, bottom, v)),
+                        lerp_argb(a, b, v)
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn opaque_runs_and_mixed_alpha_match_scalar_compositing() {
