@@ -157,6 +157,31 @@ fn cell_emoji(screen: &vt100::Screen, row: u16, col: u16) -> Option<(senin_ui::e
     senin_ui::emoji::lookup(&cluster).map(|emoji| (emoji, span))
 }
 
+const TIP_HEIGHT: usize = 30;
+
+fn tooltip_position(
+    w: usize,
+    h: usize,
+    pointer_x: usize,
+    row: usize,
+    cell_height: usize,
+    desired: usize,
+) -> Option<(usize, usize, usize)> {
+    let margin = 6;
+    let width = desired.min(w.saturating_sub(2 * margin));
+    if width < 32 {
+        return None;
+    }
+    let x = (pointer_x + 10).min(w - margin - width);
+    let below = row + cell_height + margin;
+    let y = if below + TIP_HEIGHT + margin <= h {
+        below
+    } else {
+        row.checked_sub(TIP_HEIGHT + margin)?
+    };
+    (y >= HEADER + margin && y + TIP_HEIGHT <= h).then_some((x, y, width))
+}
+
 pub(crate) struct Renderer {
     ui: Fonts,
     fonts: [Font; 4],
@@ -300,14 +325,52 @@ impl Renderer {
                 true,
             );
         }
-        if let Some(link) = hovered {
-            let area = Area::new(start, 0., (end - start).max(0.), HEADER_HEIGHT);
-            header.fill(area, 0., BG);
-            header.text(area, link.target.label(), 12., TEXT, false, false);
-        }
         let n = self.frame.h.min(HEADER) * self.frame.w * 4;
         bytemuck::cast_slice_mut::<_, u8>(&mut self.frame.pixels)[..n]
             .copy_from_slice(&header.pixels.data()[..n]);
+        if let Some(link) = hovered {
+            let label = link.target.label();
+            let top = terminal.pane(terminal.active).y as usize + TOP;
+            let (x, y) = terminal.pointer;
+            let height = terminal.size.height;
+            let row = top + (y as usize - top) / height * height;
+            let width = header.label_width(label, 12.).ceil() as usize + 22;
+            if let Some((x, y, w)) =
+                tooltip_position(self.frame.w, self.frame.h, x as usize, row, height, width)
+            {
+                let mut tip = Canvas::new(
+                    senin_ui::Pixmap::new(w as u32, TIP_HEIGHT as u32).unwrap(),
+                    1.,
+                    &self.ui,
+                );
+                tip.appearance(terminal.settings);
+                // Preserve the terminal contents under the rounded corners.
+                let start = y * self.frame.w + x;
+                let rows = self.frame.pixels[start..]
+                    .chunks_mut(self.frame.w)
+                    .take(TIP_HEIGHT);
+                for (line, dst) in rows.zip(tip.pixels.data_mut().chunks_exact_mut(w * 4)) {
+                    dst.copy_from_slice(bytemuck::cast_slice(&line[..w]));
+                }
+                let area = Area::new(0., 0., w as f32, TIP_HEIGHT as f32);
+                tip.fill(area, 7., senin_ui::WELL);
+                tip.outline_alpha(area, 7., MUTED, 110);
+                tip.text(
+                    Area::new(10., 0., area.w - 20., area.h),
+                    label,
+                    12.,
+                    TEXT,
+                    false,
+                    false,
+                );
+                for (line, src) in self.frame.pixels[start..]
+                    .chunks_mut(self.frame.w)
+                    .zip(tip.pixels.data().chunks_exact(w * 4))
+                {
+                    line[..w].copy_from_slice(bytemuck::cast_slice(src));
+                }
+            }
+        }
         chrome.paint(
             bytemuck::cast_slice_mut(&mut self.frame.pixels),
             config.width,
@@ -678,6 +741,25 @@ fn blend(background: Rgb, foreground: Rgb, alpha: u8) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_tooltip_avoids_tabs_and_the_hovered_row() {
+        let top = HEADER + TOP;
+        assert_eq!(
+            tooltip_position(800, 600, 40, top, 23, 120),
+            Some((50, top + 29, 120))
+        );
+        assert_eq!(
+            tooltip_position(800, 600, 790, 560, 23, 120),
+            Some((674, 524, 120))
+        );
+        assert_eq!(
+            tooltip_position(240, 600, 220, top, 23, 900),
+            Some((6, top + 29, 228))
+        );
+        assert_eq!(tooltip_position(800, top + 25, 40, top, 23, 120), None);
+        assert_eq!(tooltip_position(30, 600, 10, top, 23, 120), None);
+    }
 
     #[test]
     fn terminal_text_adapts_to_the_actual_cell_background() {
