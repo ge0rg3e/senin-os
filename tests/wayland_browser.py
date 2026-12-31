@@ -10,6 +10,7 @@ import statistics
 import subprocess
 import tempfile
 import time
+from urllib.parse import quote
 
 FIREFOX = ("firefox", "firefox-esr")
 
@@ -169,11 +170,7 @@ def direct_preview(command, env, log, duration):
             preview.wait(timeout=10)
 
 
-def desktop_environment(command, env, root):
-    # Give the shell a temporary desktop and settings. Keep the parent
-    # Xauthority available to the nested host after changing HOME.
-    if env.get("DISPLAY"):
-        env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
+def temporary_home(env, root):
     home = root / "home"
     for folder in ["Desktop", "Documents", "Downloads"]:
         (home / folder).mkdir(parents=True)
@@ -183,9 +180,47 @@ def desktop_environment(command, env, root):
     for key in ["SENIN_X11_APPS", "SENIN_X11_DISPLAY", "WAYLAND_DISPLAY",
                 "WAYLAND_SOCKET", "SENIN_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"]:
         env.pop(key, None)
-    # No session services in the standalone preview. Avoid auto-launching
-    # a host keyring or a second set of desktop portals on the X display.
-    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={root / 'bus'}"
+
+
+@contextlib.contextmanager
+def headless_session(root):
+    # Both browser-only runs and the desktop with Files need the same isolation.
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(root), XDG_SESSION_TYPE="wayland",
+               SENIN_FRAME_TRACE="1", RUST_LOG="warn")
+    temporary_home(env, root)
+    for key in ("DISPLAY", "XAUTHORITY", "GDK_BACKEND", "QT_QPA_PLATFORM",
+                "SESSION_MANAGER", "AT_SPI_BUS_ADDRESS",
+                "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE", "SENIN_HEADLESS_DRAG",
+                "SENIN_RENDER_NODE"):
+        env.pop(key, None)
+
+    # No service directories. A connection to the test bus must not start
+    # installed desktop portals, keyrings or a second session manager.
+    config = root / "bus.conf"
+    config.write_text(f"""<busconfig>
+  <type>session</type>
+  <listen>unix:path={quote(str(root / 'bus'))}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>""")
+    with subprocess.Popen(["dbus-daemon", "--nofork", "--print-address=1",
+                           f"--config-file={config}"], env=env, stdout=subprocess.PIPE,
+                          text=True, start_new_session=True) as bus:
+        try:
+            address = bus.stdout.readline().strip()
+            if not address:
+                raise RuntimeError("private D-Bus session failed to start")
+            env["DBUS_SESSION_BUS_ADDRESS"] = address
+            yield env
+        finally:
+            stop(bus)
+
+
+def add_desktop(command):
     wallpaper = Path("/usr/local/share/senin/wallpaper-session.jpg")
     if not wallpaper.is_file():
         wallpaper = Path("distro/common/background.png").resolve(strict=True)
@@ -226,7 +261,12 @@ def interactive(args, root):
         command.append("--drm")
     env = dict(os.environ, XDG_RUNTIME_DIR=str(root))
     if args.desktop:
-        desktop_environment(command, env, root)
+        # The nested host still needs Xauthority after changing HOME.
+        if env.get("DISPLAY"):
+            env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
+        temporary_home(env, root)
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={root / 'bus'}"
+        add_desktop(command)
     else:
         command.extend(["--", *browser_command(args.browser, root, "about:blank", env)])
     if args.drm:
@@ -255,21 +295,17 @@ def interactive(args, root):
                 time.sleep(.05)
 
 
-def run(args, root):
+def run(args, root, env):
     fixture = root / "motion.html"
     if args.video:
         url = html.escape(args.video.resolve(strict=True).as_uri())
         fixture.write_text(f'<video style="width:100%" autoplay muted loop src="{url}"></video>')
     else:
         fixture.write_text(MOTION)
-    env = dict(os.environ, XDG_RUNTIME_DIR=str(root), SENIN_FRAME_TRACE="1", RUST_LOG="warn")
-    for key in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SENIN_DISPLAY"]:
-        env.pop(key, None)
     if args.dmabuf and not args.render_node:
         raise ValueError("headless --dmabuf requires --render-node")
     if args.render_node:
         env["SENIN_RENDER_NODE"] = str(args.render_node)
-    env.pop("SENIN_HEADLESS_DRAG", None)
     if args.mode != "stationary":
         env["SENIN_HEADLESS_DRAG"] = args.mode
     log = root / "frames.log"
@@ -279,7 +315,7 @@ def run(args, root):
             command.append("--dmabuf")
         files = None
         if args.with_files:
-            desktop_environment(command, env, root)
+            add_desktop(command)
         server = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL,
                                   stderr=trace, text=True, start_new_session=True)
         try:
@@ -400,4 +436,5 @@ if __name__ == "__main__":
         if args.interactive:
             interactive(args, Path(directory))
         else:
-            run(args, Path(directory))
+            with headless_session(Path(directory)) as env:
+                run(args, Path(directory), env)
