@@ -82,7 +82,6 @@ pub enum Command {
     Refresh,
     Terminal,
     Wallpaper,
-    ResetWallpaper,
     ChangeWallpaper,
     DisplaySettings,
     Print,
@@ -119,9 +118,6 @@ pub fn context_menu(
     } else if desktop && !target && !trash {
         items.retain(|action| *action != Command::Properties);
         items.push(Command::ChangeWallpaper);
-        if wallpaper::location().is_some_and(|p| p.is_file()) {
-            items.push(Command::ResetWallpaper);
-        }
         items.push(Command::DisplaySettings);
     }
     if !trash
@@ -181,9 +177,7 @@ fn file_menu(anchor: (f32, f32), items: &[Command]) -> senin_ui::ContextMenu<Com
                     Command::NewFile => "doc",
                     Command::NewFolder => "folder",
                     Command::Terminal => "term",
-                    Command::Wallpaper | Command::ChangeWallpaper | Command::ResetWallpaper => {
-                        "photo"
-                    }
+                    Command::Wallpaper | Command::ChangeWallpaper => "photo",
                     Command::DisplaySettings => "desk",
                     Command::Print => "print",
                 },
@@ -259,6 +253,9 @@ mod command_tests {
             assert_eq!(actions.contains(&Command::Properties), !background);
             assert_eq!(actions.contains(&Command::ChangeWallpaper), background);
             assert_eq!(actions.contains(&Command::DisplaySettings), background);
+            if background {
+                assert!(actions.ends_with(&[Command::ChangeWallpaper, Command::DisplaySettings]));
+            }
         }
     }
 
@@ -288,7 +285,6 @@ impl Command {
             Self::Refresh => "Refresh",
             Self::Terminal => "Open in Terminal",
             Self::Wallpaper => "Set as Wallpaper",
-            Self::ResetWallpaper => "Reset Wallpaper",
             Self::ChangeWallpaper => "Change wallpaper",
             Self::DisplaySettings => "Display settings",
             Self::Print => "Print to Default Printer",
@@ -316,7 +312,7 @@ pub enum TrashDeletion {
 
 pub enum Operation {
     Print(PathBuf),
-    Wallpaper(Option<PathBuf>),
+    Wallpaper(PathBuf),
     Create {
         parent: PathBuf,
         name: String,
@@ -474,7 +470,7 @@ impl Operation {
                 }
                 Ok("Sent to the default printer")
             }
-            Self::Wallpaper(source) => wallpaper::set(source),
+            Self::Wallpaper(source) => wallpaper::set(Some(source)),
             Self::Create {
                 parent,
                 name,

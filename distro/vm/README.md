@@ -38,7 +38,7 @@ Press **Super+Alt+Z** to toggle a 2x magnifier. The lens follows the pointer and
 
 Press **Super+K** to show the on-screen US keyboard. Click a key to type into the focused native app. Shift applies to the next key. Click Hide to dismiss it.
 
-In **Settings → Appearance → Wallpaper**, pick one of the four supplied backgrounds or use **Choose a picture** to browse in Files. Open an RGB JPEG or PNG up to 32 MiB. PNG images can have up to 9 megapixels and 8192 pixels on either side. Senin keeps a private copy, so deleting the original does not change the desktop. **Set as Wallpaper** in Files and **Reset Wallpaper** on the desktop are also available.
+In **Settings → Appearance → Wallpaper**, pick a supplied background or use **Choose a picture** to browse in Files. Open an RGB JPEG or PNG up to 32 MiB. PNG images can have up to 9 megapixels and 8192 pixels on either side. Senin keeps a private copy, so deleting the original does not change the desktop. You can also use **Set as Wallpaper** in Files. To restore the original background, choose **Senin** in Settings.
 
 In **Files**, drag from empty space to select a group, **Ctrl+click** to toggle individual items, **Shift+click** to select a range, or press **Ctrl+A** to select all visible and off-screen entries in the current view. Right-click a selected item to cut, copy, or move the group to Trash. Drag a selected item to move the group to the desktop or another Files window.
 

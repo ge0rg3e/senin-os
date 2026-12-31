@@ -2432,10 +2432,7 @@ impl Desktop {
             (FileCommand::DisplaySettings, _) => App::Settings.launch_with(socket, ["--displays"]),
             (FileCommand::Wallpaper, Some(path)) => shell
                 .desktop_files
-                .perform(self.socket.clone(), Operation::Wallpaper(Some(path))),
-            (FileCommand::ResetWallpaper, _) => shell
-                .desktop_files
-                .perform(self.socket.clone(), Operation::Wallpaper(None)),
+                .perform(self.socket.clone(), Operation::Wallpaper(path)),
             (FileCommand::Open, Some(path)) => App::Files.launch(socket, Some(&path)),
             (FileCommand::Properties, path) => App::Files.launch_with(
                 socket,

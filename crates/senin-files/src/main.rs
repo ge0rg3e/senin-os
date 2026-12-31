@@ -1116,7 +1116,7 @@ impl Files {
             }
             FileCommand::Wallpaper => {
                 if let Some(path) = target {
-                    self.perform(Operation::Wallpaper(Some(path)), false, None);
+                    self.perform(Operation::Wallpaper(path), false, None);
                 }
             }
             FileCommand::Open => {
