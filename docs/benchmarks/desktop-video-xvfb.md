@@ -36,3 +36,30 @@ done
 ```
 
 Each directory contains environment.json, session.log and samples.jsonl. Sum dropped and total video frames separately across actions before computing percentages. Divide summed shmBytes by summed milliseconds and then by 1000 for decimal MB/s.
+
+## Opaque pixel runs
+
+Commit `7a38818` processes groups of 32 opaque pixels without reading the background. Mixed-alpha groups and short tails retain the scalar blend. A regression test compares every pixel with the previous calculation across group boundaries.
+
+One instrumented session per build timed SHM import, CPU ARGB drawing and X11 upload separately with a monotonic clock. The table gives median elapsed times across the session, including setup and idle playback. Draw samples cover clips taller than 100 pixels with destination areas between 350,000 and 1,500,000 pixels. Imports cover the same range in source pixels. Upload samples cover more than 1,500,000 pixels. Each stage has its own sample count, so these medians cannot be added to estimate frame time.
+
+| Stage | Before, µs (samples) | After, µs (samples) |
+| --- | ---: | ---: |
+| SHM import | 549 (887) | 580 (885) |
+| Unscaled ARGB draw | 1,402 (633) | 866 (624) |
+| Scaled ARGB draw | 3,341 (258) | 3,740 (263) |
+| X11 upload | 2,628 (1,009) | 2,632 (1,007) |
+
+Unscaled drawing took 38% less time in this pilot. Scaled drawing remained expensive during geometry changes. The runs used different frames and timings, so the pilot cannot establish a change in scaling performance.
+
+With timing probes removed, [three new Wayland sessions](opaque-runs-xvfb.csv) completed all 24 actions. Brave dropped 113/988 frames during resizing (11.44%) and 201/2060 overall (9.76%). All 240 opposite-edge checks passed. One requested width differed at sampling time. The previous series had lower loss, so a second comparison repeated both builds close together on the same host.
+
+The [control series](opaque-runs-control.csv) ran four Wayland sessions in the order old, new, new, old. Old is `0ebc5f6` and new is `7a38818`. Both used the same clip and gesture sequence above. The host also ran other applications throughout testing.
+
+| Control series | Old | New |
+| --- | ---: | ---: |
+| Resize drops | 77/658 (11.70%) | 63/661 (9.53%) |
+| All drops | 124/1373 (9.03%) | 105/1373 (7.65%) |
+| Median of per-drag p95 paint times | 10.85 ms | 10.33 ms |
+
+All 32 actions completed and all 320 width and anchor samples matched. The improvement in the control series came mostly from right-edge drags. With two sessions per build and variation across runs, the size of any sustained playback benefit is uncertain. Scaled drawing during resize and maximize remains a priority for profiling.
