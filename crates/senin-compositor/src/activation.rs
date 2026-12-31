@@ -89,3 +89,81 @@ fn logout_clears_all_published_session_keys() {
             .any(|arg| arg.to_string_lossy().starts_with("WAYLAND_SOCKET")));
     }
 }
+
+#[cfg(feature = "wayland-backend")]
+#[test]
+#[ignore = "changes the disposable guest's user manager and D-Bus environment"]
+fn activation_follows_listener_lifetime_in_disposable_vm() {
+    use std::{os::unix::net::UnixStream, path::PathBuf};
+    assert_eq!(std::env::var("SENIN_DISPOSABLE_VM").as_deref(), Ok("1"));
+    assert!(Command::new("systemd-detect-virt")
+        .arg("--vm")
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        std::env::var("XDG_CURRENT_DESKTOP").as_deref(),
+        Ok("Senin:GNOME")
+    );
+    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+    let environment = || {
+        let output = Command::new("systemd-run")
+            .args(["--user", "--pipe", "--wait", "--quiet", "/usr/bin/env"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(Command::new("systemctl")
+        .args([
+            "--user",
+            "set-environment",
+            "DISPLAY=:77",
+            "WAYLAND_SOCKET=42",
+            "GDK_BACKEND=x11",
+            "WAYLAND_DISPLAY=stale"
+        ])
+        .status()
+        .unwrap()
+        .success());
+    assert!(environment().lines().any(|v| v == "DISPLAY=:77"));
+    let server = crate::wayland::Server::new((1280, 720).into(), 60).unwrap();
+    let socket = runtime.join(&server.name);
+    let activation = Activation::publish(&server.name);
+    let active = environment();
+    for expected in [
+        format!("WAYLAND_DISPLAY={}", server.name),
+        "XDG_CURRENT_DESKTOP=Senin:GNOME".into(),
+        "XDG_SESSION_TYPE=wayland".into(),
+    ] {
+        assert!(
+            active.lines().any(|line| line == expected),
+            "missing {expected}"
+        );
+    }
+    for key in senin_display::launch::WAYLAND_UNSET {
+        assert!(
+            !active
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .any(|(name, value)| name == *key && !value.is_empty()),
+            "stale {key}"
+        );
+    }
+    UnixStream::connect(&socket).unwrap();
+    drop(activation);
+    drop(server);
+    let after = environment();
+    for key in SESSION_KEYS
+        .iter()
+        .chain(senin_display::launch::WAYLAND_UNSET)
+    {
+        assert!(
+            !after
+                .lines()
+                .any(|line| line.starts_with(&format!("{key}="))),
+            "leaked {key}"
+        );
+    }
+    assert!(!socket.exists());
+}
