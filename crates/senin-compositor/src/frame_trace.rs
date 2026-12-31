@@ -50,7 +50,7 @@ impl Trace {
                 let line = format!(
                     "frame={} start_us={} paint_us={} renderer={} native_bytes={} \
                      shm_bytes={} dma_frames={} upload_bytes={} wayland_commits={} \
-                     callbacks={} deferred={} waiting_ack={} superseded={} popups={} x={} height={} width={}\n",
+                     callbacks={} deferred={} waiting_ack={} superseded={} popups={} x={} y={} height={} width={}\n",
                     s.id,
                     s.start_us,
                     s.paint_us,
@@ -65,6 +65,7 @@ impl Trace {
                     t.superseded,
                     t.popups,
                     s.bounds.loc.x,
+                    s.bounds.loc.y,
                     s.bounds.size.h,
                     s.bounds.size.w
                 );
