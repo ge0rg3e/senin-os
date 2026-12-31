@@ -54,7 +54,10 @@ impl GbmFrame {
         }
         let count = bo.plane_count();
         if !(1..=4).contains(&count) || bo.format() != DrmFourcc::Xrgb8888 {
-            return Err(io::Error::other("unexpected GBM framebuffer layout"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unexpected GBM framebuffer layout",
+            ));
         }
         let mut layout = Planes {
             size: (bo.width(), bo.height()),

@@ -111,3 +111,61 @@ fn blocked_driver_keeps_event_loop_available_and_preserves_busy_error() {
         .unwrap_err();
     assert_eq!(error.raw_os_error(), Some(libc::EBUSY));
 }
+
+#[cfg(feature = "gbm-backend")]
+#[test]
+#[ignore = "requires GBM and permission to allocate an unattached DRM framebuffer"]
+fn rejected_flip_can_copy_gpu_scene_to_linear_buffer() -> Result<(), Error> {
+    use crate::{geometry::Rectangle, gpu::GbmOutput, render::Scene, state::Desktop};
+    use std::fs::OpenOptions;
+
+    // The worker simulates a layout rejection. Never submit to a real CRTC.
+    let card = FlipCard(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(std::env::var_os("SENIN_TEST_DRM_CARD").ok_or("set SENIN_TEST_DRM_CARD")?)?
+            .into(),
+    );
+    let node =
+        std::env::var_os("SENIN_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
+    let size = (317, 239).into();
+    let mut gpu = GbmOutput::new(
+        OpenOptions::new().read(true).write(true).open(node)?,
+        size,
+        true,
+    )?;
+    let dir = tempfile::tempdir()?;
+    let mut desktop = Desktop::new(dir.path().join("test"), None, size)?;
+    let front = gpu.paint(&mut desktop, |_| {})?;
+    let worker = Worker::spawn(|_| Err(io::Error::from_raw_os_error(libc::EINVAL)))?;
+    worker.submit(framebuffer::Handle::from(
+        std::num::NonZeroU32::new(1).unwrap(),
+    ))?;
+    let result = worker.results.recv_timeout(Duration::from_secs(2))?;
+    assert!(layout_rejected(&result.unwrap_err()));
+
+    // Exercise padded pitch and row orientation while the old front stays locked.
+    let mut local = Canvas::new(size);
+    drop(
+        gpu.paint_with_copy(&mut desktop, Some(&mut local), |scene| {
+            scene.fill(Rectangle::new((0, 0).into(), (317, 1).into()), 0xff7733);
+            scene.fill(Rectangle::new((0, 238).into(), (317, 1).into()), 0x2266bb);
+        })?,
+    );
+    let mut pixels = card.create_dumb_buffer((317, 239), DrmFourcc::Xrgb8888, 32)?;
+    let fb = card.add_framebuffer(&pixels, 24, 32)?;
+    copy_to_linear(&card, &mut pixels, &local)?;
+    let pitch = pixels.pitch() as usize;
+    {
+        let map = card.map_dumb_buffer(&mut pixels)?;
+        for (row, color) in [(0, 0xff7733u32), (1, 0x171c25), (238, 0x2266bb)] {
+            let end = row * pitch + 317 * 4;
+            assert_eq!(&map[end - 4..end], &color.to_ne_bytes());
+        }
+    }
+    card.destroy_framebuffer(fb)?;
+    card.destroy_dumb_buffer(pixels)?;
+    drop(front);
+    Ok(())
+}

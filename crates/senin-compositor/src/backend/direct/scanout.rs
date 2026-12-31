@@ -30,6 +30,17 @@ enum Frame {
     Gpu(gbm_frame::GbmFrame),
 }
 
+// Only layout rejections can be addressed by changing framebuffer type.
+// Busy flips keep their existing deadline. A lost seat or device must stop.
+#[cfg(feature = "gbm-backend")]
+fn layout_rejected(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Unsupported
+        || matches!(
+            error.raw_os_error(),
+            Some(libc::EINVAL | libc::ENOSPC | libc::EOPNOTSUPP)
+        )
+}
+
 const FLIP_TIMEOUT: Duration = Duration::from_secs(2);
 
 // A page flip completes outside the measured frame loop. Separate the
@@ -109,6 +120,27 @@ struct BufferSlot {
     framebuffer: framebuffer::Handle,
 }
 
+fn copy_to_linear(
+    card: &impl drm::control::Device,
+    buffer: &mut DumbBuffer,
+    canvas: &Canvas,
+) -> io::Result<()> {
+    if buffer.size() != (canvas.size.w as u32, canvas.size.h as u32) {
+        return Err(io::Error::other("linear scanout size changed"));
+    }
+    let stride = buffer.pitch() as usize;
+    let width = canvas.size.w as usize * 4;
+    let mut mapping = card.map_dumb_buffer(buffer)?;
+    let pixels = bytemuck::cast_slice::<u32, u8>(&canvas.pixels);
+    for (dest, source) in mapping
+        .chunks_exact_mut(stride)
+        .zip(pixels.chunks_exact(width))
+    {
+        dest[..width].copy_from_slice(source);
+    }
+    Ok(())
+}
+
 pub(super) struct Scanout {
     connector: connector::Handle,
     previous: crtc::Info,
@@ -122,6 +154,8 @@ pub(super) struct Scanout {
     retry: Option<Retry<Frame>>,
     #[cfg(feature = "gbm-backend")]
     gpu: Option<crate::gpu::GbmOutput>,
+    #[cfg(feature = "gbm-backend")]
+    gbm_rejected: bool,
     // Keep the device FD valid until the last locked buffer retires.
     #[cfg(feature = "gbm-backend")]
     retiring: Option<crate::gpu::GbmOutput>,
@@ -295,6 +329,8 @@ impl Scanout {
             #[cfg(feature = "gbm-backend")]
             gpu: None,
             #[cfg(feature = "gbm-backend")]
+            gbm_rejected: false,
+            #[cfg(feature = "gbm-backend")]
             retiring: None,
         };
         let (w, h) = mode.size();
@@ -382,19 +418,29 @@ impl Scanout {
         })
     }
 
-    pub fn dispatch(&mut self) -> io::Result<()> {
+    // A rejected asynchronous flip produces no completion event. Ask the
+    // desktop for a new frame even when all clients have stopped drawing.
+    pub fn dispatch(&mut self) -> io::Result<bool> {
         if self.submitting.is_some() {
             let Some(result) = self.worker.poll()? else {
-                return Ok(());
+                return Ok(false);
             };
             let (frame, attempts, busy_since) = self.submitting.take().unwrap();
+            #[cfg(feature = "gbm-backend")]
+            if let (Frame::Gpu(_), Err(error)) = (&frame, &result) {
+                if layout_rejected(error) {
+                    self.reject_gbm(error);
+                    return Ok(true);
+                }
+            }
             self.finish_submit(frame, attempts, busy_since, false, result)?;
         }
         if let Some(retry) = self.retry.take_if(|r| Instant::now() >= r.due) {
-            return self.try_submit(retry.frame, retry.attempts, Some(retry.started));
+            self.try_submit(retry.frame, retry.attempts, Some(retry.started))?;
+            return Ok(false);
         }
         let Some(started) = self.flip.as_ref().map(|(_, started)| *started) else {
-            return Ok(());
+            return Ok(false);
         };
         if poll(
             &mut [PollFd::new(&self.card, PollFlags::IN)],
@@ -438,7 +484,7 @@ impl Scanout {
                 "DRM page flip did not complete",
             ));
         }
-        Ok(())
+        Ok(false)
     }
 
     // logind preserves the open DRM file across a pause. Keep the GBM device
@@ -547,19 +593,7 @@ impl Scanout {
         } else {
             0
         };
-        let slot = &mut self.buffers[back];
-        let stride = slot.pixels.pitch() as usize;
-        let width = canvas.size.w as usize * 4;
-        {
-            let mut mapping = self.card.map_dumb_buffer(&mut slot.pixels)?;
-            let pixels = bytemuck::cast_slice::<u32, u8>(&canvas.pixels);
-            for (dest, source) in mapping
-                .chunks_exact_mut(stride)
-                .zip(pixels.chunks_exact(width))
-            {
-                dest[..width].copy_from_slice(source);
-            }
-        }
+        copy_to_linear(&self.card, &mut self.buffers[back].pixels, canvas)?;
         self.submit(Frame::Cpu(back))
     }
 
@@ -577,12 +611,29 @@ impl Scanout {
     }
 
     #[cfg(feature = "gbm-backend")]
+    fn reject_gbm(&mut self, error: &io::Error) {
+        self.gbm_rejected = true;
+        tracing::warn!(%error, "KMS rejected GBM framebuffer, switching to linear scanout");
+        crate::latency::report(format_args!("event=kms-linear-fallback error={error}"));
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    fn retire_gpu(&mut self) {
+        let gpu = self.gpu.take();
+        if matches!(self.front, Some(Frame::Gpu(_))) {
+            self.retiring = gpu;
+        }
+    }
+
+    #[cfg(feature = "gbm-backend")]
     pub fn paint_gpu(
         &mut self,
         desktop: &mut crate::state::Desktop,
+        canvas: &mut Canvas,
         require_gpu: bool,
         overlay: impl FnOnce(&mut crate::gpu::Renderer),
     ) -> Result<bool, Error> {
+        let size = self.size();
         let Some(gpu) = &mut self.gpu else {
             return if require_gpu {
                 Err("lost GBM scanout".into())
@@ -590,28 +641,57 @@ impl Scanout {
                 Ok(false)
             };
         };
-        let result = gpu.paint(desktop, overlay).and_then(|bo| {
-            let frame = gbm_frame::GbmFrame::new(&self.card, bo)?;
+        if self.gbm_rejected {
+            if !require_gpu {
+                self.retire_gpu();
+                return Ok(false);
+            }
+            // Imported clients have no CPU pixels. Keep their EGL context and
+            // copy only the completed scene into a linear KMS framebuffer.
+            if canvas.size != size {
+                *canvas = Canvas::new(size);
+            }
+            drop(gpu.paint_with_copy(desktop, Some(canvas), overlay)?);
+            self.paint(canvas)?;
+            return Ok(true);
+        }
+        let bo = match gpu.paint(desktop, overlay) {
+            Ok(bo) => bo,
+            Err(error) if require_gpu => return Err(error),
+            Err(error) => {
+                tracing::warn!(%error, "GPU rendering failed, switching to CPU");
+                self.retire_gpu();
+                desktop.redraw = true;
+                return Ok(false);
+            }
+        };
+        let result = gbm_frame::GbmFrame::new(&self.card, bo).and_then(|frame| {
             crate::latency::mark("framebuffer");
-            self.submit(Frame::Gpu(frame))?;
-            crate::latency::mark("queue-flip");
-            Ok(())
+            self.submit(Frame::Gpu(frame))
         });
         if let Err(error) = result {
-            // Imported surfaces have no CPU pixels. Keep EGL alive until the
-            // server and desktop have dropped their imports on unwind.
-            if require_gpu {
-                tracing::error!(%error, "direct GPU frame failed");
-                return Err(error);
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENODEV | libc::EACCES | libc::EPERM | libc::EIO)
+            ) {
+                return Err(error.into());
             }
-            tracing::warn!(%error,"GBM presentation failed, switching to CPU scanout");
-            let gpu = self.gpu.take();
-            if matches!(self.front, Some(Frame::Gpu(_))) {
-                self.retiring = gpu;
+            if !require_gpu {
+                tracing::warn!(%error, "GBM presentation failed, switching to CPU");
+                self.retire_gpu();
+                desktop.redraw = true;
+                return Ok(false);
             }
+            if !layout_rejected(&error) {
+                return Err(error.into());
+            }
+            self.reject_gbm(&error);
             desktop.redraw = true;
-            return Ok(false);
+            // The overlay was consumed before the rejected modeset. Render
+            // again on the next iteration with readback enabled.
+            return Ok(true);
         }
+        crate::latency::mark("queue-flip");
         Ok(true)
     }
 
@@ -873,6 +953,23 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(std::ptr::from_ref(&*buffer), address);
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    #[test]
+    fn only_layout_errors_select_linear_scanout() {
+        for code in [libc::EINVAL, libc::ENOSPC, libc::EOPNOTSUPP] {
+            assert!(layout_rejected(&io::Error::from_raw_os_error(code)));
+        }
+        for code in [
+            libc::EBUSY,
+            libc::ENODEV,
+            libc::EACCES,
+            libc::EPERM,
+            libc::EIO,
+        ] {
+            assert!(!layout_rejected(&io::Error::from_raw_os_error(code)));
+        }
     }
 
     #[test]

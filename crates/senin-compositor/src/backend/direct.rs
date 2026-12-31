@@ -656,7 +656,7 @@ impl Backend for Direct {
             }
         }
         if let Some(active) = &mut self.active {
-            active.display.dispatch().inspect_err(|error| {
+            desktop.redraw |= active.display.dispatch().inspect_err(|error| {
                 tracing::error!(%error, "KMS event dispatch failed");
             })?;
         }
@@ -715,7 +715,7 @@ impl Backend for Direct {
                     .filter(|_| desktop.can_capture());
                 if active
                     .display
-                    .paint_gpu(desktop, self.dma_enabled, |scene| {
+                    .paint_gpu(desktop, canvas, self.dma_enabled, |scene| {
                         if capture.is_some() {
                             scene.request_capture();
                         } else {

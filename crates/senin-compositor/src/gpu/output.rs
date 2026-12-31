@@ -109,11 +109,20 @@ impl GbmOutput {
         desktop: &mut Desktop,
         overlay: impl FnOnce(&mut Renderer),
     ) -> Result<BufferObject<Registration>, Error> {
+        self.paint_with_copy(desktop, None, overlay)
+    }
+
+    pub fn paint_with_copy(
+        &mut self,
+        desktop: &mut Desktop,
+        scanout: Option<&mut crate::render::Canvas>,
+        overlay: impl FnOnce(&mut Renderer),
+    ) -> Result<BufferObject<Registration>, Error> {
         if self.renderer.presented > 0 && !self.surface.has_free_buffers() {
             return Err("no free GBM back buffer".into());
         }
         let before = self.renderer.presented;
-        self.renderer.draw_scene(desktop, None, overlay)?;
+        self.renderer.draw_scene(desktop, None, scanout, overlay)?;
         if before == self.renderer.presented {
             return Err("GBM surface did not swap".into());
         }
@@ -178,9 +187,10 @@ fn retained_window_across_gbm_swaps() {
         front = Some(back);
     }
     // The local cursor remains visible when the remote requests hidden mode.
+    let mut local = crate::render::Canvas::new(size);
     for embedded in [false, true] {
         let back = output
-            .paint(&mut desktop, |scene| {
+            .paint_with_copy(&mut desktop, Some(&mut local), |scene| {
                 if embedded {
                     scene.request_capture();
                 } else {
@@ -190,6 +200,7 @@ fn retained_window_across_gbm_swaps() {
             })
             .unwrap();
         assert_eq!(output.renderer.probe.unwrap()[..3], [255, 119, 51]);
+        assert_eq!(local.pixels[120 * 320 + 160], 0xff7733);
         assert_eq!(
             output.take_capture().unwrap().pixels[120 * 320 + 160],
             if embedded { 0xff7733 } else { 0x171c25 }

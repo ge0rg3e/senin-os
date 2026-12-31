@@ -311,13 +311,14 @@ impl Renderer {
         desktop: &mut Desktop,
         omit: Option<crate::windows::WindowId>,
     ) -> Result<(), Error> {
-        self.draw_scene(desktop, omit, |_| {})
+        self.draw_scene(desktop, omit, None, |_| {})
     }
 
     fn draw_scene(
         &mut self,
         desktop: &mut Desktop,
         omit: Option<crate::windows::WindowId>,
+        _scanout: Option<&mut crate::render::Canvas>,
         overlay: impl FnOnce(&mut Self),
     ) -> Result<(), Error> {
         let reset = self.output != desktop.output;
@@ -386,9 +387,19 @@ impl Renderer {
         self.execute(base, (repair != full).then_some(repair))?;
         #[cfg(feature = "gbm-backend")]
         {
-            self.read_capture(surface)?;
+            if let Some(frame) = &mut self.capture {
+                if let Err(error) = Self::read_pixels(&self.gl, surface, frame) {
+                    tracing::warn!(%error, "GPU screenshot unavailable");
+                    self.capture = None;
+                }
+            }
             if !cursor.is_empty() {
                 self.execute(cursor, None)?;
+            }
+            // Local output always includes the cursor, even when a remote
+            // stream excludes it. Never present stale data on read failure.
+            if let Some(frame) = _scanout {
+                Self::read_pixels(&self.gl, surface, frame)?;
             }
         }
         if scissor.is_some() {
@@ -437,39 +448,37 @@ impl Renderer {
     }
 
     #[cfg(feature = "gbm-backend")]
-    fn read_capture(&mut self, surface: Size) -> Result<(), Error> {
-        if let Some(frame) = &mut self.capture {
-            // Read only explicitly requested captures, before EGL swaps the
-            // completed GPU scene. GLES rows run from bottom to top.
-            if frame.size != surface {
-                return Err("capture output changed".into());
-            }
-            unsafe {
-                self.gl.read_pixels(
-                    0,
-                    0,
-                    surface.w,
-                    surface.h,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelPackData::Slice(Some(bytemuck::cast_slice_mut(&mut frame.pixels))),
-                );
-            }
-            if unsafe { self.gl.get_error() } != glow::NO_ERROR {
-                tracing::warn!("GPU screenshot unavailable");
-                self.capture = None;
-            } else {
-                let w = surface.w as usize;
-                for y in 0..surface.h as usize / 2 {
-                    let (upper, lower) =
-                        frame.pixels.split_at_mut((surface.h as usize - y - 1) * w);
-                    upper[y * w..(y + 1) * w].swap_with_slice(&mut lower[..w]);
-                }
-                for pixel in &mut frame.pixels {
-                    let [r, g, b, _] = pixel.to_ne_bytes();
-                    *pixel = u32::from_be_bytes([0, r, g, b]);
-                }
-            }
+    fn read_pixels(
+        gl: &glow::Context,
+        surface: Size,
+        frame: &mut crate::render::Canvas,
+    ) -> Result<(), Error> {
+        if frame.size != surface {
+            return Err("readback output changed".into());
+        }
+        // Read the completed scene before EGL swaps. GLES rows run bottom up.
+        unsafe {
+            gl.read_pixels(
+                0,
+                0,
+                surface.w,
+                surface.h,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(bytemuck::cast_slice_mut(&mut frame.pixels))),
+            );
+        }
+        if unsafe { gl.get_error() } != glow::NO_ERROR {
+            return Err("GPU readback failed".into());
+        }
+        let w = surface.w as usize;
+        for y in 0..surface.h as usize / 2 {
+            let (upper, lower) = frame.pixels.split_at_mut((surface.h as usize - y - 1) * w);
+            upper[y * w..(y + 1) * w].swap_with_slice(&mut lower[..w]);
+        }
+        for pixel in &mut frame.pixels {
+            let [r, g, b, _] = pixel.to_ne_bytes();
+            *pixel = u32::from_be_bytes([0, r, g, b]);
         }
         Ok(())
     }

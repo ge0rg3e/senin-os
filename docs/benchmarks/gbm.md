@@ -40,6 +40,21 @@ The experimental `--wayland --drm` path requires a separate active Linux VT and 
 
 NVIDIA 550 returned ENOSYS for explicit GBM surface usage flags here. The preview retries surface creation with driver-selected usage only on that error. A real KMS framebuffer still has to accept the resulting layout.
 
+### Recovery from a rejected framebuffer
+
+When KMS rejects a GBM layout during registration, modesetting or an asynchronous page flip, Senin requests a redraw. With shared-memory clients it can switch to CPU rendering. With DMA-BUF enabled it keeps the EGL context alive, reads the finished GPU scene into a reusable canvas and copies that canvas into a linear DRM framebuffer. This adds a full-frame readback on every fallback frame. Normal accelerated presentation skips that copy.
+
+The fallback handles unsupported layouts and the driver errors `EINVAL`, `ENOSPC` and `EOPNOTSUPP` on GPU submission. A busy page flip still follows the bounded retry path. A rejected linear flip, loss of display access or loss of the EGL context with DMA-BUF active can still end the session. Look for `event=kms-linear-fallback` in the latency trace when an asynchronous rejection or a rejected DMA-BUF session framebuffer triggers recovery.
+
+The following test uses a simulated driver rejection and a real unattached framebuffer. Set the card and render node to the same GPU.
+
+```sh
+SENIN_TEST_DRM_CARD=/dev/dri/card0 SENIN_RENDER_NODE=/dev/dri/renderD128 \
+  cargo test --locked -p senin-compositor --features gbm-backend rejected_flip_can_copy -- --ignored
+```
+
+On the GTX 1050 Ti the test verified the first, second and last rows of a 317×239 frame while retaining the previous GBM buffer. The DMA-BUF scanout test also checks imported pixels in the local copy. The cursor test verifies a hidden cursor in the remote capture and a visible cursor in local output. These tests leave the active monitor untouched. A physical flip rejection followed by a successful linear flip still needs verification.
+
 ## COSMIC comparison
 
 Reviewed System76's cosmic-comp revision `2b5c481`. Its [client DMA-BUF import](https://github.com/pop-os/cosmic-comp/blob/2b5c481/src/backend/kms/mod.rs#L725-L781) checks EGL image creation. Its [scanout feedback](https://github.com/pop-os/cosmic-comp/blob/2b5c481/src/backend/kms/surface/mod.rs#L1588-L1632) limits advertised scanout layouts to formats the renderer can also sample. [Acquire synchronization](https://github.com/pop-os/cosmic-comp/blob/2b5c481/src/wayland/handlers/compositor.rs#L184-L236) gates commits until the producer is ready. The [DMA-BUF preview](dmabuf.md) exercises the import and release path on one device.
