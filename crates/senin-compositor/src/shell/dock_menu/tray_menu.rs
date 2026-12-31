@@ -66,13 +66,16 @@ impl TrayMenu {
 }
 
 impl Shell {
-    pub(in crate::shell) fn tray_click(&mut self, id: u64, secondary: bool, point: Point) {
+    pub(in crate::shell) fn tray_click(
+        &mut self,
+        id: u64,
+        secondary: bool,
+        point: Point,
+    ) -> Option<super::Action> {
         self.close_dock_menu();
         self.close_app_panels();
         self.desktop_files.close_menu();
-        let Some(item) = self.tray.items.iter().find(|item| item.id == id) else {
-            return;
-        };
+        let item = self.tray.items.iter().find(|item| item.id == id)?;
         if let Some(version) = item.menu_version.filter(|_| secondary || item.menu_only) {
             self.dock_menu = Some(DockMenu::tray_page(
                 &self.tray,
@@ -87,7 +90,11 @@ impl Shell {
             ));
         } else {
             self.tray.click(id, secondary, point.x, point.y);
+            if !secondary && !item.menu_only {
+                return self.tray_window(id);
+            }
         }
+        None
     }
 
     pub(in crate::shell) fn poll_tray_menu(&mut self) -> bool {
@@ -161,15 +168,18 @@ impl DockMenu {
         )));
     }
 
-    pub(super) fn invoke(&self, tray: &tray::Tray, index: usize) {
-        let Some(page) = &self.tray else { return };
-        if let Some(row) = index
-            .checked_sub(1)
-            .and_then(|i| page.rows.get(i))
-            .filter(|r| r.enabled && !r.submenu)
-        {
-            tray.invoke(page.id, page.version, row.id);
+    pub(super) fn invoke(&self, tray: &tray::Tray, index: usize) -> Option<u64> {
+        let page = self.tray.as_ref()?;
+        let row = page.rows.get(index.checked_sub(1)?)?;
+        let item = tray
+            .items
+            .iter()
+            .find(|item| item.id == page.id && item.menu_version == Some(page.version))?;
+        if !row.enabled || row.submenu {
+            return None;
         }
+        tray.invoke(page.id, page.version, row.id);
+        (page.parents.is_empty() && item.opens_window(&row.label)).then_some(page.id)
     }
 
     fn poll_page(&mut self, tray: &tray::Tray, version: u64) -> Result<bool, ()> {
@@ -224,6 +234,78 @@ mod tests {
             enabled: true,
             submenu,
             starts_group: false,
+        }
+    }
+
+    #[test]
+    fn tray_open_restores_only_the_matching_window() {
+        use crate::shell::{Action, DockCommand, Task, TaskId};
+        let mut shell = Shell::new(Path::new("../../distro/common/background.png"), false).unwrap();
+        let size = (1280, 720).into();
+        shell.size = size;
+        shell.tray.items.push(tray::Item {
+            id: 1,
+            app_id: "discord".into(),
+            title: "Discord".into(),
+            pixels: None,
+            attention: false,
+            menu_only: false,
+            menu_version: Some(3),
+        });
+        shell.update_tasks(
+            vec![Task {
+                window: TaskId::Native(42),
+                class: Some("Discord".into()),
+                app: None,
+                title: "Chat".into(),
+                active: false,
+                minimized: true,
+                icon: None,
+                preview: None,
+            }],
+            &[],
+            size,
+        );
+        assert!(matches!(
+            shell.activate(Action::Tray(1)),
+            Some(Action::Window(TaskId::Native(42)))
+        ));
+        for (label, version, enabled, show) in [
+            ("Open Discord", 3, true, true),
+            ("Show", 3, true, true),
+            ("Open Discord", 2, true, false),
+            ("Open Discord", 3, false, false),
+            ("Open settings", 3, true, false),
+            ("Quit Discord", 3, true, false),
+            ("Check For Updates...", 3, true, false),
+        ] {
+            let mut action = row(7, false);
+            action.label = label.into();
+            action.enabled = enabled;
+            let page = TrayMenu {
+                id: 1,
+                version,
+                point: (1170, 680).into(),
+                parents: vec![],
+                rows: vec![action],
+                pending: None,
+            };
+            shell.dock_menu = Some(DockMenu {
+                view: page.view(),
+                tray: Some(page),
+                commands: vec![],
+                child: None,
+                image: None,
+            });
+            let command = shell.dock_menu_input(0, senin_ui::MenuInput::Activate(1));
+            assert_eq!(
+                matches!(
+                    command,
+                    Some(DockCommand::Activate(Action::Window(TaskId::Native(42))))
+                ),
+                show,
+                "{label}"
+            );
         }
     }
 

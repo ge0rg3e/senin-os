@@ -10,6 +10,7 @@ const LIMIT: usize = 24;
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Item {
     pub id: u64,
+    pub app_id: String,
     pub title: String,
     pub pixels: Option<Vec<u8>>,
     pub attention: bool,
@@ -112,7 +113,39 @@ impl Tray {
     }
 }
 
+impl Item {
+    pub(super) fn opens_window(&self, label: &str) -> bool {
+        let label = label.trim();
+        let (verb, name) = label.split_once(' ').unwrap_or((label, ""));
+        ["open", "show", "restore"]
+            .iter()
+            .any(|v| verb.eq_ignore_ascii_case(v))
+            && (name.is_empty()
+                || name.trim().eq_ignore_ascii_case(&self.app_id)
+                || name.trim().eq_ignore_ascii_case(&self.title))
+    }
+}
+
 impl Shell {
+    pub(super) fn tray_window(&self, id: u64) -> Option<Action> {
+        let item = self.tray.items.iter().find(|item| item.id == id)?;
+        // A DBusMenu click goes to the application, but the compositor owns
+        // minimization and stacking. Only match the registered desktop identity.
+        self.recent_task(|task| {
+            let Some(class) = task.class.as_deref() else {
+                return false;
+            };
+            [&item.app_id, &item.title].iter().any(|key| {
+                !key.is_empty()
+                    && (class.eq_ignore_ascii_case(key)
+                        || self.installed_for(task).is_some_and(|app| {
+                            app.id.eq_ignore_ascii_case(key) || app.name.eq_ignore_ascii_case(key)
+                        }))
+            })
+        })
+        .map(Action::Window)
+    }
+
     pub(super) fn tray_controls(&self, size: Size, controls: &mut Vec<Control>) {
         let Some(dock) = self.dock_bounds(size) else {
             return;

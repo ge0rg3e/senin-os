@@ -1821,7 +1821,7 @@ impl Shell {
                         .iter()
                         .find(|c| c.action == action)
                         .map_or(dock.size.w / 2, |c| c.bounds.loc.x + c.bounds.size.w / 2);
-                    self.tray_click(id, false, (dock.loc.x + x, dock.loc.y).into());
+                    return self.tray_click(id, false, (dock.loc.x + x, dock.loc.y).into());
                 } else {
                     self.close_panels();
                 }

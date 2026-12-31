@@ -249,7 +249,7 @@ impl Shell {
                 );
             }
             Some(Action::Tray(id)) => {
-                self.tray_click(id, true, point);
+                let _ = self.tray_click(id, true, point);
                 return true;
             }
             Some(Action::DockApp(app) | Action::App(app)) => {
@@ -457,8 +457,11 @@ impl Shell {
                     if tray.is_submenu(index) {
                         menu.open_child(&self.tray, index);
                     } else {
-                        menu.invoke(&self.tray, index);
+                        let show = menu.invoke(&self.tray, index);
                         self.close_dock_menu();
+                        return show
+                            .and_then(|id| self.tray_window(id))
+                            .map(DockCommand::Activate);
                     }
                     None
                 } else {

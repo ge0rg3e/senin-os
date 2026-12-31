@@ -156,6 +156,7 @@ impl Watcher {
             interface: ITEMS[usize::from(interface == WATCHERS[1])],
             item: Item {
                 id: self.next,
+                app_id: String::new(),
                 title: String::new(),
                 pixels: None,
                 attention: false,
@@ -200,6 +201,7 @@ impl Watcher {
         let status = data.text(c"Status");
         entry.passive = status == "Passive";
         entry.item.attention = status == "NeedsAttention";
+        entry.item.app_id = data.text(c"Id");
         entry.item.title = [c"Title", c"Id", c"IconName"]
             .iter()
             .map(|name| data.text(name))
