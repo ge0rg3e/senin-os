@@ -359,7 +359,13 @@ fn main() -> Result<(), Error> {
             monitor.begin();
         }
         let started = Instant::now();
-        let host_drained = host.poll(&mut desktop)?;
+        let host_drained = host.poll(&mut desktop, &mut || {
+            #[cfg(feature = "wayland-backend")]
+            if let Some(server) = &mut server {
+                server.pause_input()?;
+            }
+            Ok(())
+        })?;
         let input_done = Instant::now();
         crate::latency::mark("input");
         if !desktop.running {

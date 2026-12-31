@@ -603,7 +603,11 @@ impl Backend for Direct {
         })
     }
 
-    fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
+    fn poll(
+        &mut self,
+        desktop: &mut Desktop,
+        release_input: &mut super::ReleaseInput<'_>,
+    ) -> Result<bool, Error> {
         if self.stopping.load(Ordering::Relaxed) {
             desktop.running = false;
             return Ok(true);
@@ -648,7 +652,8 @@ impl Backend for Direct {
                     self.selection = None;
                     desktop.share.stop(desktop.output);
                     desktop.stop_recording();
-                    desktop.leave();
+                    desktop.pause_seat();
+                    release_input()?;
                     self.scroll = 0.0;
                     self.seat.borrow_mut().disable()?;
                 }
@@ -672,14 +677,14 @@ impl Backend for Direct {
                 desktop.redraw = true;
             }
         }
-        self.check_lock(desktop)?;
+        self.check_lock(desktop, release_input)?;
         if !desktop.running {
             return Ok(true);
         }
         let drained = self.input(desktop).inspect_err(|error| {
             tracing::error!(%error, "direct input dispatch failed");
         })?;
-        self.check_lock(desktop)?;
+        self.check_lock(desktop, release_input)?;
         Ok(drained)
     }
 

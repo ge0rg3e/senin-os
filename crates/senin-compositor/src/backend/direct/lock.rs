@@ -7,7 +7,11 @@ fn elapsed(minutes: u8, idle: Duration) -> bool {
 }
 
 impl Direct {
-    pub(super) fn check_lock(&mut self, desktop: &mut Desktop) -> Result<(), Error> {
+    pub(super) fn check_lock(
+        &mut self,
+        desktop: &mut Desktop,
+        release_input: &mut crate::backend::ReleaseInput<'_>,
+    ) -> Result<(), Error> {
         let Some(shell) = desktop.input_shell().filter(|s| s.direct_lock) else {
             return Ok(());
         };
@@ -27,7 +31,8 @@ impl Direct {
         let mut slept = false;
         desktop.share.stop(Default::default());
         desktop.stop_recording();
-        desktop.leave();
+        desktop.pause_seat();
+        release_input()?;
         desktop.speech_active(false);
         self.selection = None;
         self.pending_capture = None;
@@ -44,7 +49,7 @@ impl Direct {
         let mut presented = false;
         let mut announced = false;
         loop {
-            let drained = self.poll(&mut prompt)?;
+            let drained = self.poll(&mut prompt, &mut || Ok(()))?;
             if !prompt.running {
                 desktop.running = false;
                 return Ok(());

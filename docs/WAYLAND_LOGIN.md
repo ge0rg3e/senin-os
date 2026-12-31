@@ -45,6 +45,20 @@ Settings lists the active connector's supported progressive resolutions and refr
 
 The pointer uses the installed cursor theme at a nominal size of 24. Set `XCURSOR_THEME` and `XCURSOR_SIZE` in the session environment before the compositor starts to override these defaults.
 
+## Input after locking or switching consoles
+
+Before entering the isolated lock prompt or handing the seat to another VT, Senin releases held Wayland keys and mouse navigation buttons. This covers keys already delivered to the client and presses still queued in the current input batch.
+
+Run the headless regression test with
+
+```sh
+cargo test --locked -p senin-compositor --features gbm-backend seat_pause_releases_modifiers_and_navigation_grabs
+```
+
+The test repeats the handoff with Ctrl and the back button held and Alt queued. It checks Smithay’s pressed keys, modifier state, pointer grab and last input serial. It does not switch a hardware VT.
+
+For a direct session check on a test system, focus a text field in a Wayland app. Switch to tty3 with Ctrl+Alt+F3 and release the keys there. Return to the graphical VT, unlock, and type a few letters. Verify that typing inserts text, clicking another window changes focus and the browser back button still works. Repeat after locking with Super+L and after suspend. Check that the lock prompt covers the desktop until authentication succeeds.
+
 ## Diagnosing pauses
 
 The direct Wayland desktop writes a small per-session log under the runtime directory. Inspect it before signing out.

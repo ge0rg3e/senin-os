@@ -13,6 +13,10 @@ use crate::{
 #[cfg(feature = "drm-backend")]
 mod direct;
 
+// The direct backend can enter a nested lock loop during poll. Flush
+// client releases before that loop parks the regular desktop.
+pub(crate) type ReleaseInput<'a> = dyn FnMut() -> Result<(), Error> + 'a;
+
 pub(crate) trait Backend {
     #[cfg(feature = "gbm-backend")]
     fn enable_dma(&mut self, _: &mut crate::wayland::Server) -> Result<(), Error> {
@@ -23,7 +27,7 @@ pub(crate) trait Backend {
     fn refresh_hz(&self) -> u16;
     fn renderer_name(&self) -> &str;
     fn poll_fds<'a>(&'a self, sources: &mut Vec<PollFd<'a>>);
-    fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error>;
+    fn poll(&mut self, desktop: &mut Desktop, _: &mut ReleaseInput<'_>) -> Result<bool, Error>;
     fn paint(
         &mut self,
         desktop: &mut Desktop,
@@ -80,7 +84,7 @@ impl Backend for Host {
     fn poll_fds<'a>(&'a self, sources: &mut Vec<PollFd<'a>>) {
         sources.push(PollFd::from_borrowed_fd(self.fd(), PollFlags::IN));
     }
-    fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
+    fn poll(&mut self, desktop: &mut Desktop, _: &mut ReleaseInput<'_>) -> Result<bool, Error> {
         self.poll(desktop)
     }
     fn paint(
@@ -201,7 +205,7 @@ impl Backend for Headless {
         "headless-shm"
     }
     fn poll_fds<'a>(&'a self, _: &mut Vec<PollFd<'a>>) {}
-    fn poll(&mut self, desktop: &mut Desktop) -> Result<bool, Error> {
+    fn poll(&mut self, desktop: &mut Desktop, _: &mut ReleaseInput<'_>) -> Result<bool, Error> {
         let interval = self.frame_interval();
         let Some(drag) = &mut self.drag else {
             return Ok(true);

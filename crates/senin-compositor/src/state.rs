@@ -2547,6 +2547,17 @@ impl Desktop {
         true
     }
 
+    #[cfg(any(feature = "drm-backend", all(test, feature = "wayland-backend")))]
+    pub fn pause_seat(&mut self) {
+        // A pointer leaving a nested window does not imply a seat change.
+        // Only discard held input when the physical devices are going away.
+        for forward in [false, true] {
+            self.navigation_button(forward, false);
+        }
+        self.modifiers = Default::default();
+        self.leave();
+    }
+
     pub fn leave(&mut self) {
         self.finish_switch(false);
         self.cancel_move();

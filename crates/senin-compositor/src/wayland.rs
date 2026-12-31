@@ -726,6 +726,20 @@ impl CompositorHandler for Protocol {
     }
 }
 impl Protocol {
+    fn release_keys(&mut self, time: u32) {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        for key in keyboard.pressed_keys() {
+            keyboard.input::<(), _>(
+                self,
+                key,
+                KeyState::Released,
+                SERIAL_COUNTER.next_serial(),
+                time,
+                |_, _, _| FilterResult::Forward,
+            );
+        }
+    }
+
     fn request_mode(&self, top: ToplevelSurface, update: impl FnOnce(&mut ModeRequest)) {
         if let Some(view) = self.views.iter().find(|view| view.top == top) {
             update(&mut view.state.borrow_mut().mode);
@@ -1206,6 +1220,20 @@ impl Server {
         Ok(())
     }
 
+    pub fn pause_input(&mut self) -> Result<(), Error> {
+        // A release can occur on another VT or in the isolated lock prompt.
+        // Drain queued presses first, then release the keys Smithay actually
+        // forwarded. A cancelled drag must not drop on the last Files target.
+        self.protocol.destination = None;
+        self.protocol.dragging = false;
+        self.send_input();
+        self.protocol
+            .release_keys(self.start.elapsed().as_millis() as u32);
+        self.protocol.last_press = None;
+        self.display.flush_clients()?;
+        Ok(())
+    }
+
     fn send_input(&mut self) {
         let time = self.start.elapsed().as_millis() as u32;
         let p = &mut self.protocol;
@@ -1219,16 +1247,7 @@ impl Server {
                             if keyboard.current_focus() != Some(surface.clone()) {
                                 continue;
                             }
-                            for key in keyboard.pressed_keys() {
-                                keyboard.input::<(), _>(
-                                    p,
-                                    key,
-                                    KeyState::Released,
-                                    SERIAL_COUNTER.next_serial(),
-                                    time,
-                                    |_, _, _| FilterResult::Forward,
-                                );
-                            }
+                            p.release_keys(time);
                         }
                         keyboard.set_focus(
                             p,
