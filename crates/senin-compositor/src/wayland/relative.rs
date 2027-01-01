@@ -125,3 +125,28 @@ impl View {
         })
     }
 }
+
+// Xwayland switches the master device to absolute axes on a standalone
+// wl_pointer.motion. SDL can cache those axes even for games started later.
+// A position update without physical movement has zero raw displacement.
+pub(super) fn pair_reposition(
+    p: &mut Protocol,
+    pointer: &PointerHandle<Protocol>,
+    surface: &WlSurface,
+) {
+    if pointer.current_focus().as_ref() == Some(surface)
+        && surface
+            .client()
+            .is_some_and(|c| c.get_data::<Connection>().is_some_and(|c| c.xwayland))
+    {
+        pointer.relative_motion(
+            p,
+            Some((surface.clone(), (0., 0.).into())),
+            &RelativeMotionEvent {
+                delta: (0., 0.).into(),
+                delta_unaccel: (0., 0.).into(),
+                utime: monotonic_us(),
+            },
+        );
+    }
+}

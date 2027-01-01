@@ -466,7 +466,7 @@ pub(super) struct Control {
 
 impl Control {
     pub fn new(handle: &DisplayHandle) -> Self {
-        let allowed = |c: &Client| c.get_data::<super::Connection>().is_some_and(|c| c.1);
+        let allowed = |c: &Client| c.get_data::<super::Connection>().is_some_and(|c| c.control);
         Self {
             ext: ext::DataControlState::new::<Protocol, _>(handle, None, allowed),
             wlr: wlr::DataControlState::new::<Protocol, _>(handle, None, allowed),

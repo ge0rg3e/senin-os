@@ -216,6 +216,7 @@ fn external_mouse_capture() {
     let mut captured = false;
     let mut held = false;
     let mut entered = false;
+    let mut hover_batches = 0;
     while start.elapsed() < Duration::from_secs(8) && child.try_wait().unwrap().is_none() {
         server.dispatch(&mut desktop, true).unwrap();
         desktop.poll(&native).unwrap();
@@ -237,15 +238,19 @@ fn external_mouse_capture() {
                 desktop.button(press);
                 held = press;
             }
+            // Hovering a window before keyboard focus sends only positions.
+            // Reproduce this before SDL switches from menu to camera input.
+            hover_batches += 1;
             // Simulate a 1000 Hz mouse with input drained once per 10 ms.
             let now = super::super::relative::monotonic_us();
             for offset in (0..10).rev() {
-                let locked = desktop.relative_motion(
-                    (12., 0.),
-                    (10., 0.),
-                    now - offset * 1000,
-                    point + (12, 0).into(),
-                );
+                let locked = hover_batches > 20
+                    && desktop.relative_motion(
+                        (12., 0.),
+                        (10., 0.),
+                        now - offset * 1000,
+                        point + (12, 0).into(),
+                    );
                 if !locked {
                     desktop.motion(point + (offset as i32, 0).into());
                 }

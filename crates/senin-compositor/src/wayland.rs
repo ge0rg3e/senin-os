@@ -70,16 +70,21 @@ mod relative;
 pub(crate) use popup::PointerAction;
 
 #[derive(Default)]
-struct Connection(CompositorClientState, bool, i32);
+struct Connection {
+    compositor: CompositorClientState,
+    control: bool,
+    pid: i32,
+    xwayland: bool,
+}
 impl ClientData for Connection {
     fn disconnected(&self, _: ClientId, reason: DisconnectReason) {
         match reason {
             DisconnectReason::ConnectionClosed => {
-                crate::latency::report(format_args!("event=wayland-disconnect pid={}", self.2))
+                crate::latency::report(format_args!("event=wayland-disconnect pid={}", self.pid))
             }
             DisconnectReason::ProtocolError(e) => crate::latency::report(format_args!(
                 "event=wayland-protocol-error pid={} interface={} code={}",
-                self.2, e.object_interface, e.code
+                self.pid, e.object_interface, e.code
             )),
         }
     }
@@ -222,7 +227,7 @@ impl View {
             .top
             .wl_surface()
             .client()
-            .and_then(|c| c.get_data::<Connection>().map(|c| c.2))
+            .and_then(|c| c.get_data::<Connection>().map(|c| c.pid))
             .unwrap_or_default();
         crate::latency::report(format_args!(
             "event=wayland-close pid={pid} reason={reason}"
@@ -675,7 +680,7 @@ impl CompositorHandler for Protocol {
         &mut self.compositor
     }
     fn client_compositor_state<'a>(&self, c: &'a Client) -> &'a CompositorClientState {
-        &c.get_data::<Connection>().unwrap().0
+        &c.get_data::<Connection>().unwrap().compositor
     }
     fn commit(&mut self, surface: &WlSurface) {
         self.commits += 1;
@@ -1227,9 +1232,19 @@ impl Server {
             let control = clipboard::terminal_peer(&stream);
             let pid = rustix::net::sockopt::socket_peercred(&stream)
                 .map_or(0, |p| p.pid.as_raw_nonzero().get());
+            let xwayland = std::fs::read_link(format!("/proc/{pid}/exe"))
+                .ok()
+                .is_some_and(|path| {
+                    path.ends_with("xwayland-satellite") || path.ends_with("Xwayland")
+                });
             self.display.handle().insert_client(
                 stream,
-                Arc::new(Connection(Default::default(), control, pid)),
+                Arc::new(Connection {
+                    control,
+                    pid,
+                    xwayland,
+                    ..Default::default()
+                }),
             )?;
         }
         let mode = Mode {
@@ -1382,7 +1397,9 @@ impl Server {
         let keyboard = p.seat.get_keyboard().unwrap();
         if let Some(pointer) = p.seat.get_pointer() {
             let mut events = events.into_iter().peekable();
+            let mut paired_motion = false;
             while let Some((surface, input)) = events.next() {
+                let has_delta = std::mem::take(&mut paired_motion);
                 let event = match input {
                     Input::Relative(event) => {
                         if pointer.current_focus().as_ref() == Some(&surface)
@@ -1391,13 +1408,13 @@ impl Server {
                             // Xwayland uses one relative device only when both parts
                             // of the same sample arrive before wl_pointer.frame. A
                             // separate absolute device can poison SDL's axis cache.
-                            let paired = matches!(
+                            paired_motion = matches!(
                                 events.peek(),
                                 Some((target, Input::Pointer(Event::Motion { x, y })))
                                     if target == &surface && *x >= 0 && *y >= 0
                             );
                             pointer.relative_motion(p, Some((surface, (0., 0.).into())), &event);
-                            if !paired {
+                            if !paired_motion {
                                 pointer.frame(p);
                             }
                         }
@@ -1463,6 +1480,7 @@ impl Server {
                             || (pointer.current_location() != location
                                 && !relative::locked(&pointer, &surface))
                         {
+                            relative::pair_reposition(p, &pointer, &surface);
                             pointer.motion(
                                 p,
                                 Some((surface, (0., 0.).into())),
@@ -1515,6 +1533,11 @@ impl Server {
                                 || (!relative::locked(&pointer, target)
                                     && pointer.current_location() != location)
                         }) {
+                            if !has_delta {
+                                if let Some((target, _)) = &focus {
+                                    relative::pair_reposition(p, &pointer, target);
+                                }
+                            }
                             pointer.motion(
                                 p,
                                 focus,
