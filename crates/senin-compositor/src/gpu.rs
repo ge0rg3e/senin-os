@@ -6,6 +6,8 @@ pub(crate) mod import;
 #[cfg(feature = "gbm-backend")]
 mod output;
 #[cfg(feature = "gbm-backend")]
+mod window_capture;
+#[cfg(feature = "gbm-backend")]
 pub(crate) use output::{GbmOutput, Registration};
 mod plan;
 use fontdue::Font;
@@ -163,6 +165,8 @@ pub(super) struct Renderer {
     capture: Option<crate::render::Canvas>,
     #[cfg(feature = "gbm-backend")]
     capture_before_cursor: bool,
+    #[cfg(feature = "gbm-backend")]
+    window_request: Option<crate::portal::stream::Target>,
     presented: u64,
 }
 
@@ -307,6 +311,8 @@ impl Renderer {
                 capture: None,
                 #[cfg(feature = "gbm-backend")]
                 capture_before_cursor: false,
+                #[cfg(feature = "gbm-backend")]
+                window_request: None,
                 presented: 0,
             })
         }
@@ -434,6 +440,10 @@ impl Renderer {
             unsafe {
                 self.gl.disable(glow::SCISSOR_TEST);
             }
+        }
+        #[cfg(feature = "gbm-backend")]
+        if let Some(target) = self.window_request.take() {
+            self.capture = self.read_window(desktop, target);
         }
         std::mem::swap(&mut self.plan.previous, &mut commands);
         commands.clear();

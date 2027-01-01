@@ -21,6 +21,13 @@ struct State {
     size: Size,
     generation: u64,
     sink: Option<Sink>,
+    windows: Vec<(Target, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub id: crate::windows::WindowId,
+    pub size: Size,
 }
 
 #[derive(Clone)]
@@ -28,6 +35,7 @@ struct Sink {
     frames: SyncSender<Vec<u32>>,
     writable: Arc<AtomicBool>,
     cursor: bool,
+    window: Option<Target>,
 }
 
 impl Output {
@@ -35,7 +43,32 @@ impl Output {
         let mut state = self.0.lock().unwrap();
         state.size = size;
         state.generation = state.generation.wrapping_add(1);
+        state.windows.clear();
         state.sink = None;
+    }
+
+    pub fn update_windows<'a>(&self, windows: impl Iterator<Item = (Target, &'a str)>) {
+        let mut state = self.0.lock().unwrap();
+        if state.size == Size::default() {
+            return;
+        }
+        let mut count = 0;
+        for (target, title) in windows {
+            if let Some((old, text)) = state.windows.get_mut(count) {
+                *old = target;
+                if text != title {
+                    title.clone_into(text);
+                }
+            } else {
+                state.windows.push((target, title.to_owned()));
+            }
+            count += 1;
+        }
+        state.windows.truncate(count);
+    }
+
+    pub(crate) fn windows(&self) -> Vec<(Target, String)> {
+        self.0.lock().unwrap().windows.clone()
     }
 
     pub(super) fn clear(&self) {
@@ -64,6 +97,10 @@ impl Renderer {
 
     pub fn active(&self) -> bool {
         self.sink.is_some()
+    }
+
+    pub fn window(&self) -> Option<Target> {
+        self.sink.as_ref()?.window
     }
 
     pub fn stop(&mut self, size: Size) {
@@ -125,7 +162,7 @@ pub(super) struct Producer {
 }
 
 impl Producer {
-    pub fn spawn(size: Size, cursor: bool) -> std::io::Result<Self> {
+    pub fn spawn(size: Size, cursor: bool, window: Option<Target>) -> std::io::Result<Self> {
         let mut command = Command::new("/usr/local/libexec/senin-screencast");
         crate::session_child(&mut command);
         let mut child = command
@@ -162,6 +199,7 @@ impl Producer {
                 frames,
                 writable,
                 cursor,
+                window,
             },
         })
     }
@@ -171,7 +209,12 @@ impl Producer {
             return false;
         }
         let mut state = output.0.lock().unwrap();
-        if state.generation != generation {
+        if state.generation != generation
+            || self
+                .sink
+                .window
+                .is_some_and(|w| !state.windows.iter().any(|(t, _)| t.id == w.id))
+        {
             return false;
         }
         for message in self.messages.try_iter() {
@@ -218,6 +261,7 @@ mod tests {
             frames,
             writable: writable.clone(),
             cursor: false,
+            window: None,
         });
         assert!(renderer.poll());
         assert_eq!(renderer.begin(), Some(false));

@@ -1519,7 +1519,77 @@ impl Desktop {
         }
     }
 
+    // Draw only the granted client tree. Desktop crops would also expose
+    // unrelated windows, notifications and the desktop through transparent pixels.
+    #[cfg(feature = "drm-backend")]
+    pub(crate) fn draw_shared_window(
+        &self,
+        scene: &mut impl Scene,
+        target: crate::portal::stream::Target,
+    ) -> bool {
+        let Some(window) = self
+            .windows
+            .iter()
+            .find(|w| w.id == target.id && !w.peer.picker && w.peer.tray_anchor.is_none())
+        else {
+            return false;
+        };
+        let Some(surface) = window.peer.frame.as_ref() else {
+            return false;
+        };
+        let content = Rectangle::from_size(target.size);
+        let frame = window.surface_bounds(content);
+        scene.surface(window.id, frame, surface, content, 255);
+        #[cfg(feature = "wayland-backend")]
+        if let Some(view) = window.peer.wayland_view() {
+            view.draw_children(scene, frame, surface.size, content);
+        }
+        true
+    }
+
+    #[cfg(feature = "drm-backend")]
+    pub(crate) fn shared_cursor(
+        &self,
+        target: crate::portal::stream::Target,
+        point: Point,
+    ) -> Option<Point> {
+        let window = self.hit(point).filter(|w| w.id == target.id)?;
+        let area = window.content();
+        if !area.contains(point)
+            || self
+                .shell
+                .as_ref()
+                .is_some_and(|s| s.pointer_over(self.output, point.to_f64()))
+        {
+            return None;
+        }
+        let local = point - area.loc;
+        Some(
+            (
+                local.x * target.size.w / area.size.w,
+                local.y * target.size.h / area.size.h,
+            )
+                .into(),
+        )
+    }
+
     fn sync_tasks(&mut self) {
+        #[cfg(feature = "drm-backend")]
+        self.share.output.update_windows(
+            self.windows
+                .iter()
+                .rev()
+                .filter(|w| {
+                    w.peer.frame.is_some() && !w.peer.picker && w.peer.tray_anchor.is_none()
+                })
+                .filter_map(|w| {
+                    let size = w.content().size;
+                    ((1..=8192).contains(&size.w) && (1..=8192).contains(&size.h)).then_some((
+                        crate::portal::stream::Target { id: w.id, size },
+                        w.peer.title.as_str(),
+                    ))
+                }),
+        );
         if let Some(shell) = &mut self.shell {
             shell.update_tasks(
                 self.windows
@@ -3776,4 +3846,31 @@ fn tray_application_reopens_after_click_outside_and_escape() {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+#[cfg(all(test, feature = "gbm-backend"))]
+#[test]
+fn window_cast_cannot_follow_focus_or_fall_back_to_the_desktop() {
+    crate::wayland::tests::with_floating_client("org.example.Test", 282, |desktop, _, _| {
+        desktop.share.output.reset(desktop.output);
+        desktop.sync_tasks();
+        let windows = desktop.share.output.windows();
+        assert_eq!(windows.len(), 1);
+        let target = windows[0].0;
+        assert_eq!(Some(target.id), desktop.focused);
+        assert_eq!(target.size, desktop.windows[0].content().size);
+        let mut frame = Canvas::new(target.size);
+        assert!(desktop.draw_shared_window(&mut frame, target));
+        let original = frame.pixels;
+        desktop.focused = None;
+        let mut second = Canvas::new(target.size);
+        assert!(desktop.draw_shared_window(&mut second, target));
+        assert_eq!(original, second.pixels);
+        desktop.windows[0].peer.picker = true;
+        desktop.sync_tasks();
+        assert!(desktop.share.output.windows().is_empty());
+        assert!(!desktop.draw_shared_window(&mut second, target));
+        desktop.share.stop(Size::default());
+        assert!(desktop.share.output.windows().is_empty());
+    });
 }

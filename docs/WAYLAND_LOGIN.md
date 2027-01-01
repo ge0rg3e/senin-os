@@ -162,21 +162,33 @@ The GTX 1050 Ti passed the offscreen GBM capture test. Physical NVIDIA boot, VT 
 
 ## Screen sharing
 
-In an authenticated direct Wayland session, choose the entire screen in the
-application and confirm the Senin prompt. Brave may request separate grants for
+In an authenticated direct Wayland session, select a screen or window in the
+Senin prompt and confirm sharing. Brave may request separate grants for
 the preview and the actual stream. Cancel any unexpected prompt. No grant is
 remembered. A red indicator shows the stop shortcut **Super+Shift+6**. Locking
 the desktop, switching virtual consoles or changing resolution ends the session.
 
-The portal supports one full display stream, with a hidden or embedded cursor,
-at up to 30 fps. There is no window selection, system audio or remote input.
+The portal supports one screen or window stream at a time, with a hidden or
+embedded cursor, at up to 30 fps. Window capture renders the selected client
+and its subsurfaces separately, excluding other windows and notifications.
+Resizing keeps the initial stream dimensions. Closing the window ends sharing.
+The portal does not provide system audio or remote input.
 Capture reads back GPU pixels on changed frames while a consumer is connected.
 The producer reuses the last frame for static content. Applications with
 unrestricted access to the user's PipeWire server may also see an active node.
 
 For a local check, install python3-gi, gstreamer1.0-tools and gstreamer1.0-pipewire
 and run `python3 tests/wayland_screencast.py`. Cancel the first prompt and
-approve the second. The test discards the video locally and closes the session.
+approve the second. Add `--window` to test an open application instead.
+The test discards the video locally and closes the session.
+
+### OBS Studio
+
+Senin Software installs Debian's `obs-plugins` with `obs-studio`. For an
+existing installation missing the PipeWire source, install `obs-plugins` and
+reopen OBS. Under **Sources**, choose **+**, then **Screen Capture (PipeWire)**.
+Use **Open Selector** to choose **Entire screen** or a specific window,
+including a game window. This uses the same source for both capture modes.
 
 ## Launcher and activation checks
 

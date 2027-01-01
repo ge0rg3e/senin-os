@@ -466,7 +466,7 @@ unsafe extern "C" fn property(
     let b = &*data.cast::<Backend>();
     let value = if CStr::from_ptr(interface) == cast::CAST {
         match CStr::from_ptr(name).to_bytes() {
-            b"AvailableSourceTypes" => 1u32,
+            b"AvailableSourceTypes" => cast::SOURCES,
             b"AvailableCursorModes" => 3,
             _ => 3,
         }

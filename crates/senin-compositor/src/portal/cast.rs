@@ -1,9 +1,13 @@
-//! Single-monitor XDG ScreenCast backend. No persistent grants or remote input.
+//! Monitor and single-window XDG ScreenCast backend. No persistent grants or remote input.
 use super::{
-    stream::{Output, Producer},
+    stream::{Output, Producer, Target},
     *,
 };
 use crate::geometry::Size;
+
+const MONITOR: u32 = 1;
+const WINDOW: u32 = 2;
+pub(super) const SOURCES: u32 = MONITOR | WINDOW;
 
 pub(super) const CAST: &CStr = c"org.freedesktop.impl.portal.ScreenCast";
 pub(super) const SESSION: &CStr = c"org.freedesktop.impl.portal.Session";
@@ -21,6 +25,8 @@ pub(super) struct Session {
     size: Size,
     generation: u64,
     cursor: Option<bool>,
+    types: u32,
+    window: Option<Target>,
     start: Option<Start>,
     producer: Option<Producer>,
     deadline: Instant,
@@ -32,6 +38,7 @@ struct Start {
     registration: u32,
     invocation: Ptr,
     dialog: Option<Child>,
+    choices: Vec<Option<Target>>,
 }
 
 unsafe fn path(api: &Gio, params: Ptr, index: usize) -> CString {
@@ -49,10 +56,10 @@ unsafe fn option(options: &Value<'_>, name: &CStr, default: u32) -> u32 {
     number
 }
 
-unsafe fn streams(api: &Gio, invocation: Ptr, node: u32, size: Size) {
+unsafe fn streams(api: &Gio, invocation: Ptr, node: u32, size: Size, source: u32) {
     let props = (api.g_variant_dict_new)(null_mut());
     for (name, value) in [
-        (c"source_type", (api.g_variant_new)(c"u".as_ptr(), 1u32)),
+        (c"source_type", (api.g_variant_new)(c"u".as_ptr(), source)),
         (
             c"position",
             (api.g_variant_new)(c"(ii)".as_ptr(), 0i32, 0i32),
@@ -76,6 +83,20 @@ unsafe fn streams(api: &Gio, invocation: Ptr, node: u32, size: Size) {
     );
     (api.g_variant_dict_unref)(results);
     (api.g_dbus_method_invocation_return_value)(invocation, response);
+}
+
+// Titles come from clients. Keep them on one line and out of Zenity options
+// and markup. Only the numeric selection maps back to a compositor ID.
+fn window_label(id: u64, title: &str) -> String {
+    let name: String = title
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '<' | '>' | '&' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(120)
+        .collect();
+    format!("Window {id} · {name}")
 }
 
 impl Backend {
@@ -121,6 +142,8 @@ impl Backend {
                 size,
                 generation,
                 cursor: None,
+                types: 0,
+                window: None,
                 start: None,
                 producer: None,
                 deadline: now + Duration::from_secs(120),
@@ -138,7 +161,8 @@ impl Backend {
             }
             if method == c"SelectSources" && session.cursor.is_none() {
                 let opts = Value(api, (api.g_variant_get_child_value)(params, 3));
-                if option(&opts, c"types", 1) & 1 == 0 {
+                session.types = option(&opts, c"types", MONITOR) & SOURCES;
+                if session.types == 0 {
                     return None;
                 }
                 session.cursor = Some(match option(&opts, c"cursor_mode", 1) {
@@ -164,23 +188,43 @@ impl Backend {
                 } else {
                     &app
                 };
-                let message = format!(
-                    "--text={who} wants to see your entire screen, including notifications.\n\nPress Super+Shift+6 to stop sharing."
-                );
-                let mut dialog = command
+                let mut choices = Vec::new();
+                let mut rows = String::new();
+                command
                     .env("GDK_BACKEND", "wayland")
                     .env("GSK_RENDERER", "cairo")
-                    .args([
-                        "--question",
-                        "--default-cancel",
-                        "--no-markup",
-                        "--title=Share your screen?",
-                        "--ok-label=Share screen",
-                        "--cancel-label=Cancel",
-                    ])
-                    .arg(message)
-                    .spawn()
-                    .ok()?;
+                    .arg("--cancel-label=Cancel");
+                if session.types == MONITOR {
+                    command.args(["--question", "--default-cancel", "--no-markup",
+                        "--title=Share your screen?", "--ok-label=Share screen"])
+                        .arg(format!("--text={who} wants to see your entire screen, including notifications.\n\nPress Super+Shift+6 to stop sharing."));
+                } else {
+                    command.args(["--list", "--title=Choose what to share", "--ok-label=Share",
+                        "--width=560", "--height=420", "--column=ID", "--column=Source",
+                        "--hide-column=1", "--print-column=1"])
+                        .arg(format!("--text={who} wants to capture a source. Select one to share.\nPress Super+Shift+6 to stop sharing."))
+                        .stdin(Stdio::piped()).stdout(Stdio::piped());
+                    if session.types & MONITOR != 0 {
+                        rows.push_str("0\nEntire screen (includes notifications)\n");
+                        choices.push(None);
+                    }
+                    for (target, title) in cast.output.windows().into_iter().take(128) {
+                        let label = window_label(target.id, &title);
+                        rows.push_str(&format!("{}\n{label}\n", choices.len()));
+                        choices.push(Some(target));
+                    }
+                    if choices.is_empty() {
+                        return None;
+                    }
+                }
+                let mut dialog = command.spawn().ok()?;
+                // Window titles must not be visible in the process command line.
+                if let Some(mut input) = dialog.stdin.take() {
+                    thread::spawn(move || {
+                        use std::io::Write;
+                        let _ = input.write_all(rows.as_bytes());
+                    });
+                }
                 let registration = (api.g_dbus_connection_register_object)(
                     self.conn,
                     request.as_ptr(),
@@ -200,6 +244,7 @@ impl Backend {
                     registration,
                     invocation,
                     dialog: Some(dialog),
+                    choices,
                 });
                 session.deadline = now + Duration::from_secs(60);
                 return Some(());
@@ -305,8 +350,29 @@ impl Backend {
                         return;
                     }
                 }
+                if !start.choices.is_empty() {
+                    let mut answer = String::new();
+                    let selected = child
+                        .stdout
+                        .take()
+                        .and_then(|out| out.take(32).read_to_string(&mut answer).ok())
+                        .and_then(|_| answer.trim().parse::<usize>().ok())
+                        .and_then(|index| start.choices.get(index));
+                    let Some(&target) = selected else {
+                        self.close_cast(true);
+                        return;
+                    };
+                    session.window = target;
+                    if let Some(window) = target {
+                        session.size = window.size;
+                    }
+                }
                 start.dialog = None;
-                match Producer::spawn(session.size, session.cursor.unwrap_or(false)) {
+                match Producer::spawn(
+                    session.size,
+                    session.cursor.unwrap_or(false),
+                    session.window,
+                ) {
                     Ok(p) => session.producer = Some(p),
                     Err(error) => {
                         tracing::warn!(%error,"cannot start screen sharing");
@@ -325,7 +391,17 @@ impl Backend {
             if let Some(node) = producer.node {
                 if let Some(start) = session.start.take() {
                     (self.api.g_dbus_connection_unregister_object)(self.conn, start.registration);
-                    streams(&self.api, start.invocation, node, session.size);
+                    streams(
+                        &self.api,
+                        start.invocation,
+                        node,
+                        session.size,
+                        if session.window.is_some() {
+                            WINDOW
+                        } else {
+                            MONITOR
+                        },
+                    );
                 }
             }
         }
@@ -349,4 +425,16 @@ pub(super) unsafe extern "C" fn broker_changed(
     {
         b.close_cast(false);
     }
+}
+
+#[test]
+fn window_labels_stay_on_one_row_and_cannot_supply_a_selection() {
+    assert_eq!(
+        window_label(7, "--test\n0\r<fake>&"),
+        "Window 7 · --test0fake"
+    );
+    assert_eq!(
+        window_label(1, &"é".repeat(200)),
+        format!("Window 1 · {}", "é".repeat(120))
+    );
 }

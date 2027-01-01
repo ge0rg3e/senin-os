@@ -776,6 +776,16 @@ impl Backend for Direct {
             desktop.share.skip_frame();
             None
         };
+        let window = share.and_then(|_| desktop.share.window());
+        let submit_capture = |desktop: &mut Desktop, mut frame: Canvas| {
+            if let Some(position) = window
+                .filter(|_| share == Some(true))
+                .and_then(|target| desktop.shared_cursor(target, point))
+            {
+                Self::draw_cursor(&mut frame, position, cursor.as_ref());
+            }
+            desktop.share.submit(frame.pixels);
+        };
         #[cfg(feature = "gbm-backend")]
         if self.selection.is_none() && desktop.greeter.is_none() {
             if let Some(active) = &mut self.active {
@@ -789,10 +799,11 @@ impl Backend for Direct {
                         if capture.is_some() {
                             scene.request_capture();
                         } else {
-                            match share {
-                                Some(true) => scene.request_capture(),
-                                Some(false) => scene.capture_without_cursor(),
-                                None => {}
+                            match (window, share) {
+                                (Some(target), _) => scene.request_window_capture(target),
+                                (None, Some(true)) => scene.request_capture(),
+                                (None, Some(false)) => scene.capture_without_cursor(),
+                                _ => {}
                             }
                             Self::draw_cursor(scene, point, cursor.as_ref())
                         }
@@ -810,7 +821,7 @@ impl Backend for Direct {
                         desktop.redraw = true;
                     } else if share.is_some() {
                         if let Some(frame) = active.display.take_capture() {
-                            desktop.share.submit(frame.pixels);
+                            submit_capture(desktop, frame);
                         } else {
                             desktop.share.stop(desktop.output);
                             desktop.redraw = true;
@@ -829,11 +840,18 @@ impl Backend for Direct {
         } else {
             desktop.render(canvas, None);
         }
-        if share == Some(false) {
+        if let Some(target) = window {
+            let mut frame = Canvas::new(target.size);
+            if desktop.draw_shared_window(&mut frame, target) {
+                submit_capture(desktop, frame);
+            } else {
+                desktop.share.stop(desktop.output);
+            }
+        } else if share == Some(false) {
             desktop.share.submit(canvas.pixels.clone());
         }
         Self::draw_cursor(canvas, point, cursor.as_ref());
-        if share == Some(true) {
+        if window.is_none() && share == Some(true) {
             desktop.share.submit(canvas.pixels.clone());
         }
         if let Some(active) = &mut self.active {

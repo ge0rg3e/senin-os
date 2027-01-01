@@ -1,4 +1,5 @@
 """Interactive Senin Wayland portal test. Frames go to a local discard sink."""
+import argparse
 import secrets
 import subprocess
 import time
@@ -8,6 +9,10 @@ from gi.repository import Gio, GLib
 BROKER = "org.freedesktop.portal.Desktop"
 DESKTOP = "/org/freedesktop/portal/desktop"
 CAST = "org.freedesktop.portal.ScreenCast"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--window", action="store_true", help="request a single window")
+window = parser.parse_args().window
+source_type = 2 if window else 1
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 responses = {}
 
@@ -39,7 +44,7 @@ def start():
     assert code == 0, data
     session = data["session_handle"]
     code, data = request("SelectSources", "(oa{sv})", session, {
-        "types": GLib.Variant("u", 1), "cursor_mode": GLib.Variant("u", 2)})
+        "types": GLib.Variant("u", source_type), "cursor_mode": GLib.Variant("u", 2)})
     assert code == 0, data
     code, data = request("Start", "(osa{sv})", session, "", {})
     return session, code, data
@@ -48,11 +53,13 @@ def start():
 print("Cancel the first request.", flush=True)
 _, code, data = start()
 assert code == 1 and not data.get("streams"), (code, data)
-print("Approve the second request to test three frames of the entire desktop.", flush=True)
+print("Choose a test window and share it." if window else
+      "Approve the second request to test three frames of the entire desktop.", flush=True)
 session, code, data = start()
 assert code == 0, data
 try:
     (node, properties), = data["streams"]
+    assert properties["source_type"] == source_type, properties
     subprocess.run(["gst-launch-1.0", "-q", "pipewiresrc", f"path={node}",
                     "num-buffers=3", "!", "video/x-raw,format=BGRx", "!", "fakesink"],
                    check=True, timeout=10)
