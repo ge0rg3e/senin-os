@@ -39,6 +39,18 @@ On NVIDIA, the wrapper disables GPU rendering in Steam’s embedded browser to r
 
 Run `bash tests/steam.sh` to check launcher selection, arguments and desktop actions. On an installed system, open the library and Friends, check their separate windows, then exit Steam and verify that the private X server exits.
 
+### Black horizontal bands in Euro Truck Simulator 2
+
+If the native Linux game shows repeated strips of the image but its own screenshot looks correct, try Mesa Zink for this game. Zink runs the game's OpenGL rendering through Vulkan. This cleared the bands at 1920×1080 on a GeForce GTX 1050 Ti with NVIDIA 550.163.01 and Mesa 25.0.7. The Steam overlay stayed enabled.
+
+Close the game. In Steam, open **Library → Euro Truck Simulator 2 → Properties → General → Launch Options**. Save any existing options before testing this line.
+
+```sh
+__GLX_VENDOR_LIBRARY_NAME=mesa MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink %command%
+```
+
+Relaunch the game and check the menu and a drive. To confirm GPU acceleration, look for `[gl] driver: zink Vulkan` followed by your GPU name in `~/.local/share/Euro Truck Simulator 2/game.log.txt`. To revert, restore the previous launch options and restart the game. Keep these variables local to the game.
+
 ## Sign-in appearance
 
 The selected account’s wallpaper and lock-screen clock style are visible **before authentication**. Choose **Both** or **Lock screen** to show the large clock here. **Desktop** and **Off** hide it. The sign-in clock reserves space for the password field. Motion settings apply to the desktop.
