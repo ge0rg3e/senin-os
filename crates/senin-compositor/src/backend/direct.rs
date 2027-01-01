@@ -643,6 +643,11 @@ impl Backend for Direct {
             .is_some_and(|a| a.display.accelerated())
     }
 
+    #[cfg(feature = "wayland-backend")]
+    fn take_presentation(&mut self) -> Option<super::Presentation> {
+        self.active.as_mut()?.display.presentation.take()
+    }
+
     fn can_present(&self) -> bool {
         self.active
             .as_ref()

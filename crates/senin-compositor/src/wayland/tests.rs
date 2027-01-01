@@ -24,6 +24,7 @@ use wayland_client::{
     },
     Connection, Dispatch, QueueHandle,
 };
+use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols::xdg::{
     decoration::zv1::client::{
         zxdg_decoration_manager_v1::ZxdgDecorationManagerV1 as DecorationManager,
@@ -44,6 +45,8 @@ struct Client {
     requested: (i32, i32),
     awaiting: Option<xdg_surface::XdgSurface>,
     frames: usize,
+    discarded: usize,
+    presented: usize,
     releases: usize,
     wheel: [Vec<wl_pointer::Event>; 2],
 }
@@ -270,6 +273,49 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for Client {
         s.releases += 1;
     }
 }
+impl Dispatch<wp_presentation::WpPresentation, ()> for Client {
+    fn event(
+        _: &mut Self,
+        _: &wp_presentation::WpPresentation,
+        e: wp_presentation::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_presentation::Event::ClockId { clk_id } = e {
+            assert_eq!(clk_id, libc::CLOCK_MONOTONIC as u32);
+        }
+    }
+}
+
+impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, bool> for Client {
+    fn event(
+        s: &mut Self,
+        _: &wp_presentation_feedback::WpPresentationFeedback,
+        e: wp_presentation_feedback::Event,
+        superseded: &bool,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wp_presentation_feedback::Event;
+        match e {
+            Event::Discarded => {
+                assert!(*superseded);
+                s.discarded += 1;
+            }
+            Event::Presented {
+                tv_nsec, refresh, ..
+            } => {
+                assert!(!superseded);
+                assert!(tv_nsec < 1_000_000_000);
+                assert_eq!(refresh, 16_666_667);
+                s.presented += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Dispatch<wl_callback::WlCallback, ()> for Client {
     fn event(
         s: &mut Self,
@@ -318,6 +364,7 @@ fn mixed_scene_without_x11() {
         let compositor: wl_compositor::WlCompositor = globals.bind(q, 1..=4, ()).unwrap();
         let base: xdg_wm_base::XdgWmBase = globals.bind(q, 1..=2, ()).unwrap();
         let shm: wl_shm::WlShm = globals.bind(q, 1..=1, ()).unwrap();
+        let presentation: wp_presentation::WpPresentation = globals.bind(q, 1..=2, ()).unwrap();
         let old: wl_seat::WlSeat = globals.bind(q, 7..=7, ()).unwrap();
         let new: wl_seat::WlSeat = globals.bind(q, 9..=9, ()).unwrap();
         let _old_pointer = old.get_pointer(q, 0usize);
@@ -347,9 +394,11 @@ fn mixed_scene_without_x11() {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
             shell.set_window_geometry(4, 4, 120, 120);
+            presentation.feedback(&surface, q, true);
             surface.attach(Some(&older), 0, 0);
             surface.commit();
             queue.roundtrip(&mut state).unwrap();
+            presentation.feedback(&surface, q, false);
             surface.attach(Some(&buffer), 0, 0);
             surface.damage(0, 0, 128, 128);
             surface.frame(q, ());
@@ -357,6 +406,8 @@ fn mixed_scene_without_x11() {
             while state.frames < i * 2 - 1 {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
+            // The server waits for our next commit before painting this frame.
+            assert_eq!((state.discarded, state.presented), (i, i - 1));
             check_wheel_events(&state);
             enter = state.wheel[1]
                 .iter()
@@ -400,6 +451,7 @@ fn mixed_scene_without_x11() {
             while state.frames < i * 2 {
                 queue.blocking_dispatch(&mut state).unwrap();
             }
+            assert_eq!(state.presented, i);
             assert_eq!(state.releases, i * 4);
             if i == 1 {
                 surface.attach(None, 0, 0);
@@ -581,6 +633,7 @@ fn mixed_scene_without_x11() {
             expecting_patch = !expecting_patch;
             frames += 1;
         }
+        server.finish_presentation(&mut output);
         copied += bytes;
         server.flush(paint).unwrap();
         thread::sleep(Duration::from_millis(1));

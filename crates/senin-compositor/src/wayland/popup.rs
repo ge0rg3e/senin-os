@@ -326,8 +326,13 @@ impl Tree {
     pub(super) fn leases(&self, leases: &mut Vec<Rc<dma::Lease>>) {
         self.each_state(|state| leases.extend(state.active_dma.clone()));
     }
-    pub(super) fn send_frame_callbacks(&self, time: u32, feedback: &mut FrameFeedback) {
-        self.each_state(|state| state.send_callbacks(time, feedback));
+    pub(super) fn send_frame_callbacks(
+        &self,
+        time: u32,
+        feedback: &mut FrameFeedback,
+        submitted: &mut Presentations,
+    ) {
+        self.each_state(|state| state.send_callbacks(time, feedback, submitted));
     }
     pub(super) fn mapped(&self) -> usize {
         self.items

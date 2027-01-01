@@ -43,6 +43,9 @@ use smithay::{
             CompositorState, Damage, RegionAttributes, SurfaceAttributes,
         },
         output::OutputHandler,
+        presentation::{
+            PresentationFeedbackCachedState as Presentations, PresentationState, Refresh,
+        },
         selection::data_device::{
             set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
             ServerDndGrabHandler,
@@ -136,6 +139,7 @@ struct Pending {
     blocked: bool,
     damage: Option<Rectangle>,
     callbacks: Vec<WlCallback>,
+    presentation: Presentations,
     metadata: bool,
     limits: (Size, Size),
     // At most one size request awaiting acknowledgement and one latest target.
@@ -147,10 +151,20 @@ struct Pending {
     target: Option<(i32, i32)>,
 }
 impl Pending {
-    fn send_callbacks(&mut self, time: u32, feedback: &mut FrameFeedback) {
+    fn send_callbacks(
+        &mut self,
+        time: u32,
+        feedback: &mut FrameFeedback,
+        submitted: &mut Presentations,
+    ) {
         if !self.mapped || self.blocked {
             feedback.deferred += self.callbacks.len();
             return;
+        }
+        if self.minimized_at.is_none() && self.sample && !self.removed {
+            submitted.callbacks.append(&mut self.presentation.callbacks);
+        } else {
+            self.presentation = Presentations::default();
         }
         feedback.callbacks += self.callbacks.len();
         for callback in self.callbacks.drain(..) {
@@ -659,6 +673,7 @@ struct Protocol {
     compositor: CompositorState,
     shell: XdgShellState,
     shm: ShmState,
+    _presentation: PresentationState,
     seats: SeatState<Self>,
     data: DataDeviceState,
     control: clipboard::Control,
@@ -684,7 +699,7 @@ impl CompositorHandler for Protocol {
     }
     fn commit(&mut self, surface: &WlSurface) {
         self.commits += 1;
-        let (buffer, mut callbacks, damage) = with_states(surface, |states| {
+        let (buffer, mut callbacks, damage, mut presentation) = with_states(surface, |states| {
             let mut cached = states.cached_state.get::<SurfaceAttributes>();
             let attrs = cached.current();
             let delta = attrs.buffer_delta.take();
@@ -701,6 +716,7 @@ impl CompositorHandler for Protocol {
                 attrs.buffer.take(),
                 std::mem::take(&mut attrs.frame_callbacks),
                 damage,
+                std::mem::take(states.cached_state.get::<Presentations>().current()),
             )
         });
         #[cfg(feature = "gbm-backend")]
@@ -788,6 +804,20 @@ impl CompositorHandler for Protocol {
         state.commit_pending = true;
         state.metadata |= !state.registered;
         state.callbacks.append(&mut callbacks);
+        // Unlike wl_surface.frame, feedback belongs to one content update.
+        // Smithay sends discarded when an unpresented batch is dropped.
+        if buffer.is_some() {
+            state.presentation = Presentations::default();
+        }
+        if configured
+            && !matches!(buffer, Some(BufferAssignment::Removed))
+            && (buffer.is_some() || state.mapped || state.buffer.is_some())
+        {
+            state
+                .presentation
+                .callbacks
+                .append(&mut presentation.callbacks);
+        }
         if let Some(assignment) = buffer {
             // Damage is relative to the preceding commit. If it was skipped,
             // refresh the entire attachment to avoid stale pixels.
@@ -1126,6 +1156,7 @@ impl SeatHandler for Protocol {
 }
 delegate_compositor!(Protocol);
 delegate_shm!(Protocol);
+smithay::delegate_presentation!(Protocol);
 delegate_xdg_shell!(Protocol);
 delegate_seat!(Protocol);
 delegate_output!(Protocol);
@@ -1133,6 +1164,7 @@ delegate_output!(Protocol);
 pub(crate) struct Server {
     pub name: String,
     pub sampled: bool,
+    submitted: Presentations,
     socket: ListeningSocket,
     display: Display<Protocol>,
     protocol: Protocol,
@@ -1182,6 +1214,7 @@ impl Server {
             compositor: CompositorState::new::<Protocol>(&dh),
             shell: XdgShellState::new::<Protocol>(&dh),
             shm: ShmState::new::<Protocol>(&dh, vec![]),
+            _presentation: PresentationState::new::<Protocol>(&dh, libc::CLOCK_MONOTONIC as u32),
             seats,
             data: DataDeviceState::new::<Protocol>(&dh),
             control: clipboard::Control::new(&dh),
@@ -1202,6 +1235,7 @@ impl Server {
             receiver,
             name,
             sampled: false,
+            submitted: Presentations::default(),
             socket,
             display,
             protocol,
@@ -1343,6 +1377,7 @@ impl Server {
                 || (state.target.is_some() && !matches!(state.resize, Resize::AwaitAck(_)))
                 || (state.mapped
                     && (!state.callbacks.is_empty()
+                        || !state.presentation.callbacks.is_empty()
                         || state
                             .committed_decoration
                             .is_some_and(|mode| mode != state.server_decorated))));
@@ -1377,6 +1412,7 @@ impl Server {
     }
 
     pub fn pause_input(&mut self) -> Result<(), Error> {
+        self.submitted = Presentations::default();
         // A release can occur on another VT or in the isolated lock prompt.
         // Drain queued presses first, then release the keys Smithay actually
         // forwarded. A cancelled drag must not drop on the last Files target.
@@ -1613,16 +1649,47 @@ impl Server {
             if let Some(last) = &mut state.minimized_at {
                 *last = Instant::now();
             }
-            v.popups.send_frame_callbacks(time, &mut feedback);
+            v.popups
+                .send_frame_callbacks(time, &mut feedback, &mut self.submitted);
             if matches!(state.resize, Resize::AwaitAck(_)) {
                 feedback.waiting_ack += 1;
             } else {
                 v.configure_target(&mut state);
             }
-            state.send_callbacks(time, &mut feedback);
+            state.send_callbacks(time, &mut feedback, &mut self.submitted);
         }
         self.display.flush_clients()?;
         Ok(feedback)
+    }
+
+    // The backend accepts one frame at a time. Keep presentation feedback
+    // separate from callbacks that let clients start rendering the next frame.
+    pub fn finish_presentation(&mut self, host: &mut dyn crate::backend::Backend) {
+        use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
+        if self.submitted.callbacks.is_empty() || !host.can_present() {
+            return;
+        }
+        let Some(stamp) = host.take_presentation() else {
+            self.submitted = Presentations::default();
+            return;
+        };
+        let refresh = Refresh::fixed(std::time::Duration::from_secs_f64(
+            1.0 / f64::from(host.refresh_hz().max(1)),
+        ));
+        let flags = if stamp.vsync {
+            Kind::Vsync
+        } else {
+            Kind::empty()
+        };
+        for callback in self.submitted.callbacks.drain(..) {
+            callback.presented(
+                &self.protocol.output,
+                stamp.timestamp,
+                refresh,
+                stamp.sequence,
+                flags,
+            );
+        }
     }
 
     pub fn flush(&mut self, painted: bool) -> Result<(), Error> {

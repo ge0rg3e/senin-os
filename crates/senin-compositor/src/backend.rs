@@ -17,7 +17,32 @@ mod direct;
 // client releases before that loop parks the regular desktop.
 pub(crate) type ReleaseInput<'a> = dyn FnMut() -> Result<(), Error> + 'a;
 
+#[cfg(feature = "wayland-backend")]
+pub(crate) struct Presentation {
+    pub timestamp: Duration,
+    pub sequence: u64,
+    pub vsync: bool,
+}
+
+#[cfg(feature = "wayland-backend")]
+impl Presentation {
+    pub fn estimated() -> Self {
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        Self {
+            timestamp: Duration::new(now.tv_sec as u64, now.tv_nsec as u32),
+            sequence: 0,
+            vsync: false,
+        }
+    }
+}
+
 pub(crate) trait Backend {
+    // Synchronous outputs finish inside paint. KMS reports completion later.
+    #[cfg(feature = "wayland-backend")]
+    fn take_presentation(&mut self) -> Option<Presentation> {
+        Some(Presentation::estimated())
+    }
+
     #[cfg(feature = "gbm-backend")]
     fn enable_dma(&mut self, _: &mut crate::wayland::Server) -> Result<(), Error> {
         Err("this backend cannot import DMA-BUFs".into())

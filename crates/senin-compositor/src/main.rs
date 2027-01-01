@@ -393,6 +393,7 @@ fn main() -> Result<(), Error> {
         desktop.refresh_hz = host.refresh_hz();
         #[cfg(feature = "wayland-backend")]
         if let Some(s) = &mut server {
+            s.finish_presentation(host.as_mut());
             s.dispatch(
                 &mut desktop,
                 host.can_present() && Instant::now() >= next_frame,
@@ -496,6 +497,9 @@ fn main() -> Result<(), Error> {
         }
         #[cfg(feature = "wayland-backend")]
         if let Some(s) = &mut server {
+            if paint {
+                s.finish_presentation(host.as_mut());
+            }
             s.flush(paint).inspect_err(|error| {
                 tracing::error!(%error, "Wayland flush failed");
             })?;

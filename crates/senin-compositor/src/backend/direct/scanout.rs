@@ -192,6 +192,8 @@ pub(super) struct Scanout {
     worker: submit::Worker,
     submitting: Option<(Frame, u8, Option<Instant>)>,
     flip: Option<(Frame, FlipClock)>,
+    #[cfg(feature = "wayland-backend")]
+    pub(super) presentation: Option<crate::backend::Presentation>,
     motion: MotionTiming,
     retry: Option<Retry<Frame>>,
     #[cfg(feature = "gbm-backend")]
@@ -367,6 +369,8 @@ impl Scanout {
             buffers: Vec::with_capacity(2),
             front: None,
             flip: None,
+            #[cfg(feature = "wayland-backend")]
+            presentation: None,
             motion: MotionTiming::default(),
             retry: None,
             #[cfg(feature = "gbm-backend")]
@@ -506,6 +510,16 @@ impl Scanout {
                 };
                 let observed = Instant::now();
                 let wait = observed.duration_since(clock.submitted);
+                #[cfg(feature = "wayland-backend")]
+                {
+                    let mut stamp = crate::backend::Presentation::estimated();
+                    if flip_delays(wait, event.duration, stamp.timestamp).is_some() {
+                        stamp.timestamp = event.duration;
+                    }
+                    stamp.sequence = u64::from(event.frame);
+                    stamp.vsync = true;
+                    self.presentation = Some(stamp);
+                }
                 let slow = wait >= Duration::from_millis(50);
                 let delays = if slow || tracing::enabled!(tracing::Level::TRACE) {
                     measured_delays(wait, event.duration)
@@ -764,6 +778,11 @@ impl Scanout {
     }
 
     fn submit(&mut self, frame: Frame) -> io::Result<()> {
+        #[cfg(feature = "wayland-backend")]
+        {
+            // A rejected flip must never inherit the preceding timestamp.
+            self.presentation = None;
+        }
         self.motion.submit();
         self.try_submit(frame, 0, None)
     }
@@ -880,6 +899,10 @@ impl Scanout {
             ));
         }
         if initial {
+            #[cfg(feature = "wayland-backend")]
+            {
+                self.presentation = Some(crate::backend::Presentation::estimated());
+            }
             self.front = Some(frame);
         } else {
             self.flip = Some((frame, FlipClock::new(submitted)));
