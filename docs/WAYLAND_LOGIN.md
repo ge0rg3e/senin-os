@@ -190,6 +190,14 @@ A clean VM image built before the dependency change lacked `libseat.so.1`. Its f
 
 For the offline rollback check, QEMU disconnected the virtual network adapter. From the serial console, the test ended the direct user session and ran `sudo /usr/local/sbin/senin-wayland-rollback --restart`. The previous greeter returned, the Wayland override was disabled and no Wayland socket remained. A password login launched the previous desktop and created its native socket with the adapter still reporting no carrier.
 
+## Wayland presentation timing
+
+Wayland clients can use `wp_presentation` to learn when a surface update reached the display. The compositor sends the regular frame callback as soon as it samples the buffer, so the client can start drawing again. On a direct display it reports presentation after the KMS page flip completes. It uses the monotonic flip timestamp when available. Headless previews use the time when painting finishes. An update replaced before sampling receives a discard event.
+
+Run `cargo test --locked -p senin-compositor --features gbm-backend mixed_scene_without_x11` to check the event order. The client commits two buffers before the first sample, waits for the frame callback, then submits another update while the compositor delays painting. Only the sampled buffer should receive a presentation timestamp.
+
+For a Vulkan smoke test, use a native Wayland client with `VK_KHR_present_id` and recreate the swapchain several times while drawing. Repeat with `VK_KHR_present_wait`. Check that the client continues presenting after each recreation. Test Xwayland separately because its presentation path differs.
+
 ## Scroll input
 
 The direct session forwards fractional touchpad distances, separate horizontal and vertical stops, continuous device motion and high-resolution wheel values. Native Senin apps still receive whole vertical lines. On 31 December 2026 the headless mixed-client test checked the wire events from seat versions 7 and 9, including one axis stopping while the other continued. It also checked that smooth events carried no wheel detents. Physical touchpad feel remains unverified.
