@@ -96,7 +96,7 @@ fn presentation_modes_and_title_bar_follow_the_client_commit() {
         checkpoint(true);
         // An app can set its ID after requesting a server decoration.
         // Wait for the client to commit its own toolbar before removing ours.
-        top.set_app_id("com.spotify.Client".into());
+        top.set_app_id("com.discordapp.Discord".into());
         while state.decoration != Some(DecorationMode::ClientSide) {
             queue.blocking_dispatch(&mut state).unwrap();
         }
@@ -104,7 +104,9 @@ fn presentation_modes_and_title_bar_follow_the_client_commit() {
         draw(&mut state, &mut queue);
         checkpoint(false);
 
-        top.set_app_id("org.example.Player".into());
+        // Spotify requests server decorations even when its navigation bar
+        // is visible. Its Linux client does not supply the window buttons.
+        top.set_app_id("com.spotify.Client".into());
         while state.decoration != Some(DecorationMode::ServerSide) {
             queue.blocking_dispatch(&mut state).unwrap();
         }

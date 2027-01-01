@@ -1599,7 +1599,7 @@ pub(crate) fn with_floating_client(
 #[test]
 fn server_title_bar_moves_and_minimizes_a_wayland_window() {
     with_decoration(
-        "server",
+        "spotify",
         282,
         Some(DecorationMode::ServerSide),
         |desktop, server, bounds| {

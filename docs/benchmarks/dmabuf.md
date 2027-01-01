@@ -293,7 +293,7 @@ All six trials recorded zero waiting events and zero SHM bytes. Brave used softw
 
 ## Wayland decorations and window modes
 
-Senin advertises xdg-decoration v1. A client without a decoration object keeps its own window frame. Senin normally supplies a frame when a client requests one. Spotify and Discord negotiate client-side decorations so their own controls remain visible without a second title bar. Changing ownership takes effect with the client's commit. Fullscreen uses the whole output and restores the previous window mode on exit.
+Senin advertises xdg-decoration v1. A client without a decoration object keeps its own window frame. Senin normally supplies a frame when a client requests one. Spotify on Linux requests a server frame for its window controls. Discord uses its own title bar. Changing ownership takes effect with the client's commit. Fullscreen uses the whole output and restores the previous window mode on exit.
 
 The server frame uses the native 44-pixel header, taskbar icon, window controls, adaptive corners and a one-pixel outline. The five-pixel resize target remains available. A consistent neutral toolbar color determines the header background and text contrast. When samples disagree or contain vivid colors, the desktop theme supplies the background. For imported DMA-BUFs the GPU samples the client texture and selects the matching foreground without a CPU readback.
 

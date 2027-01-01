@@ -59,13 +59,11 @@ impl Dispatch<Decoration, ToplevelSurface> for Protocol {
     }
 }
 
-// Some Chromium clients request server decorations by default even though
-// they provide their own header when configured for client-side decoration.
+// Discord provides a custom header. Other clients, including Spotify on
+// Linux, can have a navigation bar but still need server window controls.
 fn client_header(id: &str) -> bool {
     let id = id.strip_suffix(".desktop").unwrap_or(id);
     [
-        "spotify",
-        "com.spotify.Client",
         "discord",
         "com.discordapp.Discord",
         "discordcanary",
@@ -146,15 +144,17 @@ impl View {
 
 #[test]
 fn custom_header_ids_are_exact_and_case_insensitive() {
-    for name in [
-        "spotify",
-        "com.spotify.Client",
-        "Discord",
-        "com.discordapp.Discord.desktop",
-    ] {
+    for name in ["Discord", "com.discordapp.Discord.desktop"] {
         assert!(client_header(name));
     }
-    for name in ["", "spotify-helper", "org.example.Discord", "obs"] {
+    for name in [
+        "",
+        "spotify",
+        "com.spotify.Client.desktop",
+        "spotify-helper",
+        "org.example.Discord",
+        "obs",
+    ] {
         assert!(!client_header(name));
     }
 }
