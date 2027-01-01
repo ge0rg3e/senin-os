@@ -161,6 +161,14 @@ impl Popup {
         self.present_edge(panel, bar_y - bounds.loc.y)
     }
 
+    pub fn present_banner(&mut self, panel: Option<super::Panel<'_>>) -> Option<super::Panel<'_>> {
+        let bounds = panel
+            .as_ref()
+            .map(|p| p.bounds)
+            .or_else(|| self.last_bounds())?;
+        self.present_edge(panel, -bounds.loc.y - bounds.size.h)
+    }
+
     pub fn present_edge(
         &mut self,
         panel: Option<super::Panel<'_>>,
@@ -253,7 +261,7 @@ mod tests {
         popup.advance_banner(true, start, false);
         let mid = start + Duration::from_millis(65);
         popup.advance_banner(true, mid, false);
-        let travel = super::super::notifications::BANNER_TRAVEL;
+        let travel = -90;
         let offset = popup.offset(travel);
         assert!((travel + 1..0).contains(&offset));
         popup.advance_banner(false, mid, false);

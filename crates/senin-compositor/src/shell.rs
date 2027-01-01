@@ -2112,6 +2112,7 @@ impl Shell {
             .is_some_and(|b| b.to_f64().contains(point))
         {
             self.center.scroll(amount > 0., size);
+            self.center.hover(size, point);
             return true;
         }
         if self
@@ -2580,10 +2581,10 @@ impl Shell {
         if let Some(panel) = self.calendar_motion.present_taskbar(calendar, bar_y) {
             panels.insert(0, panel);
         }
-        panels.extend(self.banner_motion.present_edge(
-            self.center.panel(size).filter(|_| !self.center.open),
-            notifications::BANNER_TRAVEL,
-        ));
+        panels.extend(
+            self.banner_motion
+                .present_banner(self.center.panel(size).filter(|_| !self.center.open)),
+        );
         let volume = self.hud.as_ref().is_some_and(|h| h.volume);
         let hud = Self::hud_panel(&self.hud, size);
         // Paint behind the taskbar so it masks the lower edge during travel.

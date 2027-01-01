@@ -78,11 +78,17 @@ unsafe extern "C" fn call(
     let text = |index| {
         let mut value: Str = std::ptr::null();
         (service.get)(args, index, c"&s".as_ptr(), &mut value);
+        // Keep metadata small, but allow multi-paragraph summaries and bodies.
+        let message = matches!(index, 3 | 4);
         CStr::from_ptr(value)
             .to_string_lossy()
             .chars()
-            .take(240)
-            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(if message { 8192 } else { 240 })
+            .map(|c| match c {
+                '\n' if message => '\n',
+                c if c.is_control() => ' ',
+                c => c,
+            })
             .collect::<String>()
     };
     let number = |index| {
