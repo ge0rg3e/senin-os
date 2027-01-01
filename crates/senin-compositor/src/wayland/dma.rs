@@ -1,14 +1,17 @@
 //! Cached wl_buffer imports, per-commit acquire points and per-paint retirement.
-use super::{Protocol, Server};
+use super::{Connection, Protocol, Server};
 use crate::{
     gpu::import::{Importer, Texture},
     Error,
 };
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use smithay::{
-    backend::{allocator::dmabuf::Dmabuf, drm::DrmDeviceFd},
+    backend::{
+        allocator::{dmabuf::Dmabuf, Format, Modifier},
+        drm::DrmDeviceFd,
+    },
     delegate_dmabuf, delegate_drm_syncobj,
-    reexports::wayland_server::{protocol::wl_buffer::WlBuffer, Resource},
+    reexports::wayland_server::{protocol::wl_buffer::WlBuffer, Client, Resource},
     wayland::{
         compositor::SurfaceData,
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
@@ -35,6 +38,7 @@ const MAX_IN_FLIGHT: usize = 3;
 pub(super) struct Dma {
     importer: Importer,
     globals: DmabufState,
+    implicit: Option<DmabufGlobal>,
     sync: Option<DrmSyncobjState>,
     pub textures: HashMap<WlBuffer, Rc<Texture>>,
     waiting: Vec<(Rc<Lease>, usize)>,
@@ -121,6 +125,29 @@ fn ready(fd: BorrowedFd<'_>) -> io::Result<bool> {
     Ok(events.contains(PollFlags::IN))
 }
 
+pub(super) fn brave_executable(path: &std::path::Path) -> bool {
+    path == std::path::Path::new("/opt/brave.com/brave/brave")
+        || path == std::path::Path::new("/opt/brave.com/brave-origin/brave")
+}
+
+fn brave_client(client: &Client) -> bool {
+    client.get_data::<Connection>().is_some_and(|c| c.brave)
+}
+
+fn implicit_layouts(formats: &[Format]) -> Vec<Format> {
+    let mut implicit = Vec::new();
+    for format in formats {
+        let layout = Format {
+            code: format.code,
+            modifier: Modifier::Invalid,
+        };
+        if !implicit.contains(&layout) {
+            implicit.push(layout);
+        }
+    }
+    implicit
+}
+
 impl Server {
     pub fn enable_dma(&mut self, importer: Importer, fd: OwnedFd) -> Result<(), Error> {
         let file = std::fs::File::from(fd);
@@ -131,7 +158,33 @@ impl Server {
         let feedback = DmabufFeedbackBuilder::new(id, importer.formats.iter().copied()).build()?;
         let mut globals = DmabufState::new();
         let dh = self.display.handle();
-        globals.create_global_with_default_feedback::<Protocol>(&dh, &feedback);
+        // NVIDIA 550.163.01 fails to export Brave's download popup buffers
+        // when Chromium probes explicit modifiers. Let GBM choose the layout
+        // for this client only. Keep the actual buffer import checks below.
+        let driver = std::fs::read_to_string(format!(
+            "/sys/dev/char/226:{}/device/driver/module/version",
+            libc::minor(id)
+        ))
+        .unwrap_or_default();
+        let implicit = if driver.trim() == "550.163.01" {
+            let auto =
+                DmabufFeedbackBuilder::new(id, implicit_layouts(&importer.formats)).build()?;
+            globals.create_global_with_filter_and_default_feedback::<Protocol, _>(
+                &dh,
+                &feedback,
+                |client| !brave_client(client),
+            );
+            Some(
+                globals.create_global_with_filter_and_default_feedback::<Protocol, _>(
+                    &dh,
+                    &auto,
+                    brave_client,
+                ),
+            )
+        } else {
+            globals.create_global_with_default_feedback::<Protocol>(&dh, &feedback);
+            None
+        };
         let device = DrmDeviceFd::new(OwnedFd::from(file).into());
         let sync = supports_syncobj_eventfd(&device)
             .then(|| DrmSyncobjState::new::<Protocol>(&dh, device));
@@ -143,6 +196,7 @@ impl Server {
         self.protocol.dma = Some(Dma {
             importer,
             globals,
+            implicit,
             sync,
             textures: HashMap::new(),
             waiting: Vec::new(),
@@ -204,14 +258,14 @@ impl DmabufHandler for Protocol {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
         &mut self.dma.as_mut().unwrap().globals
     }
-    fn dmabuf_imported(&mut self, _: &DmabufGlobal, buffer: Dmabuf, notifier: ImportNotifier) {
+    fn dmabuf_imported(&mut self, global: &DmabufGlobal, buffer: Dmabuf, notifier: ImportNotifier) {
         let dma = self.dma.as_mut().unwrap();
         if dma.textures.len() >= MAX_IMPORTS {
             crate::latency::report(format_args!("event=dmabuf-rejected reason=capacity"));
             notifier.failed();
             return;
         }
-        match dma.importer.import(buffer) {
+        match dma.importer.import(buffer, dma.implicit == Some(*global)) {
             Ok(texture) => {
                 if let Ok(wl) = notifier.successful::<Self>() {
                     dma.textures.insert(wl, Rc::new(texture));
@@ -239,4 +293,34 @@ fn acquire_readiness_does_not_wait() {
     assert!(!ready(fd.as_fd()).unwrap());
     rustix::io::write(&fd, &1u64.to_ne_bytes()).unwrap();
     assert!(ready(fd.as_fd()).unwrap());
+}
+
+#[test]
+fn brave_feedback_preserves_only_supported_pixel_formats() {
+    use smithay::backend::allocator::Fourcc;
+    assert!(brave_executable("/opt/brave.com/brave/brave".as_ref()));
+    assert!(brave_executable(
+        "/opt/brave.com/brave-origin/brave".as_ref()
+    ));
+    assert!(!brave_executable("/usr/bin/Xwayland".as_ref()));
+    assert!(!brave_executable("/tmp/brave".as_ref()));
+    let rgb = Format {
+        code: Fourcc::Xrgb8888,
+        modifier: Modifier::Invalid,
+    };
+    let alpha = Format {
+        code: Fourcc::Abgr8888,
+        modifier: Modifier::Invalid,
+    };
+    assert_eq!(
+        implicit_layouts(&[
+            rgb,
+            Format {
+                modifier: Modifier::Linear,
+                ..rgb
+            },
+            alpha
+        ]),
+        vec![rgb, alpha]
+    );
 }

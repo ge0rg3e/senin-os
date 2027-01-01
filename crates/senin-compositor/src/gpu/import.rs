@@ -3,7 +3,7 @@
 use super::{create_texture, Renderer};
 use crate::{geometry::Size, Error};
 use glow::{HasContext, NativeTexture};
-use smithay::backend::allocator::{dmabuf::Dmabuf, Buffer, Format, Fourcc};
+use smithay::backend::allocator::{dmabuf::Dmabuf, Buffer, Format, Fourcc, Modifier};
 use std::{
     ffi::c_void,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
@@ -135,11 +135,17 @@ impl Importer {
         })
     }
 
-    pub fn import(&self, buffer: Dmabuf) -> Result<Texture, Error> {
+    pub fn import(&self, buffer: Dmabuf, allow_implicit: bool) -> Result<Texture, Error> {
         let gl = self.gl.upgrade().ok_or("EGL context lost")?;
         let format = buffer.format();
+        let implicit = format.modifier == Modifier::Invalid;
+        let supported = if implicit {
+            allow_implicit && self.formats.iter().any(|f| f.code == format.code)
+        } else {
+            self.formats.contains(&format)
+        };
         if buffer.y_inverted()
-            || !self.formats.contains(&format)
+            || !supported
             || !(1..=4).contains(&buffer.num_planes())
             || buffer.width() == 0
             || buffer.height() == 0
@@ -173,11 +179,10 @@ impl Importer {
                 offset.try_into()?,
                 plane + 2,
                 stride.try_into()?,
-                lo,
-                modifier as i32,
-                lo + 1,
-                (modifier >> 32) as i32,
             ]);
+            if !implicit {
+                attrs.extend([lo, modifier as i32, lo + 1, (modifier >> 32) as i32]);
+            }
         }
         attrs.push(0x3038);
         unsafe {

@@ -389,7 +389,7 @@ fn titlebar_uses_imported_toolbar_and_matching_foreground() {
         }
         let source = Surface {
             imported: Some(std::rc::Rc::new(
-                importer.import(builder.build().unwrap()).unwrap(),
+                importer.import(builder.build().unwrap(), false).unwrap(),
             )),
             size,
             ..Default::default()

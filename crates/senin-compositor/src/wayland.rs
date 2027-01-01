@@ -78,6 +78,8 @@ struct Connection {
     control: bool,
     pid: i32,
     xwayland: bool,
+    #[cfg(feature = "gbm-backend")]
+    brave: bool,
 }
 impl ClientData for Connection {
     fn disconnected(&self, _: ClientId, reason: DisconnectReason) {
@@ -1268,17 +1270,18 @@ impl Server {
             let control = clipboard::terminal_peer(&stream);
             let pid = rustix::net::sockopt::socket_peercred(&stream)
                 .map_or(0, |p| p.pid.as_raw_nonzero().get());
-            let xwayland = std::fs::read_link(format!("/proc/{pid}/exe"))
-                .ok()
-                .is_some_and(|path| {
-                    path.ends_with("xwayland-satellite") || path.ends_with("Xwayland")
-                });
+            let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+            let xwayland = exe.as_deref().is_some_and(|path| {
+                path.ends_with("xwayland-satellite") || path.ends_with("Xwayland")
+            });
             self.display.handle().insert_client(
                 stream,
                 Arc::new(Connection {
                     control,
                     pid,
                     xwayland,
+                    #[cfg(feature = "gbm-backend")]
+                    brave: exe.as_deref().is_some_and(dma::brave_executable),
                     ..Default::default()
                 }),
             )?;
