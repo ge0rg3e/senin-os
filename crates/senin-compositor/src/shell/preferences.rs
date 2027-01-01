@@ -31,6 +31,7 @@ pub(super) struct Preferences {
     hide_desktop_items: bool,
     pub start_pins: Vec<String>,
     pub external_pins: Vec<String>,
+    pub tray_order: Vec<String>,
     // Number of built-in slots preceding each external pin, including hidden apps.
     external_slots: Vec<usize>,
     unpinned_apps: u8,
@@ -65,6 +66,7 @@ impl Default for Preferences {
             .map(|app| format!("app:{}", app.executable()))
             .to_vec(),
             external_pins: Vec::new(),
+            tray_order: Vec::new(),
             external_slots: Vec::new(),
             unpinned_apps: (1 << App::Browser as u8)
                 | (1 << App::Software as u8)
@@ -147,6 +149,15 @@ impl Preferences {
                     custom_start = true;
                 }
                 settings.pin_start(value);
+                continue;
+            }
+            if key == "tray_item" {
+                if settings.tray_order.len() < super::tray::ORDER_LIMIT
+                    && super::tray::persistent_key(value)
+                    && !settings.tray_order.iter().any(|id| id == value)
+                {
+                    settings.tray_order.push(value.to_owned());
+                }
                 continue;
             }
             if key == "external_pin" {
@@ -288,6 +299,11 @@ impl Preferences {
         }
         for key in &self.start_pins {
             writeln!(file, "start_pin={key}")?;
+        }
+        for key in &self.tray_order {
+            if super::tray::persistent_key(key) {
+                writeln!(file, "tray_item={key}")?;
+            }
         }
         for id in &self.external_pins {
             writeln!(file, "external_pin={id}")?;
@@ -786,4 +802,17 @@ fn start_pins_remember_order_and_empty_lists_independently_of_taskbar() {
     assert!(!prefs.pin_start("desktop:foo\nexternal_pin=test"));
     save(&path, prefs.clone(), 2).unwrap();
     assert_eq!(load(&path).unwrap(), prefs);
+}
+
+#[cfg(test)]
+#[test]
+fn tray_order_round_trips_only_persistent_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.conf");
+    let mut prefs = Preferences::parse("tray_item=0:senin-panel:org.example.Test\ntray_item=0:test\ntray_item=0:test\ntray_item=session:71\ntray_item=99:bad\n");
+    let expected = ["0:senin-panel:org.example.Test", "0:test"];
+    assert_eq!(prefs.tray_order, expected);
+    prefs.tray_order.push("session:9".into());
+    save(&path, prefs, 1).unwrap();
+    assert_eq!(load(&path).unwrap().tray_order, expected);
 }

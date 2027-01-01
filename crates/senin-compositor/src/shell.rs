@@ -396,6 +396,7 @@ struct DockDrag {
     start: Point<f64>,
     offset: Point,
     image: Option<Image>,
+    tray_target: Option<u64>,
 }
 
 pub(crate) struct Panel<'a> {
@@ -1441,7 +1442,7 @@ impl Shell {
         if let Some(sound) = sound {
             self.sounds.play(sound);
         }
-        if self.tray.poll() {
+        if self.tray.poll(&self.preferences.current.tray_order) {
             self.invalidate();
             changed = true;
         }
@@ -1771,7 +1772,20 @@ impl Shell {
                 self.dock_drag = Some(drag);
                 return false;
             }
-            if drag.image.is_none() {
+            if let Action::Tray(id) = drag.action {
+                if drag.image.is_none() {
+                    drag.image = Some(self.tray_drag_image(id, drag.origin.size));
+                    self.dock = None;
+                }
+                let target = match self.action_at(size, point) {
+                    Some(Action::Tray(other)) if other != id => Some(other),
+                    _ => None,
+                };
+                if drag.tray_target != target {
+                    drag.tray_target = target;
+                    self.dock = None;
+                }
+            } else if drag.image.is_none() {
                 let artwork = self.artwork(&drag.action);
                 if let Some(pixels) = artwork {
                     drag.image = Some(Image::new(
@@ -2056,17 +2070,26 @@ impl Shell {
                 .filter(|dock| dock.to_f64().contains(point))
                 .and_then(|dock| {
                     let button = action.as_ref()?;
-                    let index = self
-                        .dock_buttons(size)
-                        .iter()
-                        .position(|item| item.action == *button)?;
-                    let bounds = Self::dock_button_bounds(self.taskbar_start(size), index);
+                    if !matches!(button, Action::Tray(_))
+                        && !self
+                            .dock_buttons(size)
+                            .iter()
+                            .any(|item| item.action == *button)
+                    {
+                        return None;
+                    }
+                    let bounds = self
+                        .dock_controls(size)
+                        .into_iter()
+                        .find(|item| item.action == *button)?
+                        .bounds;
                     Some(DockDrag {
                         action: button.clone(),
                         origin: Rectangle::new(dock.loc + bounds.loc, bounds.size),
                         start: point,
                         offset: Point::default(),
                         image: None,
+                        tray_target: None,
                     })
                 });
             self.pressed = action;
@@ -2092,7 +2115,11 @@ impl Shell {
         let taskbar = self.dock_drag.is_some();
         if let Some(drag) = self.dock_drag.take().filter(|drag| drag.image.is_some()) {
             if let Some(target) = action {
-                self.move_dock_button(&drag.action, &target);
+                if let (Action::Tray(from), Action::Tray(to)) = (&drag.action, &target) {
+                    self.move_tray_item(*from, *to);
+                } else {
+                    self.move_dock_button(&drag.action, &target);
+                }
             }
             self.invalidate();
             return (true, None);
@@ -2472,7 +2499,9 @@ impl Shell {
         let mut panels = Vec::new();
         if let Some(dock) = self.dock_bounds(size) {
             if self.dock.is_none() {
-                self.dock = Some(self.paint(dock.size, self.dock_controls(size), false));
+                let mut controls = self.dock_controls(size);
+                self.preview_tray_move(&mut controls);
+                self.dock = Some(self.paint(dock.size, controls, false));
             }
             panels.push(Panel {
                 bounds: dock,
@@ -2974,62 +3003,7 @@ impl Shell {
                         self.dock_ink([132, 145, 162, 190]),
                     );
                 } else if let Action::Tray(id) = item.action {
-                    if let Some(entry) = self.tray.items.iter().find(|entry| entry.id == id) {
-                        let d = assets::STATUS_SIZE;
-                        let slot = w.min(30);
-                        if w > slot {
-                            self.draw_label(
-                                &mut pixels,
-                                width,
-                                Rectangle::new((x + slot, y).into(), (w - slot, h).into()),
-                                &entry.label,
-                                true,
-                            );
-                        }
-                        if let Some(icon) = &entry.pixels {
-                            assets::draw(
-                                &mut pixels,
-                                width,
-                                x + (slot - d) / 2,
-                                y + (h - d) / 2,
-                                d,
-                                icon,
-                            );
-                        } else {
-                            let letter = item
-                                .label
-                                .chars()
-                                .next()
-                                .unwrap_or('?')
-                                .to_ascii_uppercase();
-                            rounded(
-                                &mut pixels,
-                                width,
-                                Rectangle::new(
-                                    (x + (slot - d) / 2, y + (h - d) / 2).into(),
-                                    (d, d).into(),
-                                ),
-                                7,
-                                self.dock_material(palette::FALLBACK_TILE),
-                            );
-                            self.draw_label(
-                                &mut pixels,
-                                width,
-                                Rectangle::new((x, y).into(), (slot, h).into()),
-                                &letter.to_string(),
-                                true,
-                            );
-                        }
-                        if entry.attention {
-                            rounded(
-                                &mut pixels,
-                                width,
-                                Rectangle::new((x + w - 8, y + 5).into(), (6, 6).into()),
-                                3,
-                                AMBER,
-                            );
-                        }
-                    }
+                    self.draw_tray_item(&mut pixels, width, bounds, id);
                 } else if item.action == Action::ToggleApps {
                     let icon_size = assets::STATUS_SIZE;
                     assets::draw(
