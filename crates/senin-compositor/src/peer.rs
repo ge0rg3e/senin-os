@@ -25,6 +25,7 @@ pub(crate) enum Action {
     #[cfg(feature = "wayland-backend")]
     Resize(crate::windows::Edges),
     Window(WindowAction),
+    TrayPanel(u32, Size),
     CopyText(String),
     PasteText,
     FileDrag(Vec<Vec<u8>>, Option<(Point, Image)>),
@@ -49,6 +50,7 @@ pub(crate) struct Peer {
     pub tabs: std::sync::Arc<[(u64, String)]>,
     pub menu_cursor: Option<bool>,
     pub portal_picker: bool,
+    pub tray_anchor: Option<i32>,
     pub picker: bool,
     pub focus_label: String,
     accessible: bool,
@@ -141,6 +143,7 @@ impl Peer {
             menu_cursor: None,
             portal_picker,
             picker: portal_picker,
+            tray_anchor: None,
             focus_label: String::new(),
             accessible: false,
             appearance: false,
@@ -177,6 +180,12 @@ impl Peer {
         } else {
             false
         }
+    }
+
+    pub fn dismiss_panel(&mut self) {
+        self.send(Event::Close);
+        let _ = self.flush();
+        self.dropped = true;
     }
 
     pub fn send(&mut self, event: Event) {
@@ -308,6 +317,20 @@ impl Peer {
                 break;
             }
             match (self.config, self.reader.request()?) {
+                (None, Request::TrayPanel { width, height }) => {
+                    let pid = rustix::net::sockopt::socket_peercred(&*stream)?
+                        .pid
+                        .as_raw_pid() as u32;
+                    self.decorated = true;
+                    self.appearance = true;
+                    self.settings_client = true;
+                    self.accessible = true;
+                    self.context_input = true;
+                    action = Some(Action::TrayPanel(
+                        pid,
+                        (i32::from(width), i32::from(height)).into(),
+                    ));
+                }
                 (None, Request::Hello(VERSION)) => self.configure(size),
                 (
                     None,

@@ -568,6 +568,53 @@ fn fit_position(bounds: Rectangle, work: Rectangle) -> Point {
         .into()
 }
 
+pub(super) fn draw_tray_arrow(
+    canvas: &mut impl Scene,
+    bounds: Rectangle,
+    anchor: i32,
+    frame: &crate::render::Surface,
+    opacity: u8,
+) {
+    if bounds.size.w < 40 {
+        return;
+    }
+    let x = anchor.clamp(bounds.loc.x + 20, bounds.loc.x + bounds.size.w - 20);
+    let y = bounds.loc.y + bounds.size.h;
+    let color = frame
+        .pixels
+        .get(
+            frame
+                .pixels
+                .len()
+                .saturating_sub((frame.size.w / 2) as usize),
+        )
+        .copied()
+        .unwrap_or(0x232426);
+    for j in 0..11 {
+        let dx = 11 - j;
+        canvas.fill_translucent(
+            Rectangle::new((x - dx, y + j).into(), (dx * 2, 1).into()),
+            color,
+            opacity,
+        );
+    }
+}
+
+pub(super) const TRAY_GAP: i32 = 16;
+
+fn panel_bounds(work: Rectangle, anchor: i32, requested: Size) -> Rectangle {
+    let w = requested.w.clamp(240, 640).min((work.size.w - 16).max(1));
+    let h = requested.h.clamp(180, 960).min((work.size.h - 24).max(1));
+    let x = (anchor - w / 2).clamp(
+        work.loc.x + 8,
+        work.loc.x + 8 + (work.size.w - 16 - w).max(0),
+    );
+    Rectangle::new(
+        (x, work.loc.y + (work.size.h - h - TRAY_GAP).max(0)).into(),
+        (w, h).into(),
+    )
+}
+
 impl Window {
     pub fn new(id: WindowId, peer: Peer, work: Rectangle) -> Self {
         let usable = work.size;
@@ -601,6 +648,13 @@ impl Window {
             lift: Default::default(),
             motion: None,
         }
+    }
+
+    pub fn place_panel(&mut self, x: i32, requested: Size) {
+        self.bounds = panel_bounds(self.work, x, requested);
+        self.floating = self.bounds;
+        self.peer.tray_anchor = Some(x);
+        self.peer.configure(self.bounds.size);
     }
 
     pub fn set_minimized(&mut self, minimized: bool) {
@@ -826,6 +880,9 @@ impl Window {
     }
 
     pub fn hit(&self, point: Point) -> Hit {
+        if self.peer.tray_anchor.is_some() {
+            return Hit::Contents;
+        }
         if self.mode == Mode::Fullscreen {
             return Hit::Contents;
         }
@@ -941,6 +998,9 @@ impl Window {
     ) {
         if shadows && corners != Corners::default() {
             paint_shadow(canvas, self.bounds, self.shadow_strength(active), corners);
+        }
+        if let (Some(anchor), Some(frame)) = (self.peer.tray_anchor, &self.peer.frame) {
+            draw_tray_arrow(canvas, self.bounds, anchor, frame, 255);
         }
         self.draw_at(
             canvas,

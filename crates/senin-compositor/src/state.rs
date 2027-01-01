@@ -1002,7 +1002,11 @@ impl Desktop {
                 }
                 Err(error) => {
                     tracing::debug!(window = window.id, %error, "native client disconnected");
-                    if animate && top == Some(window.id) && window.peer.decorated {
+                    if animate
+                        && had_frame
+                        && (top == Some(window.id) || window.peer.tray_anchor.is_some())
+                        && window.peer.decorated
+                    {
                         self.lifecycle =
                             lifecycle::Transition::close(window, self.lifecycle.as_ref());
                     }
@@ -1102,6 +1106,16 @@ impl Desktop {
                     // A client request may arrive after several pointer events.
                     self.drag_resize(id, bounds, edges, self.pointer - anchor);
                 }
+                PeerAction::TrayPanel(pid, size) => {
+                    let anchor = self.shell.as_mut().and_then(|s| s.take_panel_anchor(pid));
+                    if let Some(w) = self.window_mut(id) {
+                        if let Some(x) = anchor {
+                            w.place_panel(x, size)
+                        } else {
+                            w.peer.dismiss_panel()
+                        }
+                    }
+                }
                 PeerAction::Window(action) => self.window_action(id, action),
                 PeerAction::CopyText(text) if self.focused == Some(id) => {
                     clipboard.push(ClipboardRequest::Copy(text));
@@ -1188,6 +1202,13 @@ impl Desktop {
     }
 
     fn window_action(&mut self, id: WindowId, action: WindowAction) {
+        if self
+            .windows
+            .iter()
+            .any(|w| w.id == id && w.peer.tray_anchor.is_some())
+        {
+            return;
+        }
         if self.focused != Some(id) {
             return;
         }
@@ -1415,8 +1436,12 @@ impl Desktop {
 
     fn set_native_focus(&mut self, id: Option<WindowId>) {
         if id != self.focused {
-            if let Some(window) = self.focused.and_then(|id| self.window_mut(id)) {
-                window.peer.send(Event::Focus(false));
+            if let Some(index) = self.windows.iter().position(|w| Some(w.id) == self.focused) {
+                if self.windows[index].peer.tray_anchor.is_some() {
+                    self.retire_panel(index);
+                } else {
+                    self.windows[index].peer.send(Event::Focus(false));
+                }
             }
             if let Some(window) = id.and_then(|id| self.window_mut(id)) {
                 window.peer.send(Event::Focus(true));
@@ -1499,7 +1524,9 @@ impl Desktop {
             shell.update_tasks(
                 self.windows
                     .iter()
-                    .filter(|w| w.peer.frame.is_some() && !w.peer.picker)
+                    .filter(|w| {
+                        w.peer.frame.is_some() && !w.peer.picker && w.peer.tray_anchor.is_none()
+                    })
                     .map(|window| Task {
                         tabs: window.peer.tabs.clone(),
                         window: TaskId::Native(window.id),
@@ -2003,6 +2030,9 @@ impl Desktop {
     }
 
     pub fn key_with_code(&mut self, key: Key, modifiers: Modifiers, _code: Option<u8>) {
+        if key == Key::Named(NamedKey::Escape) && self.dismiss_tray_panel(false) {
+            return;
+        }
         if self.launches.is_some() {
             self.launch_input = Some(Instant::now());
         }
@@ -2294,6 +2324,9 @@ impl Desktop {
     }
 
     pub fn middle_click(&mut self) {
+        if self.dismiss_tray_panel(true) {
+            return;
+        }
         if self.launches.is_some() {
             self.launch_input = Some(Instant::now());
         }
@@ -2335,6 +2368,9 @@ impl Desktop {
     }
 
     pub fn context_menu(&mut self) {
+        if self.dismiss_tray_panel(true) {
+            return;
+        }
         #[cfg(feature = "wayland-backend")]
         if self.popup_pointer(crate::wayland::PointerAction::Context) {
             return;
@@ -2884,7 +2920,38 @@ impl Desktop {
         }
     }
 
+    fn retire_panel(&mut self, index: usize) {
+        let animate = !self.reduced_motion();
+        let w = &mut self.windows[index];
+        // Retain the frame before removing the input target. Waiting for the
+        // next socket poll can expose the whole desktop for a single frame.
+        if animate && w.visible() {
+            self.lifecycle = lifecycle::Transition::close(w, self.lifecycle.as_ref());
+        }
+        w.peer.dismiss_panel();
+        w.set_minimized(true);
+        self.redraw = true;
+    }
+
+    fn dismiss_tray_panel(&mut self, outside: bool) -> bool {
+        let Some(index) = self
+            .windows
+            .iter()
+            .rposition(|w| w.peer.tray_anchor.is_some() && !w.minimized)
+        else {
+            return false;
+        };
+        if outside && self.windows[index].bounds.contains(self.pointer) {
+            return false;
+        }
+        self.retire_panel(index);
+        true
+    }
+
     pub fn button(&mut self, pressed: bool) {
+        if pressed && self.dismiss_tray_panel(true) {
+            return;
+        }
         if self.launches.is_some() && pressed {
             self.launch_input = Some(Instant::now());
         }
@@ -3374,7 +3441,12 @@ impl Desktop {
             // pixels or capture a blurred backdrop for their surfaces.
             let glass = glass.filter(|_| !window.peer.is_wayland());
             if let Some(style) = glass {
-                scene.begin_glass(self.visual_bounds(window), style);
+                let area = self
+                    .lifecycle
+                    .as_ref()
+                    .filter(|t| t.id == window.id)
+                    .map_or(window.bounds, |t| t.glass_bounds(self.output.h));
+                scene.begin_glass(area, style);
             }
             if let Some(t) = self.lifecycle.as_ref().filter(|t| t.id == window.id) {
                 t.draw(
@@ -3406,7 +3478,7 @@ impl Desktop {
             if let Some(frame) = &t.last_frame {
                 let glass = glass.filter(|_| t.native);
                 if let Some(style) = glass {
-                    scene.begin_glass(t.bounds(), style);
+                    scene.begin_glass(t.glass_bounds(self.output.h), style);
                 }
                 t.draw(
                     scene,
@@ -3636,6 +3708,72 @@ fn isolated_prompt_renders_dimmed_wallpaper_across_resize() {
             prompt.render(&mut frame, None);
             assert_eq!(frame.pixels[0], expected.pixels[0]);
             assert_ne!(frame.pixels[0], 0x171c25);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires dbus-run-session with SENIN_TEST_TRAY=1 and SENIN_TEST_PANEL pointing to a tray app"]
+fn tray_application_reopens_after_click_outside_and_escape() {
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("test");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let shell = Shell::new(
+        std::path::Path::new("../../distro/common/background.png"),
+        false,
+    )
+    .unwrap();
+    let size: Size = (1280, 920).into();
+    let mut desk = Desktop::new(socket.clone(), Some(shell), size).unwrap();
+    let _child = Child(
+        std::process::Command::new(std::env::var_os("SENIN_TEST_PANEL").unwrap())
+            .arg("--tray")
+            .env("SENIN_DISPLAY", &socket)
+            .spawn()
+            .unwrap(),
+    );
+    for round in 0..2 {
+        let until = Instant::now() + Duration::from_secs(8);
+        while !desk.shell.as_mut().unwrap().test_activate_panel(size) {
+            assert!(Instant::now() < until, "tray registration");
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        while desk.top().is_none() {
+            desk.poll(&listener).unwrap();
+            assert!(Instant::now() < until, "panel open");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let w = desk.top().unwrap();
+        assert!(w.peer.tray_anchor.is_some());
+        let start = Instant::now();
+        for frame in 0..40 {
+            desk.advance_shell(start + Duration::from_millis(frame * 16));
+        }
+        if round == 0 {
+            desk.motion((5, 5).into());
+            desk.button(true);
+            desk.button(false);
+        } else {
+            desk.key(Key::Named(NamedKey::Escape), Modifiers::default());
+        }
+        if !desk.reduced_motion() {
+            assert!(desk
+                .lifecycle
+                .as_ref()
+                .is_some_and(lifecycle::Transition::closing));
+        }
+        while !desk.windows.is_empty() {
+            desk.poll(&listener).unwrap();
+            assert!(Instant::now() < until, "panel dismissal");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
