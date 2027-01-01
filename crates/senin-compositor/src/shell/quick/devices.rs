@@ -126,11 +126,14 @@ pub(super) fn battery() -> Option<String> {
 }
 
 fn run(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program)
-        .args(args)
-        .env("LC_ALL", "C.UTF-8")
-        .output()
-        .ok()?;
+    let mut command = if matches!(program, WP | ALSA) {
+        let mut bounded = Command::new("/usr/bin/timeout");
+        bounded.args(["-k", "1", "2", program]);
+        bounded
+    } else {
+        Command::new(program)
+    };
+    let output = command.args(args).env("LC_ALL", "C.UTF-8").output().ok()?;
     output.status.success().then(|| {
         String::from_utf8_lossy(&output.stdout)
             .trim_end_matches(['\r', '\n'])
@@ -234,41 +237,43 @@ fn level(mic: bool) -> Option<Level> {
 }
 
 impl Devices {
-    // Read the default endpoint at press time. The quick panel may never
-    // have been opened, or a USB headset may have replaced the old sink.
-    pub(super) fn hardware_key(
-        key: crate::media_keys::MediaKey,
-        count: u16,
-    ) -> Option<(bool, Level)> {
-        use crate::media_keys::MediaKey;
-        let mic = matches!(key, MediaKey::Mute { mic: true });
+    // Read the endpoint when the operation runs. The quick panel can hold
+    // an older value after Settings or another client changed the volume.
+    pub(super) fn write_audio(request: super::keys::Request) -> Option<Level> {
+        let mic = request.mic;
         let current = level(mic)?;
         let mut devices = Self::default();
         *devices.audio_mut(mic) = Some(current.clone());
-        match key {
-            MediaKey::Mute { .. } => {
+        if let Some(percent) = request.target(current.volume) {
+            if current.volume != percent {
+                devices
+                    .change(&Change::Volume { mic, percent }, None)
+                    .then_some(())?;
+            }
+            if request.hud
+                && current.muted
+                && matches!(request.op, super::keys::Operation::Step { up: true, .. })
+            {
                 devices.change(&Change::Mute(mic), None).then_some(())?;
             }
-            MediaKey::Volume(up) => {
-                let step = count.saturating_mul(5);
-                let percent = if up {
-                    current.volume.saturating_add(step)
-                } else {
-                    current.volume.saturating_sub(step)
-                }
-                .min(100);
-                if current.volume != percent {
-                    devices
-                        .change(&Change::Volume { mic, percent }, None)
-                        .then_some(())?;
-                }
-                if up && current.muted {
-                    devices.change(&Change::Mute(false), None).then_some(())?;
-                }
-            }
-            MediaKey::Playback(_) => return None,
+        } else {
+            devices.change(&Change::Mute(mic), None).then_some(())?;
         }
-        Some((mic, level(mic)?))
+        level(mic)
+    }
+
+    pub(super) fn sync_channel(&mut self, mic: bool, channel: &senin_audio::Channel) -> bool {
+        let slot = self.audio_mut(mic);
+        let next = Level {
+            volume: channel.volume,
+            muted: channel.muted,
+            alsa: matches!(channel.id, senin_audio::Id::Alsa(_)),
+        };
+        if slot.as_ref() == Some(&next) {
+            return false;
+        }
+        *slot = Some(next);
+        true
     }
 
     pub(super) fn audio(&self, mic: bool) -> Option<&Level> {

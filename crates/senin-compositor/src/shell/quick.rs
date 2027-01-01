@@ -2,7 +2,6 @@ mod devices;
 mod keys;
 use super::{Action, Control, Image, Point, Rectangle, Shell, Size, INSET};
 pub(crate) use devices::Change;
-pub(super) use keys::MediaKeys;
 use senin_audio as mixer;
 mod model;
 pub(crate) use model::Quick;
@@ -69,24 +68,12 @@ fn slider(bounds: Rectangle) -> (i32, i32) {
 }
 
 impl Shell {
-    pub(crate) fn media_key(&self, key: crate::media_keys::MediaKey) {
-        if let Some(keys) = &self.media_keys {
-            keys.press(key);
-        }
+    pub(crate) fn media_key(&mut self, key: crate::media_keys::MediaKey) {
+        self.quick.media_key(key);
     }
 
     pub(super) fn poll_media_keys(&mut self) -> bool {
-        let Some(keys) = &self.media_keys else {
-            return false;
-        };
-        let mut last = None;
-        for (mic, level) in keys.updates() {
-            last = Some((mic, level.volume, level.muted));
-            *self.quick.devices.audio_mut(mic) = Some(level);
-        }
-        if let Some((mic, volume, muted)) = last {
-            self.quick_image = None;
-            self.dock = None;
+        if let Some((mic, volume, muted)) = self.quick.take_hud() {
             self.show_volume(mic, volume, muted);
             return true;
         }
