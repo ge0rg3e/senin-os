@@ -94,6 +94,6 @@ cd /var/tmp/senin-image
 sha256sum -c SHA256SUMS
 ```
 
-The shared desktop build tests both image layouts. The Brave download workaround activates in a direct Wayland session when the guest loads NVIDIA 550.163.01. QEMU standard VGA and X11 keep their normal launch options.
+The shared desktop build tests both image layouts. On a Wayland render node using NVIDIA 550.163.01, Senin lets GBM choose the buffer layout for Brave. This keeps GPU compositing and WebGL enabled during downloads. Other clients and drivers keep their normal DMA-BUF feedback. Run `node tests/brave_download.mjs` with a GBM build and an accelerated render node to check a large JPEG export in an isolated profile.
 
 Copy `vmlinuz`, `initrd.img`, `senin.qcow2`, `senin-boot-v1` and `SHA256SUMS` into `dist/latest` in the checkout. The VM uses direct kernel boot. For a bootable DVD or USB image with Debian Installer, see the [Senin installation ISO](../iso/README.md).
