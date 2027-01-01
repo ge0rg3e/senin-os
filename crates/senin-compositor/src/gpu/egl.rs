@@ -74,8 +74,31 @@ const SAMPLE_BUFFERS: c_int = 0x3032;
 const NATIVE_VISUAL_ID: c_int = 0x302e;
 const OPENGL_ES_API: u32 = 0x30a0;
 const CONTEXT_CLIENT_VERSION: c_int = 0x3098;
+const CONTEXT_PRIORITY_LEVEL_IMG: c_int = 0x3100;
+const CONTEXT_PRIORITY_HIGH_IMG: c_int = 0x3101;
 const WIDTH: c_int = 0x3057;
 const HEIGHT: c_int = 0x3056;
+
+fn create_es2_context(
+    high_priority: bool,
+    mut create: impl FnMut(&[c_int]) -> Result<Handle, Error>,
+) -> Result<Handle, Error> {
+    // Keep the short composition pass responsive under GPU contention.
+    // A driver can advertise the hint but deny it to an unprivileged client.
+    if high_priority {
+        match create(&[
+            CONTEXT_CLIENT_VERSION,
+            2,
+            CONTEXT_PRIORITY_LEVEL_IMG,
+            CONTEXT_PRIORITY_HIGH_IMG,
+            NONE,
+        ]) {
+            Ok(context) => return Ok(context),
+            Err(error) => tracing::debug!(%error, "retrying EGL at default priority"),
+        }
+    }
+    create(&[CONTEXT_CLIENT_VERSION, 2, NONE])
+}
 
 type SwapDamage = unsafe extern "C" fn(Handle, Handle, *const c_int, c_int) -> Boolean;
 
@@ -203,10 +226,12 @@ impl WindowContext {
                 "eglInitialize",
             )?;
             self.initialized = true;
+            let mut high_priority = false;
             let extensions = (api.eglQueryString)(self.display, 0x3055); // EGL_EXTENSIONS
             if !extensions.is_null() {
                 let extensions = CStr::from_ptr(extensions).to_string_lossy();
                 let has = |name| extensions.split_ascii_whitespace().any(|e| e == name);
+                high_priority = self.xlib.is_none() && has("EGL_IMG_context_priority");
                 self.buffer_age = has("EGL_EXT_buffer_age") || has("EGL_KHR_partial_update");
                 if has("EGL_KHR_swap_buffers_with_damage") {
                     let ptr = (api.eglGetProcAddress)(c"eglSwapBuffersWithDamageKHR".as_ptr());
@@ -218,10 +243,16 @@ impl WindowContext {
             }
             self.check((api.eglBindAPI)(OPENGL_ES_API) != 0, "eglBindAPI")?;
             let config = self.config(visual)?;
-            let attributes = [CONTEXT_CLIENT_VERSION, 2, NONE];
-            self.context =
-                (api.eglCreateContext)(self.display, config, ptr::null_mut(), attributes.as_ptr());
-            self.check(!self.context.is_null(), "eglCreateContext")?;
+            self.context = create_es2_context(high_priority, |attributes| {
+                let context = (api.eglCreateContext)(
+                    self.display,
+                    config,
+                    ptr::null_mut(),
+                    attributes.as_ptr(),
+                );
+                self.check(!context.is_null(), "eglCreateContext")?;
+                Ok(context)
+            })?;
             self.surface = (api.eglCreateWindowSurface)(self.display, config, window, ptr::null());
             self.check(!self.surface.is_null(), "eglCreateWindowSurface")?;
             self.check(
@@ -410,4 +441,34 @@ impl Drop for WindowContext {
             }
         }
     }
+}
+
+#[test]
+fn context_priority_is_optional_and_retries_only_if_rejected() {
+    let standard = [CONTEXT_CLIENT_VERSION, 2, NONE];
+    let high = [
+        CONTEXT_CLIENT_VERSION,
+        2,
+        CONTEXT_PRIORITY_LEVEL_IMG,
+        CONTEXT_PRIORITY_HIGH_IMG,
+        NONE,
+    ];
+    for (request, deny, expected) in [
+        (false, false, vec![standard.as_slice()]),
+        (true, false, vec![high.as_slice()]),
+        (true, true, vec![high.as_slice(), standard.as_slice()]),
+    ] {
+        let mut attempts = Vec::new();
+        let context = ptr::dangling_mut();
+        let result = create_es2_context(request, |attrs| {
+            attempts.push(attrs.to_vec());
+            if deny && attrs == high {
+                return Err("unsupported priority".into());
+            }
+            Ok(context)
+        });
+        assert_eq!(result.unwrap(), context);
+        assert_eq!(attempts, expected);
+    }
+    assert!(create_es2_context(true, |_| Err("no context".into())).is_err());
 }
