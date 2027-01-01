@@ -8,8 +8,8 @@ Keep desktop features in Rust and reuse existing Linux services for hardware acc
 
 Developers should be able to build, test and distribute a native SeninOS app from their own repository without rebuilding the OS or compositor.
 
-- [ ] **SDK installer for developers.** Package `senin-sdk` for installation through APT and App Center. Include the `senin` command, starter templates and build dependencies. Verify that a developer can create and run a project on a fresh installation.
-- [ ] **App installer for users.** Have `senin package` build a Debian package with the executable, icon and native desktop entry. Let users open the package in App Center, review its source and requested package changes, then approve installation. Test launch, upgrade and removal on a system without the SDK.
+- [ ] **SDK installer for developers.** Package `senin-sdk` for installation through APT and App Center. Include the Rust library, Cargo examples and build dependencies. Verify that a developer can create and run a project on a fresh installation.
+- [ ] **App installer for users.** Build a Debian package with the executable, icon and native desktop entry. Let users open the package in App Center, review its source and requested package changes, then approve installation. Test launch, upgrade and removal on a system without the SDK.
 - [ ] **Developer guide.** Walk developers through installing the SDK, creating a first window, running the app on SeninOS and packaging it for other users. Include a runnable starter project and API reference.
 - [ ] **Native SDK.** Provide a versioned Rust library that external projects can use without a SeninOS checkout. Reuse `senin-display` and `senin-ui` so built-in and third-party apps share the same window, rendering and input code. Document [display protocol](DISPLAY_PROTOCOL.md) compatibility across releases.
 - [ ] **Toolkit support.** Evaluate a native backend for an existing toolkit such as GPUI. Test whether it can submit frames and receive events directly through the Senin socket without an X11 bridge.
