@@ -22,6 +22,7 @@ impl Task {
             Self::UpdateDesktop => "Install the latest Senin desktop?".into(),
             Self::RollbackDesktop => "Restore the previous Senin desktop?".into(),
             Self::Driver(driver) => format!("Install {}?", driver.name()),
+            Self::Install(id) if id == "obs-studio" => "Install OBS Studio and obs-plugins?".into(),
             Self::Install(id) => format!("Install {id}?"),
             Self::Upgrade(ids) if ids.len() == 1 => format!("Update {}?", ids[0]),
             Self::Upgrade(ids) => format!("Update {} packages?", ids.len()),
@@ -65,6 +66,16 @@ impl Task {
             _ => Err(invalid()),
         }
     }
+    // Debian ships the Wayland capture source as a recommendation. Keep
+    // --no-install-recommends for unrelated packages (including VLC).
+    fn apt_ids(&self) -> impl Iterator<Item = &str> {
+        let capture = matches!(self, Self::Install(id) if id == "obs-studio");
+        self.ids()
+            .iter()
+            .map(String::as_str)
+            .chain(capture.then_some("obs-plugins"))
+    }
+
     fn options(&self) -> &'static [&'static str] {
         match self {
             Self::Refresh
@@ -156,7 +167,7 @@ impl Task {
         let exit = Command::new("/usr/bin/sudo")
             .args(["--", "/usr/bin/apt-get"])
             .args(self.options())
-            .args(self.ids())
+            .args(self.apt_ids())
             .status()?;
         if !exit.success() {
             return Err(io::Error::other(
@@ -194,6 +205,24 @@ pub fn interactive(args: &[String], caller: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn obs_installs_the_pipewire_plugin_only_on_install() {
+        let install = Task::Install("obs-studio".into());
+        assert_eq!(
+            install.apt_ids().collect::<Vec<_>>(),
+            ["obs-studio", "obs-plugins"]
+        );
+        assert_eq!(
+            Task::Remove("obs-studio".into())
+                .apt_ids()
+                .collect::<Vec<_>>(),
+            ["obs-studio"]
+        );
+        assert_eq!(
+            Task::Install("other".into()).apt_ids().collect::<Vec<_>>(),
+            ["other"]
+        );
+    }
     #[test]
     fn driver_command_accepts_only_known_profiles() {
         for driver in [Driver::Nvidia, Driver::Intel, Driver::Amd, Driver::Detector] {
