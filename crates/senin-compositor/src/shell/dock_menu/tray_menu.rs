@@ -5,6 +5,7 @@ const MAX_DEPTH: usize = 16;
 
 pub(super) struct TrayMenu {
     id: u64,
+    header: Option<(String, std::sync::Arc<senin_ui::Pixmap>)>,
     point: Point,
     version: u64,
     parents: Vec<i32>,
@@ -53,6 +54,9 @@ impl TrayMenu {
         }
         let view = ContextMenu::new((self.point.x as f32, self.point.y as f32), items);
         if self.parents.is_empty() {
+            if let Some((title, icon)) = &self.header {
+                return view.with_popover(title.clone(), icon.clone());
+            }
             view
         } else {
             view.with_row_limit(8)
@@ -76,10 +80,28 @@ impl Shell {
         self.close_app_panels();
         self.desktop_files.close_menu();
         let item = self.tray.items.iter().find(|item| item.id == id)?;
+        self.tray.activation = None;
+        if !secondary && item.owner_pid.is_some() && item.app_id.starts_with("senin-panel:") {
+            self.tray.activation = Some((id, std::time::Instant::now()));
+            self.tray.click(id, false, point.x, point.y);
+            return None;
+        }
         if let Some(version) = item.menu_version.filter(|_| secondary || item.menu_only) {
             self.dock_menu = Some(DockMenu::tray_page(
                 &self.tray,
                 TrayMenu {
+                    header: if secondary {
+                        None
+                    } else {
+                        item.artwork.clone().and_then(|mut data| {
+                            for p in data.chunks_exact_mut(4) {
+                                p.swap(0, 2);
+                            }
+                            let mut img = senin_ui::Pixmap::new(64, 64)?;
+                            img.data_mut().copy_from_slice(&data);
+                            Some((item.title.clone(), std::sync::Arc::new(img)))
+                        })
+                    },
                     id,
                     point,
                     version,
@@ -158,6 +180,7 @@ impl DockMenu {
         self.child = Some(Box::new(Self::tray_page(
             tray,
             TrayMenu {
+                header: None,
                 id: page.id,
                 point: page.point,
                 version: page.version,
@@ -246,7 +269,10 @@ mod tests {
         shell.tray.items.push(tray::Item {
             id: 1,
             app_id: "discord".into(),
+            owner_pid: None,
             title: "Discord".into(),
+            label: String::new(),
+            artwork: None,
             pixels: None,
             attention: false,
             menu_only: false,
@@ -284,6 +310,7 @@ mod tests {
             action.label = label.into();
             action.enabled = enabled;
             let page = TrayMenu {
+                header: None,
                 id: 1,
                 version,
                 point: (1170, 680).into(),
@@ -313,6 +340,7 @@ mod tests {
     #[test]
     fn long_submenu_scrolls_without_limiting_its_parent() {
         let mut page = TrayMenu {
+            header: None,
             id: 1,
             version: 1,
             point: (10, 10).into(),
@@ -346,6 +374,7 @@ mod tests {
         let size = (1280, 720).into();
         shell.size = size;
         let page = TrayMenu {
+            header: None,
             id: 1,
             version: 1,
             point: (1260, 700).into(),
@@ -375,6 +404,15 @@ mod tests {
         })
         .unwrap();
         assert_eq!(root.poll_page(&shell.tray, 1), Ok(true));
+        let start = Instant::now();
+        shell.advance_panel(start, false);
+        shell.advance_panel(start + std::time::Duration::from_millis(90), false);
+        let panels = shell.panels(size);
+        assert_eq!(panels[0].opacity, 255);
+        assert_eq!(panels[1].opacity, 255);
+        assert_eq!(panels[0].slide_y, 0);
+        assert!(panels[1].slide_y > 0);
+        shell.advance_panel(start + std::time::Duration::from_secs(1), true);
         let panels = shell.panels(size);
         let parent_bounds = panels[0].bounds;
         let child = panels[1].bounds;

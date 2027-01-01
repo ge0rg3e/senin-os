@@ -1,7 +1,7 @@
 use std::time::Instant;
 
-#[derive(Default)]
-pub(super) struct Slide {
+#[derive(Clone, Default)]
+pub(crate) struct Slide {
     progress: f64,
     velocity: f64,
     target: f64,
@@ -32,6 +32,15 @@ impl Slide {
             if now.saturating_duration_since(*previous) > max_step {
                 *previous = now - max_step;
             }
+        }
+    }
+
+    pub(crate) fn advance_taskbar(&mut self, open: bool, now: Instant, immediate: bool) {
+        self.limit_step(now);
+        if (self.target > 0.) != open {
+            self.set_visible(open, now, immediate);
+        } else {
+            self.advance(now, immediate);
         }
     }
 
@@ -112,8 +121,10 @@ impl Popup {
     }
 
     pub fn advance_taskbar(&mut self, open: bool, now: Instant, immediate: bool) {
-        self.slide.limit_step(now);
-        self.advance(open, now, immediate);
+        self.slide.advance_taskbar(open, now, immediate);
+        if !open && !self.slide.active() {
+            self.last = None;
+        }
     }
 
     pub fn advance_banner(&mut self, open: bool, now: Instant, immediate: bool) {

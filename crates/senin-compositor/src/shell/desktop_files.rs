@@ -1246,7 +1246,7 @@ pub(super) fn context_panel<'a, A: Copy>(
         let pixmap = tiny_skia::Pixmap::new(bounds.size.w as u32, bounds.size.h as u32)?;
         let mut canvas = Canvas::new(pixmap, 1.0, fonts);
         canvas.appearance(settings);
-        view.paint(&mut canvas, Area::new(0.0, 0.0, area.w, area.h));
+        view.paint_at(&mut canvas, Area::new(0.0, 0.0, area.w, area.h), area.x);
         let mut pixels = canvas.pixels.take();
         for color in pixels.chunks_exact_mut(4) {
             color.swap(0, 2);

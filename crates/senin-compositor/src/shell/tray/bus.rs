@@ -55,10 +55,10 @@ struct Watcher {
 }
 
 trait IconValue {
-    unsafe fn pixels(&self, key: &CStr) -> Option<Vec<u8>>;
+    unsafe fn pixels(&self, key: &CStr, size: i32) -> Option<Vec<u8>>;
 }
 impl IconValue for Value<'_> {
-    unsafe fn pixels(&self, key: &CStr) -> Option<Vec<u8>> {
+    unsafe fn pixels(&self, key: &CStr, size: i32) -> Option<Vec<u8>> {
         let icons = self.lookup(key, c"a(iiay)")?;
         let mut best = None;
         let mut distance = u32::MAX;
@@ -75,12 +75,16 @@ impl IconValue for Value<'_> {
             let data = Value(self.0, bytes);
             let mut len = 0usize;
             let pixels = (self.0.g_variant_get_fixed_array)(data.1, &mut len, 1);
-            let diff = width.abs_diff(super::assets::STATUS_SIZE);
+            let diff = width.abs_diff(size);
             if pixels.is_null() || diff >= distance || len > 512 * 512 * 4 {
                 continue;
             }
-            if let Some(icon) = super::icon(width, height, std::slice::from_raw_parts(pixels, len))
-            {
+            if let Some(icon) = super::assets::argb_icon(
+                width,
+                height,
+                std::slice::from_raw_parts(pixels, len),
+                size,
+            ) {
                 best = Some(icon);
                 distance = diff;
             }
@@ -148,6 +152,21 @@ impl Watcher {
         self.next += 1;
         let key = CString::new([service.to_bytes(), path.to_bytes()].concat()).unwrap();
         api.announce(self.conn, &key, c"StatusNotifierItemRegistered");
+        let owner_pid = api
+            .request(
+                self.conn,
+                (DAEMON, c"/org/freedesktop/DBus"),
+                DAEMON,
+                c"GetConnectionUnixProcessID",
+                (api.g_variant_new)(c"(s)".as_ptr(), owner.as_ptr()),
+                c"(u)",
+            )
+            .map(|reply| {
+                let mut pid = 0u32;
+                (api.g_variant_get)(reply.1, c"(u)".as_ptr(), &mut pid);
+                pid
+            })
+            .filter(|pid| *pid != 0);
         self.entries.push(Entry {
             owner: owner.into(),
             service: service.into(),
@@ -157,7 +176,10 @@ impl Watcher {
             item: Item {
                 id: self.next,
                 app_id: String::new(),
+                owner_pid,
                 title: String::new(),
+                label: String::new(),
+                artwork: None,
                 pixels: None,
                 attention: false,
                 menu_only: false,
@@ -208,15 +230,21 @@ impl Watcher {
             .find(|name| !name.is_empty())
             .unwrap_or_else(|| "Application".into());
         entry.item.pixels = if entry.item.attention {
-            data.pixels(c"AttentionIconPixmap")
+            data.pixels(c"AttentionIconPixmap", super::assets::STATUS_SIZE)
         } else {
             None
         }
-        .or_else(|| data.pixels(c"IconPixmap"))
+        .or_else(|| data.pixels(c"IconPixmap", super::assets::STATUS_SIZE))
         .or_else(|| {
             super::assets::status_icon(&data.text(c"IconName"), &data.text(c"IconThemePath"))
         });
         entry.item.menu_only = data.flag(c"ItemIsMenu", false);
+        entry.item.label = data.limited_text(c"XAyatanaLabel", 7).trim().to_owned();
+        entry.item.artwork = if entry.item.menu_only && !entry.item.label.is_empty() {
+            data.pixels(c"IconPixmap", 64)
+        } else {
+            None
+        };
         let menu = data.menu_path();
         if entry.menu != menu {
             entry.menu = menu;
@@ -256,7 +284,9 @@ impl Watcher {
                 }
             }
             Request::Click { menu, x, y, .. } => {
-                let method = if menu || e.item.menu_only {
+                let method = if !menu && e.item.app_id.starts_with("senin-panel:") {
+                    c"SecondaryActivate"
+                } else if menu || e.item.menu_only {
                     c"ContextMenu"
                 } else {
                     c"Activate"

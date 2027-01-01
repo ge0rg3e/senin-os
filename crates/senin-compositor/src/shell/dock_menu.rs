@@ -563,6 +563,13 @@ impl Shell {
         }
     }
 
+    pub(super) fn tray_levels(&self) -> usize {
+        self.dock_menu
+            .as_ref()
+            .filter(|m| m.tray.is_some())
+            .map_or(0, |m| 1 + m.depth())
+    }
+
     pub(super) fn pointer_menu_open(&self) -> bool {
         (self.launcher.open && self.dock_menu.is_some())
             || matches!(

@@ -30,6 +30,8 @@ mod start;
 pub(crate) use hud::Preview;
 mod locker;
 mod motion;
+pub(crate) use motion::Slide;
+pub(crate) const CONTEXT_TRAVEL: i32 = 7;
 mod network;
 mod notifications;
 mod palette;
@@ -55,7 +57,6 @@ pub(crate) use desktop_actions::{
 use desktop_files::DesktopFiles;
 pub(crate) use dock_menu::{DockCommand, FrameAction};
 use launcher::Launcher;
-use motion::Slide;
 pub(crate) use palette::{icon, Icon};
 use preferences::Store;
 
@@ -471,6 +472,7 @@ pub struct Shell {
     banner_motion: motion::Popup,
     volume_motion: motion::Popup,
     session_motion: motion::Popup,
+    tray_motion: Vec<motion::Popup>,
     context_motion: motion::Popup,
     dock_menu_motion: motion::Popup,
     power_image: Option<Image>,
@@ -625,6 +627,7 @@ impl Shell {
             banner_motion: Default::default(),
             volume_motion: Default::default(),
             session_motion: Default::default(),
+            tray_motion: Vec::new(),
             context_motion: Default::default(),
             dock_menu_motion: Default::default(),
             power_image: None,
@@ -1246,9 +1249,15 @@ impl Shell {
             || self
                 .context_motion
                 .active(self.desktop_files.has_menu() || self.pointer_menu_open())
+            || self.tray_levels() > self.tray_motion.len()
             || self
-                .dock_menu_motion
-                .active(self.dock_menu.is_some() && !self.pointer_menu_open())
+                .tray_motion
+                .iter()
+                .enumerate()
+                .any(|(i, m)| m.active(i < self.tray_levels()))
+            || self.dock_menu_motion.active(
+                self.dock_menu.is_some() && !self.pointer_menu_open() && self.tray_levels() == 0,
+            )
     }
 
     pub fn motion_active(&self) -> bool {
@@ -1313,8 +1322,19 @@ impl Shell {
             now,
             instant,
         );
+        let levels = self.tray_levels();
+        self.tray_motion
+            .resize_with(levels.max(self.tray_motion.len()), Default::default);
+        for (i, popup) in self.tray_motion.iter_mut().enumerate() {
+            popup.advance_taskbar(i < levels, now, instant);
+        }
+        while self.tray_motion.len() > levels
+            && self.tray_motion.last().is_some_and(|p| !p.active(false))
+        {
+            self.tray_motion.pop();
+        }
         self.dock_menu_motion.advance_taskbar(
-            self.dock_menu.is_some() && !self.pointer_menu_open(),
+            self.dock_menu.is_some() && !self.pointer_menu_open() && levels == 0,
             now,
             instant,
         );
@@ -2438,6 +2458,7 @@ impl Shell {
     }
 
     pub fn panels(&mut self, size: Size<i32>) -> Vec<Panel<'_>> {
+        let tray_menu = self.tray_levels() > 0;
         let pointer_menu = self.pointer_menu_open();
         if self.size != size {
             self.size = size;
@@ -2534,6 +2555,17 @@ impl Shell {
             } else {
                 None
             };
+        let mut dock_context = dock_context;
+        let mut pages = dock_context
+            .take_if(|_| tray_menu)
+            .into_iter()
+            .chain(submenus);
+        // Keep each level's last image while it fades out, even after input closes.
+        let tray_panels = self
+            .tray_motion
+            .iter_mut()
+            .filter_map(|motion| motion.present_taskbar(pages.next(), bar_y))
+            .collect::<Vec<_>>();
         // Start and window menus appear above their parent at the pointer.
         let (dock_context, frame_context) = if pointer_menu {
             (None, dock_context)
@@ -2541,13 +2573,9 @@ impl Shell {
             (dock_context, None)
         };
         if let Some(panel) = self.dock_menu_motion.present_taskbar(dock_context, bar_y) {
-            // Keep each child aligned to its parent while the root slides.
-            for child in &mut submenus {
-                child.slide_y = panel.slide_y;
-                child.bounds.loc.y += panel.slide_y;
-            }
-            panels.splice(0..0, std::iter::once(panel).chain(submenus));
+            panels.insert(0, panel);
         }
+        panels.splice(0..0, tray_panels);
         let context = if self.desktop_files.has_menu() {
             self.menu_fonts
                 .as_ref()
@@ -2558,7 +2586,10 @@ impl Shell {
             }
             None
         };
-        panels.extend(self.context_motion.present(frame_context.or(context), 7));
+        panels.extend(
+            self.context_motion
+                .present(frame_context.or(context), CONTEXT_TRAVEL),
+        );
         if let Some(drag) = &self.dock_drag {
             if let Some(image) = &drag.image {
                 let center = (
@@ -2957,11 +2988,21 @@ impl Shell {
                 } else if let Action::Tray(id) = item.action {
                     if let Some(entry) = self.tray.items.iter().find(|entry| entry.id == id) {
                         let d = assets::STATUS_SIZE;
+                        let slot = w.min(30);
+                        if w > slot {
+                            self.draw_label(
+                                &mut pixels,
+                                width,
+                                Rectangle::new((x + slot, y).into(), (w - slot, h).into()),
+                                &entry.label,
+                                true,
+                            );
+                        }
                         if let Some(icon) = &entry.pixels {
                             assets::draw(
                                 &mut pixels,
                                 width,
-                                x + (w - d) / 2,
+                                x + (slot - d) / 2,
                                 y + (h - d) / 2,
                                 d,
                                 icon,
@@ -2977,13 +3018,19 @@ impl Shell {
                                 &mut pixels,
                                 width,
                                 Rectangle::new(
-                                    (x + (w - d) / 2, y + (h - d) / 2).into(),
+                                    (x + (slot - d) / 2, y + (h - d) / 2).into(),
                                     (d, d).into(),
                                 ),
                                 7,
                                 self.dock_material(palette::FALLBACK_TILE),
                             );
-                            self.draw_label(&mut pixels, width, bounds, &letter.to_string(), true);
+                            self.draw_label(
+                                &mut pixels,
+                                width,
+                                Rectangle::new((x, y).into(), (slot, h).into()),
+                                &letter.to_string(),
+                                true,
+                            );
                         }
                         if entry.attention {
                             rounded(

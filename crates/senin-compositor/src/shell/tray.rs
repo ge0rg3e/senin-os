@@ -11,7 +11,10 @@ const LIMIT: usize = 24;
 pub(super) struct Item {
     pub id: u64,
     pub app_id: String,
+    pub owner_pid: Option<u32>,
     pub title: String,
+    pub label: String,
+    pub artwork: Option<Vec<u8>>,
     pub pixels: Option<Vec<u8>>,
     pub attention: bool,
     pub menu_only: bool,
@@ -54,6 +57,7 @@ enum Request {
 
 pub(super) struct Tray {
     pub items: Vec<Item>,
+    pub(super) activation: Option<(u64, std::time::Instant)>,
     updates: Receiver<Vec<Item>>,
     requests: SyncSender<Request>,
 }
@@ -71,6 +75,7 @@ impl Tray {
         }
         Self {
             items: Vec::new(),
+            activation: None,
             updates,
             requests,
         }
@@ -84,9 +89,24 @@ impl Tray {
         false
     }
 
+    // Keep room for every visible icon before allocating optional text.
+    fn slots(&self, size: Size) -> impl Iterator<Item = (&Item, i32)> {
+        let available = (size.w - 300).max(0);
+        let count = self.items.len().min(6).min((available / SLOT) as usize);
+        let mut extra = available - count as i32 * SLOT;
+        self.items.iter().take(count).map(move |item| {
+            let label = if !item.label.is_empty() && extra >= 58 {
+                58
+            } else {
+                0
+            };
+            extra -= label;
+            (item, SLOT + label)
+        })
+    }
+
     pub fn width(&self, size: Size) -> i32 {
-        let space = (size.w - 300).max(0) / SLOT;
-        (self.items.len() as i32).min(space).min(6) * SLOT
+        self.slots(size).map(|(_, width)| width).sum()
     }
 
     pub fn click(&self, id: u64, menu: bool, x: i32, y: i32) {
@@ -127,6 +147,25 @@ impl Item {
 }
 
 impl Shell {
+    // Match a one-shot dock click to the process owning both the bus name and socket.
+    pub(crate) fn take_panel_anchor(&mut self, pid: u32) -> Option<i32> {
+        let (id, when) = self.tray.activation?;
+        if when.elapsed() > std::time::Duration::from_secs(3) {
+            self.tray.activation = None;
+            return None;
+        }
+        self.tray.items.iter().find(|i| {
+            i.id == id && i.owner_pid == Some(pid) && i.app_id.starts_with("senin-panel:")
+        })?;
+        self.tray.activation = None;
+        let dock = self.dock_bounds(self.size)?;
+        let button = self
+            .dock_controls(self.size)
+            .into_iter()
+            .find(|b| b.action == Action::Tray(id))?;
+        Some(dock.loc.x + button.bounds.loc.x + button.bounds.size.w / 2)
+    }
+
     pub(super) fn tray_window(&self, id: u64) -> Option<Action> {
         let item = self.tray.items.iter().find(|item| item.id == id)?;
         // A DBusMenu click goes to the application, but the compositor owns
@@ -151,28 +190,24 @@ impl Shell {
             return;
         };
         let width = self.tray.width(size);
-        let left = dock.size.w - STATUS_WIDTH - width;
-        for (i, item) in self
-            .tray
-            .items
-            .iter()
-            .take((width / SLOT) as usize)
-            .enumerate()
-        {
+        let mut left = dock.size.w - STATUS_WIDTH - width;
+        for (item, slot) in self.tray.slots(size) {
             controls.push(Control {
                 action: Action::Tray(item.id),
                 bounds: Rectangle::new(
-                    (left + i as i32 * SLOT, (HEIGHT - BUTTON_HEIGHT) / 2).into(),
-                    (SLOT, BUTTON_HEIGHT).into(),
+                    (left, (HEIGHT - BUTTON_HEIGHT) / 2).into(),
+                    (slot, BUTTON_HEIGHT).into(),
                 ),
                 label: item.title.clone(),
                 active: false,
             });
+            left += slot;
         }
     }
 }
 
 // SNI pixmaps carry network-order ARGB. Dock artwork uses premultiplied BGRA.
+#[cfg(test)]
 fn icon(width: i32, height: i32, data: &[u8]) -> Option<Vec<u8>> {
     super::assets::argb_icon(width, height, data, assets::STATUS_SIZE)
 }
@@ -185,5 +220,24 @@ mod tests {
         let icon = super::icon(1, 1, &[128, 255, 0, 50]).unwrap();
         assert_eq!(icon.len(), 20 * 20 * 4);
         assert_eq!(icon[..4], [25, 0, 128, 128]);
+    }
+}
+
+#[cfg(test)]
+impl Shell {
+    pub(crate) fn test_activate_panel(&mut self, size: Size) -> bool {
+        self.size = size;
+        self.tray.poll();
+        let Some(id) = self
+            .tray
+            .items
+            .iter()
+            .find(|i| i.app_id.starts_with("senin-panel:"))
+            .map(|i| i.id)
+        else {
+            return false;
+        };
+        self.activate(Action::Tray(id));
+        true
     }
 }
