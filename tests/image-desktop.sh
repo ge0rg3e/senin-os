@@ -11,12 +11,16 @@ unset WAYLAND_DISPLAY DISPLAY SENIN_DISPLAY
 for image in iso vm; do
     root=$work/$image
     if [[ $image == iso ]]; then
+        grep -qxF obs-plugins distro/iso/config/package-lists/senin.list.chroot
         bash distro/common/desktop.sh "$release" "$root" -s
     else
+        grep -Eq '^packages[+]?=(.*,)?obs-plugins(,|$)' distro/vm/build.sh
         SENIN_COMPOSITOR="$release/senin-compositor" bash distro/common/desktop.sh "$release" "$root"
         cmp "$release/senin-compositor" "$root/usr/local/bin/senin-compositor"
     fi
     binary=$root/usr/local/bin/senin-compositor
+    grep -aqF 'org.freedesktop.impl.portal.ScreenCast' "$binary"
+    grep -aqF 'obs-plugins' "$root/usr/local/bin/senin-software"
     timeout 10 "$binary" --headless -- /bin/true > "$work/$image.log"
     grep '^WAYLAND_DISPLAY=.' "$work/$image.log"
 done

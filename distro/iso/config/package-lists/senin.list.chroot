@@ -52,6 +52,7 @@ network-manager-config-connectivity-debian
 openbox
 pipewire-audio
 pipewire-bin
+obs-plugins
 wireplumber
 zenity
 plymouth

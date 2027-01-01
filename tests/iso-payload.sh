@@ -27,6 +27,7 @@ image=(unsquashfs -offset "$((lba * 2048))")
     $NF == "squashfs-root/usr/share/icons/hicolor" { icons = ($1 == "drwxr-xr-x" && $2 == "0/0") }
     $NF == "squashfs-root/usr/local/libexec/senin-blackshark-route" { audio_hook = ($1 == "-rwxr-xr-x" && $2 == "0/0") }
     $NF == "squashfs-root/usr/local/libexec/senin-screencast" { cast = ($1 == "-rwxr-xr-x" && $2 == "0/0") }
+    $NF == libdir "obs-plugins/linux-pipewire.so" { obs_pipewire = ($1 ~ /^-/ && $3+0 > 0) }
     $NF == "squashfs-root/usr/bin/zenity" { dialog = ($1 ~ /^-..x/) }
     $NF == "squashfs-root/usr/bin/xdg-desktop-menu" { menu = ($1 ~ /^-..x/) }
     $NF == "squashfs-root/usr/bin/fastfetch" { fastfetch = ($1 ~ /^-..x/ && $3+0 > 0) }
@@ -54,7 +55,8 @@ image=(unsquashfs -offset "$((lba * 2048))")
         if (!tmp) print "Expected root-owned /tmp mode 1777" > "/dev/stderr"
         if (!audio_hook) print "Missing or non-executable BlackShark route helper" > "/dev/stderr"
         if (!cast || !dialog) print "Missing screen sharing producer or consent dialog" > "/dev/stderr"
-        exit !(cast && dialog && audio_hook && root && tmp && registration && fastfetch && file_tool && files_desktop && emoji && symbols && cjk && powerline && gpu_ids && lspci && keyboard && secrets)
+        if (!obs_pipewire) print "Missing OBS PipeWire capture plugin" > "/dev/stderr"
+        exit !(cast && dialog && obs_pipewire && audio_hook && root && tmp && registration && fastfetch && file_tool && files_desktop && emoji && symbols && cjk && powerline && gpu_ids && lspci && keyboard && secrets)
     }'
 "${image[@]}" -cat "$iso" usr/share/xdg-desktop-portal/portals/senin.portal | grep -F "org.freedesktop.impl.portal.ScreenCast;"
 "${image[@]}" -cat "$iso" usr/share/xdg-desktop-portal/senin-portals.conf | grep -Fx "org.freedesktop.impl.portal.ScreenCast=senin"
