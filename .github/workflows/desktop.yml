@@ -32,13 +32,13 @@ jobs:
           docker run --rm -e SENIN_VERSION -v "$PWD:/src" -w /src debian:13 bash -euc '
             apt-get update
             apt-get install -y --no-install-recommends build-essential ca-certificates curl fonts-dejavu-core libudev-dev openssl \
-              dbus-bin dbus-daemon libxkbcommon-dev pkg-config python3 xkb-data
+              dbus-bin dbus-daemon libseat-dev libinput-dev libgbm-dev libxkbcommon-dev pkg-config python3 xkb-data
             curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
             bash /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
             export PATH="$HOME/.cargo/bin:$PATH"
-            cargo build --locked --release --workspace
+            distro/common/build-desktop
             cargo test --locked -p senin-update -p senin-software -p senin-compositor
-            # Exercise the opt-in backend without replacing the release binary.
+            # Keep the separate debug binary for the nested session test.
             cargo build --locked -p senin-compositor --features wayland-backend
             cargo test --locked -p senin-compositor --features wayland-backend mixed_scene_without_x11
             python3 tests/wayland_session.py
