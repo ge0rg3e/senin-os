@@ -67,6 +67,39 @@ pub struct Fonts {
 }
 
 impl Fonts {
+    /// Break at whitespace when possible, keeping each grapheme intact even
+    /// when a URL or another single word is wider than the available space.
+    pub fn wrap_text<'a>(&self, text: &'a str, width: f32, size: f32, bold: bool) -> Vec<&'a str> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut lines = Vec::new();
+        for paragraph in text.lines() {
+            let mut rest = paragraph.trim();
+            if rest.is_empty() {
+                lines.push("");
+            }
+            while !rest.is_empty() {
+                let mut used = 0.;
+                let mut space = None;
+                let mut end = rest.len();
+                for (i, cluster) in rest.grapheme_indices(true) {
+                    if cluster.trim().is_empty() {
+                        space = Some(i);
+                    }
+                    for symbol in emoji::symbols(cluster) {
+                        used += self.symbol_width(symbol, size, bold);
+                    }
+                    if used > width && i > 0 {
+                        end = space.filter(|&s| s > 0).unwrap_or(i);
+                        break;
+                    }
+                }
+                lines.push(rest[..end].trim_end());
+                rest = rest[end..].trim_start();
+            }
+        }
+        lines
+    }
+
     pub fn advance(&self, ch: char, size: f32) -> f32 {
         if self.monospace {
             self.regular.metrics(ch, size).advance_width
@@ -116,6 +149,14 @@ impl Fonts {
             regular: load(&format!("{family}.ttf"))?,
             bold: load(&format!("{family}-Bold.ttf"))?,
         })
+    }
+}
+
+pub fn text_scale(choice: u8) -> f32 {
+    match choice {
+        1 => 1.1,
+        2 => 0.9,
+        _ => 1.,
     }
 }
 
@@ -171,11 +212,7 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn set_text_size(&mut self, choice: u8) {
-        self.text_scale = match choice {
-            1 => 1.1,
-            2 => 0.9,
-            _ => 1.,
-        };
+        self.text_scale = text_scale(choice);
     }
     pub fn set_fonts(&mut self, fonts: &'a Fonts) {
         self.fonts = fonts;
@@ -543,6 +580,28 @@ pub fn tabs(
             )
         })
         .collect()
+}
+
+#[test]
+fn wrapping_preserves_paragraphs_and_never_splits_a_grapheme() {
+    let fonts = Fonts::load().unwrap();
+    assert_eq!(
+        fonts.wrap_text("First line\r\n\nNext", 200., 13., false),
+        ["First line", "", "Next"]
+    );
+    let cluster = "a\u{306}👩‍💻";
+    assert_eq!(fonts.wrap_text(cluster, 1., 13., true), ["a\u{306}", "👩‍💻"]);
+    let url = "https://example.com/".to_owned() + &"ă".repeat(300);
+    for bold in [true, false] {
+        let lines = fonts.wrap_text(&url, 110., 14., bold);
+        assert_eq!(lines.concat(), url);
+        for line in lines {
+            let width: f32 = emoji::symbols(line)
+                .map(|s| fonts.symbol_width(s, 14., bold))
+                .sum();
+            assert!(width <= 110.);
+        }
+    }
 }
 
 #[test]
