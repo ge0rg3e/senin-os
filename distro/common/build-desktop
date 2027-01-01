@@ -1,0 +1,9 @@
+#!/bin/bash
+# Keep the ISO and QEMU desktop builds on the same backend as direct sessions.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+cargo build --workspace --locked --release --target-dir target \
+    --features senin-compositor/gbm-backend
+cargo test --locked -p senin-compositor --features gbm-backend --target-dir target \
+    wayland_brave_limits_compositing_workaround_to_affected_driver
+tests/image-desktop.sh target/release
