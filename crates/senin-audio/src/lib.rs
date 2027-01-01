@@ -88,6 +88,7 @@ fn device_name(props: &Value) -> Option<String> {
 
 #[derive(Default)]
 struct Snapshot {
+    started: Option<Instant>,
     apps: Vec<Channel>,
     devices: Vec<Channel>,
 }
@@ -213,6 +214,7 @@ fn parse(data: &[u8]) -> Option<Snapshot> {
         })
         .collect();
     Some(Snapshot {
+        started: None,
         apps: groups.into_values().collect(),
         devices,
     })
@@ -258,6 +260,7 @@ fn alsa(direction: Direction, info: &str) -> Option<Channel> {
 }
 
 fn read(devices: bool) -> Option<Snapshot> {
+    let started = Instant::now();
     let graph = run("/usr/bin/pw-dump", &["-N"]).and_then(|data| parse(&data));
     if !devices {
         return graph;
@@ -273,6 +276,7 @@ fn read(devices: bool) -> Option<Snapshot> {
             result.devices.push(d);
         }
     }
+    result.started = Some(started);
     Some(result)
 }
 
@@ -346,6 +350,7 @@ pub struct Mixer {
     pub failed: bool,
     pub loaded: bool,
     with_devices: bool,
+    last_read: Option<Instant>,
 }
 
 impl Mixer {
@@ -364,6 +369,11 @@ impl Mixer {
     pub fn channel(&self, id: Id) -> Option<&Channel> {
         self.devices.iter().chain(&self.apps).find(|d| d.id == id)
     }
+    /// Start of the last completed device query. A later write supersedes it.
+    pub fn device_read_started(&self) -> Option<Instant> {
+        self.last_read
+    }
+
     pub fn current(&self, dir: Direction) -> Option<&Channel> {
         self.devices
             .iter()
@@ -423,6 +433,7 @@ impl Mixer {
                 || self.apps != snapshot.apps;
             self.failed = failed;
             self.loaded = true;
+            self.last_read = snapshot.started;
             self.devices = snapshot.devices;
             self.apps = snapshot.apps;
             for (id, setting) in self.pending.clone() {
