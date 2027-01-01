@@ -1669,6 +1669,17 @@ fn with_input_client(
             queue.blocking_dispatch(&mut state).unwrap();
         }
         if let Some(capture) = relative {
+            if matches!(capture, relative::Capture::Menu) {
+                use wl_pointer::Event::*;
+                assert!(
+                    matches!(
+                        state.wheel[0].as_slice(),
+                        [Enter { .. }, Frame, Motion { .. }, Frame]
+                    ),
+                    "{:?}",
+                    state.wheel[0]
+                );
+            }
             if matches!(capture, relative::Capture::Lock) {
                 let events = &state.wheel[0];
                 assert_eq!(

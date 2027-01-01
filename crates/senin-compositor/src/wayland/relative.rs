@@ -106,10 +106,12 @@ impl View {
         inside: bool,
     ) -> bool {
         let surface = self.top.wl_surface();
+        // An enter can still be queued ahead of this sample. send_input
+        // validates both focus owners in delivery order.
+        self.queue_relative(delta, raw, utime);
         if self.pointer.current_focus().as_ref() != Some(surface) {
             return false;
         }
-        self.queue_relative(delta, raw, utime);
         with_pointer_constraint(surface, &self.pointer, |constraint| {
             let Some(c) = constraint.filter(|c| c.is_active()) else {
                 return false;

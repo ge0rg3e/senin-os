@@ -1381,14 +1381,25 @@ impl Server {
         let events = std::mem::take(&mut *p.events.borrow_mut());
         let keyboard = p.seat.get_keyboard().unwrap();
         if let Some(pointer) = p.seat.get_pointer() {
-            for (surface, input) in events {
+            let mut events = events.into_iter().peekable();
+            while let Some((surface, input)) = events.next() {
                 let event = match input {
                     Input::Relative(event) => {
                         if pointer.current_focus().as_ref() == Some(&surface)
                             && keyboard.current_focus().as_ref() == Some(&surface)
                         {
+                            // Xwayland uses one relative device only when both parts
+                            // of the same sample arrive before wl_pointer.frame. A
+                            // separate absolute device can poison SDL's axis cache.
+                            let paired = matches!(
+                                events.peek(),
+                                Some((target, Input::Pointer(Event::Motion { x, y })))
+                                    if target == &surface && *x >= 0 && *y >= 0
+                            );
                             pointer.relative_motion(p, Some((surface, (0., 0.).into())), &event);
-                            pointer.frame(p);
+                            if !paired {
+                                pointer.frame(p);
+                            }
                         }
                         continue;
                     }
@@ -1496,17 +1507,19 @@ impl Server {
                         } else {
                             (x >= 0 && y >= 0).then_some((surface.clone(), (0., 0.).into()))
                         };
-                        // Locked clients consume relative movement exclusively. Sending
-                        // the stationary cursor position on click makes Xwayland warp.
-                        if focus
-                            .as_ref()
-                            .is_none_or(|(target, _)| !relative::locked(&pointer, target))
-                        {
+                        // A click at the current position must not generate a
+                        // standalone absolute sample before or during capture.
+                        let location = (f64::from(x), f64::from(y)).into();
+                        if focus.as_ref().is_none_or(|(target, _)| {
+                            pointer.current_focus().as_ref() != Some(target)
+                                || (!relative::locked(&pointer, target)
+                                    && pointer.current_location() != location)
+                        }) {
                             pointer.motion(
                                 p,
                                 focus,
                                 &MotionEvent {
-                                    location: (x as f64, y as f64).into(),
+                                    location,
                                     serial: SERIAL_COUNTER.next_serial(),
                                     time,
                                 },

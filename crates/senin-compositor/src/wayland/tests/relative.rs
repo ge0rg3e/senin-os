@@ -12,13 +12,20 @@ use wayland_protocols::wp::{
 };
 #[derive(Clone, Copy)]
 pub(super) enum Capture {
+    Menu,
     Lock,
     Confine,
 }
 impl Capture {
     pub(super) fn verify(self, events: Events) {
-        assert_eq!(events.locks, vec![true, false]);
+        if !matches!(self, Self::Menu) {
+            assert_eq!(events.locks, vec![true, false]);
+        }
         match self {
+            Self::Menu => {
+                assert_eq!(events.motion, vec![(3., 0., 2., 0., 1234)]);
+                assert_eq!(events.before_motion, vec![2]);
+            }
             Self::Lock => assert_eq!(
                 events.motion,
                 vec![
@@ -32,6 +39,7 @@ impl Capture {
 }
 #[derive(Default)]
 pub(super) struct Events {
+    pub before_motion: Vec<usize>,
     pub locks: Vec<bool>,
     pub motion: Vec<(f64, f64, f64, f64, u64)>,
 }
@@ -81,6 +89,7 @@ impl Dispatch<Relative, ()> for Client {
             dy_unaccel,
         } = event
         {
+            s.relative.before_motion.push(s.wheel[0].len());
             s.relative.motion.push((
                 dx,
                 dy,
@@ -103,6 +112,7 @@ pub(super) fn bind(
     let constraints: Constraints = globals.bind(q, 1..=1, ()).unwrap();
     manager.get_relative_pointer(&pointer, q, ());
     match capture {
+        Capture::Menu => {}
         Capture::Lock => {
             constraints.lock_pointer(surface, &pointer, None, Lifetime::Oneshot, q, ());
         }
@@ -111,6 +121,24 @@ pub(super) fn bind(
         }
     }
 }
+#[test]
+fn menu_motion_after_pending_enter_shares_one_pointer_frame() {
+    with_input_client(
+        "game",
+        282,
+        None,
+        Some(Capture::Menu),
+        |desktop, server, bounds| {
+            let anchor = bounds.loc + (100, 100).into();
+            desktop.motion(anchor);
+            let next = anchor + (3, 0).into();
+            assert!(!desktop.relative_motion((3., 0.), (2., 0.), 1234, next));
+            desktop.motion(next);
+            server.flush_input().unwrap();
+        },
+    );
+}
+
 #[test]
 fn locked_mouse_crosses_screen_edges_and_releases_on_pause() {
     with_input_client(
@@ -187,23 +215,42 @@ fn external_mouse_capture() {
     let start = Instant::now();
     let mut captured = false;
     let mut held = false;
+    let mut entered = false;
     while start.elapsed() < Duration::from_secs(8) && child.try_wait().unwrap().is_none() {
         server.dispatch(&mut desktop, true).unwrap();
         desktop.poll(&native).unwrap();
         if let Some(bounds) = desktop.focused_wayland_bounds() {
-            let point = bounds.loc + (100, 100).into();
-            desktop.motion(point);
+            let x = if captured {
+                100
+            } else {
+                100 + (start.elapsed().as_millis() / 10 % 100) as i32
+            };
+            let point = bounds.loc + (x, 100).into();
+            if !entered {
+                desktop.motion(point);
+                desktop.button(true);
+                desktop.button(false);
+                entered = true;
+            }
             let press = captured && start.elapsed().as_millis() % 600 < 250;
             if held != press {
                 desktop.button(press);
                 held = press;
             }
-            captured |= desktop.relative_motion(
-                (12., 0.),
-                (10., 0.),
-                super::super::relative::monotonic_us(),
-                point + (12, 0).into(),
-            );
+            // Simulate a 1000 Hz mouse with input drained once per 10 ms.
+            let now = super::super::relative::monotonic_us();
+            for offset in (0..10).rev() {
+                let locked = desktop.relative_motion(
+                    (12., 0.),
+                    (10., 0.),
+                    now - offset * 1000,
+                    point + (12, 0).into(),
+                );
+                if !locked {
+                    desktop.motion(point + (offset as i32, 0).into());
+                }
+                captured |= locked;
+            }
         }
         server.flush_input().unwrap();
         server.begin_frame().unwrap();
