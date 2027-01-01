@@ -132,6 +132,15 @@ pub(crate) static BROWSER: std::sync::LazyLock<Browser> = std::sync::LazyLock::n
     }
 });
 
+fn configure_wayland_brave(command: &mut Command, nvidia_version: Option<&str>) {
+    command.arg("--ozone-platform=wayland");
+    // On 550.163.01, showing the download UI can fail GBM's PrimeHandleToFD
+    // and kill Brave's GPU process. Keep WebGL and Canvas acceleration available.
+    if nvidia_version.map(str::trim) == Some("550.163.01") {
+        command.arg("--disable-gpu-compositing");
+    }
+}
+
 impl Browser {
     fn command(&self, display: Option<&str>, runtime: &Path) -> Command {
         let mut command = Command::new(self.executable);
@@ -143,7 +152,8 @@ impl Browser {
                 if self.executable == "/usr/bin/firefox-esr" {
                     command.env("MOZ_ENABLE_WAYLAND", "1");
                 } else {
-                    command.arg("--ozone-platform=wayland");
+                    let version = std::fs::read_to_string("/sys/module/nvidia/version").ok();
+                    configure_wayland_brave(&mut command, version.as_deref());
                 }
                 return command;
             }
@@ -3301,6 +3311,24 @@ mod tests {
                 shell.click(size, point, false, true),
                 (true, Some(Action::ToggleWindow(TaskId::Native(1))))
             ));
+        }
+    }
+
+    #[test]
+    fn wayland_brave_limits_compositing_workaround_to_affected_driver() {
+        for version in [
+            None,
+            Some("550.163.02"),
+            Some("570.86.16"),
+            Some("550.163.01\n"),
+        ] {
+            let mut command = Command::new("brave-browser");
+            configure_wayland_brave(&mut command, version);
+            let mut expected = vec!["--ozone-platform=wayland"];
+            if version == Some("550.163.01\n") {
+                expected.push("--disable-gpu-compositing");
+            }
+            assert!(command.get_args().eq(expected), "{version:?}");
         }
     }
 
