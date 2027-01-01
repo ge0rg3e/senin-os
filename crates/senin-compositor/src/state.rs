@@ -24,7 +24,7 @@ use crate::{
         launch_desktop_action, launch_external_desktop_action, Action, App, DockCommand, Panel,
         Shell, Task, TaskId, FONT,
     },
-    windows::{Control, Corners, Edges, Hit, Mode, MoveDrag, ResizeCursor, Row, Window, WindowId},
+    windows::{Corners, Edges, Hit, Mode, MoveDrag, ResizeCursor, Row, Window, WindowId},
 };
 
 // Wheel values are signed fractions of a detent in units of 1/120.
@@ -103,7 +103,7 @@ pub(crate) enum ClipboardRequest {
 enum Grab {
     Move(WindowId, MoveDrag),
     Resize(WindowId, Point, Rectangle, Edges),
-    Control(WindowId, Control),
+    Control(WindowId, WindowAction),
     Client(WindowId, Point),
     Files(WindowId, Vec<Vec<u8>>, Option<(Point, Image)>),
     DesktopEntry(PathBuf, Point),
@@ -721,7 +721,7 @@ impl Desktop {
         let mut layer = Canvas::new(window.bounds.size);
         window.draw_layer(
             &mut layer,
-            &self.font,
+            self.shell.as_ref(),
             self.focused == Some(id),
             self.window_corners(window),
         );
@@ -3003,11 +3003,7 @@ impl Desktop {
                         window.id == id
                             && matches!(window.hit(point), Hit::Chrome(hit) if hit == control)
                     }) {
-                        match control {
-                            Control::Close => self.close(id),
-                            Control::Maximize => self.toggle_mode(id, Mode::Maximized),
-                            Control::Minimize => self.minimize(id),
-                        }
+                        self.window_action(id, control);
                     }
                     return;
                 }
@@ -3392,7 +3388,7 @@ impl Desktop {
                     scene,
                     self.window_corners(window),
                     self.shell.as_ref().is_none_or(Shell::shadows),
-                    &self.font,
+                    self.shell.as_ref(),
                     self.focused == Some(window.id),
                     if omit.is_some() {
                         (-1, -1).into()

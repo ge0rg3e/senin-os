@@ -7,6 +7,8 @@ pub(super) enum Command {
         texture: NativeTexture,
         // A client may submit new pixels using the same DMA-BUF handle.
         imported_revision: Option<u64>,
+        // Imported toolbar pixels can change even when the title does not.
+        header_source: Option<(NativeTexture, u64, u32)>,
         bounds: Rectangle,
         uv: [f32; 4],
         color: [f32; 4],
@@ -130,6 +132,7 @@ mod tests {
         Command::Draw {
             texture: NativeTexture(id.try_into().unwrap()),
             imported_revision: None,
+            header_source: None,
             bounds,
             uv: [0., 0., 1., 1.],
             color: [1.; 4],

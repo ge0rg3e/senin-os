@@ -1604,7 +1604,7 @@ fn server_title_bar_moves_and_minimizes_a_wayland_window() {
         Some(DecorationMode::ServerSide),
         |desktop, server, bounds| {
             assert!(server.protocol.views[0].server_decorated());
-            assert_eq!(bounds.size, (360, 321).into());
+            assert_eq!(bounds.size, (352, 327).into());
             let anchor = bounds.loc + (100, 20).into();
             desktop.motion(anchor);
             desktop.button(true);
@@ -1704,7 +1704,7 @@ fn with_input_client(
         }
         assert_eq!(state.decoration, mode);
         if mode == Some(DecorationMode::ServerSide) {
-            assert_eq!(state.requested, (890, 581));
+            assert_eq!(state.requested, (898, 575));
         }
         let file = tempfile::tempfile().unwrap();
         let bytes = 360 * (height + 10) * 4;

@@ -293,7 +293,9 @@ All six trials recorded zero waiting events and zero SHM bytes. Brave used softw
 
 ## Wayland decorations and window modes
 
-Senin advertises xdg-decoration v1. A client without a decoration object keeps its own window frame. A client that requests a server frame gets the Senin title bar, controls and resize border. Changing ownership takes effect with the client's commit. Fullscreen uses the whole output and restores the previous window mode on exit.
+Senin advertises xdg-decoration v1. A client without a decoration object keeps its own window frame. Senin normally supplies a frame when a client requests one. Spotify and Discord negotiate client-side decorations so their own controls remain visible without a second title bar. Changing ownership takes effect with the client's commit. Fullscreen uses the whole output and restores the previous window mode on exit.
+
+The server frame uses the native 44-pixel header, taskbar icon, window controls, adaptive corners and a one-pixel outline. The five-pixel resize target remains available. A consistent neutral toolbar color determines the header background and text contrast. When samples disagree or contain vivid colors, the desktop theme supplies the background. For imported DMA-BUFs the GPU samples the client texture and selects the matching foreground without a CPU readback.
 
 On 31 December 2026 three real protocol tests passed. A server-decorated window moved by its title bar, minimized from its controls and restored at the same bounds. The same client drawing its own frame kept its requested content size and received clicks in the title area. The mode test ran fullscreen, maximize while fullscreen, restore to maximized, restore to floating, change to client decorations, unset the preference and destroy the decoration object. It checked the configured dimensions and that acknowledging a change alone leaves the old frame in place.
 

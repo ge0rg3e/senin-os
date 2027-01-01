@@ -57,6 +57,9 @@ pub(crate) trait Scene {
     fn fill(&mut self, bounds: Rectangle, color: u32);
     fn fill_translucent(&mut self, bounds: Rectangle, color: u32, alpha: u8);
     fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8);
+    fn titlebar(&mut self, bounds: Rectangle, image: &Image, _surface: &Surface, _fallback: u32) {
+        self.overlay(bounds, image, 255);
+    }
     fn opaque_image(&mut self, bounds: Rectangle, image: &Image) {
         self.overlay(bounds, image, 255);
     }

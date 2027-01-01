@@ -88,6 +88,14 @@ impl Shell {
         app.icon.as_deref()
     }
 
+    pub(crate) fn frame_icon(&self, id: super::WindowId) -> Option<&[u8]> {
+        let task = self
+            .tasks
+            .iter()
+            .find(|t| t.window == super::TaskId::Native(id))?;
+        self.task_artwork(task)
+    }
+
     pub(super) fn task_artwork<'a>(&'a self, task: &'a Task) -> Option<&'a [u8]> {
         if let Some(app) = task.app {
             return assets::tile(&Action::App(app), self.browser_icon.as_deref())

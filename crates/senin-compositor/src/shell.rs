@@ -16,7 +16,7 @@ use crate::{
 
 mod app_icons;
 mod assets;
-pub(crate) use assets::{argb_icon, TILE_SIZE};
+pub(crate) use assets::{argb_icon, tile_pixmap, TILE_SIZE};
 mod desktop;
 mod desktop_actions;
 mod desktop_files;

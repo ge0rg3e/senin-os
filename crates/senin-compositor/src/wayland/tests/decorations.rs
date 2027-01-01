@@ -54,7 +54,7 @@ fn presentation_modes_and_title_bar_follow_the_client_commit() {
             queue.blocking_dispatch(&mut state).unwrap();
         }
         assert_eq!(state.decoration, Some(DecorationMode::ServerSide));
-        assert_eq!(state.requested, (890, 581));
+        assert_eq!(state.requested, (898, 575));
         draw(&mut state, &mut queue);
         checkpoint(true);
 
@@ -62,8 +62,8 @@ fn presentation_modes_and_title_bar_follow_the_client_commit() {
         for (request, expected) in [
             (0, (1280, 720)),
             (1, (1280, 720)),
-            (2, (1270, 681)),
-            (3, (890, 581)),
+            (2, (1278, 675)),
+            (3, (898, 575)),
         ] {
             queue.roundtrip(&mut state).unwrap();
             state.configured = false;

@@ -337,3 +337,74 @@ fn resume_reuploads_unchanged_wallpaper_after_video_memory_loss() {
     assert_eq!(render(&mut output, &mut desktop), 0x3377aa);
     assert_eq!(output.renderer.upload_bytes, 0);
 }
+
+#[test]
+#[ignore = "requires a hardware DRM render node with DMA-BUF import and export"]
+fn titlebar_uses_imported_toolbar_and_matching_foreground() {
+    use crate::{
+        geometry::Rectangle,
+        render::{Image, Scene, Surface},
+    };
+    use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
+    let node =
+        std::env::var_os("SENIN_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+        .unwrap();
+    let size = (320, 240).into();
+    let mut output = GbmOutput::new(file, size, true).unwrap();
+    let importer = super::import::Importer::new(&output.renderer).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::new(dir.path().join("test"), None, size).unwrap();
+    let bar = Rectangle::new((0, 0).into(), (320, 40).into());
+    // Transparent left half, white/dark glyph samples on the right half.
+    let mut mask = vec![0; 320 * 80 * 4];
+    for (i, row) in mask.chunks_exact_mut(320 * 4).enumerate() {
+        for pixel in row[160 * 4..].chunks_exact_mut(4) {
+            pixel.copy_from_slice(if i < 40 { &[255; 4] } else { &[0, 0, 0, 255] });
+        }
+    }
+    let image = Image::new((320, 80).into(), mask);
+    for (color, ink) in [(0x1d1e20, 0xffffff), (0xf9f8f6, 0), (0xff8800, 0xffffff)] {
+        let front = output
+            .paint(&mut desktop, |scene| {
+                scene.fill(Rectangle::from_size(size), color)
+            })
+            .unwrap();
+        let mut builder = Dmabuf::builder(
+            (size.w, size.h),
+            front.format(),
+            front.modifier(),
+            DmabufFlags::empty(),
+        );
+        for i in 0..front.plane_count() as i32 {
+            assert!(builder.add_plane(
+                front.fd_for_plane(i).unwrap(),
+                i as u32,
+                front.offset(i),
+                front.stride_for_plane(i)
+            ));
+        }
+        let source = Surface {
+            imported: Some(std::rc::Rc::new(
+                importer.import(builder.build().unwrap()).unwrap(),
+            )),
+            size,
+            ..Default::default()
+        };
+        let _back = output
+            .paint(&mut desktop, |scene| {
+                scene.request_capture();
+                scene.titlebar(bar, &image, &source, 0x202020);
+            })
+            .unwrap();
+        let frame = output.take_capture().unwrap();
+        assert_eq!(
+            frame.pixels[20 * 320 + 80],
+            if color == 0xff8800 { 0x202020 } else { color }
+        );
+        assert_eq!(frame.pixels[20 * 320 + 240], ink);
+    }
+}

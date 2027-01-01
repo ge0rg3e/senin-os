@@ -38,6 +38,21 @@ const FRAGMENT: &str = "
     uniform highp vec4 clipRect;
     uniform highp vec4 radii;
     uniform bool screenCopy;
+    uniform sampler2D client;
+    uniform vec4 headerBase;
+
+    vec3 toolbarColor() {
+        vec4 a = texture2D(client, vec2(0.25, 0.0125));
+        vec4 b = texture2D(client, vec2(0.50, 0.0125));
+        vec4 c = texture2D(client, vec2(0.75, 0.0125));
+        float spread = max(b.r, max(b.g, b.b)) - min(b.r, min(b.g, b.b));
+        vec3 delta = vec3(12.5 / 255.0);
+        bool matchLeft = a.a >= 0.98 && all(lessThan(abs(a.rgb - b.rgb), delta));
+        bool matchRight = c.a >= 0.98 && all(lessThan(abs(c.rgb - b.rgb), delta));
+        if (b.a < 0.98 || spread > 48.5 / 255.0 || !(matchLeft || matchRight))
+            return headerBase.rgb;
+        return b.rgb;
+    }
     uniform sampler2D backdrop;
     uniform highp vec4 glassRect;
     uniform vec3 glass;
@@ -57,9 +72,17 @@ const FRAGMENT: &str = "
     }
     varying highp vec2 uv;
     void main() {
-        vec4 color = texture2D(pixels, uv);
-        if (!screenCopy) color = color.bgra;
-        color.a = max(color.a, opaque);
+        vec4 color;
+        if (headerBase.a > 0.0) {
+            vec3 bg = toolbarColor();
+            float light = step(140.0 / 255.0, dot(bg, vec3(0.3, 0.6, 0.1)));
+            vec4 mask = texture2D(pixels, vec2(uv.x, (uv.y + light) * 0.5)).bgra;
+            color = vec4(mask.rgb + (1.0 - mask.a) * bg, 1.0);
+        } else {
+            color = texture2D(pixels, uv);
+            if (!screenCopy) color = color.bgra;
+            color.a = max(color.a, opaque);
+        }
         if (glass.x != 0.0) {
             float hi = max(max(color.r, color.g), color.b);
             float lo = min(min(color.r, color.g), color.b);
@@ -112,6 +135,7 @@ pub(super) struct Renderer {
     clip_rect: NativeUniformLocation,
     radii: NativeUniformLocation,
     screen_copy: NativeUniformLocation,
+    header_base: NativeUniformLocation,
     lens: NativeTexture,
     backdrop: NativeTexture,
     snapshots: Vec<NativeTexture>,
@@ -219,6 +243,8 @@ impl Renderer {
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             let screen_copy = uniform("screenCopy")?;
+            let header_base = uniform("headerBase")?;
+            gl.uniform_1_i32(Some(&uniform("client")?), 2);
             let glass = uniform("glass")?;
             let side_color = uniform("sideColor")?;
             let glass_rect = uniform("glassRect")?;
@@ -253,6 +279,7 @@ impl Renderer {
                 clip_rect,
                 radii,
                 screen_copy,
+                header_base,
                 lens,
                 backdrop,
                 snapshots: Vec::new(),
@@ -617,6 +644,7 @@ impl Renderer {
             color,
             opaque,
             rounded: None,
+            header_source: None,
         });
     }
 
@@ -650,6 +678,7 @@ impl Renderer {
                     opaque,
                     rounded,
                     imported_revision,
+                    header_source,
                 } => {
                     if repair.is_some_and(|area| bounds.intersection(area).is_none()) {
                         continue;
@@ -675,7 +704,21 @@ impl Renderer {
                         if imported_revision.is_some() {
                             self.gl.uniform_1_i32(Some(&self.screen_copy), 1);
                         }
+                        if let Some((source, _, fallback)) = header_source {
+                            let [_, r, g, b] = fallback.to_be_bytes().map(|c| f32::from(c) / 255.);
+                            self.gl.active_texture(glow::TEXTURE2);
+                            self.gl.bind_texture(glow::TEXTURE_2D, Some(source));
+                            self.gl.active_texture(glow::TEXTURE0);
+                            self.gl.uniform_4_f32(Some(&self.header_base), r, g, b, 1.);
+                        }
                         self.draw(texture, bounds, uv, color, opaque);
+                        if header_source.is_some() {
+                            self.gl
+                                .uniform_4_f32(Some(&self.header_base), 0., 0., 0., 0.);
+                            self.gl.active_texture(glow::TEXTURE2);
+                            self.gl.bind_texture(glow::TEXTURE_2D, None);
+                            self.gl.active_texture(glow::TEXTURE0);
+                        }
                         if imported_revision.is_some() {
                             self.gl.uniform_1_i32(Some(&self.screen_copy), 0);
                         }
@@ -843,6 +886,17 @@ impl Scene for Renderer {
             [r, g, b, 255].map(|c| f32::from(c) / 255.0),
             true,
         );
+    }
+
+    #[cfg(feature = "gbm-backend")]
+    fn titlebar(&mut self, bounds: Rectangle, image: &Image, surface: &Surface, fallback: u32) {
+        let start = self.commands.len();
+        self.overlay(bounds, image, 255);
+        if let (Some(texture), Some(Command::Draw { header_source, .. })) =
+            (&surface.imported, self.commands.get_mut(start))
+        {
+            *header_source = Some((texture.name, surface.revision, fallback));
+        }
     }
 
     fn overlay(&mut self, bounds: Rectangle, image: &Image, opacity: u8) {

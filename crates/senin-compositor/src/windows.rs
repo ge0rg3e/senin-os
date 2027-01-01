@@ -1,5 +1,5 @@
 mod motion;
-use fontdue::Font;
+mod titlebar;
 use motion::{Motion, Velocity};
 use senin_display::{Event, MAX_HEIGHT, MAX_WIDTH};
 
@@ -7,14 +7,14 @@ use crate::{
     geometry::{Point, Rectangle, Size},
     peer::Peer,
     render::{Canvas, Scene},
-    shell::App,
+    shell::{App, Shell},
 };
 
 pub(crate) type WindowId = u64;
 
-const TITLE_HEIGHT: i32 = 34;
+const TITLE_HEIGHT: i32 = senin_ui::HEADER_HEIGHT as i32;
 const BORDER: i32 = 5;
-const BUTTON_WIDTH: i32 = 36;
+const FRAME: i32 = 1;
 const MIN_WIDTH: i32 = 376;
 const MIN_HEIGHT: i32 = 285;
 pub(crate) const CLIENT_RADIUS: i32 = 18;
@@ -306,17 +306,6 @@ impl MoveDrag {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Control {
-    Minimize,
-    Maximize,
-    Close,
-}
-
-impl Control {
-    const ALL: [Self; 3] = [Self::Close, Self::Maximize, Self::Minimize];
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResizeCursor {
     Horizontal,
@@ -442,7 +431,7 @@ impl Edges {
 pub(crate) enum Hit {
     Resize(Edges),
     Title,
-    Chrome(Control),
+    Chrome(senin_display::WindowAction),
     Contents,
 }
 
@@ -457,6 +446,7 @@ pub(crate) struct Window {
     pub mode: Mode,
     pub fullscreen_from: Mode,
     pub minimized: bool,
+    header: std::cell::RefCell<Option<titlebar::Header>>,
     lift: motion::Lift,
     motion: Option<Motion>,
 }
@@ -607,6 +597,7 @@ impl Window {
             mode: Mode::Floating,
             fullscreen_from: Mode::Floating,
             minimized: false,
+            header: Default::default(),
             lift: Default::default(),
             motion: None,
         }
@@ -625,11 +616,7 @@ impl Window {
     }
 
     pub fn corners(&self) -> Corners {
-        if !self.server_decorated() {
-            Corners::adaptive(self.mode, self.bounds, self.work)
-        } else {
-            Corners::default()
-        }
+        Corners::adaptive(self.mode, self.bounds, self.work)
     }
 
     #[cfg(feature = "wayland-backend")]
@@ -808,8 +795,8 @@ impl Window {
         }
         let add = |v: i32, extra| if v > 0 { v.saturating_add(extra) } else { v };
         (
-            add(client.w, BORDER * 2),
-            add(client.h, TITLE_HEIGHT + BORDER),
+            add(client.w, FRAME * 2),
+            add(client.h, TITLE_HEIGHT + FRAME),
         )
             .into()
     }
@@ -829,10 +816,10 @@ impl Window {
             return bounds;
         }
         Rectangle::new(
-            bounds.loc + (BORDER, TITLE_HEIGHT).into(),
+            bounds.loc + (FRAME, TITLE_HEIGHT).into(),
             (
-                (bounds.size.w - BORDER * 2).max(1),
-                (bounds.size.h - TITLE_HEIGHT - BORDER).max(1),
+                (bounds.size.w - FRAME * 2).max(1),
+                (bounds.size.h - TITLE_HEIGHT - FRAME).max(1),
             )
                 .into(),
         )
@@ -867,9 +854,7 @@ impl Window {
             }
         }
         if self.server_decorated() && local.y < TITLE_HEIGHT {
-            if let Some((control, _)) =
-                Self::controls(self.bounds).find(|(_, bounds)| bounds.contains(point))
-            {
+            if let Some(control) = titlebar::button(self.bounds, point) {
                 return Hit::Chrome(control);
             }
             return Hit::Title;
@@ -941,24 +926,6 @@ impl Window {
         });
     }
 
-    fn controls(bounds: Rectangle) -> impl Iterator<Item = (Control, Rectangle)> {
-        Control::ALL
-            .into_iter()
-            .enumerate()
-            .map(move |(index, control)| {
-                let left =
-                    bounds.loc.x + bounds.size.w - BORDER - (index as i32 + 1) * BUTTON_WIDTH;
-                (
-                    control,
-                    Rectangle::new(
-                        (left, bounds.loc.y + BORDER).into(),
-                        (BUTTON_WIDTH, TITLE_HEIGHT - BORDER).into(),
-                    ),
-                )
-            })
-            .filter(move |(_, area)| area.loc.x >= bounds.loc.x)
-    }
-
     pub fn shadow_strength(&self, active: bool) -> u8 {
         self.lift_amount().max(if active { 250 } else { 165 })
     }
@@ -967,7 +934,7 @@ impl Window {
         canvas: &mut impl Scene,
         corners: Corners,
         shadows: bool,
-        font: &Font,
+        shell: Option<&Shell>,
         active: bool,
         pointer: Point,
         resizing: bool,
@@ -977,7 +944,7 @@ impl Window {
         }
         self.draw_at(
             canvas,
-            font,
+            shell,
             active,
             pointer,
             (self.bounds, corners),
@@ -985,10 +952,16 @@ impl Window {
         );
     }
 
-    pub fn draw_layer(&self, canvas: &mut Canvas, font: &Font, active: bool, corners: Corners) {
+    pub fn draw_layer(
+        &self,
+        canvas: &mut Canvas,
+        shell: Option<&Shell>,
+        active: bool,
+        corners: Corners,
+    ) {
         self.draw_at(
             canvas,
-            font,
+            shell,
             active,
             (-1, -1).into(),
             (Rectangle::from_size(self.bounds.size), corners),
@@ -996,68 +969,37 @@ impl Window {
         );
     }
 
-    fn draw_chrome(
-        &self,
-        canvas: &mut impl Scene,
-        font: &Font,
-        active: bool,
-        pointer: Point,
-        bounds: Rectangle,
-    ) {
-        if self.mode != Mode::Fullscreen {
-            canvas.fill(bounds, if active { 0x313d49 } else { 0x262e36 });
-            let title = Rectangle::new(
-                bounds.loc + (12, BORDER).into(),
-                ((bounds.size.w - 133).max(0), TITLE_HEIGHT - BORDER).into(),
-            );
-            canvas.label(font, title, &self.peer.title, 0xf0f2f4, 14.0);
-            for (control, area) in Self::controls(bounds) {
-                if area.contains(pointer) {
-                    canvas.fill(
-                        area,
-                        if control == Control::Close {
-                            0xa54248
-                        } else {
-                            0x465564
-                        },
-                    );
-                }
-                let symbol = match control {
-                    Control::Close => "×",
-                    Control::Maximize => "□",
-                    Control::Minimize => "−",
-                };
-                canvas.label(
-                    font,
-                    Rectangle::new(area.loc + (12, 0).into(), (22, area.size.h).into()),
-                    symbol,
-                    0xf0f2f4,
-                    16.0,
-                );
-            }
-        }
-    }
-
     fn draw_at(
         &self,
         canvas: &mut impl Scene,
-        font: &Font,
+        shell: Option<&Shell>,
         active: bool,
         pointer: Point,
         (bounds, corners): (Rectangle, Corners),
         resizing: bool,
     ) {
-        // Clip the client and its subsurfaces to the same shape as input.
-        // Popups have their own geometry and can extend outside the window.
+        let content = self.content_at(bounds);
+        let decorated = content != bounds;
+        if decorated {
+            self.draw_header(canvas, shell, active, pointer, bounds, corners);
+        }
+        let client_corners = if decorated {
+            // The client meets the header flush. Only the bottom corners
+            // follow the inner edge of the frame.
+            Corners {
+                top: [0; 2],
+                bottom: corners.inner().bottom,
+            }
+        } else {
+            corners
+        };
+        // Client-drawn title bars stay part of the original surface. Popups
+        // have independent geometry and must escape the rounded client clip.
         #[cfg(feature = "wayland-backend")]
         if let Some(view) = self.peer.wayland_view() {
             if let Some(surface) = &self.peer.frame {
-                let content = self.content_at(bounds);
-                if content != bounds {
-                    self.draw_chrome(canvas, font, active, pointer, bounds);
-                }
                 let frame = self.surface_bounds(content);
-                canvas.rounded(content, corners, |canvas| {
+                canvas.rounded(content, client_corners, |canvas| {
                     canvas.surface(self.id, frame, surface, content, 255);
                     view.draw_children(canvas, frame, surface.size, content);
                 });
@@ -1098,16 +1040,16 @@ impl Window {
             }
             return;
         }
-        self.draw_chrome(canvas, font, active, pointer, bounds);
-        let content = self.content_at(bounds);
-        canvas.fill(content, 0x151b21);
-        if let Some(surface) = &self.peer.frame {
-            if resizing && surface.size != content.size {
-                canvas.surface_native(self.id, content, surface, content, 255);
-            } else {
-                canvas.surface(self.id, content, surface, content, 255);
+        canvas.rounded(content, client_corners, |canvas| {
+            canvas.fill(content, senin_ui::BG);
+            if let Some(surface) = &self.peer.frame {
+                if resizing && surface.size != content.size {
+                    canvas.surface_native(self.id, content, surface, content, 255);
+                } else {
+                    canvas.surface(self.id, content, surface, content, 255);
+                }
             }
-        }
+        });
     }
 }
 

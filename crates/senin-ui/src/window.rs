@@ -159,13 +159,21 @@ impl WindowControls {
         pressed: Option<WindowAction>,
     ) {
         let y = (target.height() / 2) as f32;
+        Self::for_frame(focused, hovered, pressed).paint_buttons(target, y, false);
+    }
+
+    /// Build controls for a compositor-drawn header using the native hit targets.
+    pub fn for_frame(
+        focused: bool,
+        hovered: Option<WindowAction>,
+        pressed: Option<WindowAction>,
+    ) -> Self {
         Self {
             focused,
             hovered,
             pressed,
             ..Self::default()
         }
-        .paint_buttons(target, y, false);
     }
 
     fn paint_buttons(&self, target: &mut PixmapMut<'_>, y: f32, light: bool) {
