@@ -224,6 +224,10 @@ impl Region {
 #[derive(Debug)]
 pub enum Request<'a> {
     Hello(u32),
+    TrayPanel {
+        width: u16,
+        height: u16,
+    },
     MenuCursor(Option<bool>),
     TerminalTabs(Vec<(u64, String)>),
     FocusLabel(&'a str),
@@ -497,7 +501,7 @@ impl RequestReader {
                 }
                 let length = number(&self.bytes[1..HEADER])? as usize;
                 let allowed = match self.bytes[0] {
-                    1 => length == 4,
+                    1 | 15 => length == 4,
                     2 => (1..=MAX_TITLE).contains(&length),
                     3 => (8..=MAX_PAYLOAD).contains(&length) && length.is_multiple_of(4),
                     4 => length == 1,
@@ -549,6 +553,10 @@ impl RequestReader {
         let bytes = &self.bytes[HEADER..self.filled];
         match self.bytes[0] {
             1 => Ok(Request::Hello(number(bytes)?)),
+            15 => Ok(Request::TrayPanel {
+                width: u16::from_le_bytes([bytes[0], bytes[1]]),
+                height: u16::from_le_bytes([bytes[2], bytes[3]]),
+            }),
             14 => decode_tabs(bytes).map(Request::TerminalTabs),
             13 => Ok(Request::MenuCursor(match bytes[0] {
                 0 => None,
@@ -631,6 +639,14 @@ impl RequestReader {
         self.bytes.truncate(HEADER);
         self.filled = 0;
     }
+}
+
+/// Initial request for a transient surface after a dock activation.
+/// The host chooses the actual bounds and verifies the requesting process.
+pub fn hello_tray_panel(stream: &mut impl Write, width: u16, height: u16) -> io::Result<()> {
+    stream.write_all(&header(15, 4))?;
+    stream.write_all(&width.to_le_bytes())?;
+    stream.write_all(&height.to_le_bytes())
 }
 
 pub fn hello(stream: &mut impl Write) -> io::Result<()> {
