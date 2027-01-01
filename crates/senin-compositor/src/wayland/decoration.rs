@@ -1,12 +1,13 @@
 //! xdg-decoration negotiation. Commit changes with the associated surface,
 //! so a delayed client never gets two title bars while changing mode.
-use super::{Protocol, ToplevelSurface, View};
+use super::{with_states, Protocol, ToplevelSurface, View, XdgToplevelSurfaceData};
+pub(super) use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
 use smithay::{
     reexports::{
         wayland_protocols::xdg::decoration::zv1::server::{
             zxdg_decoration_manager_v1::ZxdgDecorationManagerV1 as Manager,
             zxdg_toplevel_decoration_v1::{
-                Error, Mode, Request, ZxdgToplevelDecorationV1 as Decoration,
+                Error, Request, ZxdgToplevelDecorationV1 as Decoration,
             },
         },
         wayland_server::{
@@ -45,6 +46,7 @@ impl Dispatch<Decoration, ToplevelSurface> for Protocol {
             if let Some(view) = state.views.iter().find(|v| v.top == *top) {
                 let mut pending = view.state.borrow_mut();
                 pending.decoration_destroyed = true;
+                pending.requested_decoration = None;
                 if !top.is_initial_configure_sent() {
                     pending.server_decorated = false;
                 }
@@ -57,14 +59,60 @@ impl Dispatch<Decoration, ToplevelSurface> for Protocol {
     }
 }
 
+// Some Chromium clients request server decorations by default even though
+// they provide their own header when configured for client-side decoration.
+fn client_header(id: &str) -> bool {
+    let id = id.strip_suffix(".desktop").unwrap_or(id);
+    [
+        "spotify",
+        "com.spotify.Client",
+        "discord",
+        "com.discordapp.Discord",
+        "discordcanary",
+        "discordptb",
+    ]
+    .iter()
+    .any(|name| id.eq_ignore_ascii_case(name))
+}
+
 impl Protocol {
+    // Metadata can arrive after get_toplevel_decoration. Never create a
+    // decoration for clients which did not negotiate one.
+    pub(super) fn refresh_decoration(&self, top: &ToplevelSurface) {
+        let requested = self
+            .views
+            .iter()
+            .find(|v| v.top == *top)
+            .and_then(|v| v.state.borrow().requested_decoration);
+        if let Some(mode) = requested {
+            self.decorate(top.clone(), mode);
+        }
+    }
+
     fn decorate(&self, top: ToplevelSurface, mode: Mode) {
         let Some(view) = self.views.iter().find(|v| v.top == top) else {
             return;
         };
+        let custom = with_states(top.wl_surface(), |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .is_some_and(|role| {
+                    role.lock()
+                        .unwrap()
+                        .app_id
+                        .as_deref()
+                        .is_some_and(client_header)
+                })
+        });
         let mut state = view.state.borrow_mut();
+        state.requested_decoration = Some(mode);
         state.decoration_destroyed = false;
-        top.with_pending_state(|s| s.decoration_mode = Some(mode));
+        let mode = if custom { Mode::ClientSide } else { mode };
+        let changed = top.with_pending_state(|s| s.decoration_mode.replace(mode) != Some(mode));
+        if !changed {
+            return;
+        }
         if top.is_initial_configure_sent() {
             top.send_configure();
         } else {
@@ -93,5 +141,20 @@ impl View {
     pub(super) fn committed_decoration(&self) -> bool {
         !self.state.borrow().decoration_destroyed
             && self.top.current_state().decoration_mode == Some(Mode::ServerSide)
+    }
+}
+
+#[test]
+fn custom_header_ids_are_exact_and_case_insensitive() {
+    for name in [
+        "spotify",
+        "com.spotify.Client",
+        "Discord",
+        "com.discordapp.Discord.desktop",
+    ] {
+        assert!(client_header(name));
+    }
+    for name in ["", "spotify-helper", "org.example.Discord", "obs"] {
+        assert!(!client_header(name));
     }
 }

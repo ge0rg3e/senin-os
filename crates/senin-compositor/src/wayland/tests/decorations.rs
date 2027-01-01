@@ -94,6 +94,22 @@ fn presentation_modes_and_title_bar_follow_the_client_commit() {
         }
         draw(&mut state, &mut queue);
         checkpoint(true);
+        // An app can set its ID after requesting a server decoration.
+        // Wait for the client to commit its own toolbar before removing ours.
+        top.set_app_id("com.spotify.Client".into());
+        while state.decoration != Some(DecorationMode::ClientSide) {
+            queue.blocking_dispatch(&mut state).unwrap();
+        }
+        checkpoint(true);
+        draw(&mut state, &mut queue);
+        checkpoint(false);
+
+        top.set_app_id("org.example.Player".into());
+        while state.decoration != Some(DecorationMode::ServerSide) {
+            queue.blocking_dispatch(&mut state).unwrap();
+        }
+        draw(&mut state, &mut queue);
+        checkpoint(true);
         decoration.destroy();
         draw(&mut state, &mut queue);
         checkpoint(false);
@@ -120,5 +136,5 @@ fn presentation_modes_and_title_bar_follow_the_client_commit() {
         thread::sleep(Duration::from_millis(1));
     }
     client.join().unwrap();
-    assert_eq!(checks, 5);
+    assert_eq!(checks, 8);
 }

@@ -145,6 +145,7 @@ struct Pending {
     // At most one size request awaiting acknowledgement and one latest target.
     server_decorated: bool,
     decoration_destroyed: bool,
+    requested_decoration: Option<decoration::Mode>,
     committed_decoration: Option<bool>,
     interactive: bool,
     resize: Resize,
@@ -971,6 +972,7 @@ impl XdgShellHandler for Protocol {
         }
     }
     fn app_id_changed(&mut self, top: ToplevelSurface) {
+        self.refresh_decoration(&top);
         self.title_changed(top);
     }
     fn new_popup(&mut self, role: PopupSurface, positioner: PositionerState) {
