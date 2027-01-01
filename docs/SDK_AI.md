@@ -1,4 +1,4 @@
-# Building this app with Senin SDK 0.3
+# Building this app with Senin SDK 0.4
 
 This file is a self-contained guide for coding agents working in a Senin app.
 The app is an independent Rust process. Senin SDK owns the event loop, native
@@ -53,8 +53,13 @@ fn main() -> senin_sdk::Result {
 - Callbacks run on the window thread. Keep them short. State lives in memory
   until exit. If persistence is requested, separate storage from the view and
   test error handling using temporary paths.
-- Version 0.3 supports one window. It lacks scrolling, editable fields,
-  dialogs, timer callbacks and a public redraw handle. Check the installed API before promising
+- For background apps enable the `tray` feature on the `senin-sdk` dependency
+  in `Cargo.toml`. Use `senin_sdk::tray::{Popover, Tray}`.
+  Use `Tray::with_panel` and handle `SHOW_PANEL` with `tray.show_panel(size, &mut state, view)` for a full interactive tray app.
+  Keep the handle alive and receive commands off the UI thread.
+- Custom windows support `Ui::paint`, `target`, `scroll`, `size`, `watch`
+  and `preview`. Version 0.4 supports one window. It lacks editable fields
+  and dialogs. Check the installed API before promising
   extra controls. For a fixed set of choices, buttons can update an enum.
   Explain any remaining gap explicitly.
 - Use the existing native protocol through the SDK. No direct compositor

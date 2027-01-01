@@ -59,7 +59,7 @@ Use Tab and Shift+Tab to move between buttons. Enter and Space activate the
 focused button. Pressing a button and releasing outside cancels the click.
 
 The SDK supports a single window, live theme and accent updates, headings,
-single-line labels and buttons. Layout is vertical with no scrolling.
+single-line labels and buttons. Use `Ui::size`, `Ui::paint`, `Ui::target`, `Ui::scroll` and `Ui::watch` for custom layouts with scrolling and periodic refresh.
 Text entry and multiple windows are still open work.
 
 ### Install the Cargo example for your user
@@ -80,7 +80,7 @@ and run `cargo build` to refresh the project's lockfile. For example, the
 native SDK commit is available with this dependency.
 
 ```toml
-senin-sdk = { git = "https://github.com/ge0rg3e/senin-os.git", rev = "d769a42b63cf3fbcc91e8c145ef45866c92c32c3" }
+senin-sdk = { git = "https://github.com/ge0rg3e/senin-os.git", rev = "6c0af41c53166da10088114c48445206e4fe51f1" }
 ```
 
 See the [repository license](../LICENSE) when distributing software.
@@ -91,11 +91,29 @@ Update the SDK dependency and rebuild the app with Cargo. Set
 `X-Senin-Native=true` in the desktop entry so the shell provides the socket.
 Use the executable basename for `StartupWMClass` so window grouping works.
 
+## Status items in SDK 0.4
+
+Run the example from the SeninOS checkout.
+
+```sh
+cargo run --locked -p senin-sdk --features tray --example tray
+```
+
+Click the icon to display a full interactive view above the dock. **Add break** updates the counter. Escape or an outside click dismisses the view. Right click and choose **Quit** to stop the example. It needs a D-Bus user session and a StatusNotifier host. A window is optional.
+
+For an existing project, add `features = ["tray"]` to the `senin-sdk` dependency in `Cargo.toml`. See [the Rust example](../crates/senin-sdk/examples/tray.rs).
+
+Keep the `senin_sdk::tray::Tray` handle alive in the background process. Build a `Popover` with a short, nonempty label, up to five details and one or two buttons. Use distinct command IDs. Wait on `events()` outside the window event loop. Call `update` when data changes. Dropping the handle unregisters the item.
+
+For a complete application in the tray, register with `Tray::with_panel` and handle `senin_sdk::tray::SHOW_PANEL` by calling `tray.show_panel((390, 760), &mut state, view)`. Pass the same view as for `senin_sdk::run`. Use `ui.header_height()` in custom painters so the view uses the full height. The call returns on dismissal. State remains in the caller. A service can use `show_panel_on` with its session socket. The desktop matches each click with a single request from the tray owner within three seconds. The surface has no task entry or window controls. Windowless summary menus use `Tray::new` instead.
+
+SeninOS displays the label alongside the icon when space permits. A primary click opens an anchored panel. Right click opens a standard menu. Larger menus, small screens and older shells use the standard menu. The transport is StatusNotifierItem with XAyatanaLabel and DBusMenu. Keep sensitive data out of these session-visible fields.
+
 ## Test from the SeninOS checkout
 
 ```sh
 cargo run --locked -p senin-sdk --example counter
-cargo test --locked -p senin-sdk
+cargo test --locked -p senin-sdk --features tray
 cargo build --locked -p senin-compositor --features wayland-backend
 python3 tests/sdk.py
 ```
