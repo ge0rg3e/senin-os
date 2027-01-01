@@ -27,7 +27,20 @@ pub enum MenuInput<A> {
     Activate(A),
 }
 
+struct Popover {
+    title: String,
+    icon: Arc<Pixmap>,
+    details: usize,
+}
+
+impl Popover {
+    fn height(&self) -> f32 {
+        186. + 25. * self.details as f32
+    }
+}
+
 pub struct ContextMenu<A> {
+    popover: Option<Popover>,
     items: Vec<MenuItem<A>>,
     anchor: (f32, f32),
     selected: Option<usize>,
@@ -38,6 +51,7 @@ pub struct ContextMenu<A> {
 impl<A: Copy> ContextMenu<A> {
     pub fn new(anchor: (f32, f32), items: impl IntoIterator<Item = MenuItem<A>>) -> Self {
         Self {
+            popover: None,
             items: items.into_iter().collect(),
             anchor,
             selected: None,
@@ -61,6 +75,7 @@ impl<A: Copy> ContextMenu<A> {
                     starts_group: item.starts_group,
                 })
                 .collect(),
+            popover: self.popover,
             selected: self.selected,
             first: self.first,
             height_limit: self.height_limit,
@@ -75,6 +90,7 @@ impl<A: Copy> ContextMenu<A> {
     }
 
     pub fn push(&mut self, item: MenuItem<A>) {
+        self.popover = None;
         self.items.push(item);
     }
 
@@ -82,7 +98,39 @@ impl<A: Copy> ContextMenu<A> {
         self.items.get(self.selected?).map(|i| i.action)
     }
 
+    /// Display a short summary and one or two actions above a status icon.
+    /// More complex menus and small screens keep their ordinary row layout.
+    pub fn with_popover(mut self, title: String, icon: Arc<Pixmap>) -> Self {
+        let details = self.items.iter().take_while(|item| !item.enabled).count();
+        if details <= 5
+            && (1..=2).contains(&(self.items.len() - details))
+            && self.items[details..]
+                .iter()
+                .all(|i| i.enabled && i.shortcut.is_empty())
+        {
+            self.popover = Some(Popover {
+                title,
+                icon,
+                details,
+            });
+        }
+        self
+    }
+
+    fn panel(&self, area: Area) -> Option<&Popover> {
+        self.popover
+            .as_ref()
+            .filter(|p| area.w >= 280. && area.h >= p.height())
+    }
+
     pub fn bounds(&self, viewport: Area) -> Area {
+        if let Some(panel) = self.panel(viewport) {
+            let w = viewport.w.min(336.);
+            let h = panel.height();
+            let x = (self.anchor.0 - w / 2.).clamp(viewport.x, viewport.x + (viewport.w - w));
+            return Area::new(x, viewport.y + viewport.h - h, w, h);
+        }
+
         let w = WIDTH.min(viewport.w);
         let h = (PAD * 2.0
             + self
@@ -104,12 +152,33 @@ impl<A: Copy> ContextMenu<A> {
     }
 
     fn rows(&self, bounds: Area) -> impl Iterator<Item = (usize, Area, &MenuItem<A>)> {
+        let panel = self.panel(bounds);
         let mut y = bounds.y + PAD;
         self.items
             .iter()
             .enumerate()
-            .skip(self.first)
+            .skip(if panel.is_some() { 0 } else { self.first })
             .map(move |(index, item)| {
+                if let Some(p) = panel {
+                    let area = if index < p.details {
+                        Area::new(
+                            bounds.x + 12.,
+                            bounds.y + 110. + 25. * index as f32,
+                            bounds.w - 24.,
+                            25.,
+                        )
+                    } else {
+                        let n = (self.items.len() - p.details) as f32;
+                        let w = (bounds.w - 32. - 10. * (n - 1.)) / n;
+                        Area::new(
+                            bounds.x + 16. + (index - p.details) as f32 * (w + 10.),
+                            bounds.y + bounds.h - 64.,
+                            w,
+                            36.,
+                        )
+                    };
+                    return (index, area, item);
+                }
                 if item.starts_group && index != self.first {
                     y += SEPARATOR;
                 }
@@ -146,6 +215,9 @@ impl<A: Copy> ContextMenu<A> {
     }
 
     pub fn scroll(&mut self, bounds: Area, steps: i32) -> bool {
+        if self.panel(bounds).is_some() {
+            return false;
+        }
         let previous = self.first;
         if steps < 0 {
             self.first = self.first.saturating_sub(steps.unsigned_abs() as usize);
@@ -239,6 +311,59 @@ impl<A: Copy> ContextMenu<A> {
     }
 
     pub fn paint(&self, canvas: &mut Canvas<'_>, bounds: Area) {
+        self.paint_at(canvas, bounds, bounds.x)
+    }
+
+    /// The global origin is needed when drawing an anchored panel into its own image.
+    pub fn paint_at(&self, canvas: &mut Canvas<'_>, bounds: Area, origin_x: f32) {
+        if let Some(panel) = self.panel(bounds) {
+            let body = Area::new(bounds.x, bounds.y, bounds.w, bounds.h - 11.);
+            let cx = bounds.x + bounds.w * 0.5;
+            let arrow = bounds.x + (self.anchor.0 - origin_x).clamp(22., bounds.w - 22.);
+            canvas.fill_alpha(body, 19., super::SIDE, 242);
+            canvas.outline_alpha(body, 19., TEXT, 51);
+            for j in 0..11 {
+                let dx = (11 - j) as f32;
+                canvas.fill(
+                    Area::new(arrow - dx, body.y + body.h - 1. + j as f32, dx * 2., 1.),
+                    0.,
+                    super::SIDE,
+                );
+            }
+            canvas.image(cx, bounds.y + 46., 62., &panel.icon);
+            canvas.text(
+                Area::new(bounds.x + 12., bounds.y + 80., bounds.w - 24., 27.),
+                &panel.title,
+                17.,
+                TEXT,
+                true,
+                true,
+            );
+            for (index, row, item) in self.rows(bounds) {
+                if item.enabled {
+                    canvas.fill_alpha(
+                        row,
+                        10.,
+                        TEXT,
+                        if self.selected == Some(index) { 58 } else { 24 },
+                    );
+                    canvas.outline_alpha(row, 10., TEXT, 40);
+                }
+                canvas.text(
+                    row.inset(3.),
+                    &item.label,
+                    13.,
+                    if item.enabled || index == 0 {
+                        TEXT
+                    } else {
+                        MUTED
+                    },
+                    item.enabled,
+                    true,
+                );
+            }
+            return;
+        }
         canvas.fill(bounds, 13., super::SIDE);
         canvas.outline_alpha(bounds, 13., 0xffffff, 34);
         let count = self.rows(bounds).count();
@@ -404,5 +529,58 @@ mod tests {
             .data()
             .chunks_exact(4)
             .all(|pixel| pixel[..3].iter().all(|&channel| channel <= pixel[3])));
+    }
+}
+
+#[cfg(test)]
+mod popover_tests {
+    use super::*;
+    #[test]
+    fn tray_popover_anchors_and_routes_buttons() {
+        let actions = [
+            "Time today · 42 min",
+            "Level 2 · 100 XP",
+            "Connected",
+            "Sync",
+            "Open",
+        ];
+        let menu = ContextMenu::new(
+            (490., 400.),
+            actions.into_iter().enumerate().map(|(i, text)| MenuItem {
+                action: i,
+                label: text.into(),
+                enabled: i >= 3,
+                starts_group: i == 3,
+                icon: "",
+                image: None,
+                shortcut: "",
+            }),
+        )
+        .with_popover(
+            "Breaks".into(),
+            Arc::new(Pixmap::decode_png(include_bytes!("../../../icons/document.png")).unwrap()),
+        );
+        let b = menu.bounds(Area::new(0., 0., 500., 400.));
+        assert_eq!(b.x + b.w, 500.);
+        assert_eq!(b.y + b.h, 400.);
+        assert!(matches!(
+            menu.click(b, (b.x + 32., 360.)),
+            MenuInput::Activate(3)
+        ));
+        assert!(matches!(
+            menu.click(b, (b.x + 260., 360.)),
+            MenuInput::Activate(4)
+        ));
+        assert!(matches!(
+            menu.click(b, (b.x + 70., b.y + 60.)),
+            MenuInput::Ignored
+        ));
+        let compact = menu.bounds(Area::new(0., 0., 220., 170.));
+        assert!(menu.panel(compact).is_none());
+        let fonts = crate::Fonts::load().unwrap();
+        let mut c = Canvas::new(Pixmap::new(500, 400).unwrap(), 1., &fonts);
+        menu.paint(&mut c, b);
+        assert!(c.pixels.pixel(478, 396).unwrap().alpha() > 0);
+        assert_eq!(c.pixels.pixel(190, 396).unwrap().alpha(), 0);
     }
 }
