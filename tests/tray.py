@@ -7,7 +7,7 @@ import tempfile
 import dbus
 import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
-from nested import bounds, capture, mouse, run, server, until
+from nested import bounds, capture, drag, mouse, run, server, until
 
 
 ITEM = "org.kde.StatusNotifierItem"
@@ -67,6 +67,8 @@ class Menu(dbus.service.Object):
 
 class Probe(dbus.service.Object):
     status = "Active"
+    app_id = "probe"
+    color = (227, 41, 125)
     clicked = False
     menu = False
     export_menu = False
@@ -74,8 +76,8 @@ class Probe(dbus.service.Object):
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
     def GetAll(self, interface):
         assert interface == ITEM
-        image = dbus.ByteArray(bytes([255, 227, 41, 125]) * 16)
-        props = {"Title": "Tray probe", "Status": self.status,
+        image = dbus.ByteArray(bytes([255, *self.color]) * 16)
+        props = {"Id": self.app_id, "Title": "Tray probe", "Status": self.status,
                  "IconPixmap": dbus.Array([(4, 4, image)], signature="(iiay)")}
         if self.export_menu:
             props.update(Menu=dbus.ObjectPath("/Menu"), ItemIsMenu=True)
@@ -141,10 +143,32 @@ def test_tray(runtime):
 
         check_status_group(right)
         second = Probe(bus, "/SecondIndicator")
+        second.app_id = "second"
+        second.color = (43, 216, 99)
         watcher.RegisterStatusNotifierItem("/SecondIndicator")
-        pair = until(lambda: (b if (b := icon()) and b[2]-b[0] == 49 else None),
-                     "two adjacent tray icons")
-        check_status_group(pair[2])
+
+        def ordered(first, other):
+            return (icon() == (first, y, first+19, bottom)
+                    and bounds(window, 0x2BD863) == (other, y, other+19, bottom))
+
+        until(lambda: ordered(x-30, x), "two adjacent tray icons")
+        check_status_group(right)
+        drag(window, x+9, y+9, -30, 0)
+        until(lambda: ordered(x, x-30), "drag right tray icon to the left")
+        config = runtime / ".config/senin/appearance.conf"
+        until(lambda: config.exists() and "tray_item=0:second" in config.read_text(),
+              "tray order saved")
+        assert not probe.clicked and not second.clicked
+        second.NewStatus("Passive")
+        until(lambda: icon() == (x, y, right, bottom) and not bounds(window, 0x2BD863),
+              "single tray icon restored")
+        second.NewStatus("Active")
+        until(lambda: ordered(x, x-30), "saved order after status update")
+        drag(window, x-21, y+9, 30, 0)
+        until(lambda: ordered(x-30, x), "drag left tray icon to the right")
+        mouse(window, x+9, y+9, "click", "1")
+        until(lambda: pump() and second.clicked, "click follows the moved icon")
+        assert not probe.clicked
         second.NewStatus("Passive")
         until(lambda: icon() == (x, y, right, bottom), "single tray icon restored")
 
@@ -262,6 +286,7 @@ def test_tray(runtime):
         bus.close()
         until(lambda: not icon(), "icon removed after disconnect")
         until(lambda: pixel(top+10) == background, "menu removed after disconnect")
+    print("PASS tray drag reordering, persistence and activation at the new position")
     print("PASS tray registration, activation, context menu, status and disconnect")
     print("PASS DBusMenu submenus, keyboard, disabled items, live updates and dismissal")
 
