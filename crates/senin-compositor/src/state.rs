@@ -3432,6 +3432,10 @@ impl Desktop {
     }
 
     pub fn render(&mut self, scene: &mut Canvas, omit: Option<WindowId>) {
+        if let Some(start) = self.fullscreen_cover(omit) {
+            self.render_layers(scene, omit, Some(start));
+            return;
+        }
         self.refresh_login_appearance();
         let depth = self
             .greeter
@@ -3467,7 +3471,7 @@ impl Desktop {
             self.redraw = false;
             return;
         }
-        self.render_layers(scene, omit);
+        self.render_layers(scene, omit, None);
     }
 
     pub fn render_region(&mut self, scene: &mut Canvas, area: Rectangle) {
@@ -3485,7 +3489,7 @@ impl Desktop {
         } else {
             scene.fill(area, 0x171c25);
         }
-        self.render_layers(scene, None);
+        self.render_layers(scene, None, self.fullscreen_cover(None));
         scene.clip_region = None;
     }
 
@@ -3519,19 +3523,35 @@ impl Desktop {
             .or_else(|| self.shell.as_ref().map(Shell::wallpaper))
     }
 
+    // Cull before preparing desktop images, decorations and texture uploads.
+    // Glass applies to native clients only. Wayland ARGB can reveal the layers
+    // below it even when the client has requested fullscreen.
+    pub(crate) fn fullscreen_cover(&self, omit: Option<WindowId>) -> Option<usize> {
+        if self.greeter.is_some() {
+            return None;
+        }
+        let full = Rectangle::from_size(self.output);
+        self.windows.iter().rposition(|w| {
+            w.mode == Mode::Fullscreen
+                && Some(w.id) != omit
+                && w.visible()
+                && w.bounds == full
+                && !w.transitioning()
+                && !self.lifecycle.as_ref().is_some_and(|t| t.id == w.id)
+                && (!w.peer.is_wayland() && self.glass().is_none()
+                    || w.peer.is_wayland()
+                        && w.peer.frame.as_ref().is_some_and(|f| !f.premultiplied)
+                        && w.surface_bounds(full).intersection(full) == Some(full))
+        })
+    }
+
     pub(crate) fn render_windows(
         &mut self,
         scene: &mut impl Scene,
         omit: Option<WindowId>,
         glass: Option<crate::render::Glass>,
+        start: usize,
     ) {
-        let start = self
-            .windows
-            .iter()
-            .rposition(|w| {
-                glass.is_none() && w.visible() && w.mode == Mode::Fullscreen && !w.transitioning()
-            })
-            .unwrap_or(0);
         for window in self.windows[start..]
             .iter()
             .filter(|window| window.visible() && Some(window.id) != omit)
@@ -3592,7 +3612,12 @@ impl Desktop {
         }
     }
 
-    pub fn render_layers(&mut self, scene: &mut impl Scene, omit: Option<WindowId>) {
+    pub fn render_layers(
+        &mut self,
+        scene: &mut impl Scene,
+        omit: Option<WindowId>,
+        cover: Option<usize>,
+    ) {
         if let Some(greeter) = &self.greeter {
             login::dim(scene, self.output);
             greeter.draw(scene, &self.font, self.output, self.pointer);
@@ -3600,7 +3625,7 @@ impl Desktop {
             return;
         }
         self.sync_tasks();
-        if let Some(shell) = &mut self.shell {
+        if let Some(shell) = self.shell.as_mut().filter(|_| cover.is_none()) {
             if let Some((clock, bounds, opacity)) = shell.desktop_clock(self.output) {
                 scene.overlay(bounds, clock, opacity);
             }
@@ -3631,7 +3656,7 @@ impl Desktop {
             }
         }
         let glass = self.glass();
-        self.render_windows(scene, omit, glass);
+        self.render_windows(scene, omit, glass, cover.unwrap_or(0));
         if let Some(bounds) = self.snap_bounds().filter(|_| omit.is_none()) {
             Self::paint_snap(scene, bounds);
         }
@@ -3901,5 +3926,37 @@ fn window_cast_cannot_follow_focus_or_fall_back_to_the_desktop() {
         assert!(!desktop.draw_shared_window(&mut second, target));
         desktop.share.stop(Size::default());
         assert!(desktop.share.output.windows().is_empty());
+    });
+}
+
+#[cfg(all(test, feature = "wayland-backend"))]
+#[test]
+fn fullscreen_culling_requires_a_visible_opaque_cover() {
+    crate::wayland::tests::with_floating_client("game", 282, |desktop, _, _| {
+        let w = &mut desktop.windows[0];
+        let id = w.id;
+        w.mode = Mode::Fullscreen;
+        w.bounds = Rectangle::from_size(desktop.output);
+        w.peer.frame.as_mut().unwrap().premultiplied = false;
+        assert_eq!(desktop.fullscreen_cover(None), Some(0));
+        assert_eq!(desktop.fullscreen_cover(Some(id)), None);
+        desktop.windows[0].minimized = true;
+        assert_eq!(desktop.fullscreen_cover(None), None);
+        desktop.windows[0].minimized = false;
+        desktop.windows[0]
+            .peer
+            .frame
+            .as_mut()
+            .unwrap()
+            .premultiplied = true;
+        assert_eq!(desktop.fullscreen_cover(None), None);
+        desktop.windows[0]
+            .peer
+            .frame
+            .as_mut()
+            .unwrap()
+            .premultiplied = false;
+        desktop.windows[0].bounds.size.w -= 1;
+        assert_eq!(desktop.fullscreen_cover(None), None);
     });
 }

@@ -171,7 +171,7 @@ fn retained_window_across_gbm_swaps() {
     output.renderer.probe = Some([0; 4]);
     let dir = tempfile::tempdir().unwrap();
     let mut desktop = Desktop::new(dir.path().join("test"), None, size).unwrap();
-    let pixels = Pixels {
+    let mut pixels = Pixels {
         premultiplied: false,
         size: (100, 100).into(),
         pixels: vec![0x3377aa; 10000],
@@ -204,6 +204,31 @@ fn retained_window_across_gbm_swaps() {
         );
         front = Some(back);
     }
+    // A narrow patch reaching the last row must respect the original stride.
+    let bounds = Rectangle::new((100, 60).into(), pixels.size);
+    pixels.patch = Some(Rectangle::new((80, 90).into(), (8, 10).into()));
+    pixels.revision += 1;
+    for y in 90..100 {
+        pixels.pixels[y * 100 + 80..y * 100 + 88].fill(0xaabbcc);
+    }
+    let back = output
+        .paint(&mut desktop, |scene| {
+            scene.request_capture();
+            scene.surface(7, bounds, &pixels, bounds, 255);
+        })
+        .unwrap();
+    let frame = output.take_capture().unwrap();
+    assert_eq!(frame.pixels[159 * 320 + 187], 0xaabbcc);
+    assert_eq!(frame.pixels[159 * 320 + 188], 0x3377aa);
+    assert_eq!(
+        output.renderer.upload_bytes,
+        if output.renderer.unpack_row_length {
+            320
+        } else {
+            4000
+        }
+    );
+    drop(back);
     // The local cursor remains visible when the remote requests hidden mode.
     let mut local = crate::render::Canvas::new(size);
     for embedded in [false, true] {

@@ -22,10 +22,10 @@ pub(super) enum Command {
 
 // Only discard complete layers. Glass samples its backdrop even when the
 // source texture is XRGB. Keep all overlays above the last opaque cover.
-pub(super) fn discard_covered(commands: &mut Vec<Command>, output: Size) {
+pub(super) fn discard_covered(commands: &mut Vec<Command>, output: Size) -> bool {
     let full = Rectangle::from_size(output);
     let mut glass = false;
-    let mut first = 0;
+    let mut first = None;
     for (i, command) in commands.iter().enumerate() {
         match command {
             Command::Begin(..) => glass = true,
@@ -36,13 +36,14 @@ pub(super) fn discard_covered(commands: &mut Vec<Command>, output: Size) {
                 rounded: None,
                 color,
                 ..
-            } if !glass && color[3] == 1. && *bounds == full => first = i,
+            } if !glass && color[3] == 1. && *bounds == full => first = Some(i),
             _ => {}
         }
     }
-    if first != 0 {
-        commands.drain(..first);
+    if let Some(index) = first {
+        commands.drain(..index);
     }
+    first.is_some()
 }
 
 #[derive(Default)]
@@ -172,7 +173,8 @@ mod tests {
                 }
             }
             let mut commands = vec![draw(1, full), game, cursor];
-            discard_covered(&mut commands, size);
+            assert_eq!(discard_covered(&mut vec![game, cursor], size), case == 3);
+            assert!(discard_covered(&mut commands, size));
             assert_eq!(commands.len(), if case == 3 { 2 } else { 3 });
             assert!(commands.ends_with(&[game, cursor]));
         }

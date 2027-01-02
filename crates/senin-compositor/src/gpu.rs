@@ -130,6 +130,7 @@ pub(super) struct Renderer {
     gl: std::rc::Rc<glow::Context>,
     // Dropping the EGL context releases every GL allocation still owned by it.
     egl: WindowContext,
+    unpack_row_length: bool,
     destination: NativeUniformLocation,
     source: NativeUniformLocation,
     modulation: NativeUniformLocation,
@@ -274,6 +275,8 @@ impl Renderer {
                     "EGL/OpenGL ES ({}) — {renderer}",
                     if software { "software" } else { "accelerated" }
                 ),
+                unpack_row_length: gl.version().major >= 3
+                    || gl.supported_extensions().contains("GL_EXT_unpack_subimage"),
                 gl: std::rc::Rc::new(gl),
                 egl,
                 destination,
@@ -370,11 +373,12 @@ impl Renderer {
         let age = self.egl.buffer_age();
         let full = Rectangle::from_size(surface);
         let force = reset || self.output != surface || desktop.redraw;
-        if let Some(image) = desktop.wallpaper() {
+        let cover = desktop.fullscreen_cover(omit);
+        if let Some(image) = desktop.wallpaper().filter(|_| cover.is_none()) {
             self.wallpaper(image);
         }
-        desktop.render_layers(self, omit);
-        plan::discard_covered(&mut self.commands, self.output);
+        desktop.render_layers(self, omit, cover);
+        let covered = plan::discard_covered(&mut self.commands, self.output);
         #[cfg(feature = "gbm-backend")]
         let before_overlay = self.commands.len();
         overlay(self);
@@ -405,9 +409,11 @@ impl Renderer {
                 self.gl
                     .scissor(area.loc.x, area.loc.y, area.size.w, area.size.h);
             }
-            self.gl
-                .clear_color(23.0 / 255.0, 28.0 / 255.0, 37.0 / 255.0, 1.0);
-            self.gl.clear(glow::COLOR_BUFFER_BIT);
+            if !covered {
+                self.gl
+                    .clear_color(23.0 / 255.0, 28.0 / 255.0, 37.0 / 255.0, 1.0);
+                self.gl.clear(glow::COLOR_BUFFER_BIT);
+            }
         }
         desktop.traffic.upload_bytes += self.upload_bytes;
         #[cfg(feature = "gbm-backend")]
@@ -566,23 +572,36 @@ impl Renderer {
                                 (area.size.w + 2, area.size.h + 2).into(),
                             ));
                         }
-                        // GLES 2 has no unpack row length. Upload contiguous rows
-                        // including the unchanged columns to avoid a staging copy.
+                        // Preserve the source stride for narrow patches. Plain GLES 2
+                        // without EXT_unpack_subimage still needs contiguous rows.
+                        let strided = self.unpack_row_length && area.size.w < size.w;
+                        let (x, width) = if strided {
+                            (area.loc.x, area.size.w)
+                        } else {
+                            (0, size.w)
+                        };
                         let stride = size.w as usize * 4;
-                        let start = area.loc.y as usize * stride;
-                        let rows = &bytes[start..start + area.size.h as usize * stride];
-                        self.upload_bytes += rows.len() as u64;
+                        let start = area.loc.y as usize * stride + x as usize * 4;
+                        let end = start + (area.size.h as usize - 1) * stride + width as usize * 4;
+                        let rows = &bytes[start..end];
+                        self.upload_bytes += width as u64 * area.size.h as u64 * 4;
+                        if strided {
+                            self.gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, size.w);
+                        }
                         self.gl.tex_sub_image_2d(
                             glow::TEXTURE_2D,
                             0,
-                            0,
+                            x,
                             area.loc.y,
-                            size.w,
+                            width,
                             area.size.h,
                             glow::RGBA,
                             glow::UNSIGNED_BYTE,
                             glow::PixelUnpackData::Slice(Some(rows)),
                         );
+                        if strided {
+                            self.gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                        }
                     } else {
                         self.upload_bytes += bytes.len() as u64;
                         upload(&self.gl, size, bytes, texture.size == size);
@@ -721,7 +740,14 @@ impl Renderer {
                             self.gl.active_texture(glow::TEXTURE0);
                             self.gl.uniform_4_f32(Some(&self.header_base), r, g, b, 1.);
                         }
+                        let replace = opaque && color[3] == 1.0 && rounded.is_none();
+                        if replace {
+                            self.gl.disable(glow::BLEND);
+                        }
                         self.draw(texture, bounds, uv, color, opaque);
+                        if replace {
+                            self.gl.enable(glow::BLEND);
+                        }
                         if header_source.is_some() {
                             self.gl
                                 .uniform_4_f32(Some(&self.header_base), 0., 0., 0., 0.);

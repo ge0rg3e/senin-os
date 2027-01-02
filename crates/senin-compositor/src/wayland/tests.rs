@@ -1426,6 +1426,7 @@ fn check_popup_reposition(
                             light: false,
                             amount: 255,
                         }),
+                        0,
                     );
                     assert_eq!(bright.pixels[i], 0x222222);
                     assert_eq!(bright.pixels[(y * scene.size.w + x) as usize], 0xffffff);
