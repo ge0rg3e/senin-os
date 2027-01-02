@@ -234,6 +234,14 @@ fn native() -> Vec<Package> {
         &[],
     );
     add(
+        "senin-calendar",
+        "Calendar",
+        "Events and schedules",
+        7,
+        Mark::Calendar,
+        &[],
+    );
+    add(
         "senin-settings",
         "Settings",
         "Desktop and system settings",

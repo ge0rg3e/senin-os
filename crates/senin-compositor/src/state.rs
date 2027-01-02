@@ -1866,7 +1866,10 @@ impl Desktop {
             if self.shell.as_ref().is_some_and(|shell| shell.is_native_entry(path)));
         if (self.external_dock_blocked() || self.external_active())
             && match &action {
-                Action::DesktopUpdates | Action::SoundSettings | Action::NetworkSettings => true,
+                Action::CalendarDate(..)
+                | Action::DesktopUpdates
+                | Action::SoundSettings
+                | Action::NetworkSettings => true,
                 Action::App(app) | Action::DockApp(app) | Action::OpenPath(app, _) => {
                     *app != App::Browser
                 }
@@ -1881,7 +1884,9 @@ impl Desktop {
             shell.mark_starting(&action);
         }
         match action {
-            Action::App(app @ (App::Settings | App::TaskManager | App::Software)) => {
+            Action::App(
+                app @ (App::Settings | App::TaskManager | App::Software | App::Calendar),
+            ) => {
                 if let Some(window) = self
                     .windows
                     .iter()
@@ -1891,6 +1896,26 @@ impl Desktop {
                     self.focus(Some(window.id));
                 } else {
                     app.launch(self.socket.as_os_str(), None);
+                }
+            }
+            Action::CalendarDate(date, event) => {
+                if let Some(window) = self.windows.iter_mut().rev().find(|w| {
+                    w.peer.app == Some(App::Calendar)
+                        && w.peer.calendar_dates
+                        && w.peer.frame.is_some()
+                }) {
+                    let id = window.id;
+                    window.peer.send(Event::CalendarDate {
+                        date: date.to_string(),
+                        event,
+                    });
+                    self.focus(Some(id));
+                } else {
+                    let mut args = vec!["--date".to_string(), date.to_string()];
+                    if let Some(id) = event {
+                        args.push(id.to_string())
+                    }
+                    App::Calendar.launch_with(self.socket.as_os_str(), args);
                 }
             }
             Action::NetworkSettings => {

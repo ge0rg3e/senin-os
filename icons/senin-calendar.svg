@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="pages" x2="0" y2="1">
+      <stop stop-color="#fafbff"/><stop offset="1" stop-color="#a7adbc"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0.18" y2="1">
+      <stop offset=".45" stop-color="#fff"/><stop offset="1" stop-color="#e6ebf3"/>
+    </linearGradient>
+    <linearGradient id="binding" x2="0" y2="1">
+      <stop stop-color="#ff8573"/><stop offset=".44" stop-color="#ff5247"/><stop offset="1" stop-color="#dc2938"/>
+    </linearGradient>
+    <linearGradient id="metal">
+      <stop stop-color="#adb5c2"/><stop offset=".4" stop-color="white"/><stop offset="1" stop-color="#c1c8d3"/>
+    </linearGradient>
+    <g id="ring">
+      <circle cy="29" r="9" fill="#9f2131"/>
+      <rect x="-6" y="3" width="12" height="30" rx="6" fill="url(#metal)" stroke="#404452" stroke-opacity=".35" stroke-width="1.5"/>
+      <rect x="-3" y="5" width="4" height="23" rx="2" fill="#fff" opacity=".8"/>
+    </g>
+  </defs>
+  <rect x="6" y="13" width="116" height="112" rx="25" fill="url(#pages)"/>
+  <rect x="6" y="12" width="116" height="108" rx="24" fill="#a2aab9"/>
+  <rect x="6" y="11" width="116" height="106" rx="24" fill="url(#paper)"/>
+  <path d="M6 48V35Q6 11 30 11H98Q122 11 122 35V48Z" fill="#761823" opacity=".14"/>
+  <path d="M6 45V35C6 21 16 11 30 11H98C112 11 122 21 122 35V45Z" fill="url(#binding)"/>
+  <path d="M8 34C8 21 18 13 30 13H98C110 13 120 21 120 34" fill="none" stroke="#fff" stroke-opacity=".36" stroke-width="2"/>
+  <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#ring" x="37"/>
+  <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#ring" x="91"/>
+  <g id="date" fill="#202738">
+    <path d="M30 70C31 61 38 55 49 55C60 55 67 61 67 69C67 74 64 78 59 80C65 82 69 86 69 93C69 102 61 108 49 108C37 108 30 102 29 92H40C41 97 44 99 49 99C54 99 58 97 58 92C58 87 54 85 48 85H43V76H48C53 76 56 74 56 70C56 66 53 64 49 64C44 64 41 66 41 70Z"/>
+    <path d="M74 66L88 56H98V107H87V69L74 78Z"/>
+  </g>
+</svg>

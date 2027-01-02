@@ -95,6 +95,7 @@ pub(crate) enum App {
     Settings,
     TaskManager,
     Software,
+    Calendar,
 }
 
 pub(crate) struct Browser {
@@ -191,7 +192,7 @@ impl App {
         .then_some(Self::Browser)
     }
 
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Files,
         Self::Terminal,
         Self::Editor,
@@ -200,6 +201,7 @@ impl App {
         Self::Settings,
         Self::TaskManager,
         Self::Software,
+        Self::Calendar,
     ];
 
     fn desktop_id(self) -> &'static std::ffi::CStr {
@@ -212,6 +214,7 @@ impl App {
             Self::Settings => c"senin-settings.desktop",
             Self::Software => c"senin-software.desktop",
             Self::TaskManager => c"senin-task-manager.desktop",
+            Self::Calendar => c"senin-calendar.desktop",
         }
     }
 
@@ -225,6 +228,7 @@ impl App {
             Self::Settings => "Settings",
             Self::Software => "App Center",
             Self::TaskManager => "Task Manager",
+            Self::Calendar => "Calendar",
         }
     }
 
@@ -238,6 +242,7 @@ impl App {
             Self::Settings => "senin-settings",
             Self::Software => "senin-software",
             Self::TaskManager => "senin-task-manager",
+            Self::Calendar => "senin-calendar",
         }
     }
 
@@ -323,6 +328,7 @@ pub(crate) enum Action {
     StartPage(usize),
     PowerMenu,
     OpenPath(App, std::path::PathBuf),
+    CalendarDate(senin_calendar::Date, Option<u64>),
     ToggleQuick,
     ShowDesktop,
     Clock,
@@ -1816,7 +1822,7 @@ impl Shell {
             self.quick.keyboard = false;
             self.quick_image = None;
         }
-        let mut notice_changed = self.center.hover(size, point);
+        let mut notice_changed = self.center.hover(size, point, self.clock);
         notice_changed |= self.highlight_preview(size, point);
         let hover = self.action_at(size, point);
         if Shell::hud_panel(&self.hud, size)
@@ -2146,8 +2152,10 @@ impl Shell {
             .bounds(size)
             .is_some_and(|b| b.to_f64().contains(point))
         {
-            self.center.scroll(amount > 0., size);
-            self.center.hover(size, point);
+            if !self.center.scroll_events(self.clock, amount > 0.) {
+                self.center.scroll(amount > 0., size);
+            }
+            self.center.hover(size, point, self.clock);
             return true;
         }
         if self

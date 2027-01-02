@@ -55,6 +55,7 @@ pub(crate) struct Peer {
     pub focus_label: String,
     accessible: bool,
     appearance: bool,
+    pub calendar_dates: bool,
     idle: bool,
     pub app: Option<App>,
     pub class: Option<String>,
@@ -147,6 +148,7 @@ impl Peer {
             focus_label: String::new(),
             accessible: false,
             appearance: false,
+            calendar_dates: false,
             idle: false,
             app,
             class,
@@ -350,6 +352,7 @@ impl Peer {
                         | senin_display::IDLE_VERSION
                         | senin_display::APPEARANCE_VERSION
                         | senin_display::POINTER_MODIFIERS_VERSION
+                        | senin_display::CALENDAR_VERSION
                         | senin_display::COPY_DROP_VERSION
                         | senin_display::PICKER_HELLO),
                     ),
@@ -364,6 +367,7 @@ impl Peer {
                     self.middle_click = version >= senin_display::MIDDLE_CLICK_VERSION;
                     self.pointer_modifiers = version >= senin_display::POINTER_MODIFIERS_VERSION;
                     self.idle = version >= senin_display::IDLE_VERSION;
+                    self.calendar_dates = version == senin_display::CALENDAR_VERSION;
                     self.appearance = version >= senin_display::APPEARANCE_VERSION;
                     self.accessible = version >= senin_display::ACCESSIBILITY_VERSION;
                     self.context_input = version >= CONTEXT_MENU_VERSION;

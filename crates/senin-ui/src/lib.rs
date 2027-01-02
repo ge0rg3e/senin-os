@@ -19,6 +19,19 @@ pub use context_menu::{ContextMenu, MenuInput, MenuItem};
 pub use mark::Mark;
 pub use window::{WindowControls, HEADER_HEIGHT, WINDOW_GUTTER};
 
+/// Critically damped Senin window and control motion, in inverse seconds.
+pub const SPRING_RATE: f32 = 32.0;
+
+/// Return displacement from the target and velocity after elapsed seconds.
+pub fn spring_response(offset: f32, velocity: f32, seconds: f32) -> (f32, f32) {
+    let decay = (-SPRING_RATE * seconds).exp();
+    let slope = velocity + SPRING_RATE * offset;
+    (
+        (offset + slope * seconds) * decay,
+        (velocity - SPRING_RATE * slope * seconds) * decay,
+    )
+}
+
 pub const BG: u32 = 0x1c1d1f;
 pub const BAR: u32 = 0x1c1d1f;
 pub const SIDE: u32 = 0x232426;

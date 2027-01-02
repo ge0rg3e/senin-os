@@ -623,6 +623,7 @@ impl Window {
             Some(App::Software) => (746, 556),
             Some(App::Settings) => (707, 527),
             Some(App::TaskManager) => (1024, 674),
+            Some(App::Calendar) => (986, 650),
             Some(App::Editor) => (697, 389),
             Some(App::Media) => (778, 604),
             Some(App::Terminal) => (697, 345),

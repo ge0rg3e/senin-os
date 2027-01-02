@@ -17,8 +17,18 @@ fn signed_release_and_rollback() -> Result<()> {
     assert!(temp.status.success());
     let root = Path::new(std::str::from_utf8(&temp.stdout)?.trim());
     // Cross-compiled tests run inside the guest, away from the build tree.
-    let repo = root.join("scripts");
-    fs::create_dir(&repo)?;
+    let repo = root.join("distro/common");
+    fs::create_dir_all(&repo)?;
+    let notices = root.join("icons/conflux");
+    fs::create_dir_all(&notices)?;
+    for name in ["README.md", "CREDITS.md", "LICENSE"] {
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../icons/conflux")
+                .join(name),
+            notices.join(name),
+        )?;
+    }
     fs::write(
         repo.join("desktop.sh"),
         include_bytes!("../../../distro/common/desktop.sh"),
@@ -56,9 +66,10 @@ fn signed_release_and_rollback() -> Result<()> {
         .arg(root.join("image"))
         .env("SENIN_VERSION", "1.9.0")
         .env_remove("SENIN_UPDATE_PUBLIC_KEY"))?;
-    // The previous desktop predates Task Manager and Software.
+    // The previous desktop predates Task Manager, Software and Calendar.
     fs::remove_file(base.join("1.9.0/senin-software"))?;
     fs::remove_file(base.join("1.9.0/senin-task-manager"))?;
+    fs::remove_file(base.join("1.9.0/senin-calendar"))?;
     assert!(validate(&base.join("1.9.0")).is_err());
     run(Command::new("openssl")
         .current_dir(root)

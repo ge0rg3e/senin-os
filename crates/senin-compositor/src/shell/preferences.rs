@@ -34,7 +34,7 @@ pub(super) struct Preferences {
     pub tray_order: Vec<String>,
     // Number of built-in slots preceding each external pin, including hidden apps.
     external_slots: Vec<usize>,
-    unpinned_apps: u8,
+    unpinned_apps: u16,
     dock_order: [u8; App::ALL.len()],
 }
 
@@ -69,11 +69,12 @@ impl Default for Preferences {
             tray_order: Vec::new(),
             external_slots: Vec::new(),
             unpinned_apps: (1 << App::Browser as u8)
+                | (1 << App::Calendar as u8)
                 | (1 << App::Software as u8)
                 | (1 << App::TaskManager as u8)
                 | (1 << App::Editor as u8)
                 | (1 << App::Media as u8),
-            dock_order: [1, 0, 2, 3, 5, 4, 6, 7],
+            dock_order: [1, 0, 2, 3, 5, 4, 6, 7, 8],
         }
     }
 }
@@ -210,7 +211,12 @@ impl Preferences {
                 };
                 // Extend saved orders without pinning newly introduced apps.
                 let mut missing = 0;
-                for app in [App::Settings, App::TaskManager, App::Software] {
+                for app in [
+                    App::Settings,
+                    App::TaskManager,
+                    App::Software,
+                    App::Calendar,
+                ] {
                     if order.len() == app as usize {
                         order.push(app as u8);
                         missing |= 1 << app as u8;
@@ -717,13 +723,14 @@ fn older_dock_orders_keep_their_pins() {
     let previous = Preferences::parse("unpinned_apps=0\ndock_order=4,1,0,2,3,5,6");
     assert!(previous.pinned(App::TaskManager));
     assert!(!previous.pinned(App::Software));
-    assert_eq!(previous.dock_order, [4, 1, 0, 2, 3, 5, 6, 7]);
+    assert_eq!(previous.dock_order, [4, 1, 0, 2, 3, 5, 6, 7, 8]);
     for old in ["1,0,2,3,4", "1,0,2,3,4,5"] {
         let prefs = Preferences::parse(&format!("unpinned_apps=0\ndock_order={old}"));
         assert!(!prefs.pinned(App::TaskManager));
         assert_eq!(prefs.pinned(App::Settings), old.ends_with('5'));
         assert!(!prefs.pinned(App::Software));
-        assert_eq!(prefs.dock_order().len(), 8);
+        assert!(!prefs.pinned(App::Calendar));
+        assert_eq!(prefs.dock_order().len(), App::ALL.len());
     }
 }
 

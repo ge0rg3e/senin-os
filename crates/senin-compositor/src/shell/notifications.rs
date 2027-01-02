@@ -1,4 +1,6 @@
 mod bus;
+use senin_calendar::{grid_date, Date, Schedule};
+use senin_ui::Area;
 pub(super) mod failure;
 use super::{assets, Action, App, Image, Key, NamedKey, Panel, Point, Rectangle, Shell, Size};
 use std::{
@@ -129,6 +131,52 @@ impl Notice {
     }
 }
 
+// Calendar atomically replaces its data file. Watch only while the panel is
+// open, off the compositor thread. Dropping the sender stops the worker.
+struct CalendarWatch {
+    updates: Receiver<Schedule>,
+    _stop: mpsc::Sender<()>,
+}
+impl CalendarWatch {
+    fn start(path: std::path::PathBuf) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let (send, updates) = mpsc::channel();
+        let (stop, closed) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("calendar-events".into())
+            .spawn(move || {
+                let mut last = None;
+                loop {
+                    let stamp = path
+                        .metadata()
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
+                    if last != Some(stamp) {
+                        let dots = stamp
+                            .and_then(|_| Schedule::read(&path).ok())
+                            .unwrap_or_default();
+                        if send.send(dots).is_err() {
+                            break;
+                        }
+                        last = Some(stamp);
+                    }
+                    if !matches!(
+                        closed.recv_timeout(Duration::from_secs(1)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            updates,
+            _stop: stop,
+        })
+    }
+}
+
 pub(super) struct Center {
     inbox: Receiver<Message>,
     history: VecDeque<Notice>,
@@ -137,7 +185,11 @@ pub(super) struct Center {
     pub(super) activated: Option<super::Action>,
     hovered: Option<usize>,
     month: i32,
-    selected: Option<i32>,
+    events: Schedule,
+    watch: Option<CalendarWatch>,
+    day_hover: Option<i32>,
+    event_hover: Option<usize>,
+    first_event: usize,
     offset: i32,
     banner_hovered: bool,
     pub(super) image: Option<Image>,
@@ -284,7 +336,11 @@ impl Center {
             activated: None,
             hovered: None,
             month: 0,
-            selected: None,
+            events: Schedule::default(),
+            watch: None,
+            day_hover: None,
+            event_hover: None,
+            first_event: 0,
             offset: 0,
             banner_hovered: false,
             image: None,
@@ -321,7 +377,12 @@ impl Center {
                 .then_some((i, dismiss))
         })
     }
-    pub(super) fn hover(&mut self, size: Size, point: Point<f64>) -> bool {
+    pub(super) fn hover(
+        &mut self,
+        size: Size,
+        point: Point<f64>,
+        clock: Option<super::Clock>,
+    ) -> bool {
         let over_banner = !self.open
             && self
                 .bounds(size)
@@ -332,17 +393,46 @@ impl Center {
             }
         }
         self.banner_hovered = over_banner;
-        let next = self.row(size, point).map(|(i, _)| i);
-        if self.hovered == next {
+        let mut next = self.row(size, point).map(|(i, _)| i);
+        let mut day = None;
+        let mut event = None;
+        if self.open && Self::calendar_height(size) > 0 {
+            if let (Some(bounds), Some(clock)) = (self.bounds(size), clock) {
+                let local = point - bounds.loc.to_f64();
+                let pt = (local.x as f32, local.y as f32);
+                let cal = Month::new(clock.year, clock.month, self.month);
+                if let Some(card) = self
+                    .card(&cal, bounds.size)
+                    .filter(|card| card.area.contains(pt))
+                {
+                    day = self.day_hover;
+                    event = card.index(pt.1);
+                    next = None;
+                } else {
+                    day = cal.hit(bounds.size, pt);
+                }
+            }
+        }
+        if (self.hovered, self.day_hover, self.event_hover) == (next, day, event) {
             return false;
         }
+        if day != self.day_hover {
+            self.first_event = 0;
+        }
         self.hovered = next;
+        self.day_hover = day;
+        self.event_hover = event;
         self.image = None;
         true
     }
     pub(super) fn close(&mut self) {
         self.hovered = None;
         self.open = false;
+        self.watch = None;
+        self.events = Schedule::default();
+        self.day_hover = None;
+        self.event_hover = None;
+        self.first_event = 0;
         self.banner_hovered = false;
         self.offset = 0;
         self.image = None;
@@ -353,6 +443,16 @@ impl Center {
             .banner
             .take_if(|until| !self.banner_hovered && *until <= Instant::now())
             .is_some();
+        if let Some(events) = self
+            .watch
+            .as_ref()
+            .and_then(|watch| watch.updates.try_iter().last())
+        {
+            changed |= self.events != events;
+            self.events = events;
+            self.first_event = 0;
+            self.event_hover = None;
+        }
         let mut sound = None;
         for message in self.inbox.try_iter().take(32) {
             changed = true;
@@ -531,8 +631,11 @@ impl Shell {
         let open = !self.center.open;
         self.close_panels();
         self.center.open = open;
+        if open {
+            self.center.watch = senin_calendar::path().ok().and_then(CalendarWatch::start);
+        }
         self.center.month = 0;
-        self.center.selected = None;
+        self.center.day_hover = None;
         self.center.banner = None;
     }
 
@@ -588,6 +691,43 @@ impl Shell {
             return false;
         };
         let local = point - bounds.loc.to_f64();
+        if self.center.open && Center::calendar_height(size) > 0 {
+            if let Some(clock) = self.clock {
+                let cal = Month::new(clock.year, clock.month, self.center.month);
+                let pt = (local.x as f32, local.y as f32);
+                if let Some(card) = self
+                    .center
+                    .card(&cal, bounds.size)
+                    .filter(|card| card.area.contains(pt))
+                {
+                    if let Some(i) = card.index(pt.1) {
+                        self.center.activated = Some(Action::CalendarDate(
+                            card.date,
+                            Some(self.center.events.entries(card.date)[i].preview_id()),
+                        ));
+                    }
+                    return true;
+                }
+                if let Some(day) = cal.hit(bounds.size, pt) {
+                    let date = cal.date(day);
+                    let entries = self.center.events.entries(date);
+                    let cell = cal.cell(bounds.size, day);
+                    let count = entries.len().min(3);
+                    let dx = pt.0 - (cell.x + cell.w / 2.);
+                    let event = if count > 0
+                        && pt.1 >= cell.y + cell.h / 2. + 4.
+                        && dx.abs() <= count as f32 * 3. + 3.
+                    {
+                        let i = (dx / 6. + count as f32 / 2.).floor() as usize;
+                        Some(entries[i.min(count - 1)].preview_id())
+                    } else {
+                        None
+                    };
+                    self.center.activated = Some(Action::CalendarDate(date, event));
+                    return true;
+                }
+            }
+        }
         if !self.center.open {
             self.activate_notice(0);
         } else {
@@ -617,25 +757,7 @@ impl Shell {
                         0
                     }
                     .clamp(-1200, 1200);
-                    self.center.selected = None;
-                } else if let Some(clock) = self.clock {
-                    let cal = Month::new(clock.year, clock.month, self.center.month);
-                    let col = ((local.x - 17.) / ((w - 34.) / 7.)).floor() as i32;
-                    let row = ((y - 84.) / cal.pitch() as f64).floor() as i32;
-                    let date = row * 7 + col + 1 - cal.start;
-                    if (0..7).contains(&col)
-                        && (0..if cal.pitch() < 35. { 6 } else { 5 }).contains(&row)
-                    {
-                        let (delta, day) = if date < 1 {
-                            (-1, cal.previous + date)
-                        } else if date > cal.days {
-                            (1, date - cal.days)
-                        } else {
-                            (0, date)
-                        };
-                        self.center.month = (self.center.month + delta).clamp(-1200, 1200);
-                        self.center.selected = Some(day);
-                    }
+                    self.center.day_hover = None;
                 }
                 self.center.image = None;
             }
@@ -863,11 +985,152 @@ impl Month {
             previous: lengths[(i + 11) % 12],
         }
     }
+    fn date(&self, day: i32) -> Date {
+        grid_date(self.year, self.number, day).expect("calendar navigation is bounded to 100 years")
+    }
+    fn cell(&self, panel: Size, day: i32) -> Area {
+        let i = day + self.start - 1;
+        let step = (panel.w as f32 - 34.) / 7.;
+        Area::new(
+            17. + (i % 7) as f32 * step + (step - 36.) / 2.,
+            (panel.h - CAL) as f32 + 85. + (i / 7) as f32 * self.pitch(),
+            36.,
+            self.pitch() - 2.,
+        )
+    }
+    fn hit(&self, panel: Size, (x, y): (f32, f32)) -> Option<i32> {
+        let col = ((x - 17.) / ((panel.w as f32 - 34.) / 7.)).floor() as i32;
+        let row = ((y - (panel.h - CAL) as f32 - 84.) / self.pitch()).floor() as i32;
+        ((0..7).contains(&col) && (0..if self.pitch() < 35. { 6 } else { 5 }).contains(&row))
+            .then_some(row * 7 + col + 1 - self.start)
+    }
     fn pitch(&self) -> f32 {
         if self.days + self.start > 35 {
             29.
         } else {
             35.
+        }
+    }
+}
+const EVENT_ROW: f32 = 42.;
+const MAX_EVENTS: usize = 3;
+struct EventCard {
+    date: Date,
+    area: Area,
+    first: usize,
+    count: usize,
+}
+impl EventCard {
+    fn index(&self, y: f32) -> Option<usize> {
+        let row = ((y - self.area.y - 5.) / EVENT_ROW).floor() as usize;
+        (y >= self.area.y + 5. && row < self.count).then_some(self.first + row)
+    }
+}
+impl Center {
+    fn card(&self, cal: &Month, panel: Size) -> Option<EventCard> {
+        let day = self.day_hover?;
+        let date = cal.date(day);
+        let len = self.events.entries(date).len();
+        if len == 0 {
+            return None;
+        }
+        let count = len.min(MAX_EVENTS);
+        let first = self.first_event.min(len - count);
+        let cell = cal.cell(panel, day);
+        let height = EVENT_ROW * count as f32 + 10.;
+        let width = 238.;
+        let x = (cell.x + (cell.w - width) * 0.5).clamp(8., panel.w as f32 - width - 8.);
+        let y = if cell.y - height >= 8. {
+            cell.y - height - 1.
+        } else {
+            cell.y + cell.h + 1.
+        };
+        Some(EventCard {
+            date,
+            area: Area::new(x, y, width, height),
+            first,
+            count,
+        })
+    }
+    pub(super) fn scroll_events(&mut self, clock: Option<super::Clock>, down: bool) -> bool {
+        let (Some(clock), Some(day)) = (clock, self.day_hover) else {
+            return false;
+        };
+        let date = Month::new(clock.year, clock.month, self.month).date(day);
+        let len = self.events.entries(date).len();
+        if len <= MAX_EVENTS {
+            return false;
+        }
+        self.first_event = self
+            .first_event
+            .saturating_add_signed(if down { 1 } else { -1 })
+            .min(len - MAX_EVENTS);
+        self.image = None;
+        true
+    }
+    fn draw_card(
+        &self,
+        c: &mut senin_ui::Canvas,
+        cal: &Month,
+        size: Size,
+        light: bool,
+        clock24: bool,
+    ) {
+        use senin_ui::{HOVER, MUTED, SIDE, TEXT};
+        let Some(card) = self.card(cal, size) else {
+            return;
+        };
+        let a = card.area;
+        c.fill_alpha(
+            Area::new(a.x - 2., a.y - 1., a.w + 4., a.h + 5.),
+            13.,
+            0x000000,
+            45,
+        );
+        c.fill(a, 11., SIDE);
+        c.outline_alpha(a, 11., MUTED, 70);
+        let entries = self.events.entries(card.date);
+        for (row, i) in (card.first..card.first + card.count).enumerate() {
+            let e = &entries[i];
+            let y = a.y + 5. + row as f32 * EVENT_ROW;
+            if self.event_hover == Some(i) {
+                c.fill(Area::new(a.x + 5., y, a.w - 10., EVENT_ROW), 7., HOVER);
+            }
+            c.fill(
+                Area::new(a.x + 12., y + 6., 3., 30.),
+                1.5,
+                e.category.color(light),
+            );
+            c.text(
+                Area::new(a.x + 24., y + 2., a.w - 54., 19.),
+                &e.title,
+                12.,
+                TEXT,
+                true,
+                false,
+            );
+            c.text(
+                Area::new(a.x + 24., y + 20., a.w - 54., 17.),
+                &e.duration(clock24),
+                11.,
+                MUTED,
+                false,
+                false,
+            );
+            c.icon(a.x + a.w - 19., y + 21., 14., "right", MUTED);
+        }
+        if entries.len() > card.count {
+            let unit = (a.h - 16.) / entries.len() as f32;
+            c.fill(
+                Area::new(
+                    a.x + a.w - 6.,
+                    a.y + 8. + unit * card.first as f32,
+                    3.,
+                    unit * card.count as f32,
+                ),
+                1.5,
+                MUTED,
+            );
         }
     }
 }
@@ -1005,21 +1268,40 @@ impl Shell {
                 } else {
                     day
                 };
-                let a = Area::new(
-                    17. + (i % 7) as f32 * step + (step - 36.) / 2.,
-                    bottom + 85. + (i / 7) as f32 * pitch,
-                    36.,
-                    pitch - 2.,
-                );
+                let a = cal.cell(size, day);
                 let current = self.center.month == 0 && day == clock.day;
                 if current {
                     c.fill(a, 10., TEAL);
                 }
-                if self.center.selected == Some(day) {
-                    c.outline_alpha(a, 10., TEAL, 255);
+                if self.center.day_hover == Some(day) {
+                    if !current {
+                        c.fill(a, 10., HOVER)
+                    }
+                    c.outline_alpha(a, 10., if current { TEXT } else { TEAL }, 200);
+                }
+                let events = self.center.events.entries(cal.date(day));
+                let dots = &events[..events.len().min(3)];
+                let mut text = a;
+                text.y -= 2.;
+                if !dots.is_empty() {
+                    let x = (a.x + (a.w - 4. - 6. * (dots.len() - 1) as f32) * 0.5).round();
+                    let y = a.y + a.h * 0.5 + 5.;
+                    for (n, event) in dots.iter().enumerate() {
+                        let ink = if current {
+                            BG
+                        } else {
+                            event.category.color(self.preferences.current.light_theme)
+                        };
+                        c.fill_alpha(
+                            Area::new(x + n as f32 * 6., y.round(), 4., 4.),
+                            2.,
+                            ink,
+                            if outside { 155 } else { 255 },
+                        );
+                    }
                 }
                 c.text(
-                    a,
+                    text,
                     &label.to_string(),
                     12.,
                     if current {
@@ -1033,6 +1315,13 @@ impl Shell {
                     true,
                 );
             }
+            self.center.draw_card(
+                &mut c,
+                &cal,
+                size,
+                self.preferences.current.light_theme,
+                self.preferences.current.clock_24_hour,
+            );
         }
         Some(super::start::image(size, c))
     }
@@ -1098,10 +1387,10 @@ mod tests {
         let size = (320, 480).into();
         let mut center = with_notice(&"abcé\n".repeat(40));
         prepare(&mut center, size);
-        center.hover(size, (100., 60.).into());
+        center.hover(size, (100., 60.).into(), None);
         center.banner = Some(Instant::now());
         assert!(!center.poll(false).0);
-        center.hover(size, (0., 0.).into());
+        center.hover(size, (0., 0.).into(), None);
         assert!(center.banner.unwrap() > Instant::now());
         for agenda in [false, true] {
             center.open = agenda;
@@ -1250,6 +1539,107 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(center.poll(false).1, Some(super::super::Sound::Warning));
+    }
+
+    #[test]
+    fn calendar_markers_follow_replaced_files_and_month_boundaries() {
+        use senin_calendar::{save, Category::*, Entry};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("events.json");
+        let watch = CalendarWatch::start(path.clone()).unwrap();
+        let read = || watch.updates.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(read().entries(grid_date(2027, 1, 2).unwrap()).is_empty());
+        let entries = [
+            ("2026-12-31", Work),
+            ("2027-01-02", Personal),
+            ("2027-01-02", Work),
+            ("2027-01-02", Family),
+            ("2027-01-02", Fitness),
+            ("2027-02-01", Fitness),
+            ("2028-02-29", Family),
+        ]
+        .map(|(date, category)| Entry {
+            date: date.parse().unwrap(),
+            title: "Private".into(),
+            hours: None,
+            category,
+        });
+        save(&path, &[], &entries).unwrap();
+        let schedule = read();
+        let categories = |year, month, day| {
+            schedule
+                .entries(grid_date(year, month, day).unwrap())
+                .iter()
+                .map(|e| e.category)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(categories(2027, 1, 0), [Work]);
+        assert_eq!(categories(2027, 1, 2), [Personal, Work, Family, Fitness]);
+        assert_eq!(categories(2027, 1, 32), [Fitness]);
+        assert_eq!(categories(2028, 3, 0), [Family]);
+        save(&path, &entries, &[]).unwrap();
+        assert!(read().entries(grid_date(2027, 1, 2).unwrap()).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires installed desktop fonts and wallpaper"]
+    fn calendar_marker_preview() {
+        let mut shell = Shell::new(
+            std::path::Path::new("../../distro/common/background.png"),
+            false,
+        )
+        .unwrap();
+        shell.menu_fonts = Some(senin_ui::Fonts::load().unwrap());
+        shell.center.open = true;
+        let clock = shell.clock.as_mut().unwrap();
+        clock.year = 2027;
+        clock.month = 1;
+        clock.day = 2;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("events.json");
+        std::fs::write(&path,r#"[{"hours":null,"title":"Book club","date":"2027-01-02","category":"Personal"},{"hours":["09:00:00","10:00:00"],"title":"Team sync","date":"2027-01-05","category":"Work"},{"hours":null,"title":"Book club","date":"2027-01-05","category":"Family"},{"hours":null,"title":"Book club","date":"2027-01-13","category":"Fitness"},{"hours":null,"title":"Book club","date":"2027-01-22","category":"Personal"}]"#).unwrap();
+        let size = (1280, 720).into();
+        let panel = shell.center.bounds(size).unwrap().size;
+        let empty = shell.agenda(size, panel).unwrap();
+        shell.center.events = Schedule::read(&path).unwrap();
+        let dots = shell.agenda(size, panel).unwrap();
+        assert_ne!(empty.bgra.as_slice(), dots.bgra.as_slice());
+        let origin = shell.center.bounds(size).unwrap().loc.to_f64();
+        let point = |x: f32, y: f32| origin + Point::from((x as f64, y as f64));
+        let cal = Month::new(2027, 1, 0);
+        let cell = cal.cell(panel, 5);
+        let number = point(cell.x + 18., cell.y + 12.);
+        shell.center.hover(size, number, shell.clock);
+        let card = shell.center.card(&cal, panel).unwrap();
+        assert_eq!(card.count, 2);
+        let row = point(card.area.x + 55., card.area.y + 20.);
+        shell.center.hover(size, row, shell.clock);
+        assert_eq!(shell.center.event_hover, Some(0));
+        let img = shell.agenda(size, panel).unwrap();
+        let id = shell.center.events.entries(card.date)[0].preview_id();
+        assert!(
+            matches!(shell.click(size,row,true,true),(true,Some(Action::CalendarDate(d,Some(i)))) if d==card.date&&i==id)
+        );
+        assert!(!shell.center.open);
+        shell.center.open = true;
+        assert!(
+            matches!(shell.click(size,number,true,true),(true,Some(Action::CalendarDate(d,None))) if d==card.date)
+        );
+        let prev = cal.cell(panel, -3);
+        shell.center.open = true;
+        assert!(
+            matches!(shell.click(size,point(prev.x+18.,prev.y+12.),true,true),(true,Some(Action::CalendarDate(d,None))) if d.to_string()=="2026-12-28")
+        );
+        if let Some(dir) = std::env::var_os("SENIN_CALENDAR_TEST_FRAMES") {
+            let mut pixels = tiny_skia::Pixmap::new(panel.w as u32, panel.h as u32).unwrap();
+            pixels.data_mut().copy_from_slice(&img.bgra);
+            for px in pixels.data_mut().chunks_exact_mut(4) {
+                px.swap(0, 2)
+            }
+            pixels
+                .save_png(std::path::PathBuf::from(dir).join("taskbar.png"))
+                .unwrap();
+        }
     }
 
     #[test]

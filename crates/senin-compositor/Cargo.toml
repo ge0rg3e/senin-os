@@ -12,6 +12,7 @@ drm-backend = ["dep:drm", "dep:input", "dep:libseat", "dep:signal-hook", "dep:xk
 [dependencies]
 resvg = { version = "=0.45.1", default-features = false, features = ["text"] }
 senin-software = { path = "../senin-software" }
+senin-calendar = { path = "../senin-calendar" }
 wayland-client = { version = "=0.31.15", optional = true }
 gbm = { version = "=0.18.0", default-features = false, optional = true }
 smithay = { version = "=0.7.1", default-features = false, features = ["wayland_frontend"], optional = true }

@@ -478,6 +478,7 @@ impl Shell {
                             App::Settings => Some(Mark::Settings),
                             App::Software => Some(Mark::Software),
                             App::TaskManager => Some(Mark::TaskManager),
+                            App::Calendar => Some(Mark::Calendar),
                             App::Media => Some(Mark::Media),
                             App::Editor => Some(Mark::Editor),
                             _ => None,

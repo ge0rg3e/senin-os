@@ -2,7 +2,7 @@ use super::{Point, Rectangle, Window};
 use std::time::{Duration, Instant};
 
 // Exact critically damped response. Elapsed time keeps the path independent of frame rate.
-const RATE: f32 = 32.0;
+use senin_ui::{spring_response, SPRING_RATE as RATE};
 
 #[derive(Clone, Copy)]
 pub(super) struct Motion {
@@ -36,14 +36,12 @@ impl Motion {
 
     fn sample(&self, now: Instant) -> (Rectangle, [f32; 4], bool) {
         let t = now.saturating_duration_since(self.start).as_secs_f32();
-        let decay = (-RATE * t).exp();
         let mut values = components(self.target);
         let mut velocity = [0.0; 4];
         let mut settled = true;
         for i in 0..4 {
-            let slope = self.speed[i] + RATE * self.offset[i];
-            let distance = (self.offset[i] + slope * t) * decay;
-            velocity[i] = (self.speed[i] - RATE * slope * t) * decay;
+            let (distance, speed) = spring_response(self.offset[i], self.speed[i], t);
+            velocity[i] = speed;
             values[i] += distance.round() as i32;
             settled &= distance.abs() < 0.5 && velocity[i].abs() < 16.0;
         }

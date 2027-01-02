@@ -4,7 +4,7 @@
 
 | Client request | Opcode | Payload |
 | --- | ---: | --- |
-| Hello | 1 | `u32` protocol version. Send first. Version 1 uses server decorations, version 2 adds client decorations, version 3 adds context menu input, version 4 adds desktop file drops, version 5 adds the text clipboard, version 6 adds session settings, version 7 adds regional presentation, version 8 adds display modes, version 9 adds scaling, version 10 adds input settings and version 11 adds desktop preferences. Version 12 adds spoken feedback. Version 13 adds compact spacing and window shadows. Version 14 adds inactivity timers. Version 15 adds middle clicks. Version 16 adds primary button modifiers. Version 17 adds copy-only file drops. |
+| Hello | 1 | `u32` protocol version. Send first. Version 1 uses server decorations, version 2 adds client decorations, version 3 adds context menu input, version 4 adds desktop file drops, version 5 adds the text clipboard, version 6 adds session settings, version 7 adds regional presentation, version 8 adds display modes, version 9 adds scaling, version 10 adds input settings and version 11 adds desktop preferences. Version 12 adds spoken feedback. Version 13 adds compact spacing and window shadows. Version 14 adds inactivity timers. Version 15 adds middle clicks. Version 16 adds primary button modifiers. Version 17 adds copy-only file drops. Calendar uses Hello version 20 for date activation when the server advertises support. |
 | Title | 2 | 1 to 256 bytes of UTF-8 |
 | Present | 3 | `u32` configure serial followed by exactly `width × height × 4` bytes of row-major RGBA8 pixels. The server treats client content as opaque. |
 | Window | 4 | Version 2 and later. One byte for Move (1), Minimize (2), Toggle maximize (3) or Close (4). |

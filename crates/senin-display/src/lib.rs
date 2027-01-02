@@ -26,6 +26,7 @@ pub const POINTER_MODIFIERS_VERSION: u32 = 16;
 pub const COPY_DROP_VERSION: u32 = 17;
 pub const MENU_CURSOR_VERSION: u32 = 18;
 pub const TERMINAL_TABS_VERSION: u32 = 19;
+pub const CALENDAR_VERSION: u32 = 20;
 const MAX_TABS: usize = 256;
 const MAX_TAB_BYTES: usize = MAX_TABS * (10 + MAX_TITLE);
 
@@ -267,6 +268,10 @@ pub enum WindowAction {
 pub enum Event {
     Configure(Configure),
     SelectTab(u64),
+    CalendarDate {
+        date: String,
+        event: Option<u64>,
+    },
     Focus(bool),
     Motion {
         x: i32,
@@ -308,6 +313,13 @@ impl Event {
     pub fn encode(self) -> Vec<u8> {
         let mut bytes = vec![0; HEADER];
         let tag = match self {
+            Self::CalendarDate { date, event } => {
+                bytes.extend(date.as_bytes());
+                if let Some(id) = event {
+                    bytes.extend(id.to_le_bytes());
+                }
+                30
+            }
             Self::SelectTab(id) => {
                 bytes.extend(id.to_le_bytes());
                 29
@@ -426,6 +438,14 @@ impl Event {
         let bytes = payload.get_mut(..length).ok_or_else(invalid)?;
         stream.read_exact(bytes)?;
         match (head[0], bytes.len()) {
+            (30, 10 | 18) => {
+                let date = std::str::from_utf8(&bytes[..10])
+                    .map_err(|_| invalid())?
+                    .to_owned();
+                let event =
+                    (length == 18).then(|| u64::from_le_bytes(bytes[10..].try_into().unwrap()));
+                Ok(Self::CalendarDate { date, event })
+            }
             (29, 8) => Ok(Self::SelectTab(u64::from_le_bytes(
                 bytes.try_into().unwrap(),
             ))),
@@ -704,6 +724,13 @@ pub fn hello_idle(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&IDLE_VERSION.to_le_bytes())
 }
 
+pub fn hello_calendar(stream: &mut impl Write) -> io::Result<()> {
+    if !supports(CALENDAR_VERSION) {
+        return hello_appearance(stream);
+    }
+    stream.write_all(&header(1, 4))?;
+    stream.write_all(&CALENDAR_VERSION.to_le_bytes())
+}
 pub fn hello_appearance(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&header(1, 4))?;
     stream.write_all(&APPEARANCE_VERSION.to_le_bytes())
@@ -1080,4 +1107,18 @@ fn tab_snapshot_and_selection_round_trip() {
         Event::read_from(&mut Event::SelectTab(9).encode().as_slice()).unwrap(),
         Event::SelectTab(9)
     ));
+}
+
+#[test]
+fn calendar_targets_round_trip() {
+    for event in [None, Some(1234)] {
+        let bytes = Event::CalendarDate {
+            date: "2028-02-29".into(),
+            event,
+        }
+        .encode();
+        assert!(
+            matches!(Event::read_from(&mut bytes.as_slice()).unwrap(),Event::CalendarDate{date,event:id} if date=="2028-02-29"&&id==event)
+        );
+    }
 }

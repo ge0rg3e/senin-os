@@ -15,6 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("senin-settings", "settings", 40),
         ("senin-software", "software", 40),
         ("senin-task-manager", "task-manager", 40),
+        ("senin-calendar", "calendar", 40),
     ] {
         let path = workspace.join("icons").join(format!("{name}.png"));
         println!("cargo:rerun-if-changed={}", path.display());
