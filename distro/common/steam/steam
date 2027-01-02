@@ -7,6 +7,22 @@ if [[ ! -x $client ]]; then
     echo 'Install Steam first (steam-installer or steam-launcher).' >&2
     exit 127
 fi
+# ETS2 can keep recentering the menu pointer under Proton. Use its system
+# mouse option for plain shortcuts and explicit launches on both desktops.
+has_sysmouse() {
+    local arg
+    for arg in "$@"; do
+        if [[ $arg == -sysmouse ]]; then return 0; fi
+    done
+    return 1
+}
+if [[ ${SENIN_ETS2_SYSMOUSE:-1} == 1 ]]; then
+    if [[ $# == 1 && ( $1 == steam://rungameid/227300 || $1 == steam://run/227300 ) ]]; then
+        set -- -applaunch 227300 -sysmouse
+    elif [[ ${1:-} == -applaunch && ${2:-} == 227300 ]] && ! has_sysmouse "$@"; then
+        set -- "$@" -sysmouse
+    fi
+fi
 if [[ -n ${DISPLAY:-} || -z ${WAYLAND_DISPLAY:-} ]]; then
     exec "$client" "$@"
 fi
@@ -19,8 +35,15 @@ if ((10#$XCURSOR_SIZE < 16)); then XCURSOR_SIZE=16; fi
 if ((10#$XCURSOR_SIZE > 96)); then XCURSOR_SIZE=96; fi
 
 runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?}/senin-steam.XXXXXXXX")
+stop_bridge() {
+    if [[ -n ${server:-} ]]; then
+        kill "$server" 2>/dev/null || true
+        wait "$server" 2>/dev/null || true
+        server=
+    fi
+}
 cleanup() {
-    if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null || true; fi
+    stop_bridge
     rm -f "$runtime"/authority*
     rmdir "$runtime"
 }
@@ -28,15 +51,30 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 export XAUTHORITY=$runtime/authority
 touch "$XAUTHORITY"
-# Require a successful authenticated connection before starting the client.
-export DISPLAY=:$((100 + RANDOM % 900))
-printf 'add %s . %s\n' "$DISPLAY" "$(mcookie)" | xauth -q
 bridge=$(dirname "$0")/../lib/senin-steam
-PATH="$bridge:$PATH" "$bridge/xwayland-satellite" "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp &
-server=$!
-for ((i=0; i<150; i++)); do
-    kill -0 "$server" 2>/dev/null || break
-    if xdpyinfo >/dev/null 2>&1; then
+# The X socket can answer before satellite finishes becoming the window
+# manager. Require a live manager and another authenticated round trip.
+start_bridge() {
+    export DISPLAY=:$((100 + RANDOM % 900))
+    printf 'add %s . %s\n' "$DISPLAY" "$(mcookie)" | xauth -q || return 1
+    PATH="$bridge:$PATH" "$bridge/xwayland-satellite" "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp &
+    server=$!
+    for ((i=0; i<75; i++)); do
+        kill -0 "$server" 2>/dev/null || return 1
+        if LC_ALL=C xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null |
+            grep -Eq 'window id # 0x[1-9a-fA-F]'; then
+            sleep 0.1
+            if xdpyinfo >/dev/null 2>&1 && kill -0 "$server" 2>/dev/null; then
+                return 0
+            fi
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+# Retry the bridge only. Never replay a Steam command or a game launch.
+for attempt in 1 2; do
+    if start_bridge; then
         # Some X clients read only the server resource database.
         if command -v xrdb >/dev/null && [[ $XCURSOR_THEME != *$'\n'* && $XCURSOR_THEME != *$'\r'* ]]; then
             printf 'Xcursor.theme: %s\nXcursor.size: %s\n' "$XCURSOR_THEME" "$XCURSOR_SIZE" |
@@ -50,7 +88,7 @@ for ((i=0; i<150; i++)); do
         "$client" "$@"
         exit $?
     fi
-    sleep 0.1
+    stop_bridge
 done
 echo 'Steam could not start Xwayland.' >&2
 exit 1

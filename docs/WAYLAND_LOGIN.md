@@ -37,7 +37,15 @@ The ISO, VM and direct session installer enable i386 and install the graphics, a
 
 On NVIDIA, the wrapper disables GPU rendering in Steam’s embedded browser to reduce flicker. Games keep their normal graphics drivers. To test the accelerated interface, exit Steam and run `SENIN_STEAM_CEF_GPU=1 steam`.
 
+The Wayland launcher waits for the private X window manager and checks the authenticated connection before starting Steam. If startup fails, it retries the bridge once. It never repeats the game command.
+
 Run `bash tests/steam.sh` to check launcher selection, arguments and desktop actions. On an installed system, open the library and Friends, check their separate windows, then exit Steam and verify that the private X server exits.
+
+### Euro Truck Simulator 2 menu cursor
+
+The VM and ISO ship the same Steam wrapper. On X11 and Wayland, a plain ETS2 desktop shortcut or `steam -applaunch 227300` adds `-sysmouse` to work around a frozen menu pointer. To compare with the original input path, run `SENIN_ETS2_SYSMOUSE=0 steam -applaunch 227300`.
+
+Steam's Library Play button bypasses the wrapper. For that path, add `-sysmouse` to the game's Launch Options, after `%command%` if present. The images leave Steam profiles, Proton selection and controller bindings to the user.
 
 ### Black horizontal bands in Euro Truck Simulator 2
 
@@ -50,6 +58,12 @@ __GLX_VENDOR_LIBRARY_NAME=mesa MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=z
 ```
 
 Relaunch the game and check the menu and a drive. To confirm GPU acceleration, look for `[gl] driver: zink Vulkan` followed by your GPU name in `~/.local/share/Euro Truck Simulator 2/game.log.txt`. To revert, restore the previous launch options and restart the game. Keep these variables local to the game.
+
+### ETS2 crashes or low frame rates
+
+Zink can clear the bands while still crashing during a drive. On the GTX 1050 Ti configuration above, three crashes with Zink stopped at the same instruction in Mesa Gallium. Two earlier crashes stopped in NVIDIA's OpenGL library. These locations alone cannot identify the cause.
+
+Save a copy of `game.log.txt` and the matching `.dmp` before relaunching. For a comparison that avoids both native OpenGL paths, remove the Zink launch options and select Proton Experimental under the game's **Properties → Compatibility** in Steam. Back up local profiles first and use a temporary profile if the usual one is missing. Compare the same route at 1920×1080 with scaling set to 100%. To restore the native build, clear the compatibility override and restore the saved launch options.
 
 ## Sign-in appearance
 
