@@ -7,7 +7,7 @@ trap 'rm -rf -- "$work"' EXIT
 export HOME=$work/home XDG_DATA_DIRS=$work/root/usr/share XDG_CONFIG_DIRS=$work/root/etc/xdg
 export XDG_DATA_HOME=$HOME/.local/share XDG_CONFIG_HOME=$HOME/.config XDG_CACHE_HOME=$HOME/.cache
 mkdir -p "$HOME" "$work/bin"
-for app in senin-{compositor,files,terminal,editor,media,settings,task-manager,calendar,software,update}; do
+for app in senin-{compositor,files,terminal,editor,media,settings,task-manager,calendar,calculator,software,update}; do
     ln -s /bin/true "$work/bin/$app"
 done
 bash distro/common/desktop.sh "$work/bin" "$work/root"

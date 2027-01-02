@@ -10,7 +10,7 @@ release=$source/../../target/release
 dest=/usr/local/lib/senin-wayland
 units=/etc/systemd/system
 override=$units/greetd.service.d/zz-senin-wayland.conf
-apps='senin-compositor senin-editor senin-files senin-media senin-settings senin-software senin-task-manager senin-calendar senin-terminal'
+apps='senin-compositor senin-editor senin-files senin-media senin-settings senin-software senin-task-manager senin-calendar senin-calculator senin-terminal'
 for app in $apps; do
     test -x "$release/$app" || { echo "Missing release build for $app" >&2; exit 1; }
 done

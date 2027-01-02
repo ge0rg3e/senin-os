@@ -234,6 +234,14 @@ fn native() -> Vec<Package> {
         &[],
     );
     add(
+        "senin-calculator",
+        "Calculator",
+        "Arithmetic and calculation history",
+        7,
+        Mark::Calculator,
+        &[],
+    );
+    add(
         "senin-calendar",
         "Calendar",
         "Events and schedules",

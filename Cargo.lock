@@ -1328,6 +1328,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "senin-calculator"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+ "senin-display",
+ "senin-ui",
+]
+
+[[package]]
 name = "senin-calendar"
 version = "0.1.0"
 dependencies = [

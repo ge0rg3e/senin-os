@@ -96,6 +96,7 @@ pub(crate) enum App {
     TaskManager,
     Software,
     Calendar,
+    Calculator,
 }
 
 pub(crate) struct Browser {
@@ -192,7 +193,7 @@ impl App {
         .then_some(Self::Browser)
     }
 
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Files,
         Self::Terminal,
         Self::Editor,
@@ -202,6 +203,7 @@ impl App {
         Self::TaskManager,
         Self::Software,
         Self::Calendar,
+        Self::Calculator,
     ];
 
     fn desktop_id(self) -> &'static std::ffi::CStr {
@@ -215,6 +217,7 @@ impl App {
             Self::Software => c"senin-software.desktop",
             Self::TaskManager => c"senin-task-manager.desktop",
             Self::Calendar => c"senin-calendar.desktop",
+            Self::Calculator => c"senin-calculator.desktop",
         }
     }
 
@@ -229,6 +232,7 @@ impl App {
             Self::Software => "App Center",
             Self::TaskManager => "Task Manager",
             Self::Calendar => "Calendar",
+            Self::Calculator => "Calculator",
         }
     }
 
@@ -243,6 +247,7 @@ impl App {
             Self::Software => "senin-software",
             Self::TaskManager => "senin-task-manager",
             Self::Calendar => "senin-calendar",
+            Self::Calculator => "senin-calculator",
         }
     }
 

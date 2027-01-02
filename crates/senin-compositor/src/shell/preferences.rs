@@ -70,11 +70,12 @@ impl Default for Preferences {
             external_slots: Vec::new(),
             unpinned_apps: (1 << App::Browser as u8)
                 | (1 << App::Calendar as u8)
+                | (1 << App::Calculator as u8)
                 | (1 << App::Software as u8)
                 | (1 << App::TaskManager as u8)
                 | (1 << App::Editor as u8)
                 | (1 << App::Media as u8),
-            dock_order: [1, 0, 2, 3, 5, 4, 6, 7, 8],
+            dock_order: [1, 0, 2, 3, 5, 4, 6, 7, 8, 9],
         }
     }
 }
@@ -216,6 +217,7 @@ impl Preferences {
                     App::TaskManager,
                     App::Software,
                     App::Calendar,
+                    App::Calculator,
                 ] {
                     if order.len() == app as usize {
                         order.push(app as u8);
@@ -723,13 +725,14 @@ fn older_dock_orders_keep_their_pins() {
     let previous = Preferences::parse("unpinned_apps=0\ndock_order=4,1,0,2,3,5,6");
     assert!(previous.pinned(App::TaskManager));
     assert!(!previous.pinned(App::Software));
-    assert_eq!(previous.dock_order, [4, 1, 0, 2, 3, 5, 6, 7, 8]);
+    assert_eq!(previous.dock_order, [4, 1, 0, 2, 3, 5, 6, 7, 8, 9]);
     for old in ["1,0,2,3,4", "1,0,2,3,4,5"] {
         let prefs = Preferences::parse(&format!("unpinned_apps=0\ndock_order={old}"));
         assert!(!prefs.pinned(App::TaskManager));
         assert_eq!(prefs.pinned(App::Settings), old.ends_with('5'));
         assert!(!prefs.pinned(App::Software));
         assert!(!prefs.pinned(App::Calendar));
+        assert!(!prefs.pinned(App::Calculator));
         assert_eq!(prefs.dock_order().len(), App::ALL.len());
     }
 }

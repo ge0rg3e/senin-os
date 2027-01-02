@@ -21,6 +21,7 @@ const APPS: &[&str] = &[
     "senin-task-manager",
     "senin-software",
     "senin-calendar",
+    "senin-calculator",
     "senin-update",
 ];
 
@@ -99,7 +100,10 @@ fn validate_apps(directory: &Path, allow_legacy: bool) -> Result<()> {
                 if allow_legacy
                     && matches!(
                         *app,
-                        "senin-task-manager" | "senin-software" | "senin-calendar"
+                        "senin-task-manager"
+                            | "senin-software"
+                            | "senin-calendar"
+                            | "senin-calculator"
                     )
                     && e.kind() == std::io::ErrorKind::NotFound =>
             {

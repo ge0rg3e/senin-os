@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22">
+  <title>Calculator</title>
+  <defs>
+    <linearGradient id="porcelain" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#d5d9e2"/>
+    </linearGradient>
+    <linearGradient id="amber" x2="0" y2="1">
+      <stop stop-color="#ffcb64"/>
+      <stop offset="1" stop-color="#ff9d26"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#porcelain)" d="M0 6Q0 0 6 0H10.5V10.5H0Z
+    M11.5 0H16Q22 0 22 6V10.5H11.5Z
+    M0 11.5H10.5V22H6Q0 22 0 16Z"/>
+  <path fill="url(#amber)" d="M11.5 11.5H22V16Q22 22 16 22H11.5Z"/>
+  <g fill="none" stroke="#262832" stroke-width="1.8" stroke-linecap="round">
+    <path d="M3 5.5H8M5.5 3V8M14 5.5H19"/>
+    <path d="M3.55 14.55L7.45 18.45M7.45 14.55L3.55 18.45"/>
+    <path d="M14 15H19M14 18H19"/>
+  </g>
+</svg>

@@ -1885,7 +1885,11 @@ impl Desktop {
         }
         match action {
             Action::App(
-                app @ (App::Settings | App::TaskManager | App::Software | App::Calendar),
+                app @ (App::Settings
+                | App::TaskManager
+                | App::Software
+                | App::Calendar
+                | App::Calculator),
             ) => {
                 if let Some(window) = self
                     .windows

@@ -6,7 +6,7 @@ out=$(realpath -m "${2:?pass a new output directory}")
 test -x "$binary"
 binary_dir=$(dirname "$binary")
 assets=$(realpath "$(dirname "$0")/../..")
-applications=(senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-calendar senin-software senin-update)
+applications=(senin-files senin-terminal senin-editor senin-media senin-settings senin-task-manager senin-calendar senin-calculator senin-software senin-update)
 for app in "${applications[@]}"; do test -x "$binary_dir/$app"; done
 mkdir "$out"
 work=$(mktemp -d /var/tmp/senin-vm.XXXXXXXX)
