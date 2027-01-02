@@ -80,6 +80,8 @@ qemu-system-x86_64 -machine accel=kvm:tcg -m 4096 -smp 2 -vga std \
 
 For desktop-only compositor changes, use the shared development workflow described in [AGENTS.md](../../AGENTS.md).
 
+The VM and ISO share the [Steam launcher and ETS2 menu cursor workaround](../../docs/WAYLAND_LOGIN.md#euro-truck-simulator-2-menu-cursor). The shared desktop build tests the launcher and fullscreen rendering before image assembly.
+
 ## Rebuild in a disposable Debian 13 amd64 builder
 
 Use a builder with debootstrap, e2fsprogs, util-linux, qemu-utils, build-essential, fonts-dejavu-core, pkg-config, libseat-dev, libinput-dev, libgbm-dev, libxkbcommon-dev, libudev-dev, libpipewire-0.3-dev, libxcb-cursor-dev, libclang-dev, git and curl. Build the Senin workspace, then pass the compositor path and a new output directory to the image script. Allow at least 10 GiB under `/var/tmp` and access to Debian and Brave package repositories.

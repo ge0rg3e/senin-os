@@ -6,6 +6,8 @@ cargo build --workspace --locked --release --target-dir target \
     --features senin-compositor/gbm-backend
 cargo test --locked -p senin-compositor --features gbm-backend --target-dir target \
     -- wayland::dma::brave_feedback_preserves_only_supported_pixel_formats \
+    fullscreen_culling_requires_a_visible_opaque_cover gpu::plan:: \
     window_cast_cannot_follow_focus_or_fall_back_to_the_desktop portal::cast:: portal::stream::
 cargo test --locked -p senin-software --target-dir target obs_installs_the_pipewire_plugin_only_on_install
 tests/image-desktop.sh target/release
+bash tests/steam.sh

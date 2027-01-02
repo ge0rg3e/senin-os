@@ -16,6 +16,8 @@ The ISO uses Debian's signed boot components for UEFI Secure Boot and supports l
 
 The [QEMU test commands](BUILD.md#5-test-the-installer) show how to install on an empty virtual disk and reboot into the installed system.
 
+The ISO and VM share the [Steam launcher and ETS2 menu cursor workaround](../../docs/WAYLAND_LOGIN.md#euro-truck-simulator-2-menu-cursor). Install Steam separately to use the launcher.
+
 ## Black screen after installation
 
 The live session starts the desktop directly. The installed system starts a
